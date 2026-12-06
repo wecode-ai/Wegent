@@ -19,10 +19,13 @@
   "scenario": "./scenarios/stand-in-role-delegation-cross-device.scenario.mjs",
   "scenarioOnly": true,
   "paths": [
+    "wework/e2e/desktop/modules/queued-team-restart.mjs",
     "wework/e2e/desktop/modules/cloud-team-member-devices.mjs",
-    "wework/e2e/desktop/modules/stand-in-remote-followup.mjs"
+    "wework/e2e/desktop/modules/stand-in-reciprocal-delegation.mjs",
+    "wework/e2e/desktop/modules/stand-in-delegation-recovery.mjs",
+    "wework/e2e/desktop/modules/stand-in-task-followup.mjs"
   ],
   "ci": {
-    "cloud": { "order": 43520, "shard": 4, "position": 8200 }
+    "core": { "order": 43520, "shard": 7, "position": 8250 }
   }
 }

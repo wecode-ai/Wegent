@@ -69,7 +69,12 @@ impl RuntimeWorkRpcHandler {
                         .await?;
                 }
                 let intent = self.compile_creation_intent(intent).await?;
-                self.create_task(intent).await
+                let account = self
+                    .trusted_control_account_scope(context)
+                    .await
+                    .ok()
+                    .flatten();
+                self.create_personal_control_task(intent, account).await
             }
             .await
         };

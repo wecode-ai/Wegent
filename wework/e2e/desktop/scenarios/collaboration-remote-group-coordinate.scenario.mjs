@@ -423,7 +423,7 @@ export async function createDesktopScenario({
       const requestRole = collaborationRequestRole(body)
       assert.ok(requestRole, '协作调度请求没有携带明确的 manager/member 请求上下文')
       if (requestRole === 'manager' && requestText.includes(cancellation.title)) {
-        cancellation.hold(response)
+        cancellation.hold(request, response)
         return true
       }
       if (requestRole === 'member') {
@@ -1115,6 +1115,7 @@ export async function createDesktopScenario({
         request,
         projectId: project.id,
         issueId: stopIssue.id,
+        deviceId: REMOTE_DOCKER_DEVICE_ID,
         timeoutMs: modelResponseTimeoutMs,
       })
     },

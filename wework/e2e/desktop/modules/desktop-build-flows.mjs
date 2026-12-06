@@ -1,3 +1,9 @@
+import {
+  openProjectConversation,
+  submitProjectConversation,
+  verifyCompletedProjectConversation,
+} from './project-conversation-flow.mjs'
+import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
 import { chatGptTimeoutUrl } from './chatgpt-timeout.mjs'
 import {
   assertMatrixReports,
@@ -122,7 +128,7 @@ import {
 
 const BUILTIN_CODEX_PROVIDER_IDS = new Set(['openai', 'amazon-bedrock', 'ollama', 'lmstudio'])
 
-import { verifyCompletedTurnFork, waitForTaskRowByText } from './task-state-flows.mjs'
+import { verifyCompletedTurnFork } from './task-state-flows.mjs'
 import { remoteDeviceE2EExtension } from '../remote-device-extension.mjs'
 import {
   verifyRemoteTerminalRemainsResponsiveAfterOutputBurst,
@@ -1524,18 +1530,11 @@ async function verifyCloudProjectFlow(
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   await captureVerificationScreenshot(control, 'cloud-work-03-project-opened.png')
-  await control.command(
-    'clickWhenEnabled',
-    '[data-testid^="project-row-"] [data-testid="project-new-conversation-button"]'
-  )
-  await control.command('waitFor', '[data-testid="project-work-button"]', {
-    text: 'workspace',
+  const projectRowSelector = `[data-testid="project-row-${preservedProjectId}"]`
+  await openProjectConversation(control, {
+    projectRowSelector,
+    composerSelector,
     stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('waitFor', composerSelector, {
-    stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   await captureVerificationScreenshot(control, 'cloud-04-conversation-ready.png')
 
@@ -1552,13 +1551,14 @@ async function verifyCloudProjectFlow(
   await closeRemoteTerminal(control)
   await verifyCloudTerminalCompatibility(control, cloudEnvironment)
 
-  control.setScenario('cloud_initial')
-  await sendPrompt(control, composerSelector, CLOUD_TASK_PROMPT)
-  const cloudInitialRequest = await withTimeout(
-    control.awaitScenarioRequestCount('cloud_initial', 2),
-    DEFAULT_STEP_TIMEOUT_MS,
-    'The real cloud executor did not complete its model tool loop'
-  )
+  const { request: cloudInitialRequest, taskRowTestId } = await submitProjectConversation(control, {
+    composerSelector,
+    scenario: 'cloud_initial',
+    prompt: CLOUD_TASK_PROMPT,
+    expectedRequests: 2,
+    modelTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    taskTitle: 'WEWORK_DESKTOP_E2E_CLOUD_TASK',
+  })
   assert.equal(
     cloudInitialRequest.body?.model,
     DEFAULT_MODEL_ID,
@@ -1569,7 +1569,6 @@ async function verifyCloudProjectFlow(
     CLOUD_ARTIFACT_CONTENT,
     'The real cloud executor did not create the verification artifact'
   )
-  const taskRowTestId = await waitForTaskRowByText(control, 'WEWORK_DESKTOP_E2E_CLOUD_TASK')
   const runningTaskTestId = taskRowTestId.replace(
     'runtime-local-task-row-',
     'runtime-local-task-running-'
@@ -1589,7 +1588,6 @@ async function verifyCloudProjectFlow(
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
 
-  const projectRowSelector = `[data-testid="project-row-${preservedProjectId}"]`
   await verifyQueuedFollowUpNavigation({
     composerSelector,
     control,
@@ -1608,6 +1606,20 @@ async function verifyCloudProjectFlow(
     control,
     cloudEnvironment,
     join(resultDir, 'electron-user-data')
+  )
+  await withCloudRuntimeRequest(cloudEnvironment, request =>
+    verifyCompletedProjectConversation({
+      assistantText: CLOUD_COMPLETION_TEXT,
+      control,
+      projectRowSelector,
+      screenshotPrefix: 'cloud-initial-message-completed',
+      taskRowTestId,
+      userText: CLOUD_TASK_PROMPT,
+      workspacePath,
+      deviceId: CLOUD_DEVICE_ID,
+      readTask: async address =>
+        (await request('runtime.tasks.get', { address }, address.deviceId)).task,
+    })
   )
   await captureVerificationScreenshot(control, 'cloud-05-initial-task-completed.png')
 

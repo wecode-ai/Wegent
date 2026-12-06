@@ -631,6 +631,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
         if (
           previous &&
           current &&
+          !current.sendCancelled &&
           (previous.turn.active ||
             (previous.turn.latestId !== turnId && store.getCurrentTask()?.key === current.key)) &&
           !current.turn.active &&

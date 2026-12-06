@@ -38,13 +38,45 @@ pub trait PlatformTurn: Send + Sync {
     ) -> BoxFuture<'_, Result<(), String>>;
 }
 
+/// Native transport guard. It is never carried in a Runtime RPC payload.
+pub type SocketConnectionBinding = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
 pub enum AppIpcRuntimeResult {
     Json(Value),
     Serialized(std::sync::Arc<serde_json::value::RawValue>),
 }
 
 pub trait RuntimeWorkHandler: Send + Sync {
+    fn backend_connection_changed(&self) {}
+
+    fn handle_socket_role_result_ready(
+        &self,
+        _payload: Value,
+        _binding: SocketConnectionBinding,
+    ) -> Result<Value, AppIpcError> {
+        Err(AppIpcError::new(
+            "permission_denied",
+            "A current device connection is required",
+        ))
+    }
+
     fn handle_runtime_rpc<'a>(&'a self, data: Value) -> BoxFuture<'a, Result<Value, AppIpcError>>;
+
+    fn handle_app_runtime_rpc<'a>(
+        &'a self,
+        data: Value,
+    ) -> BoxFuture<'a, Result<Value, AppIpcError>> {
+        self.handle_runtime_rpc(data)
+    }
+
+    fn handle_socket_runtime_rpc<'a>(
+        &'a self,
+        data: Value,
+        _backend_url: String,
+        _binding: SocketConnectionBinding,
+    ) -> BoxFuture<'a, Result<Value, AppIpcError>> {
+        self.handle_runtime_rpc(data)
+    }
 
     fn handle_app_ipc_task_list(
         &self,
@@ -52,7 +84,7 @@ pub trait RuntimeWorkHandler: Send + Sync {
     ) -> BoxFuture<'_, Result<AppIpcRuntimeResult, AppIpcError>> {
         let request = serde_json::json!({"method": "runtime.tasks.list", "payload": payload});
         Box::pin(async move {
-            self.handle_runtime_rpc(request)
+            self.handle_app_runtime_rpc(request)
                 .await
                 .map(AppIpcRuntimeResult::Json)
         })

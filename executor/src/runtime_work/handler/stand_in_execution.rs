@@ -503,6 +503,18 @@ impl RuntimeWorkRpcHandler {
         let gate = self.task_send_gate(&format!("stand-in-start:{task_id}"));
         let _guard = gate.lock().await;
         let existing = self.local_task_link(&task_id);
+        if config["projectStore"] == "cloud" {
+            if let Some(backend) = existing
+                .as_ref()
+                .and_then(|link| link.runtime_handle["origin"]["backendUrl"].as_str())
+                .filter(|backend| !backend.is_empty())
+            {
+                let connection = self.require_runtime_connection()?;
+                if backend != connection.backend_url {
+                    return Err(super::stand_in_role_delegation::denied());
+                }
+            }
+        }
         if self.stand_in_assignment_is_handled(config, &task_id, binding) {
             self.log_stand_in_decision(
                 config,

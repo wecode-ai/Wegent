@@ -15,7 +15,10 @@ import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { shellCommandPollResponse } from '../modules/shell-command-response.mjs'
 import { openStandInDetails, openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
-import { verifyStandInRoleDeviceChange } from '../modules/stand-in-role-device-change.mjs'
+import {
+  updateIssueAssistantDefinitions,
+  verifyStandInRoleDeviceChange,
+} from '../modules/stand-in-role-device-change.mjs'
 import { stopProcessGroup } from '../process-lifecycle.mjs'
 import {
   assistantMessage,
@@ -64,6 +67,7 @@ export function createDesktopScenario({
 }) {
   let cloud, user, project, settings, environment, heldChild
   let duplicateExecutor, duplicateDeviceId
+  let cloudRolesSaved = false
   let spawned = false
   let waited = false
   let delivered = false
@@ -86,9 +90,14 @@ export function createDesktopScenario({
     response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
     response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
   }
-  async function request(path, body, token = cloud.authToken) {
+  async function request(
+    path,
+    body,
+    token = cloud.authToken,
+    method = body === undefined ? 'GET' : 'POST'
+  ) {
     const response = await fetch(`${cloud.backendUrl}/api${path}`, {
-      method: body === undefined ? 'GET' : 'POST',
+      method,
       headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(uiTimeoutMs),
@@ -474,6 +483,11 @@ export function createDesktopScenario({
           ],
         },
       })
+      await updateIssueAssistantDefinitions(
+        request,
+        settings.roles.filter(role => role.id === ROLE || role.id === DEV_ROLE)
+      )
+      cloudRolesSaved = true
       const issue = await create(`${MARKER}：同一事项持续协作`)
       const savedRole = settings.roles.find(role => role.id === ROLE)
       console.info(
@@ -982,6 +996,8 @@ export function createDesktopScenario({
         existingTask: assignmentTask,
         resultText: FOLLOWUP,
         existingResultText: '已完成本次指派。',
+        executorLogPath: join(resultDir, 'executor.log'),
+        uiTimeoutMs,
       })
       settings = await rpc('runtime.stand_in.personal.get', { userId: user.id })
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
@@ -1009,18 +1025,22 @@ export function createDesktopScenario({
       heldChild = null
       heldDev?.destroy()
       heldDev = null
-      if (duplicateExecutor) await stopProcessGroup(duplicateExecutor)
-      if (duplicateDeviceId) {
-        const response = await fetch(
-          `${cloud.backendUrl}/api/devices/records/${duplicateDeviceId}`,
-          {
-            method: 'DELETE',
-            headers: { Authorization: `Bearer ${cloud.authToken}` },
-            signal: AbortSignal.timeout(uiTimeoutMs),
-          }
-        )
-        assert.equal(response.ok, true, 'The isolated duplicate device fixture must be removed')
-        duplicateDeviceId = undefined
+      try {
+        if (duplicateExecutor) await stopProcessGroup(duplicateExecutor)
+        if (duplicateDeviceId) {
+          const response = await fetch(
+            `${cloud.backendUrl}/api/devices/records/${duplicateDeviceId}`,
+            {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${cloud.authToken}` },
+              signal: AbortSignal.timeout(uiTimeoutMs),
+            }
+          )
+          assert.equal(response.ok, true, 'The isolated duplicate device fixture must be removed')
+          duplicateDeviceId = undefined
+        }
+      } finally {
+        if (cloudRolesSaved) await updateIssueAssistantDefinitions(request, [], [ROLE, DEV_ROLE])
       }
     },
     diagnostics() {

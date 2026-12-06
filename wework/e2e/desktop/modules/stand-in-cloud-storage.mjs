@@ -34,3 +34,23 @@ export function readConversationIssueState(home, taskId) {
     database.close()
   }
 }
+
+export function readDefaultRuntimeIssue(home, { deviceId, taskId }) {
+  const database = new DatabaseSync(join(home, 'data/tasks.sqlite'), { readOnly: true })
+  try {
+    return database
+      .prepare(
+        `SELECT issue.id, issue.status
+         FROM loop_items AS binding
+         JOIN loop_items AS issue ON issue.id = binding.loop_item_id
+         WHERE binding.resource_type = 'execution'
+           AND binding.cloud_project_id = 'default-work-items'
+           AND binding.device_id = ? AND binding.task_id = ?
+           AND binding.unlinked_at IS NULL
+           AND issue.resource_type = 'task' AND issue.cloud_project_id = 'default-work-items'`
+      )
+      .get(deviceId, taskId)
+  } finally {
+    database.close()
+  }
+}

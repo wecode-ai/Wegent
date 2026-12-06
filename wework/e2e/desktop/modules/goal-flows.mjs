@@ -119,10 +119,8 @@ async function verifyMissingGoalSnapshotReconciliation({ composerSelector, contr
     kind: 'event',
     name: 'runtime.turn.updated',
     holdFollowing: true,
-    where: [
-      { path: 'payload.taskId', equals: goalTaskId },
-      { path: 'payload.data.task.goalStatus', equals: null },
-    ],
+    where: [{ path: 'payload.taskId', equals: goalTaskId }],
+    firstWhere: [{ path: 'payload.data.task.goalStatus', equals: null }],
   })
   // A refreshed task list can independently repair the sidebar from the same snapshot.
   await gates.arm({
@@ -137,10 +135,8 @@ async function verifyMissingGoalSnapshotReconciliation({ composerSelector, contr
     kind: 'response',
     name: 'runtime.tasks.get',
     holdFollowing: true,
-    where: [
-      { path: 'params.taskId', equals: goalTaskId },
-      { path: 'result.task.goalStatus', equals: null },
-    ],
+    where: [{ path: 'params.taskId', equals: goalTaskId }],
+    firstWhere: [{ path: 'result.task.goalStatus', equals: null }],
   })
   try {
     const clearResponse = JSON.parse(
@@ -1035,296 +1031,361 @@ async function verifyTaskSupervisorLifecycle({
   })
 }
 
+const NEW_GOAL_CHAT_SELECTOR = '[data-testid="new-chat-button"]'
+
+async function openBlankGoalConversation(
+  control,
+  composerSelector,
+  selector = NEW_GOAL_CHAT_SELECTOR
+) {
+  await control.command('click', selector)
+  await waitForBlankConversation(control, composerSelector)
+}
+
+async function startRestartGoal({
+  composerSelector,
+  control,
+  newChatSelector,
+  scenario,
+  prompt,
+  rowText,
+  continuationMissing,
+  verifyTaskOwner,
+}) {
+  control.setScenario(scenario)
+  const previousTaskRows = new Set(
+    JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
+      testId.startsWith('runtime-local-task-row-')
+    )
+  )
+  await openBlankGoalConversation(control, composerSelector, newChatSelector)
+  await selectE2EModel(control)
+  await control.command('click', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`)
+  await control.command('click', '[data-testid="set-goal-button"]')
+  await control.command('waitFor', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="goal-draft-pill"]`, {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await sendPromptUntilScenarioRequest(control, composerSelector, prompt, scenario)
+  const rowTestId = await waitForNewTaskRow(control, previousTaskRows, rowText)
+  const taskId = rowTestId.replace('runtime-local-task-row-', '')
+  await verifyTaskOwner?.(taskId)
+  await withTimeout(
+    control.awaitScenarioRequestCount(scenario, 2),
+    DEFAULT_STEP_TIMEOUT_MS,
+    continuationMissing
+  )
+  return goalTaskIdentifiers(taskId)
+}
+
+function goalTaskIdentifiers(taskId) {
+  return {
+    taskId,
+    rowTestId: `runtime-local-task-row-${taskId}`,
+    unreadTestId: `runtime-local-task-unread-dot-${taskId}`,
+    runningTestId: `runtime-local-task-running-${taskId}`,
+  }
+}
+
+function goalSidebarRunning(snapshot, task) {
+  return (
+    snapshot.testIds.includes(task.runningTestId) && !snapshot.testIds.includes(task.unreadTestId)
+  )
+}
+
+function goalSidebarSettled(snapshot, task) {
+  return (
+    !snapshot.testIds.includes(task.runningTestId) && !snapshot.testIds.includes(task.unreadTestId)
+  )
+}
+
+function goalWorkbenchSettled(snapshot) {
+  return (
+    snapshot.testIds.includes('send-message-button') &&
+    !snapshot.testIds.includes('pause-response-button') &&
+    !snapshot.testIds.includes('thinking-indicator') &&
+    !snapshot.testIds.includes('goal-status-bar')
+  )
+}
+
+function isRunningGoalConversation(snapshot, taskId) {
+  return (
+    snapshot.workbench?.currentRuntimeTask?.taskId === taskId &&
+    snapshot.workbench?.lifecycleCurrentTaskRunning === true &&
+    snapshot.pane?.goal?.status === 'active'
+  )
+}
+
+async function reopenGoalTask(control, rowTestId, beforeOpen) {
+  await control.command('waitFor', `[data-testid="${rowTestId}"]`, {
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
+  await beforeOpen?.()
+  await clickGoalTaskRow(control, rowTestId)
+}
+
+async function clickGoalTaskRow(control, rowTestId) {
+  await control.command('clickWhenEnabled', `[data-testid="${rowTestId}"]`, {
+    stableMs: COMPOSER_READY_STABILITY_MS,
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
+}
+
+async function verifyRestartGoal({
+  composerSelector,
+  control,
+  scenario,
+  newChatSelector,
+  verifyTaskOwner,
+  continuationMissing,
+  runningMissing,
+  beforeRestart,
+  restart,
+  recover,
+  afterUnread,
+  verifySettlement,
+  afterCompletion,
+}) {
+  const goal = await startRestartGoal({
+    composerSelector,
+    control,
+    newChatSelector,
+    scenario,
+    prompt: GOAL_RESTART_PROMPT,
+    rowText: 'WEWORK_DESKTOP_E2E_GOAL_RESTART',
+    continuationMissing,
+    verifyTaskOwner,
+  })
+  await waitForSnapshot(control, snapshot => goalSidebarRunning(snapshot, goal), runningMissing)
+  await beforeRestart(goal)
+  await openBlankGoalConversation(control, composerSelector)
+  await restart()
+  const recovered = await recover(goal)
+  await openBlankGoalConversation(control, composerSelector)
+  recovered.release()
+  await control.command('waitFor', `[data-testid="${recovered.unreadTestId}"]`, {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await afterUnread?.()
+  await clickGoalTaskRow(control, recovered.rowTestId)
+  await control.command('waitFor', '[data-testid="message-assistant"]', {
+    text: recovered.completionText,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await verifySettlement(recovered)
+  await afterCompletion(recovered)
+}
+
 async function verifyGoalRestartRecoveryLifecycle({
   composerSelector,
   control,
   executorLogPath,
   restartDesktopApp,
 }) {
-  control.setScenario('goal_restart_blocker')
-  const taskRowsBeforeBlocker = new Set(
-    JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
-      testId.startsWith('runtime-local-task-row-')
-    )
-  )
-  await control.command('click', '[data-testid="new-chat-button"]')
-  await waitForBlankConversation(control, composerSelector)
-  await selectE2EModel(control)
-  await control.command('click', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`)
-  await control.command('click', '[data-testid="set-goal-button"]')
-  await control.command('waitFor', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="goal-draft-pill"]`, {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await sendPromptUntilScenarioRequest(
-    control,
+  const { taskId: blockerTaskId } = await startRestartGoal({
     composerSelector,
-    GOAL_RESTART_BLOCKER_PROMPT,
-    'goal_restart_blocker'
-  )
-  const blockerTaskRowTestId = await waitForNewTaskRow(
     control,
-    taskRowsBeforeBlocker,
-    'WEWORK_DESKTOP_E2E_GOAL_RESTART_BLOCKER'
-  )
-  const blockerTaskId = blockerTaskRowTestId.replace('runtime-local-task-row-', '')
-  await withTimeout(
-    control.awaitScenarioRequestCount('goal_restart_blocker', 2),
-    DEFAULT_STEP_TIMEOUT_MS,
-    'The Goal restart blocker did not enter automatic continuation'
-  )
-
-  control.setScenario('goal_restart')
-  const taskRowsBeforeGoal = new Set(
-    JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
-      testId.startsWith('runtime-local-task-row-')
-    )
-  )
-  await control.command('click', '[data-testid="new-chat-button"]')
-  await waitForBlankConversation(control, composerSelector)
-  await selectE2EModel(control)
-  await control.command('click', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`)
-  await control.command('click', '[data-testid="set-goal-button"]')
-  await control.command('waitFor', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="goal-draft-pill"]`, {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    scenario: 'goal_restart_blocker',
+    prompt: GOAL_RESTART_BLOCKER_PROMPT,
+    rowText: 'WEWORK_DESKTOP_E2E_GOAL_RESTART_BLOCKER',
+    continuationMissing: 'The Goal restart blocker did not enter automatic continuation',
   })
-  await sendPromptUntilScenarioRequest(
-    control,
+  let requestCountsBeforeRestart
+  let restartExecutorLogOffset
+  await verifyRestartGoal({
     composerSelector,
-    GOAL_RESTART_PROMPT,
-    'goal_restart'
-  )
-  const goalTaskRowTestId = await waitForNewTaskRow(
     control,
-    taskRowsBeforeGoal,
-    'WEWORK_DESKTOP_E2E_GOAL_RESTART'
-  )
-  const goalTaskId = goalTaskRowTestId.replace('runtime-local-task-row-', '')
-  const goalUnreadTestId = `runtime-local-task-unread-dot-${goalTaskId}`
-  const goalRunningTestId = `runtime-local-task-running-${goalTaskId}`
-  await withTimeout(
-    control.awaitScenarioRequestCount('goal_restart', 2),
-    DEFAULT_STEP_TIMEOUT_MS,
-    'The active Goal did not enter automatic continuation before restart'
-  )
-  await waitForSnapshot(
-    control,
-    snapshot =>
-      snapshot.testIds.includes(goalRunningTestId) && !snapshot.testIds.includes(goalUnreadTestId),
-    'The user did not see the Goal running in the sidebar before Wework restarted'
-  )
-  await waitForSnapshot(
-    control,
-    snapshot =>
-      snapshot.testIds.includes('goal-status-bar') &&
-      snapshot.testIds.includes('pause-response-button') &&
-      snapshotHasAssistantActivity(snapshot) &&
-      !snapshot.testIds.includes('send-message-button') &&
-      snapshot.text.includes(GOAL_RESTART_INITIAL_TEXT),
-    'The user did not see the Goal working before Wework restarted',
-    DEFAULT_STEP_TIMEOUT_MS,
-    ACTIVE_WORKBENCH_SELECTOR
-  ).catch(async error => {
-    const debugSnapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
-    throw new Error(
-      `${error instanceof Error ? error.message : String(error)}; workbench debug: ${JSON.stringify(
-        {
-          currentRuntimeTask: debugSnapshot.workbench?.currentRuntimeTask ?? null,
-          lifecycleCurrentTaskRunning: debugSnapshot.workbench?.lifecycleCurrentTaskRunning ?? null,
-          goal: debugSnapshot.pane?.goal ?? null,
-          goalContinuing: debugSnapshot.pane?.goalContinuing ?? null,
-          goalDraftActive: debugSnapshot.pane?.goalDraftActive ?? null,
-        }
-      )}`
-    )
+    scenario: 'goal_restart',
+    continuationMissing: 'The active Goal did not enter automatic continuation before restart',
+    runningMissing: 'The user did not see the Goal running in the sidebar before Wework restarted',
+    async beforeRestart({ taskId: goalTaskId }) {
+      await waitForSnapshot(
+        control,
+        snapshot =>
+          snapshot.testIds.includes('goal-status-bar') &&
+          snapshot.testIds.includes('pause-response-button') &&
+          snapshotHasAssistantActivity(snapshot) &&
+          !snapshot.testIds.includes('send-message-button') &&
+          snapshot.text.includes(GOAL_RESTART_INITIAL_TEXT),
+        'The user did not see the Goal working before Wework restarted',
+        DEFAULT_STEP_TIMEOUT_MS,
+        ACTIVE_WORKBENCH_SELECTOR
+      ).catch(async error => {
+        const debugSnapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+        throw new Error(
+          `${error instanceof Error ? error.message : String(error)}; workbench debug: ${JSON.stringify(
+            {
+              currentRuntimeTask: debugSnapshot.workbench?.currentRuntimeTask ?? null,
+              lifecycleCurrentTaskRunning: debugSnapshot.workbench?.lifecycleCurrentTaskRunning ?? null,
+              goal: debugSnapshot.pane?.goal ?? null,
+              goalContinuing: debugSnapshot.pane?.goalContinuing ?? null,
+              goalDraftActive: debugSnapshot.pane?.goalDraftActive ?? null,
+            }
+          )}`
+        )
+      })
+      await captureVerificationScreenshot(control, 'goal-restart-01-working-before-restart.png')
+      requestCountsBeforeRestart = {
+        [blockerTaskId]: control.scenarioRequests.get('goal_restart_blocker')?.length ?? 0,
+        [goalTaskId]: control.scenarioRequests.get('goal_restart')?.length ?? 0,
+      }
+      const concurrencyResponse = JSON.parse(
+        await control.command('setLocalRuntimeMaxConcurrentTasks', 'body', { value: '1' })
+      )
+      assert.equal(
+        concurrencyResponse.maxConcurrentTasks,
+        1,
+        'The real executor did not apply the single-slot restart fixture'
+      )
+    },
+    async restart() {
+      const executorReadyBeforeRestart = await waitForExecutorRuntimeEvidence(control, executorLogPath)
+      const executorProcessIdBeforeRestart = executorReadyBeforeRestart.processIds.at(-1)
+      assert.ok(executorProcessIdBeforeRestart, 'The original executor process ID was not recorded')
+      restartExecutorLogOffset = (await readFile(executorLogPath, 'utf8')).length
+
+      await restartDesktopApp()
+
+      const executorReadyAfterRestart = await waitForExecutorRuntimeEvidence(
+        control,
+        executorLogPath,
+        DEFAULT_STEP_TIMEOUT_MS,
+        executorReadyBeforeRestart.processIds.length + 1
+      )
+      const executorProcessIdAfterRestart = executorReadyAfterRestart.processIds.at(-1)
+      assert.ok(executorProcessIdAfterRestart, 'The restarted executor process ID was not recorded')
+      assert.notEqual(
+        executorProcessIdAfterRestart,
+        executorProcessIdBeforeRestart,
+        'Restarting Wework reused the executor process that owned the active Goal'
+      )
+      assert.equal(
+        processIsAlive(executorProcessIdBeforeRestart),
+        false,
+        'The original executor remained alive after a full Wework restart'
+      )
+    },
+    async recover({ taskId: goalTaskId }) {
+      const recoveringTask = await waitForRecoveringExecutorGoal(control, [blockerTaskId, goalTaskId])
+      const recoveringTaskId = recoveringTask.taskId ?? recoveringTask.task_id
+      const recovered = goalTaskIdentifiers(recoveringTaskId)
+      const recoveringScenario =
+        recoveringTaskId === blockerTaskId ? 'goal_restart_blocker' : 'goal_restart'
+      const recoveringPrompt =
+        recoveringTaskId === blockerTaskId ? GOAL_RESTART_BLOCKER_PROMPT : GOAL_RESTART_PROMPT
+      const recoveringCompletionText =
+        recoveringTaskId === blockerTaskId
+          ? GOAL_RESTART_BLOCKER_COMPLETION_TEXT
+          : GOAL_RESTART_COMPLETION_TEXT
+
+      await reopenGoalTask(control, recovered.rowTestId)
+      await waitForSnapshot(
+        control,
+        snapshot =>
+          snapshot.testIds.includes(recovered.rowTestId) && goalSidebarRunning(snapshot, recovered),
+        'The queued executor-authoritative Goal recovery was not shown as running',
+        DEFAULT_STEP_TIMEOUT_MS
+      ).catch(async error => {
+        const debugSnapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+        throw new Error(
+          `${error instanceof Error ? error.message : String(error)}; workbench debug: ${JSON.stringify(
+            {
+              currentRuntimeTask: debugSnapshot.workbench?.currentRuntimeTask ?? null,
+              lifecycleCurrentTaskRunning: debugSnapshot.workbench?.lifecycleCurrentTaskRunning ?? null,
+              runningState: debugSnapshot.workbench?.runningState ?? null,
+              activeTask: debugSnapshot.workbench?.activeTask ?? null,
+              goal: debugSnapshot.pane?.goal ?? null,
+            }
+          )}`
+        )
+      })
+      control.releaseFirstGoalRestartResponse()
+      await withTimeout(
+        control.awaitScenarioRequestCount(
+          recoveringScenario,
+          requestCountsBeforeRestart[recoveringTaskId] + 1
+        ),
+        WORKBENCH_READY_TIMEOUT_MS,
+        'The real executor did not start the queued Goal recovery after capacity became available'
+      )
+      await captureVerificationScreenshot(control, 'goal-restart-02-automatically-recovering.png')
+
+      await waitForSnapshot(
+        control,
+        snapshot =>
+          goalSidebarRunning(snapshot, recovered) && snapshot.testIds.includes(recovered.rowTestId),
+        'Opening the recovered Goal did not preserve its running sidebar state',
+        WORKBENCH_READY_TIMEOUT_MS
+      )
+      await waitForSnapshot(
+        control,
+        snapshot =>
+          snapshot.testIds.includes('goal-status-bar') &&
+          snapshot.testIds.includes('pause-response-button') &&
+          !snapshot.testIds.includes('send-message-button') &&
+          snapshot.text.includes(recoveringPrompt),
+        'Opening the automatically recovered Goal did not show active work',
+        DEFAULT_STEP_TIMEOUT_MS,
+        ACTIVE_WORKBENCH_SELECTOR
+      )
+      const interruptedDebugSnapshot = await waitForWorkbenchDebugState(
+        control,
+        snapshot =>
+          isRunningGoalConversation(snapshot, recoveringTaskId) &&
+          snapshot.pane?.transcript?.loading === false,
+        'The automatically recovered Goal did not finish hydrating after Wework restarted'
+      )
+      assert.equal(
+        interruptedDebugSnapshot.workbench?.lifecycleCurrentTaskRunning,
+        true,
+        'The restarted executor did not own the recovered Goal execution'
+      )
+      assert.equal(
+        interruptedDebugSnapshot.pane?.goal?.status,
+        'active',
+        'Restarting Wework discarded the persisted Goal'
+      )
+      await captureVerificationScreenshot(control, 'goal-restart-03-opened-automatically-running.png')
+      return {
+        ...recovered,
+        completionText: recoveringCompletionText,
+        release: () => releaseGoalRestartTask(control, recoveringTaskId, blockerTaskId),
+      }
+    },
+    afterUnread: () => captureVerificationScreenshot(control, 'goal-restart-04-completed-unread.png'),
+    async verifySettlement(recovered) {
+      await waitForSnapshot(
+        control,
+        snapshot => goalSidebarSettled(snapshot, recovered),
+        'The recovered Goal did not clear its sidebar state'
+      )
+      await waitForSnapshot(
+        control,
+        goalWorkbenchSettled,
+        'The recovered Goal did not settle into a consistent final workbench state',
+        DEFAULT_STEP_TIMEOUT_MS,
+        ACTIVE_WORKBENCH_SELECTOR
+      )
+    },
+    async afterCompletion() {
+      const restoredConcurrency = JSON.parse(
+        await control.command('setLocalRuntimeMaxConcurrentTasks', 'body', { value: '10' })
+      )
+      assert.equal(
+        restoredConcurrency.maxConcurrentTasks,
+        10,
+        'The Goal restart fixture did not restore executor concurrency'
+      )
+      const restartExecutorLog = (await readFile(executorLogPath, 'utf8')).slice(
+        restartExecutorLogOffset
+      )
+      assert.equal(
+        restartExecutorLog.includes('codex app-server turn made no model or tool progress'),
+        false,
+        `The Goal restart fixture only advanced after a model-progress watchdog failure:\n${restartExecutorLog}`
+      )
+      await captureVerificationScreenshot(control, 'goal-restart-06-completed-read.png')
+    },
   })
-  await captureVerificationScreenshot(control, 'goal-restart-01-working-before-restart.png')
-  const requestCountsBeforeRestart = {
-    [blockerTaskId]: control.scenarioRequests.get('goal_restart_blocker')?.length ?? 0,
-    [goalTaskId]: control.scenarioRequests.get('goal_restart')?.length ?? 0,
-  }
-  const concurrencyResponse = JSON.parse(
-    await control.command('setLocalRuntimeMaxConcurrentTasks', 'body', { value: '1' })
-  )
-  assert.equal(
-    concurrencyResponse.maxConcurrentTasks,
-    1,
-    'The real executor did not apply the single-slot restart fixture'
-  )
-
-  await control.command('click', '[data-testid="new-chat-button"]')
-  await waitForBlankConversation(control, composerSelector)
-  const executorReadyBeforeRestart = await waitForExecutorRuntimeEvidence(control, executorLogPath)
-  const executorProcessIdBeforeRestart = executorReadyBeforeRestart.processIds.at(-1)
-  assert.ok(executorProcessIdBeforeRestart, 'The original executor process ID was not recorded')
-  const restartExecutorLogOffset = (await readFile(executorLogPath, 'utf8')).length
-
-  await restartDesktopApp()
-
-  const executorReadyAfterRestart = await waitForExecutorRuntimeEvidence(
-    control,
-    executorLogPath,
-    DEFAULT_STEP_TIMEOUT_MS,
-    executorReadyBeforeRestart.processIds.length + 1
-  )
-  const executorProcessIdAfterRestart = executorReadyAfterRestart.processIds.at(-1)
-  assert.ok(executorProcessIdAfterRestart, 'The restarted executor process ID was not recorded')
-  assert.notEqual(
-    executorProcessIdAfterRestart,
-    executorProcessIdBeforeRestart,
-    'Restarting Wework reused the executor process that owned the active Goal'
-  )
-  assert.equal(
-    processIsAlive(executorProcessIdBeforeRestart),
-    false,
-    'The original executor remained alive after a full Wework restart'
-  )
-
-  const recoveringTask = await waitForRecoveringExecutorGoal(control, [blockerTaskId, goalTaskId])
-  const recoveringTaskId = recoveringTask.taskId ?? recoveringTask.task_id
-  const recoveringTaskRowTestId = `runtime-local-task-row-${recoveringTaskId}`
-  const recoveringTaskRunningTestId = `runtime-local-task-running-${recoveringTaskId}`
-  const recoveringTaskUnreadTestId = `runtime-local-task-unread-dot-${recoveringTaskId}`
-  const recoveringScenario =
-    recoveringTaskId === blockerTaskId ? 'goal_restart_blocker' : 'goal_restart'
-  const recoveringPrompt =
-    recoveringTaskId === blockerTaskId ? GOAL_RESTART_BLOCKER_PROMPT : GOAL_RESTART_PROMPT
-  const recoveringCompletionText =
-    recoveringTaskId === blockerTaskId
-      ? GOAL_RESTART_BLOCKER_COMPLETION_TEXT
-      : GOAL_RESTART_COMPLETION_TEXT
-
-  await control.command('waitFor', `[data-testid="${recoveringTaskRowTestId}"]`, {
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
-  await control.command('clickWhenEnabled', `[data-testid="${recoveringTaskRowTestId}"]`, {
-    stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
-  await waitForSnapshot(
-    control,
-    snapshot =>
-      snapshot.testIds.includes(recoveringTaskRowTestId) &&
-      snapshot.testIds.includes(recoveringTaskRunningTestId) &&
-      !snapshot.testIds.includes(recoveringTaskUnreadTestId),
-    'The queued executor-authoritative Goal recovery was not shown as running',
-    DEFAULT_STEP_TIMEOUT_MS
-  ).catch(async error => {
-    const debugSnapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
-    throw new Error(
-      `${error instanceof Error ? error.message : String(error)}; workbench debug: ${JSON.stringify(
-        {
-          currentRuntimeTask: debugSnapshot.workbench?.currentRuntimeTask ?? null,
-          lifecycleCurrentTaskRunning: debugSnapshot.workbench?.lifecycleCurrentTaskRunning ?? null,
-          runningState: debugSnapshot.workbench?.runningState ?? null,
-          activeTask: debugSnapshot.workbench?.activeTask ?? null,
-          goal: debugSnapshot.pane?.goal ?? null,
-        }
-      )}`
-    )
-  })
-  control.releaseFirstGoalRestartResponse()
-  await withTimeout(
-    control.awaitScenarioRequestCount(
-      recoveringScenario,
-      requestCountsBeforeRestart[recoveringTaskId] + 1
-    ),
-    WORKBENCH_READY_TIMEOUT_MS,
-    'The real executor did not start the queued Goal recovery after capacity became available'
-  )
-  await captureVerificationScreenshot(control, 'goal-restart-02-automatically-recovering.png')
-
-  await waitForSnapshot(
-    control,
-    snapshot =>
-      snapshot.testIds.includes(recoveringTaskRunningTestId) &&
-      !snapshot.testIds.includes(recoveringTaskUnreadTestId) &&
-      snapshot.testIds.includes(recoveringTaskRowTestId),
-    'Opening the recovered Goal did not preserve its running sidebar state',
-    WORKBENCH_READY_TIMEOUT_MS
-  )
-  await waitForSnapshot(
-    control,
-    snapshot =>
-      snapshot.testIds.includes('goal-status-bar') &&
-      snapshot.testIds.includes('pause-response-button') &&
-      !snapshot.testIds.includes('send-message-button') &&
-      snapshot.text.includes(recoveringPrompt),
-    'Opening the automatically recovered Goal did not show active work',
-    DEFAULT_STEP_TIMEOUT_MS,
-    ACTIVE_WORKBENCH_SELECTOR
-  )
-  const interruptedDebugSnapshot = await waitForWorkbenchDebugState(
-    control,
-    snapshot =>
-      snapshot.workbench?.currentRuntimeTask?.taskId === recoveringTaskId &&
-      snapshot.workbench?.lifecycleCurrentTaskRunning === true &&
-      snapshot.pane?.transcript?.loading === false &&
-      snapshot.pane?.goal?.status === 'active',
-    'The automatically recovered Goal did not finish hydrating after Wework restarted'
-  )
-  assert.equal(
-    interruptedDebugSnapshot.workbench?.lifecycleCurrentTaskRunning,
-    true,
-    'The restarted executor did not own the recovered Goal execution'
-  )
-  assert.equal(
-    interruptedDebugSnapshot.pane?.goal?.status,
-    'active',
-    'Restarting Wework discarded the persisted Goal'
-  )
-  await captureVerificationScreenshot(control, 'goal-restart-03-opened-automatically-running.png')
-
-  await control.command('click', '[data-testid="new-chat-button"]')
-  await waitForBlankConversation(control, composerSelector)
-  releaseGoalRestartTask(control, recoveringTaskId, blockerTaskId)
-  await control.command('waitFor', `[data-testid="${recoveringTaskUnreadTestId}"]`, {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await captureVerificationScreenshot(control, 'goal-restart-04-completed-unread.png')
-
-  await control.command('clickWhenEnabled', `[data-testid="${recoveringTaskRowTestId}"]`, {
-    stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('waitFor', '[data-testid="message-assistant"]', {
-    text: recoveringCompletionText,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await waitForSnapshot(
-    control,
-    snapshot =>
-      !snapshot.testIds.includes(recoveringTaskUnreadTestId) &&
-      !snapshot.testIds.includes(recoveringTaskRunningTestId),
-    'The recovered Goal did not clear its sidebar state'
-  )
-  await waitForSnapshot(
-    control,
-    snapshot =>
-      snapshot.testIds.includes('send-message-button') &&
-      !snapshot.testIds.includes('pause-response-button') &&
-      !snapshot.testIds.includes('thinking-indicator') &&
-      !snapshot.testIds.includes('goal-status-bar'),
-    'The recovered Goal did not settle into a consistent final workbench state',
-    DEFAULT_STEP_TIMEOUT_MS,
-    ACTIVE_WORKBENCH_SELECTOR
-  )
-  const restoredConcurrency = JSON.parse(
-    await control.command('setLocalRuntimeMaxConcurrentTasks', 'body', { value: '10' })
-  )
-  assert.equal(
-    restoredConcurrency.maxConcurrentTasks,
-    10,
-    'The Goal restart fixture did not restore executor concurrency'
-  )
-  const restartExecutorLog = (await readFile(executorLogPath, 'utf8')).slice(
-    restartExecutorLogOffset
-  )
-  assert.equal(
-    restartExecutorLog.includes('codex app-server turn made no model or tool progress'),
-    false,
-    `The Goal restart fixture only advanced after a model-progress watchdog failure:\n${restartExecutorLog}`
-  )
-  await captureVerificationScreenshot(control, 'goal-restart-06-completed-read.png')
 }
 
 async function waitForRecoveringExecutorGoal(control, taskIds) {
@@ -1379,168 +1440,120 @@ function releaseGoalRestartTask(control, taskId, blockerTaskId) {
 }
 
 async function verifyCloudGoalRestartRecoveryLifecycle({
-  newChatSelector = '[data-testid="new-chat-button"]',
+  newChatSelector,
   verifyTaskOwner,
   composerSelector,
   control,
   executorProcessId,
   restartDesktopApp,
 }) {
-  control.setScenario('cloud_goal_restart')
-  const taskRowsBeforeGoal = new Set(
-    JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
-      testId.startsWith('runtime-local-task-row-')
-    )
-  )
-  await control.command('click', newChatSelector)
-  await waitForBlankConversation(control, composerSelector)
-  await selectE2EModel(control)
-  await control.command('click', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`)
-  await control.command('click', '[data-testid="set-goal-button"]')
-  await control.command('waitFor', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="goal-draft-pill"]`, {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await sendPromptUntilScenarioRequest(
+  const draft = 'Unsent follow-up to the cloud Goal'
+  await verifyRestartGoal({
     control,
     composerSelector,
-    GOAL_RESTART_PROMPT,
-    'cloud_goal_restart'
-  )
-  const goalTaskRowTestId = await waitForNewTaskRow(
-    control,
-    taskRowsBeforeGoal,
-    'WEWORK_DESKTOP_E2E_GOAL_RESTART'
-  )
-  const goalTaskId = goalTaskRowTestId.replace('runtime-local-task-row-', '')
-  await verifyTaskOwner?.(goalTaskId)
-  const goalUnreadTestId = `runtime-local-task-unread-dot-${goalTaskId}`
-  const goalRunningTestId = `runtime-local-task-running-${goalTaskId}`
-  await withTimeout(
-    control.awaitScenarioRequestCount('cloud_goal_restart', 2),
-    DEFAULT_STEP_TIMEOUT_MS,
-    'The cloud Goal did not enter automatic continuation before Wework restarted'
-  )
-  await waitForSnapshot(
-    control,
-    snapshot =>
-      snapshot.testIds.includes(goalRunningTestId) && !snapshot.testIds.includes(goalUnreadTestId),
-    'The cloud Goal was not visibly running before Wework restarted'
-  )
-
-  const draft = 'Unsent follow-up to the cloud Goal'
-  await control.command('fill', composerSelector, { value: draft })
-  await control.command('waitFor', composerSelector, {
-    text: draft,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    newChatSelector,
+    verifyTaskOwner,
+    scenario: 'cloud_goal_restart',
+    continuationMissing: 'The cloud Goal did not enter automatic continuation before Wework restarted',
+    runningMissing: 'The cloud Goal was not visibly running before Wework restarted',
+    async beforeRestart() {
+      await control.command('fill', composerSelector, { value: draft })
+      await control.command('waitFor', composerSelector, {
+        text: draft,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+    },
+    async restart() {
+      assert.equal(
+        processIsAlive(executorProcessId),
+        true,
+        'The cloud executor was not alive before Wework restarted'
+      )
+      await restartDesktopApp({ forceStop: true })
+      assert.equal(
+        processIsAlive(executorProcessId),
+        true,
+        'Restarting Wework stopped the independently running cloud executor'
+      )
+    },
+    async recover(goal) {
+      const { rowTestId: goalTaskRowTestId, taskId: goalTaskId } = goal
+      await reopenGoalTask(control, goalTaskRowTestId, async () => {
+        await waitForSnapshot(
+          control,
+          snapshot => goalSidebarRunning(snapshot, goal),
+          'The cloud Goal did not remain running after Wework restarted',
+          WORKBENCH_READY_TIMEOUT_MS
+        )
+      })
+      await waitForSnapshot(
+        control,
+        snapshot =>
+          snapshot.testIds.includes('goal-status-bar') &&
+          snapshot.testIds.includes('send-mode-menu-button') &&
+          snapshotHasAssistantActivity(snapshot) &&
+          snapshot.text.includes(GOAL_RESTART_INITIAL_TEXT),
+        'Wework did not reconnect to the running cloud Goal after restart',
+        WORKBENCH_READY_TIMEOUT_MS,
+        ACTIVE_WORKBENCH_SELECTOR
+      )
+      await control.command('waitFor', composerSelector, {
+        text: draft,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+      assert.equal(await control.command('getValue', composerSelector), draft)
+      await control.command('fill', composerSelector, { value: '' })
+      await control.command('waitFor', '[data-testid="pause-response-button"]', {
+        visible: true,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+      const runningDebugSnapshot = await waitForWorkbenchDebugState(
+        control,
+        snapshot =>
+          isRunningGoalConversation(snapshot, goalTaskId) &&
+          snapshot.workbench?.activeLifecycle?.goalStatus === 'active',
+        'The running cloud Goal did not finish hydrating after Wework restarted'
+      )
+      assert.equal(
+        runningDebugSnapshot.pane?.goal?.status,
+        'active',
+        'Restarting Wework discarded the active cloud Goal'
+      )
+      return {
+        ...goal,
+        completionText: GOAL_RESTART_COMPLETION_TEXT,
+        release: () => control.releaseGoalRestartResponse(),
+      }
+    },
+    async verifySettlement(goal) {
+      await waitForSnapshot(
+        control,
+        snapshot => goalSidebarSettled(snapshot, goal) && goalWorkbenchSettled(snapshot),
+        'The cloud Goal did not settle after completing across a Wework restart',
+        DEFAULT_STEP_TIMEOUT_MS,
+        ACTIVE_WORKBENCH_SELECTOR
+      )
+    },
+    async afterCompletion({ taskId: goalTaskId }) {
+      await waitForWorkbenchDebugState(
+        control,
+        snapshot =>
+          snapshot.workbench?.currentRuntimeTask?.taskId === goalTaskId &&
+          snapshot.workbench?.activeLifecycle?.task?.goalStatus === 'complete' &&
+          snapshot.workbench?.activeLifecycle?.task?.goalExecutionStatus === null &&
+          snapshot.pane?.goal === null,
+        'The completed cloud Goal must release autonomous execution and clear the active pane Goal'
+      )
+      await assertConversationTextOccurrences(control, {
+        [GOAL_RESTART_INITIAL_TEXT]: 1,
+        [GOAL_RESTART_COMPLETION_TEXT]: 1,
+      })
+      assertConversationTextOrder(await control.command('getText', activeTranscriptSelector()), [
+        GOAL_RESTART_INITIAL_TEXT,
+        GOAL_RESTART_COMPLETION_TEXT,
+      ])
+    },
   })
-  await control.command('click', '[data-testid="new-chat-button"]')
-  await waitForBlankConversation(control, composerSelector)
-  assert.equal(
-    processIsAlive(executorProcessId),
-    true,
-    'The cloud executor was not alive before Wework restarted'
-  )
-  await restartDesktopApp({ forceStop: true })
-  assert.equal(
-    processIsAlive(executorProcessId),
-    true,
-    'Restarting Wework stopped the independently running cloud executor'
-  )
-
-  await control.command('waitFor', `[data-testid="${goalTaskRowTestId}"]`, {
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
-  await waitForSnapshot(
-    control,
-    snapshot =>
-      snapshot.testIds.includes(goalRunningTestId) && !snapshot.testIds.includes(goalUnreadTestId),
-    'The cloud Goal did not remain running after Wework restarted',
-    WORKBENCH_READY_TIMEOUT_MS
-  )
-  await control.command('clickWhenEnabled', `[data-testid="${goalTaskRowTestId}"]`, {
-    stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
-  await waitForSnapshot(
-    control,
-    snapshot =>
-      snapshot.testIds.includes('goal-status-bar') &&
-      snapshot.testIds.includes('send-mode-menu-button') &&
-      snapshotHasAssistantActivity(snapshot) &&
-      snapshot.text.includes(GOAL_RESTART_INITIAL_TEXT),
-    'Wework did not reconnect to the running cloud Goal after restart',
-    WORKBENCH_READY_TIMEOUT_MS,
-    ACTIVE_WORKBENCH_SELECTOR
-  )
-  await control.command('waitFor', composerSelector, {
-    text: draft,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  assert.equal(await control.command('getValue', composerSelector), draft)
-  await control.command('fill', composerSelector, { value: '' })
-  await control.command('waitFor', '[data-testid="pause-response-button"]', {
-    visible: true,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  const runningDebugSnapshot = await waitForWorkbenchDebugState(
-    control,
-    snapshot =>
-      snapshot.workbench?.currentRuntimeTask?.taskId === goalTaskId &&
-      snapshot.workbench?.lifecycleCurrentTaskRunning === true &&
-      snapshot.pane?.goal?.status === 'active' &&
-      snapshot.workbench?.activeLifecycle?.goalStatus === 'active',
-    'The running cloud Goal did not finish hydrating after Wework restarted'
-  )
-  assert.equal(
-    runningDebugSnapshot.pane?.goal?.status,
-    'active',
-    'Restarting Wework discarded the active cloud Goal'
-  )
-
-  await control.command('click', '[data-testid="new-chat-button"]')
-  await waitForBlankConversation(control, composerSelector)
-  control.releaseGoalRestartResponse()
-  await control.command('waitFor', `[data-testid="${goalUnreadTestId}"]`, {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('clickWhenEnabled', `[data-testid="${goalTaskRowTestId}"]`, {
-    stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('waitFor', '[data-testid="message-assistant"]', {
-    text: GOAL_RESTART_COMPLETION_TEXT,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await waitForSnapshot(
-    control,
-    snapshot =>
-      !snapshot.testIds.includes(goalUnreadTestId) &&
-      !snapshot.testIds.includes(goalRunningTestId) &&
-      snapshot.testIds.includes('send-message-button') &&
-      !snapshot.testIds.includes('pause-response-button') &&
-      !snapshot.testIds.includes('thinking-indicator') &&
-      !snapshot.testIds.includes('goal-status-bar'),
-    'The cloud Goal did not settle after completing across a Wework restart',
-    DEFAULT_STEP_TIMEOUT_MS,
-    ACTIVE_WORKBENCH_SELECTOR
-  )
-  await waitForWorkbenchDebugState(
-    control,
-    snapshot =>
-      snapshot.workbench?.currentRuntimeTask?.taskId === goalTaskId &&
-      snapshot.workbench?.activeLifecycle?.task?.goalStatus === 'complete' &&
-      snapshot.workbench?.activeLifecycle?.task?.goalExecutionStatus === null &&
-      snapshot.pane?.goal === null,
-    'The completed cloud Goal must release autonomous execution and clear the active pane Goal'
-  )
-  await assertConversationTextOccurrences(control, {
-    [GOAL_RESTART_INITIAL_TEXT]: 1,
-    [GOAL_RESTART_COMPLETION_TEXT]: 1,
-  })
-  assertConversationTextOrder(await control.command('getText', activeTranscriptSelector()), [
-    GOAL_RESTART_INITIAL_TEXT,
-    GOAL_RESTART_COMPLETION_TEXT,
-  ])
 }
 
 export {
