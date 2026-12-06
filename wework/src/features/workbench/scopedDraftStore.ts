@@ -78,25 +78,15 @@ export function createScopedDraftStore(options: ScopedDraftStoreOptions = {}) {
     else persistedDrafts.delete(scope)
   }
   const publish = (scope: string) => listenersByScope.get(scope)?.forEach(listener => listener())
-  const pruneIfUnsubscribedEmpty = (scope: string) => {
-    const current = drafts.get(scope)
-    if (current && current.value === '' && !listenersByScope.has(scope)) {
-      drafts.delete(scope)
-    }
-  }
   const recordDraft = (scope: string, value: string, replace: boolean, deferPersist = false) => {
     const previous = read(scope)
     if (value === previous.value && !replace) return false
     const alreadyScheduled = (persistedDrafts.get(scope) ?? '') === value
-    if (value === '' && !listenersByScope.has(scope)) {
-      drafts.delete(scope)
-    } else {
-      drafts.set(scope, {
-        value,
-        revision: previous.revision + 1,
-        replacement: previous.replacement + Number(replace),
-      })
-    }
+    drafts.set(scope, {
+      value,
+      revision: previous.revision + 1,
+      replacement: previous.replacement + Number(replace),
+    })
     setPersistedDraft(scope, value)
     if (!deferPersist && !alreadyScheduled) schedulePersist(value === '')
     return true
@@ -141,10 +131,7 @@ export function createScopedDraftStore(options: ScopedDraftStoreOptions = {}) {
       listeners.add(listener)
       return () => {
         listeners.delete(listener)
-        if (!listeners.size) {
-          listenersByScope.delete(scope)
-          pruneIfUnsubscribedEmpty(scope)
-        }
+        if (!listeners.size) listenersByScope.delete(scope)
       }
     },
   }
