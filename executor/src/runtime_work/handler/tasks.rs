@@ -582,6 +582,11 @@ impl RuntimeWorkRpcHandler {
         {
             request.model_config = model_config;
         }
+        let source_binding = if remote {
+            self.fork_submitted_interface_identity(&request, &source.local_task_id)?
+        } else {
+            None
+        };
         self.ensure_notification_router().await;
         let response = match self
             .codex_app_server
@@ -607,13 +612,9 @@ impl RuntimeWorkRpcHandler {
             AppIpcError::new("invalid_response", "thread/fork did not return thread.id")
         })?;
         let local_task_id = thread_id.clone();
-        if remote {
+        if let Some(source_binding) = source_binding {
             // The source binding authorizes launch. The child owns future model resolution.
-            self.bind_forked_submitted_interface(
-                &mut request,
-                &source.local_task_id,
-                &local_task_id,
-            )?;
+            self.bind_forked_submitted_interface(&mut request, source_binding, &local_task_id)?;
         }
         store_runtime_execution_request(&mut source_for_fork.runtime_handle, &request);
         let title = string_field(&payload, "title").unwrap_or_else(|| source.title.clone());

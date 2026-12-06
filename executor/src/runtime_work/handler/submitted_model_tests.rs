@@ -211,13 +211,24 @@ fn same_model_fork_can_fork_again_with_its_own_submitted_interface() {
     let handler = RuntimeWorkRpcHandler::new("target", "unused");
     let original = bind(&handler);
     let mut request = original.clone();
-    for (source, child) in [
-        ("remote-task", "child-task"),
-        ("child-task", "grandchild-task"),
+    let mut child_config = None;
+    for (source, child, effort, speed) in [
+        ("remote-task", "child-task", "high", "priority"),
+        ("child-task", "grandchild-task", "low", "flex"),
     ] {
         let source_command = request.extra[BINDING_KEY]["commandId"].clone();
+        let source_binding = handler
+            .fork_submitted_interface_identity(&request, source)
+            .unwrap()
+            .unwrap();
+        super::super::creation::apply_creation_options(
+            &mut request,
+            &json!({"modelOptions": {"reasoning": effort, "speed": speed}}),
+        )
+        .unwrap();
+        let expected_config = request.model_config.clone();
         handler
-            .bind_forked_submitted_interface(&mut request, source, child)
+            .bind_forked_submitted_interface(&mut request, source_binding, child)
             .unwrap();
         let mut handle = json!({});
         store_runtime_execution_request(&mut handle, &request);
@@ -240,11 +251,25 @@ fn same_model_fork_can_fork_again_with_its_own_submitted_interface() {
         handler
             .resolve_local_model_reference(&mut request, child)
             .unwrap();
-        assert_eq!(request.model_config, original.model_config);
+        assert_eq!(request.model_config, expected_config);
+        assert_eq!(request.model_config["reasoning"]["effort"], effort);
+        assert_eq!(request.model_config["service_tier"], speed);
+        assert_eq!(request.model_config["api_key"], "task-secret");
+        if source == "remote-task" {
+            child_config = Some(request.clone());
+        }
     }
+    let mut first_child = child_config.unwrap();
     handler
-        .resolve_local_model_reference(&mut original.clone(), "remote-task")
+        .resolve_local_model_reference(&mut first_child, "child-task")
         .unwrap();
+    assert_eq!(first_child.model_config["reasoning"]["effort"], "high");
+    assert_eq!(first_child.model_config["service_tier"], "priority");
+    let mut parent = original.clone();
+    handler
+        .resolve_local_model_reference(&mut parent, "remote-task")
+        .unwrap();
+    assert_eq!(parent.model_config, original.model_config);
 }
 
 #[test]

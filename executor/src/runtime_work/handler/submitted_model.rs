@@ -6,7 +6,7 @@ pub(super) const BINDING_KEY: &str = "submittedModelBinding";
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SubmittedInterfaceIdentity {
+pub(super) struct SubmittedInterfaceIdentity {
     kind: SubmittedInterfaceKind,
     actor_user_id: i64,
     device_id: String,
@@ -703,7 +703,10 @@ impl RuntimeWorkRpcHandler {
         request: &mut ExecutionRequest,
         task_id: &str,
     ) -> Result<bool, AppIpcError> {
-        let Some((_, config)) = self.resolved_submitted_interface(request, task_id)? else {
+        let Some(config) = self.with_resolved_submitted_interface(request, task_id, |binding| {
+            binding.config.clone()
+        })?
+        else {
             return Ok(false);
         };
         // The binding supplies this command's exact interface; target registry entries
@@ -712,11 +715,12 @@ impl RuntimeWorkRpcHandler {
         Ok(true)
     }
 
-    fn resolved_submitted_interface(
+    fn with_resolved_submitted_interface<T>(
         &self,
         request: &ExecutionRequest,
         task_id: &str,
-    ) -> Result<Option<(SubmittedInterfaceIdentity, Value)>, AppIpcError> {
+        read: impl FnOnce(&SubmittedInterfaceBinding) -> T,
+    ) -> Result<Option<T>, AppIpcError> {
         let Some(metadata) = request.extra.get(BINDING_KEY) else {
             return Ok(None);
         };
@@ -751,20 +755,25 @@ impl RuntimeWorkRpcHandler {
             .get(&binding_key(&metadata))
             .filter(|binding| binding.metadata == metadata)
             .ok_or_else(submitted_interface_credentials_required)?;
-        Ok(Some((metadata, binding.config.clone())))
+        Ok(Some(read(binding)))
+    }
+
+    pub(super) fn fork_submitted_interface_identity(
+        &self,
+        request: &ExecutionRequest,
+        source_task_id: &str,
+    ) -> Result<Option<SubmittedInterfaceIdentity>, AppIpcError> {
+        self.with_resolved_submitted_interface(request, source_task_id, |binding| {
+            binding.metadata.clone()
+        })
     }
 
     pub(super) fn bind_forked_submitted_interface(
         &self,
         request: &mut ExecutionRequest,
-        source_task_id: &str,
+        mut metadata: SubmittedInterfaceIdentity,
         fork_task_id: &str,
     ) -> Result<(), AppIpcError> {
-        let Some((mut metadata, config)) =
-            self.resolved_submitted_interface(request, source_task_id)?
-        else {
-            return Ok(());
-        };
         metadata.task_id = fork_task_id.to_owned();
         metadata.command_id = uuid::Uuid::new_v4().to_string();
         metadata.generated_command_id = None;
@@ -772,7 +781,7 @@ impl RuntimeWorkRpcHandler {
             .register_submitted_interface(
                 SubmittedInterfaceBinding {
                     metadata: metadata.clone(),
-                    config,
+                    config: request.model_config.clone(),
                     registration: Arc::new(()),
                     pending: 1,
                     retained: false,
