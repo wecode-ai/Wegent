@@ -150,11 +150,14 @@ export function bindAssistantTurn(
   const existingIndex = turns.findIndex((turn) => turn.id === action.subtaskId);
   const userIndex = turns.findIndex(
     (turn) =>
-      hasRuntimeConversationUserIdentity(turn, action.clientUserMessageId!) ||
-      (turn.id === null &&
-        turn.clientUserMessageId === action.clientUserMessageId),
+      turn.clientUserMessageId === action.clientUserMessageId ||
+      hasRuntimeConversationUserIdentity(turn, action.clientUserMessageId!),
   );
-  if (userIndex < 0) {
+  // A late binding must not move a previous native turn into the new turn.
+  const userTurnId = userIndex < 0 ? null : turns[userIndex].id;
+  const identityConflict = userTurnId !== null && userTurnId !== action.subtaskId;
+  if (identityConflict && existingIndex >= 0) return turns;
+  if (userIndex < 0 || identityConflict) {
     // The RPC identity can arrive before the native start. Keep the join without
     // claiming that execution or assistant content has started.
     return existingIndex < 0
@@ -162,7 +165,9 @@ export function bindAssistantTurn(
           ...turns,
           {
             id: action.subtaskId,
-            clientUserMessageId: action.clientUserMessageId,
+            clientUserMessageId: identityConflict
+              ? undefined
+              : action.clientUserMessageId,
             items: [],
             status: "pending",
           },
@@ -226,22 +231,17 @@ export function updateStartedTurn(
       stoppedNotice: undefined,
     });
   }
-  const optimisticIndex = action.clientUserMessageId
-    ? turns.findIndex(
-        (turn) =>
-          turn.clientUserMessageId === action.clientUserMessageId ||
-          hasRuntimeConversationUserIdentity(turn, action.clientUserMessageId!),
-      )
-    : action.clientUserMessageId === null
-      ? -1
-      : findLastIndex(
+  const optimisticIndex =
+    action.clientUserMessageId === undefined
+      ? findLastIndex(
           turns,
           (turn) =>
             turn.id === null &&
             (turn.status === "pending" ||
               turn.status === "streaming" ||
               turn.status === "cancelled"),
-        );
+        )
+      : -1;
   if (optimisticIndex >= 0) {
     const optimistic = turns[optimisticIndex];
     return replaceAt(turns, optimisticIndex, {

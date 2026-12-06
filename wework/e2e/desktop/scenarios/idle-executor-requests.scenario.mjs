@@ -47,6 +47,16 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
         'Executor did not finish reconciling the initial task catalog',
         uiTimeoutMs
       )
+      // A first-run plugin install can legitimately restart Codex and invalidate
+      // manifest reads. Start the reload measurement on the installed profile.
+      await waitForValue(
+        async () => JSON.parse(await control.command('getBundledPluginUpdates', 'body')),
+        ({ marketplace, states }) =>
+          marketplace?.defaultPluginNames?.length > 0 &&
+          marketplace.defaultPluginNames.every(name => states[name]?.status === 'ready'),
+        'Default bundled plugins did not finish their initial installation',
+        uiTimeoutMs
+      )
       const client = await createDevtoolsClient(resultDir, uiTimeoutMs)
       const targets = await client({ action: 'targets' })
       const main = targets.find(

@@ -238,6 +238,56 @@ describe("native conversation ordering contract", () => {
       })[0],
     ).toMatchObject({ id: "turn", startedAt: 40_000 });
   });
+  it("keeps native history when a new turn starts with a stale user binding", () => {
+    const prior: RuntimeConversationTurn = {
+      ...turn([{ ...item("earlier-result", 0), createdAt: new Date(41_000).toISOString() }]),
+      clientUserMessageId: "earlier-message",
+      startedAt: 40_000,
+      status: "done",
+    };
+    const binding = {
+      subtaskId: "next-turn",
+      clientUserMessageId: "earlier-message",
+    };
+    const turns = reduceRuntimeConversationTurns([prior], {
+      type: "assistant_bound",
+      ...binding,
+    });
+    const next = reduceRuntimeConversationTurns(turns, {
+      type: "assistant_started",
+      startedAt: 48_000,
+      ...binding,
+    });
+    expect(next).toEqual([
+      prior,
+      expect.objectContaining({
+        id: "next-turn",
+        clientUserMessageId: undefined,
+        items: [],
+        status: "streaming",
+      }),
+    ]);
+    const approval = {
+      id: "request-user-input-2",
+      type: "tool",
+      toolName: "request_user_input",
+      status: "pending",
+      createdAt: 49_000,
+      renderPayload: {
+        kind: "request_user_input",
+        requestId: 2,
+        interactionScope: "next-turn",
+      },
+    } as const;
+    const withApproval = reduceRuntimeConversationTurns(next, {
+      type: "block_created",
+      subtaskId: "next-turn",
+      block: approval,
+    });
+    const hydrated = hydrateRuntimeConversationTurns(withApproval, [prior], []);
+    expect(hydrated.map((turn) => turn.id)).toEqual(["turn", "next-turn"]);
+    expect(hydrated[1].items).toMatchObject([{ type: "block", block: approval }]);
+  });
   it("binds a metadata-only pending user without starting or replacing its observed interval", () => {
     const pending: RuntimeConversationTurn = {
       id: null,
