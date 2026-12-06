@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm import Query, Session, load_only
 
 from app.db.timezone import database_datetime_as_utc
 from app.models.delivery import (
@@ -533,16 +533,17 @@ class IssueAssignmentService:
     def _assignment_comments(
         db: Session, issue_ids: list[str], *, for_update: bool = False
     ) -> list[LoopItemComment]:
-        model = LoopNode if for_update else LoopItemComment
-        query = (
-            db.query(model)
-            .filter(model.loop_item_id.in_(issue_ids))
-            .order_by(model.created_at, model.id)
-        )
         if for_update:
             # Lock by Issue identity alone: subtype/deletion indexes can scan
             # another Issue's uncommitted rows before applying the Issue filter.
-            nodes = query.populate_existing().with_for_update().all()
+            nodes = (
+                db.query(LoopNode)
+                .filter(LoopNode.loop_item_id.in_(issue_ids))
+                .order_by(LoopNode.created_at, LoopNode.id)
+                .populate_existing()
+                .with_for_update()
+                .all()
+            )
             return [
                 node
                 for node in nodes
@@ -551,25 +552,41 @@ class IssueAssignmentService:
                 and isinstance(node.metadata_json, dict)
                 and node.metadata_json.get("event_type") == ASSIGNMENT_EVENT_TYPE
             ]
-        return (
-            query.options(
+        return IssueAssignmentService._assignment_history_query(db, issue_ids).all()
+
+    @staticmethod
+    def _assignment_history_query(
+        db: Session, issue_ids: list[str]
+    ) -> Query[LoopItemComment]:
+        comment = LoopItemComment
+        query = (
+            db.query(comment)
+            .options(
                 load_only(
-                    LoopItemComment.loop_item_id,
-                    LoopItemComment.created_by_user_id,
-                    LoopItemComment.description,
-                    LoopItemComment.created_at,
-                    LoopItemComment.updated_at,
-                    LoopItemComment.metadata_json,
+                    comment.loop_item_id,
+                    comment.created_by_user_id,
+                    comment.description,
+                    comment.created_at,
+                    comment.updated_at,
+                    comment.metadata_json,
                     raiseload=True,
                 )
             )
             .filter(
-                loop_datetime_is_unset(LoopItemComment.deleted_at),
-                LoopItemComment.metadata_json["event_type"].as_string()
-                == ASSIGNMENT_EVENT_TYPE,
+                comment.loop_item_id.in_(issue_ids),
+                loop_datetime_is_unset(comment.deleted_at),
+                comment.metadata_json["event_type"].as_string() == ASSIGNMENT_EVENT_TYPE,
             )
-            .all()
+            .order_by(comment.created_at, comment.id)
         )
+        if len(issue_ids) > 1:
+            # MySQL can favor the global comment index over the Issue FK range.
+            # This hint leaves older servers and alternate index names usable.
+            query = query.prefix_with(
+                "/*+ NO_INDEX(loop_items ix_loop_items_resource_type) */",
+                dialect="mysql",
+            )
+        return query
 
     def _reduce_events(
         self, comments: list[LoopItemComment]

@@ -20,7 +20,7 @@ from app.models.delivery import (
     loop_datetime_is_unset,
 )
 from app.services.collaboration_human_assignments import _human_binding_items
-from app.services.issue_assignments import ASSIGNMENT_EVENT_TYPE
+from app.services.issue_assignments import ASSIGNMENT_EVENT_TYPE, issue_assignment_service
 
 
 class Explain(Executable, ClauseElement):
@@ -57,6 +57,7 @@ def compare_plans(db: Session, issue_ids: list[str]) -> dict:
             raiseload=True,
         )
     )
+    current = issue_assignment_service._assignment_history_query(db, issue_ids)
     connection = db.connection()
     return {
         "issueCount": len(issue_ids),
@@ -65,6 +66,9 @@ def compare_plans(db: Session, issue_ids: list[str]) -> dict:
         ),
         "narrowProjection": json.loads(
             connection.execute(Explain(narrow.statement)).scalar_one()
+        ),
+        "currentQuery": json.loads(
+            connection.execute(Explain(current.statement)).scalar_one()
         ),
     }
 
