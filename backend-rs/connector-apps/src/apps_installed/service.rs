@@ -11,6 +11,7 @@
 //! (connection view), `_connected_apps`, and `list_tools` (MCP discovery per
 //! streamable-http app with `toolAllowlist` filtering).
 use std::collections::{BTreeMap, HashMap};
+use std::time::Instant;
 
 use brz_mysql::{Mysql, MysqlError, MysqlResult};
 use serde::Deserialize;
@@ -413,8 +414,12 @@ where
             .as_ref()
             .is_some_and(|stored| connection::response(Some(stored)).status == "expired")
         {
+            let started = Instant::now();
             match super::refresh::refresh(mysql, app, user.user_id()).await {
-                Ok(refreshed) => connection = Some(refreshed),
+                Ok(refreshed) => {
+                    refreshed.log(&app.slug, "automatic", started);
+                    connection = Some(refreshed.connection);
+                }
                 Err(error) => {
                     tracing::warn!(
                         connector = %app.slug,

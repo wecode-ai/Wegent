@@ -16,21 +16,27 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use brz_http::{Client as HttpClient, StatusCode};
+use brz_http::{Client as HttpClient, StatusCode, reqwest::Response};
 use brz_mysql::{Mysql, MysqlError};
 use chrono::{Duration as ChronoDuration, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use wegent_identity::flexible_auth::hex_sha256;
 
 use super::connection::{self, ConnectorConnection, render_datetime};
 use super::db::{self, KindRow};
 use super::service::ConnectorApp;
 use crate::sensitive_data::{CryptoError, decrypt_sensitive_data, encrypt_sensitive_data};
 
+#[path = "refresh_diagnostics.rs"]
+mod diagnostics;
+use diagnostics::{TokenExchangeLog, TokenResponseMetadata};
+
 /// `DISCOVERY_TIMEOUT_SECONDS`: the source bounds the token exchange with it.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_TOKEN_RESPONSE_BYTES: usize = 64 * 1024;
 
 /// `CONNECTOR_CONNECTION_NAMESPACE` used by `save_oauth_connection`.
 const CONNECTION_NAMESPACE: &str = "system";
@@ -214,7 +220,7 @@ pub(crate) async fn refresh<M>(
     mysql: &M,
     app: &ConnectorApp,
     user_id: i64,
-) -> Result<ConnectorConnection, RefreshError>
+) -> Result<RefreshOutcome, RefreshError>
 where
     M: Mysql,
 {
@@ -230,7 +236,7 @@ pub(crate) async fn refresh_with<M>(
     app: &ConnectorApp,
     user_id: i64,
     config: &OAuthConfig,
-) -> Result<ConnectorConnection, RefreshError>
+) -> Result<RefreshOutcome, RefreshError>
 where
     M: Mysql,
 {
@@ -244,7 +250,12 @@ where
         .ok_or(RefreshError::Unavailable)?;
     let previous = ConnectorConnection::from_row(&row);
     match connection::response(Some(&previous)).status.as_str() {
-        "connected" => return Ok(previous),
+        "connected" => {
+            return Ok(RefreshOutcome {
+                connection: previous,
+                disposition: RefreshDisposition::Reused,
+            });
+        }
         "expired" => {}
         _ => return Err(RefreshError::Unavailable),
     }
@@ -269,28 +280,75 @@ where
     // unusable, so both must clear it before reporting the rejection.
     let grant = match request_tokens(&app.slug, request.endpoint(config), &form).await {
         Ok(grant) => grant,
-        Err(RefreshError::Rejected) => {
-            return reject_grant(mysql, &row, expected, app, user_id).await;
+        Err(error) => {
+            tracing::warn!(
+                connector = %app.slug,
+                request_id = crate::request_id().as_deref(),
+                connection_id = row.kinds_id,
+                connection_updated_at = %row.kinds_updated_at,
+                access_expires_at = ?previous.expires_at,
+                credential_revision = %hex_sha256(expected.as_bytes()),
+                failure = error.kind(),
+                "connector refresh failed for stored grant"
+            );
+            return if matches!(error, RefreshError::Rejected) {
+                reject_grant(mysql, &row, expected, app, user_id).await
+            } else {
+                Err(error)
+            };
         }
-        Err(error) => return Err(error),
     };
 
     let document = connection_payload(&app.slug, &previous, &grant, &refresh_token)?;
-    if write_json_if_grant(
+    let rows_affected = write_json_if_grant(
         mysql,
         row.kinds_id,
         &document,
         expected,
         &previous.access_token_encrypted,
     )
-    .await?
-        == 0
-    {
-        // Another attempt already rotated or revoked this grant; its result
-        // is authoritative and ours is dropped.
-        return reload(mysql, &app.slug, user_id).await;
+    .await?;
+    // If another attempt rotated or revoked this grant, its state is authoritative.
+    Ok(RefreshOutcome {
+        connection: reload(mysql, &app.slug, user_id).await?,
+        disposition: if rows_affected > 0 {
+            RefreshDisposition::Persisted
+        } else {
+            RefreshDisposition::Superseded
+        },
+    })
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum RefreshDisposition {
+    Persisted,
+    Reused,
+    Superseded,
+}
+
+#[derive(Debug)]
+pub(crate) struct RefreshOutcome {
+    pub(crate) connection: ConnectorConnection,
+    pub(crate) disposition: RefreshDisposition,
+}
+
+impl RefreshOutcome {
+    pub(crate) fn log(&self, connector: &str, trigger: &str, started: Instant) {
+        let outcome = match self.disposition {
+            RefreshDisposition::Persisted => "persisted",
+            RefreshDisposition::Reused => "reused",
+            RefreshDisposition::Superseded => "superseded",
+        };
+        tracing::info!(
+            connector,
+            request_id = crate::request_id().as_deref(),
+            trigger,
+            refresh_outcome = outcome,
+            expires_at = ?self.connection.expires_at,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "connector grant refresh completed"
+        );
     }
-    reload(mysql, &app.slug, user_id).await
 }
 
 /// Clear the stored grant, but only while it is still the one this attempt
@@ -301,7 +359,7 @@ async fn reject_grant<M>(
     expected: &str,
     app: &ConnectorApp,
     user_id: i64,
-) -> Result<ConnectorConnection, RefreshError>
+) -> Result<RefreshOutcome, RefreshError>
 where
     M: Mysql,
 {
@@ -324,7 +382,10 @@ where
     if rows_affected == 0 {
         let current = reload(mysql, app.slug.as_str(), user_id).await?;
         return if super::connection::is_usable(Some(&current)) {
-            Ok(current)
+            Ok(RefreshOutcome {
+                connection: current,
+                disposition: RefreshDisposition::Superseded,
+            })
         } else {
             Err(RefreshError::Rejected)
         };
@@ -383,72 +444,99 @@ async fn request_tokens(
     endpoint: &str,
     form: &[(&str, &str)],
 ) -> Result<TokenGrant, RefreshError> {
+    let exchange = TokenExchangeLog::new(connector, endpoint, form);
+    let response = match send_token_request(endpoint, form).await {
+        Ok(response) => response,
+        Err(stage) => {
+            exchange.failure(None, None, stage, None);
+            return Err(RefreshError::Provider(stage.into()));
+        }
+    };
+    parse_token_response(response, &exchange).await
+}
+
+async fn parse_token_response(
+    response: Response,
+    exchange: &TokenExchangeLog<'_>,
+) -> Result<TokenGrant, RefreshError> {
+    let status = response.status();
+    let metadata = TokenResponseMetadata::from_response(&response);
+    let status_error = || RefreshError::Provider(format!("token endpoint answered {status}"));
+    if !status.is_success()
+        && (!status.is_client_error() || status == StatusCode::TOO_MANY_REQUESTS)
+    {
+        exchange.failure(Some(&metadata), None, "http_status", None);
+        return Err(status_error());
+    }
+
+    let body = match read_token_response(response).await {
+        Ok(body) => body,
+        Err(stage) => {
+            exchange.failure(Some(&metadata), None, stage, None);
+            return Err(if status.is_success() {
+                RefreshError::Provider(stage.into())
+            } else {
+                status_error()
+            });
+        }
+    };
+    if let Some(code) = rejected_grant(&body) {
+        exchange.failure(Some(&metadata), Some(&body), "rejected_grant", Some(code));
+        return Err(RefreshError::Rejected);
+    }
+    if !status.is_success() {
+        exchange.failure(Some(&metadata), Some(&body), "http_status", None);
+        return Err(status_error());
+    }
+    parse_grant(&body).inspect_err(|_| {
+        exchange.failure(Some(&metadata), Some(&body), "invalid_grant_payload", None);
+    })
+}
+
+/// Count decoded bytes, including chunked and transparently decompressed bodies.
+/// The request deadline remains active until the body is fully read.
+async fn read_token_response(mut response: Response) -> Result<Value, &'static str> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        if error.is_timeout() {
+            "response_timeout"
+        } else {
+            "read_response"
+        }
+    })? {
+        if chunk.len() > MAX_TOKEN_RESPONSE_BYTES - body.len() {
+            return Err("response_too_large");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|_| "decode_response")
+}
+
+async fn send_token_request(
+    endpoint: &str,
+    form: &[(&str, &str)],
+) -> Result<Response, &'static str> {
     let client = HttpClient::builder()
         .connect_timeout(REFRESH_TIMEOUT)
         .read_timeout(REFRESH_TIMEOUT)
         .build()
-        .map_err(|error| RefreshError::Provider(error.to_string()))?;
-    let response = client
+        .map_err(|_| "build_client")?;
+    // Breeze's slow request log includes the serialized request body.
+    let request = client
+        .as_reqwest()
         .post(endpoint)
-        .map_err(|error| RefreshError::Provider(error.to_string()))?
         .header("accept", "application/json")
+        .timeout(REFRESH_TIMEOUT)
         .form(form)
-        .send()
-        .await
-        .map_err(|error| RefreshError::Provider(error.to_string()))?;
-    let status = response.status();
-    let upstream_request_id = ["x-acs-request-id", "x-request-id"]
-        .iter()
-        .find_map(|name| crate::log_safe_request_id(response.headers().get(*name)?.to_str().ok()?))
-        .map(str::to_owned);
-    if !status.is_success()
-        && (!status.is_client_error() || status == StatusCode::TOO_MANY_REQUESTS)
-    {
-        report_token_endpoint_failure(connector, status, upstream_request_id.as_deref());
-        return Err(RefreshError::Provider(format!(
-            "token endpoint answered {status}"
-        )));
-    }
-    let payload = response.json::<Value>().await;
-    if let Ok(payload) = &payload
-        && let Some(oauth_error_code) = rejected_grant(payload)
-    {
-        tracing::warn!(
-            connector,
-            request_id = crate::request_id().as_deref(),
-            upstream_http_status = status.as_u16(),
-            oauth_error_code,
-            upstream_request_id = upstream_request_id.as_deref(),
-            "connector token endpoint rejected the refresh token"
-        );
-        return Err(RefreshError::Rejected);
-    }
-    if !status.is_success() {
-        report_token_endpoint_failure(connector, status, upstream_request_id.as_deref());
-        return Err(RefreshError::Provider(format!(
-            "token endpoint answered {status}"
-        )));
-    }
-    payload
-        .map_err(|error| RefreshError::Provider(error.to_string()))
-        .and_then(|payload| parse_grant(&payload))
-        .inspect_err(|_| {
-            report_token_endpoint_failure(connector, status, upstream_request_id.as_deref());
-        })
-}
-
-fn report_token_endpoint_failure(
-    connector: &str,
-    status: StatusCode,
-    upstream_request_id: Option<&str>,
-) {
-    tracing::warn!(
-        connector,
-        request_id = crate::request_id().as_deref(),
-        upstream_http_status = status.as_u16(),
-        upstream_request_id,
-        "connector token endpoint did not return a usable grant"
-    );
+        .build()
+        .map_err(|_| "build_request")?;
+    client.as_reqwest().execute(request).await.map_err(|error| {
+        if error.is_timeout() {
+            "request_timeout"
+        } else {
+            "send_request"
+        }
+    })
 }
 
 fn rejected_grant(payload: &Value) -> Option<&'static str> {
