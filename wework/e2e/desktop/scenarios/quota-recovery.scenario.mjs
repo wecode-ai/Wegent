@@ -14,6 +14,8 @@ import {
   CLOUD_DEVICE_ID,
   DEFAULT_STEP_TIMEOUT_MS,
   fetchJson,
+  processIsAlive,
+  waitForExecutorRuntimeEvidence,
 } from '../modules/shared.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 
@@ -74,7 +76,10 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
     handleHttp(...args) {
       return (prediction ?? model).handleHttp(...args)
     },
-    close: model.close,
+    close() {
+      teamRestart?.releaseOfflineDispatch()
+      return model.close()
+    },
     diagnostics: model.diagnostics,
     setRestartDesktopApp(restart) {
       restartDesktopApp = restart
@@ -96,6 +101,7 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
         userId: owner.id,
         timeoutMs: RECOVERY_TIMEOUT_MS,
       })
+      await teamRestart.prepareOfflineCancellation()
       const task = async taskId => (await rpc('runtime.tasks.get', { taskId })).task
       const modelSelection = {
         modelName: MODEL,
@@ -335,18 +341,57 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
         await control.command('getOwnedProcessSnapshot', 'body')
       ).applicationPid
       assert.ok(previousPid)
-      const [restartedApp] = await Promise.all([
-        restartDesktopApp({
-          afterStop() {
-            controlRestart.afterStop()
-            teamRestart.afterStop()
-          },
-        }),
-        cloud.restartCloudExecutor(),
-      ])
-      teamRestart.releaseAfterRestart()
+      const executorLogPath = join(resultDir, 'executor.log')
+      const previousExecutorPid = (
+        await waitForExecutorRuntimeEvidence(control, executorLogPath)
+      ).processIds.at(-1)
+      const ownerExecutorPid = cloud.remoteExecutor.pid
+      const localApp = (await cloud.devices()).find(
+        device => device.device_type === 'app' && device.execution_target_id === teamRestart.deviceId
+      )
+      assert.ok(localApp?.device_id, 'The local Team target must have a registered App record')
+      assert.equal(localApp.status, 'online')
+      assert.ok(previousExecutorPid && processIsAlive(previousExecutorPid))
+      assert.ok(ownerExecutorPid && processIsAlive(ownerExecutorPid))
+      let offlineCancellation
+      const restartedApp = await restartDesktopApp({
+        async afterStop() {
+          controlRestart.afterStop()
+          teamRestart.afterStop()
+          assert.equal(processIsAlive(previousExecutorPid), false)
+          const offlineApp = await cloud.waitForDeviceStatus(
+            localApp.device_id,
+            'offline',
+            executorLogPath
+          )
+          assert.equal(offlineApp.id, localApp.id)
+          assert.equal(offlineApp.execution_target_id, teamRestart.deviceId)
+          assert.equal(cloud.remoteExecutor.pid, ownerExecutorPid)
+          assert.ok(processIsAlive(ownerExecutorPid))
+          offlineCancellation = await teamRestart.cancelWhileOffline()
+        },
+      })
       const restartedPid = restartedApp.pid
       assert.ok(restartedPid && restartedPid !== previousPid)
+      const restartedExecutorPid = (
+        await waitForExecutorRuntimeEvidence(control, executorLogPath)
+      ).processIds.at(-1)
+      assert.ok(restartedExecutorPid && restartedExecutorPid !== previousExecutorPid)
+      assert.ok(processIsAlive(restartedExecutorPid))
+      const onlineApp = await cloud.waitForDeviceStatus(
+        localApp.device_id,
+        'online',
+        executorLogPath
+      )
+      assert.equal(onlineApp.id, localApp.id)
+      assert.equal(onlineApp.execution_target_id, teamRestart.deviceId)
+      const confirmedCancellation = await teamRestart.verifyCancellation()
+      assert.equal(confirmedCancellation.branch.taskId, offlineCancellation.taskId)
+      assert.equal(confirmedCancellation.branch.root, offlineCancellation.root)
+      assert.equal(cloud.remoteExecutor.pid, ownerExecutorPid)
+      assert.ok(processIsAlive(ownerExecutorPid))
+      await cloud.restartCloudExecutor()
+      teamRestart.releaseAfterRestart()
       await cloudGoals.verifyDurableWait()
       await verifyRestoredQueuedTask({
         readQueuedTask: () => waitForRestoredQuota(taskId),
@@ -539,7 +584,20 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
         const evidence = await teamRestart.verify()
         await writeFile(
           join(resultDir, 'stand-in-team-target-queue-evidence.json'),
-          JSON.stringify({ previousPid, restartedPid, ...evidence }, null, 2)
+          JSON.stringify(
+            {
+              previousPid,
+              restartedPid,
+              previousExecutorPid,
+              restartedExecutorPid,
+              ownerExecutorPidDuringTargetRecovery: ownerExecutorPid,
+              offlineCancellation,
+              confirmedCancellation,
+              ...evidence,
+            },
+            null,
+            2
+          )
         )
       } finally {
         await teamRestart.restore()
