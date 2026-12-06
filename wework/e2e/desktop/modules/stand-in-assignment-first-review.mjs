@@ -535,6 +535,25 @@ export function createStandInAssignmentFirstReview(workspacePath) {
             await rm(proofPath, { recursive: true, force: true })
           }
         }
+        // The identity reads finished Issue tasks in a separate native turn.
+        // Keep the role authorized until those reads and reports have finished.
+        const reports = Object.values(evidence).map(
+          ({ taskId }) => `任务 ${taskId}（done）：${commandModeCompletion}`
+        )
+        await until(
+          () =>
+            rpc('runtime.tasks.transcript', {
+              taskId: `stand-in-chat-${userId}-role-${roleId}`,
+              refresh: true,
+              limit: 20,
+            }),
+          value =>
+            reports.every(report =>
+              value.messages?.some(row => row.role === 'assistant' && row.content === report)
+            ),
+          modelResponseTimeoutMs,
+          `${label} assistant must report all command mode results before its role is removed`
+        )
         return evidence
       } catch (error) {
         failure = active?.workerWriteFailure ?? error
