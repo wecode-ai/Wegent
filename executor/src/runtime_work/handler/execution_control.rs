@@ -893,7 +893,7 @@ impl RuntimeWorkRpcHandler {
                     let clear_messages = update(link);
                     (clear_messages, {
                         completion = StandInCompletion::record(link, status, true);
-                        completion.issue_receipt()
+                        completion.role_receipt()
                     })
                 },
                 || {
