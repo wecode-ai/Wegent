@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 export async function readFailureSummary(result) {
+  if (result.cleanupError) return result.cleanupError
+  if (result.watchdogError) return result.watchdogError
   if (result.resultDir) {
     try {
       const failure = await readFile(join(result.resultDir, 'failure.txt'), 'utf8')

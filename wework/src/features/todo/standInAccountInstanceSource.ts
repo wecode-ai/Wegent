@@ -1,6 +1,7 @@
-import type {
-  PersonalAssistantAccount,
-  PersonalAssistantStopIntent,
+import {
+  assistantDefinitionInput,
+  type PersonalAssistantAccount,
+  type PersonalAssistantStopIntent,
 } from '@/api/personalAssistantAccount'
 import { ApiError } from '@/api/http'
 import type { PersonalStandInSettings } from '@/api/personalStandIn'
@@ -39,7 +40,6 @@ import {
   normalizeStandInBindingTarget,
   resolveIndexedPrimaryStandInDevice,
   standInSelectionScope,
-  updatePrimaryStandInDevice,
 } from './standInAccountDevices'
 
 const accountAccessDeniedOrMissing = (cause: unknown) =>
@@ -141,13 +141,27 @@ export function createAccountStandInInstanceSource({
     if (!observed(revision, deviceId))
       throw new DOMException('Stand-in instance owner changed', 'AbortError')
   }
-  const updateCloudPrimaryDevice = (deviceId: string) =>
-    updatePrimaryStandInDevice(
-      services.personalAssistantAccountApi,
-      observation?.readAccount?.() ?? observation?.account,
-      observation?.publishAccount,
-      deviceId
-    )
+  const updateCloudPrimaryDevice = async (deviceId: string) => {
+    const currentAccount = observation?.readAccount?.() ?? observation?.account
+    const publishNextAccount = observation?.publishAccount
+    const cloud = services.personalAssistantAccountApi
+    if (!currentAccount || !publishNextAccount || !cloud) return
+    if (configuredPrimaryStandInDevice(currentAccount) === deviceId) return
+    const definitions = currentAccount.definitions.map(entry => ({
+      ...assistantDefinitionInput(entry),
+      ...(entry.roleId === '@primary' ? { executionDeviceId: deviceId } : {}),
+    }))
+    try {
+      publishNextAccount(await cloud.updateDefinitions(currentAccount.revision, definitions))
+    } catch (cause) {
+      const latest = await cloud.get?.().catch(() => null)
+      if (latest) {
+        publishNextAccount(latest)
+        if (configuredPrimaryStandInDevice(latest) === deviceId) return
+      }
+      throw cause
+    }
+  }
   const markLocalStoppingTarget = async (localDeviceId: string, target: StandInBindingTarget) => {
     if (!api) throw new Error('Executor identity is unavailable')
     const saved = await api.binding(localDeviceId, 'markStoppingWithGeneration', undefined, target)

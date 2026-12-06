@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { requestExecutor } from './executor-rpc.mjs'
+import { loadMobileLocalPayloadBuilders } from './mobile-local-payload-builders.mjs'
+import { DEFAULT_MODEL_ID, MODEL_API_KEY } from './shared.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
 import { waitForCompletedOwnerTaskThread } from './runtime-task-evidence.mjs'
 import {
@@ -11,16 +14,16 @@ import {
 
 const PREFIX = 'WEWORK_OWNER_CONCURRENCY_'
 
-export function createConcurrencyExecutionVerification({ workspacePath, uiTimeoutMs }) {
-  const requested = new Set()
+export function createConcurrencyExecutionVerification({
+  workspacePath,
+  uiTimeoutMs,
+  submittedModelServerUrl,
+}) {
+  const requested = new Map()
   const releases = new Map()
   const taskIds = []
   const promptFor = (kind, index) => `${PREFIX}${kind}_${index}`
-  const taskIdFor = (kind, index) =>
-    kind === 'standIn'
-      ? `stand-in-chat-9001-role-concurrency-${index}`
-      : `owner-concurrency-${kind}-${index}`
-  const release = (kind, index) => releases.get(promptFor(kind, index))?.()
+  const release = (kind, index) => releases.get(promptFor(kind, index))?.resolve()
   return {
     async handleBody(body, response) {
       const text = JSON.stringify(body.input ?? [])
@@ -30,25 +33,41 @@ export function createConcurrencyExecutionVerification({ workspacePath, uiTimeou
         .filter(candidate => candidate.position >= 0)
         .sort((left, right) => right.position - left.position)[0]?.value
       if (!prompt) return false
-      const id = `owner-concurrency-${requested.size}`
-      const held = new Promise(resolve => releases.set(prompt, resolve))
-      requested.add(prompt)
+      const requestsForPrompt = (requested.get(prompt) ?? 0) + 1
+      const id = `owner-concurrency-${requested.size}-${requestsForPrompt}`
+      requested.set(prompt, requestsForPrompt)
+      let held = releases.get(prompt)
+      if (!held) {
+        held = Promise.withResolvers()
+        releases.set(prompt, held)
+      }
       response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
       response.write(createSse([responseCreated(id)]))
       response.flushHeaders()
-      await held
+      await held.promise
       if (!response.destroyed)
         response.end(createSse([assistantMessage(`${prompt}_DONE`), responseCompleted(id)]))
       return true
     },
     cleanup() {
-      for (const resolve of releases.values()) resolve()
+      for (const { resolve } of releases.values()) resolve()
     },
-    async verify(control) {
-      // This scenario keeps the same renderer and Runtime host throughout verification.
-      const origin = await control.command('getLocationOrigin', 'body')
-      const rpc = (method, params) =>
-        requestExecutor(control, method, params, uiTimeoutMs, { origin })
+    diagnostics() {
+      return {
+        taskIds: [...taskIds],
+        modelRequests: [...requested.keys()],
+        modelRequestCounts: Object.fromEntries(requested),
+      }
+    },
+    async verify(control, { request, userId = 9001 } = {}) {
+      const origin = request ? undefined : await control.command('getLocationOrigin', 'body')
+      const rpc =
+        request ??
+        ((method, params) => requestExecutor(control, method, params, uiTimeoutMs, { origin }))
+      const taskIdFor = (kind, index) =>
+        kind === 'standIn'
+          ? `stand-in-chat-${userId}-role-concurrency-${index}`
+          : `owner-concurrency-${kind}-${index}`
       const original = await rpc('runtime.settings.get', {})
       const settings = {
         maxConcurrentTasks: 1,
@@ -64,7 +83,7 @@ export function createConcurrencyExecutionVerification({ workspacePath, uiTimeou
         )
       const waitRequested = prompt =>
         waitForValue(
-          async () => [...requested],
+          async () => [...requested.keys()],
           values => values.includes(prompt),
           `No real model request for ${prompt}`,
           uiTimeoutMs
@@ -72,10 +91,27 @@ export function createConcurrencyExecutionVerification({ workspacePath, uiTimeou
       const catalog = await rpc('runtime.runner.catalog', {})
       const model = catalog.models.find(value => value.runtime === 'codex' && value.is_default)
       assert.ok(model, 'The concurrency fixture requires the configured real Codex model route')
-      const personal = await rpc('runtime.stand_in.personal.get', { userId: 9001 })
+      const runnerModel = {
+        model_id: model.local_model_id,
+        model_provider: model.provider,
+        runtime_config: { codex: { use_user_config: true, configured: true } },
+      }
+      let followupModel = runnerModel
+      if (submittedModelServerUrl) {
+        const { modelInterfaceRuntimeConfig } = await loadMobileLocalPayloadBuilders()
+        followupModel = modelInterfaceRuntimeConfig({
+          id: 'owner-concurrency-replay',
+          modelId: DEFAULT_MODEL_ID,
+          displayName: 'Owner concurrency replay',
+          baseUrl: new URL('/v1', submittedModelServerUrl).href,
+          apiFormat: 'openai-responses',
+          apiKey: MODEL_API_KEY,
+        })
+      }
+      const personal = await rpc('runtime.stand_in.personal.get', { userId })
       try {
         await rpc('runtime.stand_in.personal.save', {
-          userId: 9001,
+          userId,
           settings: {
             ...personal,
             roles: [
@@ -108,14 +144,13 @@ export function createConcurrencyExecutionVerification({ workspacePath, uiTimeou
                 ? {
                     type: 'stand_in_identity',
                     initiatedBy: 'stand_in_identity',
-                    userId: 9001,
+                    userId,
                     deviceId: personal.executionDeviceId,
                     standInId: `concurrency-${index}`,
                   }
                 : kind === 'agent'
                   ? { type: 'project_automation' }
                   : null
-            taskIds.push(taskId)
             const created = await rpc('runtime.tasks.create', {
               taskId,
               title: prompt,
@@ -126,19 +161,16 @@ export function createConcurrencyExecutionVerification({ workspacePath, uiTimeou
               executionRequest: {
                 task_id: taskId,
                 subtask_id: `${taskId}-initial`,
-                user_id: 9001,
+                user_id: userId,
                 prompt,
                 new_session: true,
                 origin,
                 bot: [{ shell_type: 'Codex', name: 'Concurrency verification' }],
-                model_config: {
-                  model_id: model.local_model_id,
-                  model_provider: model.provider,
-                  runtime_config: { codex: { use_user_config: true, configured: true } },
-                },
+                model_config: runnerModel,
               },
             })
             assert.equal(created.accepted, true)
+            taskIds.push(taskId)
             if (index === 1) await waitRequested(prompt)
             else {
               const state = await capacity()
@@ -190,25 +222,37 @@ export function createConcurrencyExecutionVerification({ workspacePath, uiTimeou
         for (const kind of ['standIn', 'agent']) {
           const taskId = taskIdFor(kind, 1)
           const prompt = promptFor(kind, 'followup')
-          const response = await rpc('runtime.tasks.send', {
+          const followup = {
             taskId,
             message: prompt,
+            clientUserMessageId: `${taskId}-followup-user`,
             executionRequest: {
               task_id: taskId,
               subtask_id: `${taskId}-followup`,
-              user_id: 9001,
+              user_id: userId,
               prompt,
               new_session: false,
               bot: [{ shell_type: 'Codex', name: 'Concurrency verification' }],
-              model_config: {
-                model_id: model.local_model_id,
-                model_provider: model.provider,
-                runtime_config: { codex: { use_user_config: true, configured: true } },
-              },
+              model_config: kind === 'standIn' ? followupModel : runnerModel,
             },
-          })
+          }
+          const response = await rpc('runtime.tasks.send', followup)
           assert.equal(response.accepted, true)
           await waitRequested(prompt)
+          if (kind === 'standIn') {
+            const inputDigest = createHash('sha256')
+              .update(followup.clientUserMessageId)
+              .digest('hex')
+            const commandId = `stand-in-owner-input:${inputDigest}`
+            const original = await rpc('runtime.tasks.commands.get', { taskId, commandId, userId })
+            assert.equal(original.commandId, commandId)
+            assert.ok(original.commandFingerprint, 'The first send must persist its input identity')
+            const replay = await rpc('runtime.tasks.send', followup)
+            assert.equal(replay.accepted, true)
+            assert.equal(replay.taskId, taskId)
+            assert.equal(replay.commandId, original.commandId)
+            assert.equal(replay.commandFingerprint, original.commandFingerprint)
+          }
           const state = await capacity()
           assert.equal(
             state.categories[kind].active,
@@ -228,16 +272,23 @@ export function createConcurrencyExecutionVerification({ workspacePath, uiTimeou
             'The follow-up did not release its owner capacity',
             uiTimeoutMs
           )
+          assert.equal(requested.get(prompt), 1, 'A follow-up executed more than once')
         }
       } finally {
-        for (const resolve of releases.values()) resolve()
-        for (const taskId of taskIds) await rpc('runtime.tasks.cancel', { taskId })
-        await rpc('runtime.settings.update', original)
-        const current = await rpc('runtime.stand_in.personal.get', { userId: 9001 })
-        await rpc('runtime.stand_in.personal.save', {
-          userId: 9001,
-          settings: { ...personal, version: current.version },
-        })
+        for (const { resolve } of releases.values()) resolve()
+        try {
+          for (const taskId of taskIds) await rpc('runtime.tasks.cancel', { taskId })
+        } finally {
+          try {
+            await rpc('runtime.settings.update', original)
+          } finally {
+            const current = await rpc('runtime.stand_in.personal.get', { userId })
+            await rpc('runtime.stand_in.personal.save', {
+              userId,
+              settings: { ...personal, version: current.version },
+            })
+          }
+        }
       }
     },
   }

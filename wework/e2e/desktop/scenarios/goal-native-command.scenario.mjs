@@ -56,7 +56,12 @@ const PLATFORM_COMMAND = {
   linux: `rm -f './${FIXTURE}' && printf '%s\\n' '${DONE}'`,
 }
 
-export function createDesktopScenario({ workspacePath }) {
+export function createDesktopScenario({
+  workspacePath,
+  newChatSelector = '[data-testid="new-chat-button"]',
+  goalRpc,
+  verifyTaskOwner,
+}) {
   let requests = 0
   let waits = 0
   let commandCompleted = false
@@ -139,7 +144,7 @@ export function createDesktopScenario({ workspacePath }) {
           )
         )
       }
-      await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
+      await control.command('clickWhenEnabled', newChatSelector)
       await selectE2EModel(control)
       const permissions = '[data-testid="permission-mode-menu-button"]'
       await control.command('click', permissions)
@@ -164,18 +169,16 @@ export function createDesktopScenario({ workspacePath }) {
         control,
         snapshot =>
           snapshot.workbench?.currentRuntimeTask && snapshot.pane?.status?.isBusy === false,
-        'The original turn did not release its local execution'
+        'The original turn did not release its execution'
       )
-      const activation = await requestExecutor(
-        control,
-        'runtime.tasks.goal.set',
-        {
-          address: idle.workbench.currentRuntimeTask,
-          objective: GOAL,
-          status: 'active',
-        },
-        10000
-      )
+      const address = idle.workbench.currentRuntimeTask
+      await verifyTaskOwner?.(address.taskId)
+      const rpc = goalRpc ?? ((method, payload) => requestExecutor(control, method, payload, 10000))
+      const activation = await rpc('runtime.tasks.goal.set', {
+        address,
+        objective: GOAL,
+        status: 'active',
+      })
       assert.equal(activation.goal?.status, 'active', JSON.stringify(activation))
       await control.command('waitFor', '[data-testid="message-assistant"]', {
         text: GOAL_DONE,
@@ -183,13 +186,14 @@ export function createDesktopScenario({ workspacePath }) {
       })
       assert.ok(commandCompleted, 'Codex did not receive successful native command output')
       assert.ok(childCompleted, 'The child command did not receive automatic approval')
-      await waitForWorkbenchDebugState(
+      const completed = await waitForWorkbenchDebugState(
         control,
         snapshot =>
           snapshot.workbench?.activeLifecycle?.goalStatus === 'complete' &&
           snapshot.pane?.status?.isBusy === false,
         'The Goal remained busy after receiving the native command result'
       )
+      assert.equal(completed.workbench.currentRuntimeTask?.taskId, address.taskId)
     },
     diagnostics: () => ({ requests, commandCompleted, childCompleted }),
   }

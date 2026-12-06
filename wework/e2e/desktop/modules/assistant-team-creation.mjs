@@ -2,7 +2,12 @@ import { waitForValue } from './wait.mjs'
 import assert from 'node:assert/strict'
 import { openStandInSettings } from './stand-in-profile-navigation.mjs'
 
-export async function verifyAssistantTeamCreation(control, rpc, settings, captureScreenshot) {
+export async function verifyAssistantTeamCreation(
+  control,
+  rpc,
+  settings,
+  { captureScreenshot, readPermissions }
+) {
   const userId = settings.userId
   const projectId = 'default-work-items'
   const select = id => `[data-testid="${id}"]`
@@ -67,7 +72,7 @@ export async function verifyAssistantTeamCreation(control, rpc, settings, captur
     const added = (await read()).filter(role => !previous.has(role.id))
     assert.equal(added.length, 1)
     assert.equal(added[0].name, name)
-    assert.equal(added[0].taskPermissions?.permissionMode, 'full-access')
+    assert.equal((await readPermissions(added[0].id))?.permissionMode, 'full-access')
     return added[0]
   }
 

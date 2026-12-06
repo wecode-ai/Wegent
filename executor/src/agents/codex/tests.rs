@@ -4590,11 +4590,14 @@ fn source_collaboration_approval_exemption_survives_start_resume_fork_and_turn()
                 );
                 assert_eq!(
                     params["approvalsReviewer"],
-                    external_work::reviewer(&request)
+                    json!(stand_in_approval::native_reviewer(&request))
                 );
             }
             let turn = turn_start_params("thread", &request, &launch, vec![]);
-            assert_eq!(turn["approvalsReviewer"], external_work::reviewer(&request));
+            assert_eq!(
+                turn["approvalsReviewer"],
+                json!(stand_in_approval::native_reviewer(&request))
+            );
         }
     }
 }
@@ -5535,7 +5538,7 @@ fn identity_guardian_keeps_external_source_and_delegation_review_policies() {
     assert_eq!(stand_in_approval::native_reviewer(&delegated), Some("user"));
     assert_eq!(
         stand_in_approval::native_reviewer(&ExecutionRequest::default()),
-        None
+        Some("auto_review")
     );
 }
 

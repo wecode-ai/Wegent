@@ -873,7 +873,10 @@ def test_populated_v1_database_preserves_records_and_both_backend_writers(
             )
     with Session(engine) as db:
         owner = User(user_name="legacy-owner", password_hash="unused", is_active=True)
-        db.add(owner)
+        outsider = User(
+            user_name="legacy-outsider", password_hash="unused", is_active=True
+        )
+        db.add_all([owner, outsider])
         db.flush()
         space = Kind(
             kind="CollaborationWorkspace",
@@ -935,22 +938,36 @@ def test_populated_v1_database_preserves_records_and_both_backend_writers(
         )
         db.add(agent)
         db.commit()
+        db.refresh(owner)
+        db.refresh(outsider)
+        db.refresh(project)
         original = [
             dict(row)
             for row in db.execute(sa.select(ResourceMember.__table__)).mappings()
         ]
         statements = []
 
-        def capture(_db, _cursor, statement, _params, _context, _many):
-            statements.append(statement)
+        def capture(_db, _cursor, statement, _params, context, _many):
+            # SQLAlchemy renders a SELECT with a CTE using the WITH prefix.
+            compiled = context.compiled
+            statements.append(
+                (statement, compiled is not None and compiled.statement.is_select)
+            )
 
         sa.event.listen(engine, "before_cursor_execute", capture)
         try:
             projects = list_project_responses(db, owner)
+            assert len(statements) == 4
             spaces = list_workspace_responses(db, owner.id)
             assert len(projects) == len(spaces) == 1
             assert projects[0].access_role == "Maintainer"
             assert spaces[0].project_count == 1
+            assert list_project_responses(db, outsider) == []
+            assert project.membership_mode == "inherit"
+            management = collaboration_permission_service.check(
+                db, owner.id, "manage", project.id
+            )
+            assert management.allowed and management.role == BaseRole.Maintainer
             agents = project_chat_service.list_agents(
                 db, user_id=owner.id, project_id=project.id
             )
@@ -960,9 +977,7 @@ def test_populated_v1_database_preserves_records_and_both_backend_writers(
             ).allowed
         finally:
             sa.event.remove(engine, "before_cursor_execute", capture)
-        assert all(
-            statement.lstrip().upper().startswith("SELECT") for statement in statements
-        )
+        assert not [statement for statement, read_only in statements if not read_only]
         assert [
             dict(row)
             for row in db.execute(sa.select(ResourceMember.__table__)).mappings()
@@ -1008,8 +1023,16 @@ def test_populated_v1_database_preserves_records_and_both_backend_writers(
             )
         )
         db.commit()
-        assert len(list_project_responses(db, owner)) == 3
-        assert {row.id for row in list_project_responses(db, owner)} == {
+        db.refresh(owner)
+        statements.clear()
+        sa.event.listen(engine, "before_cursor_execute", capture)
+        try:
+            projects = list_project_responses(db, owner)
+        finally:
+            sa.event.remove(engine, "before_cursor_execute", capture)
+        assert len(statements) == 4
+        assert not [statement for statement, read_only in statements if not read_only]
+        assert {row.id for row in projects} == {
             "1001",
             "1002",
             created.id,

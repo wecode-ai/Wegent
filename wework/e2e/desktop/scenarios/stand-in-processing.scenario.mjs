@@ -3,6 +3,10 @@ import {
   openStandInActivity,
 } from '../modules/stand-in-profile-navigation.mjs'
 import assert from 'node:assert/strict'
+import {
+  fixtureAssistantRequest,
+  updateFixturePrimary,
+} from '../modules/stand-in-onboarding-fixture.mjs'
 import { access, readFile, writeFile } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
@@ -109,6 +113,8 @@ export function createDesktopScenario({
   let backgroundContinueAccepted = false
   let intake
   let heldIssueResponse
+  let cloud
+  let assistantOwnerToken
   const startedOwnerProbes = new Set()
   const rpc = (control, method, params) => requestExecutor(control, method, params, uiTimeoutMs)
   const meetingStory = createMeetingUserStory({
@@ -175,6 +181,10 @@ export function createDesktopScenario({
     }
   }
   return {
+    setCloudEnvironment(environment, token) {
+      cloud = environment
+      assistantOwnerToken = token
+    },
     async handleHttp(req, response, url) {
       if (await meetingStory.handleHttp(req, response, url)) return true
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
@@ -256,7 +266,11 @@ export function createDesktopScenario({
         const callId = followup ? 'primary-continue-task' : 'primary-create-task'
         if (requestContainsToolOutput(body, callId)) {
           const result = JSON.parse(readMcpToolOutput(body, callId))
-          assert.equal(result.success, true, 'Task orchestration must actually succeed')
+          assert.equal(
+            followup ? result.success : result.accepted,
+            true,
+            'Task orchestration must actually succeed'
+          )
           if (!followup) createdTaskId = result.taskId
           events = [
             assistantMessage(followup ? '已在原任务追加进度追问。' : '已创建独立处理任务。'),
@@ -324,6 +338,11 @@ export function createDesktopScenario({
     },
     async verify(control) {
       const initial = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
+      const initialAccountPermission = cloud
+        ? ((await fixtureAssistantRequest(cloud, assistantOwnerToken, { roleId: '@primary' }))
+            .taskPermissions ?? { permissionMode: 'read-only' })
+        : undefined
+      let restorePrimaryGrant = false
       const project = await rpc(control, 'projects.create', {
         name: `Silent intake ${process.pid}`,
       })
@@ -377,6 +396,10 @@ export function createDesktopScenario({
             ],
           },
         })
+        if (cloud) {
+          await updateFixturePrimary(cloud, assistantOwnerToken, { taskPermissions: FULL_ACCESS })
+          restorePrimaryGrant = true
+        }
         await ensureExperimentalFeaturesEnabled(control)
         await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
         await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
@@ -815,6 +838,12 @@ export function createDesktopScenario({
             },
           },
         })
+        if (restorePrimaryGrant) {
+          await updateFixturePrimary(cloud, assistantOwnerToken, {
+            taskPermissions: initialAccountPermission,
+          })
+          restorePrimaryGrant = false
+        }
         await control.command('fill', input, { value: 'PRIMARY_ORCHESTRATE_TASK_CONTINUE' })
         await control.command('press', input, { key: 'Enter' })
         await control.command(
@@ -841,6 +870,11 @@ export function createDesktopScenario({
         await captureScreenshot(control, 'silent-07-primary-continues-ordinary-task.png')
         await meetingStory.verify(control, model)
       } finally {
+        if (restorePrimaryGrant) {
+          await updateFixturePrimary(cloud, assistantOwnerToken, {
+            taskPermissions: initialAccountPermission,
+          })
+        }
         const current = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
         await rpc(control, 'runtime.stand_in.personal.save', {
           userId: USER,

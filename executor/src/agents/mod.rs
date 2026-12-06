@@ -25,6 +25,7 @@ mod completed_file_changes;
 pub(crate) use codex::LaunchEnvironment as CodexLaunchEnvironment;
 mod codex_log_db;
 pub use codex::CodexInputAdmission;
+pub(crate) use codex::CodexScopedInputAdmission;
 pub use codex::EventGoalAdmission;
 pub(crate) use codex::ModelActionRegistration;
 pub(crate) const AUTOMATIC_INPUT_WAITING_FOR_HUMAN: &str = "automatic_input_waiting_for_human";

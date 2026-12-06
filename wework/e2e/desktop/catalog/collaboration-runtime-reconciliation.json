@@ -18,6 +18,7 @@
   "order": 22000,
   "scenario": "./scenarios/collaboration-runtime-reconciliation.scenario.mjs",
   "scenarioOnly": true,
+  "paths": ["wework/e2e/desktop/modules/cloud-execution-snapshot.mjs"],
   "ci": {
     "core": {
       "order": 15000,

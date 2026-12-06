@@ -132,6 +132,29 @@ struct Column {
     data_type: String,
 }
 
+/// Insertable column metadata for reuse by writes in the same transaction.
+pub struct InsertColumns(Vec<Column>);
+
+impl InsertColumns {
+    pub async fn load(tx: &mut impl MysqlTransaction) -> MysqlResult<Self> {
+        let columns = tx.fetch_all(
+            "SELECT CAST(COLUMN_NAME AS CHAR) AS column_name, CAST(IS_NULLABLE AS CHAR) AS is_nullable, CAST(DATA_TYPE AS CHAR) AS data_type FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND GENERATION_EXPRESSION='' ORDER BY ORDINAL_POSITION", ()
+        ).await?;
+        Ok(Self(columns))
+    }
+
+    pub async fn insert_once(
+        &self,
+        tx: &mut impl MysqlTransaction,
+        kind: &str,
+        values: Value,
+    ) -> MysqlResult<()> {
+        insert_with_conflict_clause(tx, &self.0, kind, values, " ON DUPLICATE KEY UPDATE id=id")
+            .await?;
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 enum Arg {
     Null,
@@ -165,7 +188,8 @@ pub async fn insert(
     kind: &str,
     values: Value,
 ) -> MysqlResult<String> {
-    insert_with_conflict_clause(tx, kind, values, "").await
+    let columns = InsertColumns::load(tx).await?;
+    insert_with_conflict_clause(tx, &columns.0, kind, values, "").await
 }
 
 pub async fn insert_once(
@@ -173,19 +197,19 @@ pub async fn insert_once(
     kind: &str,
     values: Value,
 ) -> MysqlResult<()> {
-    insert_with_conflict_clause(tx, kind, values, " ON DUPLICATE KEY UPDATE id=id").await?;
-    Ok(())
+    InsertColumns::load(tx)
+        .await?
+        .insert_once(tx, kind, values)
+        .await
 }
 
 async fn insert_with_conflict_clause(
     tx: &mut impl MysqlTransaction,
+    columns: &[Column],
     kind: &str,
     values: Value,
     conflict_clause: &str,
 ) -> MysqlResult<String> {
-    let columns: Vec<Column> = tx.fetch_all(
-        "SELECT CAST(COLUMN_NAME AS CHAR) AS column_name, CAST(IS_NULLABLE AS CHAR) AS is_nullable, CAST(DATA_TYPE AS CHAR) AS data_type FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND GENERATION_EXPRESSION='' ORDER BY ORDINAL_POSITION", ()
-    ).await?;
     let now = database_timestamp(Utc::now().naive_utc())
         .format("%Y-%m-%d %H:%M:%S%.f")
         .to_string();
@@ -212,7 +236,7 @@ async fn insert_with_conflict_clause(
         .iter()
         .map(|column| format!("`{}`", column.column_name))
         .collect();
-    for column in &columns {
+    for column in columns {
         let value = row.get(&column.column_name);
         args.push(match value {
             Some(Value::Null) | None if column.is_nullable == "YES" => Arg::Null,

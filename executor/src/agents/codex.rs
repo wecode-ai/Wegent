@@ -219,9 +219,37 @@ pub type CodexActiveTurnCallback = Box<dyn Fn(String, String) + Send + 'static>;
 pub type CodexActiveTurnFinishedCallback = Box<dyn Fn() + Send + 'static>;
 pub type CodexInputAdmission = Box<dyn Fn() -> Result<(), String> + Send + Sync + 'static>;
 
+pub struct CodexScopedInputAdmission {
+    pub(crate) prepare: Arc<dyn Fn() + Send + Sync>,
+    pub(crate) try_admit: Box<dyn Fn() -> Result<bool, String> + Send + Sync>,
+}
+
+const SCOPED_ADMISSION_ATTEMPTS: usize = 3;
+
+impl CodexScopedInputAdmission {
+    async fn prepare(&self) -> Result<(), String> {
+        let prepare = Arc::clone(&self.prepare);
+        tokio::task::spawn_blocking(move || prepare())
+            .await
+            .map_err(|error| format!("failed to prepare Codex input admission: {error}"))
+    }
+
+    async fn check(&self) -> Result<(), String> {
+        for _ in 0..SCOPED_ADMISSION_ATTEMPTS {
+            self.prepare().await?;
+            if (self.try_admit)()? {
+                return Ok(());
+            }
+        }
+        Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned())
+    }
+}
+
 #[derive(Default)]
 pub struct CodexAppServerTurnOptions {
     pub input_admission: Option<CodexInputAdmission>,
+    #[doc(hidden)]
+    pub scoped_input_admission: Option<CodexScopedInputAdmission>,
     #[doc(hidden)]
     pub gateway_credentials: Option<local_model_proxy::GatewayCredentials>,
     #[doc(hidden)]
@@ -531,7 +559,19 @@ impl CodexAppServerClient {
     }
 
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
-        let result = self.request_once(method, params.clone()).await;
+        self.request_with_input_admission(method, params, None)
+            .await
+    }
+
+    async fn request_with_input_admission(
+        &self,
+        method: &str,
+        params: Value,
+        admission: Option<&CodexScopedInputAdmission>,
+    ) -> Result<Value, String> {
+        let result = self
+            .request_with_thread_admission(method, params.clone(), None, admission)
+            .await;
         if let Err(error) = &result {
             if is_codex_cloud_config_error(error)
                 && self
@@ -544,14 +584,17 @@ impl CodexAppServerClient {
                     )
                     .await?
             {
-                return self.request_once(method, params).await;
+                return self
+                    .request_with_thread_admission(method, params, None, admission)
+                    .await;
             }
         }
         result
     }
 
+    #[cfg(test)]
     async fn request_once(&self, method: &str, params: Value) -> Result<Value, String> {
-        self.request_with_thread_admission(method, params, None)
+        self.request_with_thread_admission(method, params, None, None)
             .await
     }
 
@@ -575,7 +618,7 @@ impl CodexAppServerClient {
         params: Value,
         launch_config: &CodexLaunchConfig,
     ) -> Result<Value, String> {
-        self.request_for_launch_config_with_recovery(method, params, launch_config, None)
+        self.request_for_launch_config_with_recovery(method, params, launch_config, None, None)
             .await
     }
 
@@ -585,7 +628,7 @@ impl CodexAppServerClient {
         params: Value,
         launch_config: &CodexLaunchConfig,
     ) -> Result<Value, String> {
-        self.request_with_thread_admission(method, params, Some(launch_config))
+        self.request_with_thread_admission(method, params, Some(launch_config), None)
             .await
     }
 
@@ -683,6 +726,7 @@ impl CodexAppServerClient {
         request_id: u64,
         handle: CodexAppServerHandle,
         response_rx: oneshot::Receiver<Result<Value, String>>,
+        admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<Value, String> {
         let _read = auth_mode::request_is_read_only(method).then(|| PendingCodexRequest {
             request_id,
@@ -693,7 +737,7 @@ impl CodexAppServerClient {
             "id": request_id,
             "params": params,
         });
-        if let Err(error) = handle.write_message(message).await {
+        if let Err(error) = handle.write_admitted_message(message, admission).await {
             handle.remove_pending(request_id).await;
             return Err(error);
         }
@@ -2040,8 +2084,28 @@ struct CodexAppServerHandle {
 
 impl CodexAppServerHandle {
     async fn write_message(&self, message: Value) -> Result<(), String> {
+        self.write_admitted_message(message, None).await
+    }
+
+    async fn write_admitted_message(
+        &self,
+        message: Value,
+        admission: Option<&CodexScopedInputAdmission>,
+    ) -> Result<(), String> {
         let line = Self::encode_message(message)?;
-        Self::write_line(&mut *self.stdin.lock().await, &line).await
+        let Some(admission) = admission else {
+            return Self::write_line(&mut *self.stdin.lock().await, &line).await;
+        };
+        for _ in 0..SCOPED_ADMISSION_ATTEMPTS {
+            admission.prepare().await?;
+            let mut writer = self.stdin.lock().await;
+            // This is the dispatch admission point. A changed index or busy
+            // lifecycle gate must be resolved without holding the native writer.
+            if (admission.try_admit)()? {
+                return Self::write_line(&mut writer, &line).await;
+            }
+        }
+        Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned())
     }
 
     fn encode_message(message: Value) -> Result<Vec<u8>, String> {
@@ -2776,6 +2840,7 @@ async fn drive_codex_turn(
     let CodexAppServerTurnOptions {
         mut event_goal,
         input_admission,
+        scoped_input_admission,
         gateway_credentials,
         recover_usage_limits,
         quota_resume,
@@ -2894,6 +2959,7 @@ async fn drive_codex_turn(
                         params,
                         &launch_config,
                         early_request_context.as_mut(),
+                        scoped_input_admission.as_ref(),
                     )
                     .await?;
                 let thread_id = thread_id_from_response(
@@ -2918,7 +2984,7 @@ async fn drive_codex_turn(
                     ]);
                     if external_review
                         && (response["activePermissionProfile"]["id"] != codex_runtime_permission_profile(request)
-                            || response["approvalsReviewer"] != external_work::reviewer(request))
+                            || response["approvalsReviewer"] != json!(stand_in_approval::native_reviewer(request)))
                     {
                         return Err("Codex did not apply the required source permissions and reviewer".into());
                     }
@@ -3017,6 +3083,7 @@ async fn drive_codex_turn(
         if let Some(admission) = event_goal.as_mut() {
             ensure_codex_turn_not_cancelled(&mut cancellation)?;
             if let Some(admit) = input_admission.as_ref() { admit()?; }
+            if let Some(admit) = scoped_input_admission.as_ref() { admit.check().await?; }
             let response = admission.activate_shared(client, &launch_config, &mut turn_request_context, &thread_id).await?;
             sync_goal_status_from_response(&mut state, &response);
         } else if awaits_initial_goal_turn {
@@ -3044,7 +3111,10 @@ async fn drive_codex_turn(
             }
             ensure_codex_turn_not_cancelled(&mut cancellation)?;
             let goal_response = turn_request_context
-                .request(client, "thread/goal/set", goal_params, &launch_config)
+                .request_with_admission(
+                    client, "thread/goal/set", goal_params, &launch_config,
+                    scoped_input_admission.as_ref(),
+                )
                 .await?;
             sync_goal_status_from_response(&mut state, &goal_response);
         } else if !request.ephemeral && thread_plan.resume_requested && (private_owner.is_none() || resume_goal_only) {
@@ -3081,7 +3151,7 @@ async fn drive_codex_turn(
                 &mut startup_deadline,
                 startup_timeout_seconds,
                 &mut cancellation,
-                turn_recovery::resume_goal(client, &thread_id, goal),
+                turn_recovery::resume_goal(client, &thread_id, goal, scoped_input_admission.as_ref()),
             ).await?;
             let runtime = client.existing_process().await?.notifications;
             turn_recovery::sync_goal_snapshot(
@@ -3130,7 +3200,7 @@ async fn drive_codex_turn(
                 &mut startup_deadline,
                 startup_timeout_seconds,
                 &mut cancellation,
-                turn_request_context.request(
+                turn_request_context.request_with_admission(
                     client,
                     "turn/start",
                     if continuation {
@@ -3141,6 +3211,7 @@ async fn drive_codex_turn(
                         turn_start_params(&thread_id, request, &launch_config, turn_input)
                     },
                     &launch_config,
+                    scoped_input_admission.as_ref(),
                 ),
             )
             .await?;
@@ -3185,6 +3256,7 @@ async fn drive_codex_turn(
                 active_turn_started,
                 active_turn_finished,
                 overload_turn_recovering,
+                scoped_input_admission,
                 wait_for_goal_continuation,
                 mcp_tool_approval,
                 auto_approve_commands: codex_auto_approve_commands(request),
@@ -3343,6 +3415,7 @@ fn codex_outcome_name(outcome: &ExecutionOutcome) -> &'static str {
 }
 
 struct SharedTurnNotificationOptions {
+    scoped_input_admission: Option<CodexScopedInputAdmission>,
     defer_interactive_forms: bool,
     recover_usage_limits: bool,
     runtime_notifications: Option<CodexNotificationHub>,
@@ -3704,12 +3777,17 @@ async fn read_shared_turn_notifications(
                     startup_deadline =
                         Instant::now() + Duration::from_secs(startup_timeout_seconds);
                     let restoring_goal = goal.is_some();
+                    let admission = options.scoped_input_admission.as_ref();
                     let continuation = async {
                         if let Some(goal) = goal {
-                            turn_recovery::resume_goal(client, thread_id, &goal).await
+                            turn_recovery::resume_goal(client, thread_id, &goal, admission).await
                         } else {
                             client
-                                .request("turn/start", options.overload_continuation_params.clone())
+                                .request_with_input_admission(
+                                    "turn/start",
+                                    options.overload_continuation_params.clone(),
+                                    admission,
+                                )
                                 .await
                                 .map(|response| (response, true))
                         }
@@ -7198,7 +7276,7 @@ pub(crate) fn codex_auto_approve_commands(request: &ExecutionRequest) -> bool {
     !external_work::git_work(request)
         && codex_full_access_command_approval(request) == Some("automatic")
         && (request.stand_in_task_permissions.is_some()
-            || stand_in_approval::native_reviewer(request).is_none())
+            || !stand_in_approval::uses_source_reviewer(request))
 }
 
 fn automatic_command_approval_id(message: &Value, enabled: bool) -> Option<Value> {
@@ -7277,16 +7355,7 @@ fn insert_codex_runtime_permissions(
     params: &mut serde_json::Map<String, Value>,
     request: &ExecutionRequest,
 ) {
-    let reviewer = stand_in_approval::native_reviewer(request).or_else(|| {
-        codex_full_access_command_approval(request).map(|mode| {
-            if mode == "ai" {
-                "auto_review"
-            } else {
-                "user"
-            }
-        })
-    });
-    if let Some(reviewer) = reviewer {
+    if let Some(reviewer) = stand_in_approval::native_reviewer(request) {
         params.insert("approvalsReviewer".into(), json!(reviewer));
     }
     params.insert(

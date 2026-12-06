@@ -23,12 +23,20 @@
       "order": 144060,
       "shard": 5,
       "position": 1100
+    },
+    "cloud": {
+      "order": 19110,
+      "shard": 2,
+      "position": 2110
     }
   },
   "paths": [
     "backend-rs/runtime-work/src/runtime_work_goal.rs",
     "backend/app/services/runtime_work_service.py",
     "executor/src/runtime_work/handler/message_sequences.rs",
-    "wework/src/api/runtimeMessageSequence.ts"
+    "wework/src/api/runtimeMessageSequence.ts",
+    ".github/actions/setup-wework-linux-harness-clis/*",
+    ".github/claude-code-cli/*",
+    ".github/scripts/verify-local-harness-clis.sh"
   ]
 }

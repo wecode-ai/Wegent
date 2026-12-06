@@ -29,11 +29,7 @@ def list_connector_apps(
     db: Session = Depends(get_db),
     account: RuntimeAccount = Depends(get_runtime_account),
 ) -> list[ConnectorAppResponse]:
-    user = account.user
-    return [
-        connector_app_service.user_response(db, app, user)
-        for app in connector_app_service.list_visible_apps(db, user)
-    ]
+    return connector_app_service.list_user_responses(db, account.user)
 
 
 @router.post(

@@ -7,7 +7,9 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import time
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
@@ -39,6 +41,15 @@ from knowledge_remote_index_support import (
     _upload_attachment,
     _wait_for_index_status,
 )
+
+
+def _wait_for_backpressure_signal(condition: Callable[[], bool], message: str) -> None:
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if condition():
+            return
+        time.sleep(0.05)
+    raise AssertionError(message)
 
 
 def run_broker_cleanup_scenario() -> None:
@@ -168,6 +179,41 @@ def run_payload_scenarios(
         set_budget(1024 * 1024, 64 * 1024)
 
 
+def _assert_milvus_index_backpressure(
+    client: httpx.Client,
+    token: str,
+    kb_id: int,
+    upload: Callable[[str], int],
+    embedding_barrier: Callable[..., dict],
+) -> None:
+    """Fill real Runtime slots and verify the extra document runs in its original generation."""
+    embedding_barrier("arm", hold=True)
+    try:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            running_ids = list(
+                pool.map(upload, [f"milvusheld{uuid.uuid4().hex}" for _ in range(4)])
+            )
+        _wait_for_backpressure_signal(
+            lambda: embedding_barrier("status")["peak_pending"] == 4,
+            "Four index jobs never occupied the Runtime slots",
+        )
+        log_path = Path(__file__).resolve().parents[2] / "index-worker.log"
+        with log_path.open("rb") as worker_log:
+            worker_log.seek(0, os.SEEK_END)
+            overflow_id = upload(f"milvusqueued{uuid.uuid4().hex}")
+            marker = f"Index submission deferred: document_id={overflow_id} generation=1 code=index_overloaded".encode()
+            _wait_for_backpressure_signal(
+                lambda: any(marker in line for line in worker_log),
+                f"Overflow document {overflow_id} was never deferred after Runtime 429",
+            )
+    finally:
+        embedding_barrier("release")
+    for document_id in (*running_ids, overflow_id):
+        _wait_for_index_status(
+            client, token, kb_id, document_id, "success", generation=1
+        )
+
+
 def run() -> None:
     _require_remote_services()
     run_readiness_scenarios()
@@ -221,11 +267,11 @@ def run() -> None:
                     cleanup.callback(delete_document, document_id)
                 return document_id
 
-        def embedding_barrier(action: str) -> dict:
+        def embedding_barrier(action: str, *, hold: bool = False) -> dict:
             result = httpx.post(
                 f"{MOCK_MODEL_SERVER_URL}/embedding-control/barrier",
-                json={"model": name, "action": action},
-                timeout=10,
+                json={"model": name, "action": action, "hold": hold},
+                timeout=3,
             )
             _check(result.status_code == 200, f"embedding barrier: {result.text}")
             return result.json()
@@ -310,6 +356,9 @@ def run() -> None:
             _check(marker in content, f"surviving document missing: {marker}")
         run_payload_scenarios(
             client, token, user_id, knowledge_base_id, name, milvus_url
+        )
+        _assert_milvus_index_backpressure(
+            client, token, knowledge_base_id, upload, embedding_barrier
         )
     print("Milvus concurrent creation, retrieval, rebuild and deletion E2E passed")
     run_broker_cleanup_scenario()

@@ -2267,11 +2267,13 @@ async def test_delete_archived_conversations_bulk_groups_by_device(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("queue_if_busy", [False, True])
+@pytest.mark.parametrize("via_control_task", [False, True])
 async def test_send_runtime_message_preserves_executor_queue_status(
     test_db,
     test_user,
     monkeypatch,
     queue_if_busy,
+    via_control_task,
     runtime_send_history,
 ):
     from app.schemas.runtime_work import RuntimeSendRequest, RuntimeTaskAddress
@@ -2312,13 +2314,15 @@ async def test_send_runtime_message_preserves_executor_queue_status(
             message="continue",
             queueIfBusy=queue_if_busy,
         ),
+        via_control_task=via_control_task,
     )
 
     assert response.accepted is True
     assert response.status == "queued"
     assert response.queue_position == 2
-    payload = runtime_work_service.runtime_rpc_service.call.await_args.kwargs["payload"]
-    assert payload.get("queueIfBusy", False) is queue_if_busy
+    rpc = runtime_work_service.runtime_rpc_service.call.await_args.kwargs
+    assert rpc["payload"].get("queueIfBusy", False) is queue_if_busy
+    assert rpc["via_control_task"] is via_control_task
 
 
 @pytest.mark.parametrize("snake_case", [False, True])
@@ -2455,6 +2459,8 @@ async def test_send_runtime_message_normalizes_runtime_rpc_failure_without_task_
         },
         timeout_seconds=600,
         allow_app_device_task_messaging=False,
+        via_control_task=False,
+        compiled_continuation=True,
     )
     assert test_db.query(TaskResource).count() == 0
 

@@ -1,11 +1,9 @@
-import {
-  assistantDefinitionName,
-  type PersonalAssistantAccount,
-  type PersonalAssistantStopIntent,
+import type {
+  PersonalAssistantAccount,
+  PersonalAssistantStopIntent,
 } from '@/api/personalAssistantAccount'
 import { LOCAL_USER } from '@/api/local/localSession'
 import type { StandInBindingTarget, StandInExecutorApi } from '@/api/standIn'
-import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import {
   isCloudDevice,
   isRemoteDevice,
@@ -324,31 +322,4 @@ export const standInSelectionScope = (
     reachable ?? '',
     reachable ? '' : (catalog.preferred(connected) ?? ''),
   ])
-}
-
-export async function updatePrimaryStandInDevice(
-  cloud: WorkbenchServices['personalAssistantAccountApi'],
-  account: PersonalAssistantAccount | undefined,
-  publishAccount: ((account: PersonalAssistantAccount) => void) | undefined,
-  deviceId: string
-): Promise<void> {
-  if (!account || !publishAccount || !cloud) return
-  if (configuredPrimaryStandInDevice(account) === deviceId) return
-  const definitions = account.definitions.map(entry => ({
-    roleId: entry.roleId,
-    name: assistantDefinitionName(entry) ?? '',
-    prompt: entry.ghost.spec.systemPrompt,
-    executionDeviceId:
-      entry.roleId === '@primary' ? deviceId : entry.bot.spec?.execution_policy?.environment_id,
-  }))
-  try {
-    publishAccount(await cloud.updateDefinitions(account.revision, definitions))
-  } catch (cause) {
-    const latest = await cloud.get?.().catch(() => null)
-    if (latest) {
-      publishAccount(latest)
-      if (configuredPrimaryStandInDevice(latest) === deviceId) return
-    }
-    throw cause
-  }
 }

@@ -1,4 +1,9 @@
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
+import {
+  approvedWriteEvents,
+  createStandInWriteApprovalTask,
+  verifyStandInWriteApproval,
+} from '../modules/stand-in-write-approval.mjs'
 import { openStandInActivity, openStandInDetails } from '../modules/stand-in-profile-navigation.mjs'
 import assert from 'node:assert/strict'
 import { access, mkdir, rm, writeFile } from 'node:fs/promises'
@@ -21,7 +26,6 @@ import {
   toolOutputText,
 } from '../modules/response-protocol.mjs'
 import {
-  shellCommandPollResponse,
   shellCommandResponse,
   shellCommandRequestDiagnostic,
 } from '../modules/shell-command-response.mjs'
@@ -47,34 +51,6 @@ const ASYNC_FINAL_REPLY = '已收到真实人工确认：AI协作试点项目群
 const ASYNC_CALL = 'stand-in-async-question-call'
 const ROOT = '[data-testid="stand-in-overview"]'
 const WRITE_CALL = 'stand-in-file-write'
-
-function approvedWriteEvents(body, callPrefix, expectedFollowup, completionMessage) {
-  let callId = callPrefix
-  for (let sequence = 1; requestContainsToolOutput(body, callId); sequence += 1) {
-    const output = toolOutputText(body, callId)
-    const cellId = output.match(/^Script running with cell ID (\S+)/)?.[1]
-    const sessionId = output.match(/^Process running with session ID (\d+)/m)?.[1]
-    if (!cellId && !sessionId) {
-      assert.match(output, /^(?:Process exited with code 0|Exit code: 0)\r?$/m)
-      assert.ok(
-        modelRequestTexts(body, 'user').includes(expectedFollowup) ||
-          JSON.stringify(body.input ?? []).includes(expectedFollowup)
-      )
-      return [assistantMessage(completionMessage)]
-    }
-    callId = `${callPrefix}-poll-${sequence}`
-    if (!requestContainsToolOutput(body, callId)) {
-      if (cellId) {
-        return selectedToolCall(
-          callId,
-          selectTool(body, 'wait', { cell_id: cellId, yield_time_ms: 1000 })
-        )
-      }
-      return shellCommandPollResponse(body, callId, Number(sessionId))
-    }
-  }
-  throw new Error('The approved command has no tool result')
-}
 
 export function createDesktopScenario({
   captureScreenshot,
@@ -209,140 +185,73 @@ export function createDesktopScenario({
       return true
     },
     async verify(control) {
+      const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
       await ensureExperimentalFeaturesEnabled(control)
-      await seedStandInRoleFixture(
-        (method, params) => requestExecutor(control, method, params, uiTimeoutMs),
-        9001
-      )
+      await seedStandInRoleFixture(rpc, 9001)
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
       await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
       await control.command('waitFor', ROOT)
-      const settings = await requestExecutor(
-        control,
-        'runtime.stand_in.personal.get',
-        { userId: 9001 },
-        uiTimeoutMs
-      )
-      const catalog = await requestExecutor(control, 'runtime.runner.catalog', {}, uiTimeoutMs)
+      const settings = await rpc('runtime.stand_in.personal.get', { userId: 9001 })
+      const catalog = await rpc('runtime.runner.catalog', {})
       const model = catalog.models.find(model => model.runtime === 'codex' && model.is_default)
       assert.ok(model)
-      const origin = {
-        type: 'connection_work',
-        initiatedBy: 'stand_in',
-        userId: 9001,
-        standInId: settings.roles[0].id,
-        deviceId: settings.executionDeviceId,
-        askBeforeAct: true,
-      }
       await writeFile(cleanupFile, '')
-      await requestExecutor(
-        control,
-        'runtime.tasks.create',
-        {
-          taskId: TASK,
-          title: '操作前确认验证',
-          runtime: 'codex',
-          workspacePath,
-          message: DISPLAY_MESSAGE,
-          clientUserMessageId: 'stand-in-confirmation-initial',
-          restoreUserMessageContent: true,
-          origin,
-          executionRequest: {
-            task_id: TASK,
-            subtask_id: `${TASK}-initial`,
-            user_id: 9001,
-            prompt: PROMPT,
-            new_session: true,
-            bot: [{ shell_type: 'Codex', name: 'Confirmation verification' }],
-            model_config: { model_id: model.local_model_id, model_provider: model.provider },
-            origin,
-          },
-          modelSelection: {
-            modelName: model.local_model_id,
-            modelType: 'runtime',
-            options: { runnerModelProvider: model.provider },
-          },
-        },
-        uiTimeoutMs
-      )
-      await control.command(
-        'click',
-        `[data-testid="stand-in-overview-role-${settings.roles[0].id}"]`
-      )
-      await openStandInActivity(control)
-      await control.command('waitFor', `[data-testid="stand-in-activity-task-${TASK}"]`, {
-        timeoutMs: modelResponseTimeoutMs,
+      const origin = await createStandInWriteApprovalTask(rpc, {
+        userId: 9001,
+        roleId: settings.roles[0].id,
+        deviceId: settings.executionDeviceId,
+        taskId: TASK,
+        turnId: `${TASK}-initial`,
+        title: '操作前确认验证',
+        workspacePath,
+        message: DISPLAY_MESSAGE,
+        prompt: PROMPT,
+        clientUserMessageId: 'stand-in-confirmation-initial',
+        model,
       })
-      await control.command('click', `[data-testid="stand-in-activity-task-${TASK}"]`)
-      await control.command('waitFor', '[data-testid="stand-in-work-preview"]')
-      await captureScreenshot(control, '01-work-inline-preview.png', ROOT)
-      await control.command('click', '[data-testid="stand-in-preview-open"]')
-      await control.command('waitFor', '[data-testid="request-user-input-card"]', {
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      await control.command('waitFor', '[data-testid="user-message-content"]', {
-        text: DISPLAY_MESSAGE,
-        timeoutMs: uiTimeoutMs,
-      })
-      const displayedMessage = await control.command(
-        'getText',
-        '[data-testid="user-message-content"]'
-      )
-      assert.ok(
-        !displayedMessage.includes(PROMPT),
-        'Internal execution instructions must stay hidden'
-      )
-      assert.equal(requested, true)
-      await access(cleanupFile)
-      await assert.rejects(access(file), { code: 'ENOENT' })
-      assert.equal(
-        Number(
+      await verifyStandInWriteApproval(control, {
+        taskId: TASK,
+        readTask: async () =>
+          (await requestExecutor(control, 'runtime.tasks.get', { taskId: TASK }, uiTimeoutMs)).task,
+        async openTask() {
           await control.command(
-            'getElementCount',
-            '[data-testid^="request-user-input-option-__codex_approval-"]'
+            'click',
+            `[data-testid="stand-in-overview-role-${settings.roles[0].id}"]`
           )
-        ),
-        2
-      )
-      const approvalText = await control.command(
-        'getText',
-        '[data-testid="request-user-input-card"]'
-      )
-      assert.ok(!approvalText.includes('允许此命令规则') && !approvalText.includes('以后不再询问'))
-      const question = '[data-testid="request-user-input-question-__codex_approval"]'
-      const removal = `${question} strong.text-destructive`
-      assert.equal(await control.command('getText', removal), 'rm')
-      assert.equal(Number(await control.command('getElementCount', removal)), 1)
-      assert.notEqual(
-        await control.command('getComputedStyleValue', removal, { value: 'color' }),
-        await control.command('getComputedStyleValue', question, { value: 'color' })
-      )
-      const guide = await requestExecutor(
-        control,
-        'runtime.tasks.guidance',
-        { taskId: TASK, message: FOLLOWUP, clientGuidanceId: FOLLOWUP },
-        uiTimeoutMs
-      )
-      assert.equal(guide.accepted, true, JSON.stringify(guide))
-      await control.command('waitFor', '[data-testid="request-user-input-card"]')
-      const pending = await requestExecutor(
-        control,
-        'runtime.tasks.get',
-        { taskId: TASK },
-        uiTimeoutMs
-      )
-      assert.equal(pending.task.interactionStatus, 'waitingForUserInput')
-      await assert.rejects(access(file), { code: 'ENOENT' })
-      await captureScreenshot(control, '02-action-awaiting-confirmation.png')
-      await control.command('click', '[data-testid="request-user-input-option-__codex_approval-0"]')
-      await control.command('waitFor', '[data-testid="message-assistant"]', {
-        text: '已按你的单次确认完成操作',
-        timeoutMs: modelResponseTimeoutMs,
+          await openStandInActivity(control)
+          await control.command('waitFor', `[data-testid="stand-in-activity-task-${TASK}"]`, {
+            timeoutMs: modelResponseTimeoutMs,
+          })
+          await control.command('click', `[data-testid="stand-in-activity-task-${TASK}"]`)
+          await control.command('waitFor', '[data-testid="stand-in-work-preview"]')
+          await captureScreenshot(control, '01-work-inline-preview.png', ROOT)
+          await control.command('click', '[data-testid="stand-in-preview-open"]')
+        },
+        message: DISPLAY_MESSAGE,
+        prompt: PROMPT,
+        questionText: 'stand-in-approved.txt',
+        file,
+        cleanupFile,
+        decision: 'allow',
+        submitGuidance: () =>
+          requestExecutor(
+            control,
+            'runtime.tasks.guidance',
+            { taskId: TASK, message: FOLLOWUP, clientGuidanceId: FOLLOWUP },
+            uiTimeoutMs
+          ),
+        completion: '已按你的单次确认完成操作',
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+        observe: {
+          pending() {
+            assert.equal(requested, true)
+          },
+          beforeAnswer: () => captureScreenshot(control, '02-action-awaiting-confirmation.png'),
+          completed: () => captureScreenshot(control, '03-confirmed-operation-completed.png'),
+        },
       })
-      await access(file)
-      await assert.rejects(access(cleanupFile), { code: 'ENOENT' })
-      await captureScreenshot(control, '03-confirmed-operation-completed.png')
 
       // Part 2: Steered connection_work follow-up while approval is pending + confirm directly inside StandInDetailsPopover activity preview
       await requestExecutor(
