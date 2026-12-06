@@ -114,11 +114,10 @@ impl RuntimeWorkRpcHandler {
         if json!(automation.version) != schedule["version"] {
             return Err(denied("automation_version_changed", None));
         }
-        let run = self
-            .automation_store
-            .list_runs(Some(&automation.id))
-            .into_iter()
-            .find(|run| json!(run.id) == schedule["runId"])
+        let run = schedule["runId"]
+            .as_str()
+            .and_then(|id| self.automation_store.get_run(id))
+            .filter(|run| run.automation_id == automation.id)
             .ok_or_else(|| denied("run_missing", None))?;
         if !matches!(
             run.status,

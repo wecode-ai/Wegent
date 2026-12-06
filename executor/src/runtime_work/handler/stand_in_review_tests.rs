@@ -98,6 +98,14 @@ async fn scheduled_review_uses_the_real_run_window_and_rejects_stale_versions() 
     let end = chrono::DateTime::parse_from_rfc3339(page["windowEnd"].as_str().unwrap()).unwrap();
     assert_eq!(end.timestamp_millis(), run.scheduled_for.timestamp_millis());
     let actor = handler.local_task_link(&identity.task_id).unwrap();
+    let other_review = handler
+        .automation_store
+        .create(weekly_review(8, "mac", "09:00", "UTC", "en").unwrap())
+        .unwrap();
+    let (_, other_run) = handler
+        .automation_store
+        .start_manual_run(&other_review.id)
+        .unwrap();
     for (pointer, value, reason) in [
         (
             "/executionRequest/standInSchedule/id",
@@ -108,6 +116,11 @@ async fn scheduled_review_uses_the_real_run_window_and_rejects_stale_versions() 
         (
             "/executionRequest/standInSchedule/runId",
             json!("missing"),
+            "run_missing",
+        ),
+        (
+            "/executionRequest/standInSchedule/runId",
+            json!(other_run.id),
             "run_missing",
         ),
     ] {
