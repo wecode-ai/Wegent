@@ -575,7 +575,8 @@ class IssueAssignmentService:
             .filter(
                 comment.loop_item_id.in_(issue_ids),
                 loop_datetime_is_unset(comment.deleted_at),
-                comment.metadata_json["event_type"].as_string() == ASSIGNMENT_EVENT_TYPE,
+                comment.metadata_json["event_type"].as_string()
+                == ASSIGNMENT_EVENT_TYPE,
             )
             .order_by(comment.created_at, comment.id)
         )
