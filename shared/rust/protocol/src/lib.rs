@@ -27,8 +27,8 @@ pub mod workday_calendar;
 
 pub use execution::{
     project_group_task_labels, AgentKind, ExecutionRequest, KnowledgeBaseScope,
-    StandInCommandApproval, StandInPermissionMode, StandInTaskPermissions,
-    FULL_KB_TOOL_ACCESS_MODE,
+    StandInChannelTaskPolicy, StandInChannelTaskRestriction, StandInCommandApproval,
+    StandInPermissionMode, StandInTaskPermissions, FULL_KB_TOOL_ACCESS_MODE,
 };
 pub use openai::{
     map_request_model, OpenAIResponsesRequest, ProtocolError, LEGACY_SESSION_FALLBACK,

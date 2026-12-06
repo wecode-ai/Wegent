@@ -99,14 +99,6 @@ fn dependency_bounds(
     Ok(bounds)
 }
 
-fn effective_intent(intent: &Value) -> Value {
-    let mut effective = intent.clone();
-    if let Some(object) = effective.as_object_mut() {
-        object.remove("requestBrief");
-    }
-    effective
-}
-
 fn branch_root(intent: &Value) -> Result<&str, TaskRuntimeError> {
     intent["roleDelegation"]["root"]
         .as_str()
@@ -372,6 +364,14 @@ impl LocalTaskStore {
         if let Some(owner) = intent.get("followupOwnerRequest") {
             row["intent"]["followupOwnerRequest"] = owner.clone();
         }
+        if intent["followupSourcePolicy"] == true {
+            row["intent"]["followupSourcePolicy"] = json!(true);
+        } else {
+            row["intent"]
+                .as_object_mut()
+                .unwrap()
+                .remove("followupSourcePolicy");
+        }
         if intent.get("dependsOn").is_some() {
             row["dependencyBounds"] = bounds;
             row["intent"]["dependsOn"] = intent["dependsOn"].clone();
@@ -421,6 +421,7 @@ mod tests {
             .unwrap();
         let mut followup = original.clone();
         followup["followupRequestId"] = json!("rework");
+        followup["followupSourcePolicy"] = json!(true);
         followup["requestBrief"] = json!("apply review");
         followup["message"] = json!("Team duty: design\n\napply review");
         let (accepted, replayed) = store
@@ -434,6 +435,10 @@ mod tests {
         drop(store);
 
         let store = LocalTaskStore::open(path).unwrap();
+        assert_eq!(
+            store.stand_in_role_request("A", 7).unwrap().unwrap()["intent"]["followupSourcePolicy"],
+            true
+        );
         let mut newer_duty = followup.clone();
         newer_duty["message"] = json!("Team duty: testing\n\napply review");
         assert!(
@@ -468,6 +473,19 @@ mod tests {
             store.stand_in_role_request("A", 7).unwrap().unwrap()["attempt"],
             1
         );
+        store
+            .record_stand_in_role_task_address("A", 7, 1, "mac")
+            .unwrap();
+        newer_duty
+            .as_object_mut()
+            .unwrap()
+            .remove("followupSourcePolicy");
+        let (owner_followup, _) = store
+            .continue_stand_in_role_request("A", 7, "root", &newer_duty, Some(1))
+            .unwrap();
+        assert!(owner_followup["intent"]
+            .get("followupSourcePolicy")
+            .is_none());
     }
 
     #[test]
