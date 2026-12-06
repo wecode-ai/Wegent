@@ -194,10 +194,9 @@ export async function verifyStandInRoleDeviceChange({
     await control.command('clickWhenEnabled', '[data-testid="stand-in-advanced-open"]')
     const selectedPermission = `${PERMISSION}[aria-label*="完整访问"]`
     await control.command('waitFor', selectedPermission)
-    assert.match(
-      await control.command('getAttribute', selectedPermission, { value: 'aria-label' }),
-      /AI/,
-      'Switching devices must display the same command review policy'
+    await control.command(
+      'waitFor',
+      '[data-testid="stand-in-manual-tool-review"][aria-checked="false"]'
     )
     await control.command('clickWhenEnabled', selectedPermission)
     await control.command('clickWhenEnabled', '[data-testid="permission-mode-read-only"]')

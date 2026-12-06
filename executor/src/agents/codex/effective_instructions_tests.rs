@@ -651,7 +651,12 @@ fn updated_wework_runtime_skill_rotates_policy_revision_for_resumed_threads() {
     text_only_request
         .extra
         .insert("enable_tools".into(), json!(false));
+    text_only_request.extra.insert(
+        "origin".into(),
+        json!({"type": "connection_work", "initiatedBy": "stand_in", "askBeforeAct": false}),
+    );
     let text_only =
         effective_instructions::native_instructions(&text_only_request, &updated_launch);
     assert!(!text_only.contains("Wework runtime skill revision:"));
+    assert!(!text_only.contains("Wework stand-in action review:"));
 }

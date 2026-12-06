@@ -4346,6 +4346,31 @@ fn source_collaboration_approval_exemption_survives_start_resume_fork_and_turn()
 }
 
 #[test]
+fn manual_assistant_review_keeps_project_space_approval_exempt() {
+    let mut request: ExecutionRequest = serde_json::from_value(json!({
+        "origin": {"type": "stand_in_identity", "initiatedBy": "stand_in_identity"}
+    }))
+    .unwrap();
+    request.stand_in_command_approval = Some(crate::protocol::StandInCommandApproval::Manual);
+    let mut launch = CodexLaunchConfig::default();
+    configure_managed_mcp_server(
+        &request,
+        crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME,
+        crate::task_runtime::mcp::SpaceMcpClientConfig {
+            url: "http://127.0.0.1/mcp".into(),
+            headers: BTreeMap::new(),
+            auto_approve: true,
+        },
+        &mut launch,
+    );
+    let params = thread_start_params(&request, &launch);
+    assert_eq!(
+        params["config"]["mcp_servers"]["wework_space"]["default_tools_approval_mode"],
+        "approve"
+    );
+}
+
+#[test]
 fn control_mcp_deadline_overrides_the_default_for_start_resume_and_fork() {
     let _environment = environment::LaunchEnvironment::new();
     let request = ExecutionRequest {

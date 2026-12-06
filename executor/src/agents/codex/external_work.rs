@@ -258,10 +258,7 @@ mod tests {
                 codex_mcp_tool_approval(&request),
                 McpToolApproval::Native
             ));
-            assert_eq!(
-                codex_auto_approve_commands(&request),
-                command_approval == Some(StandInCommandApproval::Automatic)
-            );
+            assert!(!codex_auto_approve_commands(&request));
         }
     }
 
@@ -301,10 +298,7 @@ mod tests {
             command_approval: Some(StandInCommandApproval::Automatic),
         });
         assert_eq!(profile(&request), Some(GIT_PROJECT_PROFILE));
-        assert_eq!(
-            stand_in_approval::native_reviewer(&request),
-            Some("auto_review")
-        );
+        assert_eq!(stand_in_approval::native_reviewer(&request), Some("user"));
         assert!(!codex_auto_approve_commands(&request));
         let config = permission_config(&request);
         assert_eq!(
@@ -340,41 +334,27 @@ mod tests {
 
     #[test]
     fn assistant_issue_permissions_follow_assistant_task_permissions() {
-        for (mode, approval, expected_profile, expected_reviewer, expected_auto_commands) in [
-            (
-                StandInPermissionMode::ReadOnly,
-                None,
-                SOURCE_READ_PROFILE,
-                "auto_review",
-                false,
-            ),
+        for (mode, approval, expected_profile) in [
+            (StandInPermissionMode::ReadOnly, None, SOURCE_READ_PROFILE),
             (
                 StandInPermissionMode::WorkspaceWrite,
                 None,
                 CODEX_WORKSPACE_PERMISSION_PROFILE,
-                "auto_review",
-                false,
             ),
             (
                 StandInPermissionMode::FullAccess,
                 None,
                 CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
-                "auto_review",
-                false,
             ),
             (
                 StandInPermissionMode::FullAccess,
                 Some(StandInCommandApproval::Ai),
                 CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
-                "auto_review",
-                false,
             ),
             (
                 StandInPermissionMode::FullAccess,
                 Some(StandInCommandApproval::Automatic),
                 CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
-                "auto_review",
-                true,
             ),
         ] {
             for ask in [false, true] {
@@ -394,11 +374,8 @@ mod tests {
                 let mut params = Map::new();
                 insert_codex_runtime_permissions(&mut params, &request);
                 assert_eq!(params["permissions"], expected_profile);
-                assert_eq!(params["approvalsReviewer"], expected_reviewer);
-                assert_eq!(
-                    codex_auto_approve_commands(&request),
-                    expected_auto_commands
-                );
+                assert_eq!(params["approvalsReviewer"], "auto_review");
+                assert!(!codex_auto_approve_commands(&request));
             }
         }
         for (ask, expected_profile, baseline, expected_reviewer) in [
@@ -579,7 +556,7 @@ mod tests {
                 "auto_review",
                 CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
             ),
-            (true, "auto_review", SOURCE_READ_PROFILE),
+            (true, "user", SOURCE_READ_PROFILE),
         ] {
             let independent: ExecutionRequest = serde_json::from_value(json!({
                 "origin":{"type":"stand_in_schedule","initiatedBy":"stand_in","askBeforeAct":ask},

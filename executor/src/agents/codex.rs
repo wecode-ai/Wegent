@@ -6462,7 +6462,9 @@ fn configure_managed_mcp_server(
     }
     append_managed_mcp_config(server_name, config, &mut launch.config_overrides);
     if stand_in_approval::uses_source_reviewer(request) && !external_work::applies(request) {
-        let mode = if stand_in_approval::native_reviewer(request) == Some("user") {
+        let mode = if server_name != crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME
+            && stand_in_approval::native_reviewer(request) == Some("user")
+        {
             "writes"
         } else {
             "approve"
@@ -7277,9 +7279,8 @@ fn codex_full_access_command_approval(request: &ExecutionRequest) -> Option<&str
 
 pub(crate) fn codex_auto_approve_commands(request: &ExecutionRequest) -> bool {
     !external_work::git_work(request)
+        && !stand_in_approval::uses_source_reviewer(request)
         && codex_full_access_command_approval(request) == Some("automatic")
-        && (request.stand_in_task_permissions.is_some()
-            || !stand_in_approval::uses_source_reviewer(request))
 }
 
 fn automatic_command_approval_id(message: &Value, enabled: bool) -> Option<Value> {

@@ -31,7 +31,7 @@ export async function startSourceStory(
   modelState,
   source,
   roleId,
-  { rolePrompt } = {}
+  { rolePrompt, taskPermissions } = {}
 ) {
   await control.command('ensureLocalModelCatalogReady', 'body', {
     timeoutMs: options.workbenchReadyTimeoutMs,
@@ -75,6 +75,7 @@ export async function startSourceStory(
           executionDeviceId: original.executionDeviceId,
           model,
           workspace,
+          ...(taskPermissions && { taskPermissions }),
           prompt:
             rolePrompt ??
             `${modelState.marker ?? roleId}: handle only the connected source under its current grant.`,

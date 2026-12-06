@@ -224,6 +224,11 @@ export function createDesktopScenario({
             enabled: true,
             prompt: originalSettings.primary?.prompt ?? '',
             preferences: originalSettings.primary?.preferences ?? '',
+            taskPermissions: {
+              permissionMode:
+                originalSettings.primary?.taskPermissions?.permissionMode ?? 'read-only',
+              commandApproval: 'manual',
+            },
             model,
             workspace: {
               projectKey: 'email-story',

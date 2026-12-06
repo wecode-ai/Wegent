@@ -18,11 +18,23 @@ pub(in crate::agents) fn uses_source_reviewer(request: &ExecutionRequest) -> boo
 
 pub(super) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str> {
     if uses_source_reviewer(request) {
-        let manual = request
-            .stand_in_task_permissions
-            .and_then(|permissions| permissions.command_approval)
-            .or(request.stand_in_command_approval)
-            == Some(crate::protocol::StandInCommandApproval::Manual);
+        let issue = request
+            .extra
+            .get("origin")
+            .is_some_and(|origin| origin["type"] == "issue_dispatch");
+        // Issue admission already resolves the account grant or conversation override.
+        let role_approval = if issue {
+            None
+        } else {
+            request.stand_in_command_approval
+        };
+        let manual = super::external_work::git_work(request)
+            || crate::runtime_work::calendar_confirmation(request) == Some(true)
+            || request
+                .stand_in_task_permissions
+                .and_then(|permissions| permissions.command_approval)
+                .or(role_approval)
+                == Some(crate::protocol::StandInCommandApproval::Manual);
         return Some(if manual { "user" } else { "auto_review" });
     }
     super::codex_full_access_command_approval(request).map(reviewer_for_command_mode)
@@ -377,6 +389,8 @@ mod tests {
             "origin": {"type":"issue_dispatch","initiatedBy":"stand_in","askBeforeAct":false}
         }))
         .unwrap();
+        request.stand_in_command_approval = Some(StandInCommandApproval::Manual);
+        assert_eq!(native_reviewer(&request), Some("auto_review"));
         let servers = [
             "mcp_servers.wework_stand_in.url=\"http://localhost\"".into(),
             "mcp_servers.user_tool.command=\"tool\"".into(),
@@ -384,6 +398,7 @@ mod tests {
         ];
         for (command_approval, reviewer, built_in_mode) in [
             (None, "auto_review", "approve"),
+            (Some(StandInCommandApproval::Ai), "auto_review", "approve"),
             (Some(StandInCommandApproval::Manual), "user", "prompt"),
         ] {
             request.stand_in_task_permissions = Some(StandInTaskPermissions {
@@ -720,9 +735,8 @@ CONNECTOR_SECRET_TOKEN = "do-not-leak"
             assert!(result.contains(&format!(
                 "mcp_servers.wework_browser.tools.browser_open.approval_mode=\"{expected_browser}\""
             )));
-            assert!(result.contains(&format!(
-                "mcp_servers.business.default_tools_approval_mode=\"prompt\""
-            )));
+            assert!(result
+                .contains(&"mcp_servers.business.default_tools_approval_mode=\"prompt\"".into()));
         }
 
         let owner_chat: ExecutionRequest = serde_json::from_value(json!({
