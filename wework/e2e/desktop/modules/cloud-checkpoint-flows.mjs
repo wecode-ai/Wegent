@@ -1,3 +1,4 @@
+import { createCloudTerminalSettlementGate } from './terminal-event-recovery.mjs'
 import { clickDrawerWithNativeMouse } from './project-create-test-utils.mjs'
 import { createDesktopScenario as createSubagentInterruption } from '../scenarios/streaming-subagent-interruption.scenario.mjs'
 import { waitForRestoredTranscript } from './transcript-restoration.mjs'
@@ -1418,6 +1419,10 @@ async function verifyCloudCheckpoint({
         verifyRetry: verifyRetryFailureRestoration,
         readTask: verifySubmittedTask,
         targetName: 'cloud',
+        createSettlementGate(deviceId, taskId) {
+          assert.equal(deviceId, CLOUD_DEVICE_ID, 'The recovering task left its Cloud Executor')
+          return createCloudTerminalSettlementGate(control, deviceId, taskId, resultDir)
+        },
         async prepareReconnectTask() {
           setPhase('cloud-model-proxy-restart-recovery')
           await verifyModelProxyRestartRecovery({

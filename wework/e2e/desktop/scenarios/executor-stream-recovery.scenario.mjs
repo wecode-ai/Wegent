@@ -2,6 +2,7 @@ import { readRawRequestBody } from '../modules/response-protocol.mjs'
 import assert from 'node:assert/strict'
 
 import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
+import { verifyLostTerminalRecovery } from '../modules/terminal-event-recovery.mjs'
 import { waitForRestoredTranscript } from '../modules/transcript-restoration.mjs'
 
 const ACTIVE_WORKBENCH_SELECTOR =
@@ -104,31 +105,6 @@ function streamFinish(id, itemId) {
   ]
 }
 
-async function waitForSettled(control, timeoutMs) {
-  const startedAt = Date.now()
-  while (Date.now() - startedAt < timeoutMs) {
-    const snapshot = JSON.parse(await control.command('snapshot', ACTIVE_WORKBENCH_SELECTOR))
-    if (
-      !snapshot.testIds.includes('pause-response-button') &&
-      !snapshot.testIds.includes('thinking-indicator')
-    ) {
-      return
-    }
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  throw new Error('The recovered executor stream remained in a running state')
-}
-
-async function waitForDroppedEvent(control, eventName, timeoutMs) {
-  const startedAt = Date.now()
-  while (Date.now() - startedAt < timeoutMs) {
-    const counts = JSON.parse(await control.command('getDroppedRuntimeEventCounts', 'body'))
-    if ((counts[eventName] ?? 0) > 0) return counts
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  throw new Error(`The renderer did not drop ${eventName} after reconnecting`)
-}
-
 export function createDesktopScenario({
   captureScreenshot,
   uiTimeoutMs,
@@ -196,8 +172,9 @@ export function createDesktopScenario({
       })
 
       const beforeReload = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
-      const taskId = beforeReload.workbench?.currentRuntimeTask?.taskId
+      const { taskId, deviceId } = beforeReload.workbench?.currentRuntimeTask ?? {}
       assert.ok(taskId, 'The streaming conversation must retain its Runtime task')
+      assert.ok(deviceId, 'The streaming conversation must retain its Executor device')
       const readyCountBeforeReload = control.readyCount
       await control.command('reloadMainWindow', 'body')
       await Promise.race([
@@ -211,43 +188,34 @@ export function createDesktopScenario({
       ])
       await waitForRestoredTranscript(control, taskId, workbenchReadyTimeoutMs)
 
-      // Prove that restoring an active turn schedules the executor check, and
-      // drop the terminal event only after the old renderer's flags are gone.
-      await control.command('holdLocalExecutorRequests', 'body', {
-        value: JSON.stringify({ method: 'runtime.tasks.get' }),
-      })
-      await control.command('dropNextRuntimeEvent', 'body', {
-        value: 'response.completed',
-      })
-      releaseCompletionResolve()
-
-      await control.command('waitFor', ASSISTANT_SELECTOR, {
-        text: COMPLETION_TEXT,
+      // Arm the request and event controls in the reloaded renderer.
+      await verifyLostTerminalRecovery({
+        control,
+        workbenchSelector: ACTIVE_WORKBENCH_SELECTOR,
+        taskId,
+        deviceId,
+        completionText: COMPLETION_TEXT,
         timeoutMs: uiTimeoutMs,
+        releaseCompletion: releaseCompletionResolve,
+        settlementGate: {
+          hold: () =>
+            control.command('holdLocalExecutorRequests', 'body', {
+              value: JSON.stringify({ method: 'runtime.tasks.get' }),
+            }),
+          async assertHeld() {
+            const recoveredRequest = JSON.parse(
+              await control.command('awaitLocalExecutorRequestHold', 'body')
+            )
+            assert.equal(recoveredRequest.method, 'runtime.tasks.get')
+            assert.ok(
+              recoveredRequest.heldCount > 0,
+              'The lost terminal event did not trigger an executor settlement check'
+            )
+          },
+          release: () => control.command('releaseLocalExecutorRequestHold', 'body'),
+          reset: () => control.command('releaseLocalExecutorRequestHold', 'body'),
+        },
       })
-      const droppedEvents = await waitForDroppedEvent(control, 'response.completed', uiTimeoutMs)
-      assert.equal(
-        droppedEvents['response.completed'],
-        1,
-        'The renderer did not drop the terminal event after reconnecting'
-      )
-      const recoveredRequest = JSON.parse(
-        await control.command('awaitLocalExecutorRequestHold', 'body')
-      )
-      assert.equal(recoveredRequest.method, 'runtime.tasks.get')
-      assert.ok(
-        recoveredRequest.heldCount > 0,
-        'The lost terminal event did not trigger an executor settlement check'
-      )
-      await control.command('releaseLocalExecutorRequestHold', 'body')
-
-      await waitForSettled(control, uiTimeoutMs)
-      const assistantText = await control.command('getText', ASSISTANT_SELECTOR)
-      assert.equal(
-        assistantText.includes(COMPLETION_TEXT),
-        true,
-        'Executor replay did not restore the output completed while the renderer was unavailable'
-      )
       await captureScreenshot(
         control,
         'executor-stream-recovery-01-completed-after-lost-terminal-event.png',
