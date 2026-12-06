@@ -632,6 +632,23 @@ export function createDesktopScenario({
           const longHistory = appendLongRunningHistory(rollout, threadId)
           await appendFile(threadPath, `${longHistory}\n`, 'utf8')
           task.runtime_handle.cloudTranscript ??= {}
+          // Persist the subscription history in the real Executor index before the renderer opens it.
+          const subscriptions = Array.from({ length: 71 }, (_, index) => ({
+            subscription_key: `completed-check-${index}`,
+            source: { name: 'Completed repository check' },
+            status: 'delivered',
+            resource_states: [
+              {
+                kind: 'change_request',
+                provider: 'github',
+                topicId: String(index),
+                observedAt: '2026-10-20T00:00:00Z',
+                data: { summary: 'x'.repeat(16 * 1024) },
+              },
+            ],
+          }))
+          assert.ok(Buffer.byteLength(JSON.stringify(subscriptions)) > 1024 * 1024)
+          task.runtime_handle.connectionEventSubscriptions = subscriptions
           const legacyTask = Object.values(index.tasks ?? {}).find(
             candidate => candidate.local_task_id === switchTaskId
           )
@@ -646,6 +663,17 @@ export function createDesktopScenario({
       await control.command('clickWhenEnabled', `[data-testid="${taskRowTestId}"]`, {
         timeoutMs: uiTimeoutMs,
       })
+      // Reproduce the rejected request using the handle returned by the real Executor.
+      const lookup = await requestExecutor(control, 'runtime.tasks.get', { taskId }, uiTimeoutMs)
+      await assert.rejects(
+        requestExecutor(
+          control,
+          'runtime.tasks.get',
+          { taskId, runtimeHandle: lookup.task.runtimeHandle },
+          uiTimeoutMs
+        ),
+        /HTTP 413: Executor request exceeds size limit/
+      )
       await assertMovedProject(control, moved.projectKey, moved.address, uiTimeoutMs)
       await verifyHistoryReadResponsiveness(
         control,
@@ -996,6 +1024,13 @@ export function createDesktopScenario({
         text: SECOND_PROMPT,
         timeoutMs: uiTimeoutMs,
       })
+      assert.equal(
+        Number(
+          await control.command('getElementCount', '[data-testid="runtime-transcript-error"]')
+        ),
+        0,
+        'The persisted subscription history must not prevent conversation reload'
+      )
       // Reload restores a bounded tail; the first reply precedes the seeded tools.
       await restoreCompleteRunningHistory(control, taskId, uiTimeoutMs)
       await captureScreenshot(
