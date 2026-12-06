@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 import { Checkbox } from '../controls/Checkbox'
 import { Button as ControlButton } from '../markdown/Button'
 import { SearchableSelect } from '../controls/SearchableSelect'
@@ -37,6 +37,7 @@ import {
   propChipClass,
   overlayControlClass,
   issuePriorityLabels,
+  type SharedEditorIssue,
 } from './issueEditorSupport'
 import { ScheduleRangeControl, AvatarMark } from './IssueEditorControls'
 import type { IssueDetailModel } from './useSharedIssueDetailModel'
@@ -141,6 +142,14 @@ export function useIssueDetailProperties(model: IssueDetailModel) {
     addCollaborator,
     removeCollaborator,
   } = model
+  const onUpdated = editProps?.onUpdated
+  const { isActive } = collections
+  const onActivityItemChange = useCallback(
+    (updated: SharedEditorIssue) => {
+      if (isActive()) onUpdated?.(updated)
+    },
+    [isActive, onUpdated]
+  )
 
   // The Xiaohongshu-style split: task content on the left, the comment
   // activity rail on the right. Edit mode with a project always gets this
@@ -368,9 +377,7 @@ export function useIssueDetailProperties(model: IssueDetailModel) {
           agents: projectAgents,
           selectedTaskId: props.selectedTaskId,
           onExecutionArtifactsChange: refreshExecutionArtifacts,
-          onItemChange: updated => {
-            if (collections.isActive()) editProps.onUpdated(updated)
-          },
+          onItemChange: onActivityItemChange,
         })
       : null
   const twoColumn =

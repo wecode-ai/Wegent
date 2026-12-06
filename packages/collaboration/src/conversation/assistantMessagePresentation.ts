@@ -312,36 +312,28 @@ export function getAssistantRenderProjection(
     items?.findIndex((item) => item.type === "assistant_text") ?? -1;
   const firstItem = items?.[firstTextIndex];
   // Tool history followed by prose already has the default presentation order.
-  const ordered =
-    (hasContent &&
-      blocks.length &&
-      firstTextIndex >= 0 &&
-      items?.some(
-        (item, index) => index > firstTextIndex && item.type === "block",
-      )) ||
-    includeSearchSources
-      ? getOrderedRuntimeDisplaySegments(
-          message.runtimeDisplayItems,
-          blocks,
-          includeSearchSources,
-        )
-      : [];
-  const contentSegments = ordered.filter(
+  let hasLaterBlock = false;
+  if (hasContent && blocks.length && items && firstTextIndex >= 0) {
+    for (let index = firstTextIndex + 1; index < items.length; index++) {
+      if (items[index].type !== "block") continue;
+      hasLaterBlock = true;
+      break;
+    }
+  }
+  const ordered = hasLaterBlock || includeSearchSources
+    ? getOrderedRuntimeDisplaySegments(items, blocks, includeSearchSources)
+    : undefined;
+  const contentSegments = ordered?.filter(
     (segment) => segment.kind === "content",
   );
-  const orderedContent = contentSegments
-    .map((segment) => segment.content)
-    .join("\n\n");
-  const firstProseIndex = ordered.findIndex(
-    (segment) => segment.kind === "content",
-  );
+  const orderedContent = contentSegments?.map((segment) => segment.content).join("\n\n");
+  const firstProseIndex = ordered?.findIndex((segment) => segment.kind === "content") ?? -1;
   const interleaved =
     hasContent &&
     orderedContent === presentation.content &&
-    ordered.some(
-      (segment, index) =>
-        index > firstProseIndex && segment.kind === "processing",
-    );
+    (ordered?.some(
+      (segment, index) => index > firstProseIndex && segment.kind === "processing",
+    ) ?? false);
   const finalRegion: AssistantProseRegion = {
     id: firstItem?.id ?? message.id,
     content: presentation.content,
@@ -351,7 +343,7 @@ export function getAssistantRenderProjection(
     finalRegion.sources = projectPluginWorkspaceResultText(
       message.content,
     ).sources.map((source) => ({ ...source, itemId: message.id }));
-  } else if (includeSearchSources) {
+  } else if (contentSegments && includeSearchSources) {
     let cursor = 0;
     for (const segment of contentSegments) {
       const offset = presentation.content.indexOf(segment.content, cursor);
@@ -366,7 +358,7 @@ export function getAssistantRenderProjection(
       cursor = offset + segment.content.length;
     }
   }
-  const segments: RuntimeDisplaySegment[] = interleaved
+  const segments: RuntimeDisplaySegment[] = interleaved && ordered
     ? ordered
     : [
         ...(blocks.length
