@@ -7,7 +7,7 @@ import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { TextField } from '@wegent/collaboration/controls/TextField'
 import { Textarea } from '@wegent/collaboration/controls/Textarea'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import { useState, useSyncExternalStore } from 'react'
+import { useId, useState, useSyncExternalStore } from 'react'
 import { createAntigravityAccountSession } from './antigravityAccountSession'
 import { AntigravityLoginStatus } from './AntigravityLoginStatus'
 
@@ -54,6 +54,7 @@ function toDraft(instance: ProviderInstance): ProviderDraft | null {
 
 export function ConversationProvidersSettings() {
   const { t } = useTranslation('common')
+  const executableErrorId = useId()
   const [catalog] = useState(() =>
     createAsyncResource('settings/conversation-providers', () =>
       requestLocalExecutor<{ provider_instances?: ProviderInstance[] }>(
@@ -104,6 +105,7 @@ export function ConversationProvidersSettings() {
         }[failure]
       )
     : null
+  const executableError = failure === 'executable' ? failureMessage : null
   const beginEdit = (next: ProviderDraft | null) => {
     setFailure(null)
     setConfirmRemove(false)
@@ -287,7 +289,7 @@ export function ConversationProvidersSettings() {
         ) : null}
       </SettingsGroup>
       {!draft && failureMessage ? (
-        <p role="alert" className="text-sm text-text-secondary">
+        <p role="alert" className="text-sm text-destructive wework:text-red-500">
           {failureMessage}
         </p>
       ) : null}
@@ -337,17 +339,35 @@ export function ConversationProvidersSettings() {
             ) : null}
             <SettingsRow
               label={t('workbench.harness_executable_path')}
-              description={t('workbench.conversation_provider_executable_help')}
+              description={
+                <>
+                  {t('workbench.conversation_provider_executable_help')}
+                  {executableError && (
+                    <p
+                      id={executableErrorId}
+                      role="alert"
+                      className="mt-0.5 text-destructive wework:text-red-500"
+                    >
+                      {executableError}
+                    </p>
+                  )}
+                </>
+              }
             >
               <div className="flex min-w-0 items-center gap-2">
                 <TextField
                   aria-label={t('workbench.harness_executable_path')}
+                  aria-invalid={executableError ? true : undefined}
+                  aria-describedby={executableError ? executableErrorId : undefined}
                   data-testid="conversation-provider-executable"
                   className={configurationInputClass}
                   value={draft.executable}
                   disabled={saving || signingIn}
                   required
-                  onChange={event => setDraft({ ...draft, executable: event.target.value })}
+                  onChange={event => {
+                    if (executableError) setFailure(null)
+                    setDraft({ ...draft, executable: event.target.value })
+                  }}
                 />
                 <Button
                   type="button"
@@ -395,8 +415,8 @@ export function ConversationProvidersSettings() {
               </SettingsRow>
             ) : null}
           </SettingsGroup>
-          {failureMessage ? (
-            <p role="alert" className="text-sm text-text-secondary">
+          {failureMessage && !executableError ? (
+            <p role="alert" className="text-sm text-destructive wework:text-red-500">
               {failureMessage}
             </p>
           ) : null}

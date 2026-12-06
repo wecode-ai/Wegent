@@ -63,6 +63,18 @@ test('keeps the provider draft and skips catalog notification when discovery fai
     expect(screen.getByTestId('conversation-provider-executable')).toHaveValue('/path/to/agent')
     expect(screen.getByTestId('conversation-provider-arguments')).toHaveValue('acp')
     expect(screen.getByTestId('conversation-provider-save')).toBeEnabled()
+    executor.mockResolvedValueOnce({ available: false, error: 'executable_not_found' })
+
+    await user.click(screen.getByTestId('conversation-provider-save'))
+
+    const executable = screen.getByTestId('conversation-provider-executable')
+    expect(executable).toHaveAttribute('aria-invalid', 'true')
+    expect(executable).toHaveAccessibleDescription(
+      'workbench.conversation_provider_executable_not_found'
+    )
+    await user.type(executable, '-corrected')
+    expect(executable).not.toHaveAttribute('aria-invalid')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(listener).not.toHaveBeenCalled()
   } finally {
     window.removeEventListener(LOCAL_MODEL_SETTINGS_CHANGED_EVENT, listener)
