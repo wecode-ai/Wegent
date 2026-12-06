@@ -269,6 +269,12 @@ export function StandInGhostRevisionPanel({
     error: loadError,
   } = useSyncExternalStore(subscribe, resource.getSnapshot, resource.getSnapshot)
   const revision = report?.revision
+  const evaluatedAt = report?.latest?.evaluatedAt
+  const showHistoryReview =
+    !evaluatedAt ||
+    reviewTurn?.startedAt == null ||
+    reviewTurn.startedAt > Date.parse(evaluatedAt) ||
+    (candidate != null && candidate !== request?.baseline)
   const [busy, setBusy] = useState(false)
   const [undoError, setUndoError] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
@@ -389,7 +395,7 @@ export function StandInGhostRevisionPanel({
       {candidate === null && (
         <StandInSettingsError error={t('standIn.workspace.learning_report.invalid_patch')} />
       )}
-      {!awaitingTurn && review?.content && (
+      {!awaitingTurn && showHistoryReview && review?.content && (
         <section data-testid="stand-in-history-review" className="mt-3">
           <AssistantMarkdown
             content={standInReviewSummary(review.content)}
