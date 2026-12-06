@@ -473,7 +473,11 @@ impl RuntimeWorkRpcHandler {
                 return Err(super::stand_in_role_delegation::denied());
             }
         }
-        if let Some(owner_request) = owner_request {
+        // Explicit execution selection uses the role protocol for either transport.
+        // Continue using that protocol for requests already recorded in its ledger.
+        if args.get("execution").is_some() || has_delegation {
+            let owner_request =
+                owner_request.ok_or_else(super::stand_in_role_delegation::denied)?;
             return Box::pin(self.submit_owner_primary_task(
                 identity,
                 args,
@@ -484,9 +488,6 @@ impl RuntimeWorkRpcHandler {
             ))
             .await;
         }
-        if has_delegation {
-            return Err(super::stand_in_role_delegation::denied());
-        }
         store
             .materialize_implicit_primary(identity.user, &self.device_id)
             .map_err(super::stand_in::settings_error)?;
@@ -495,15 +496,21 @@ impl RuntimeWorkRpcHandler {
             .map_err(super::stand_in::settings_error)?;
         let mut config = settings["primary"].clone();
         config["userId"] = json!(identity.user);
-        config["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":false});
+        let owner_task = owner_request.is_some();
+        config["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":owner_task});
         let sources = self.capture_delegated_read_sources(identity, args)?;
+        let authority = if owner_task {
+            AssistantPermissionAuthority::LocalRoleGrant
+        } else {
+            AssistantPermissionAuthority::SourcePolicy
+        };
         self.start_delegated_task(
             args,
             &id,
             &config,
-            json!({"userId":identity.user,"sourceTaskId":identity.task_id,"askBeforeAct":false,"readSources":sources}),
-            AssistantPermissionAuthority::SourcePolicy,
-            None,
+            json!({"userId":identity.user,"sourceTaskId":identity.task_id,"askBeforeAct":owner_task,"readSources":sources}),
+            authority,
+            owner_request,
         )
         .await
     }
