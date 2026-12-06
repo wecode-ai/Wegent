@@ -424,7 +424,17 @@ export function createProvider(platform) {
             includeReviewFeedback,
             reviewFeedbackSince,
           })
-        if ((next.trackIndex ?? 0) === 0 && (next.trackStep ?? 0) === 0 && (next.page ?? 1) === 1) {
+        // The exact run response already validates the repository ID, name and account.
+        const exactWorkflowRun =
+          platform === 'github' &&
+          selection.monitoredObjects.length === 1 &&
+          selection.monitoredObjects[0].entityKind === 'workflow_run'
+        if (
+          !exactWorkflowRun &&
+          (next.trackIndex ?? 0) === 0 &&
+          (next.trackStep ?? 0) === 0 &&
+          (next.page ?? 1) === 1
+        ) {
           const repository = await ctx.git.read({
             ...parseProfile(source.profile),
             profile: source.profile,

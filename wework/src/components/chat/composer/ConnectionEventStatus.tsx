@@ -3,6 +3,7 @@ import { Button } from '@/components/ui/button'
 import { connectionObservationHealth } from '@/features/workbench/resourceObservation'
 import { useTranslation } from '@/hooks/useTranslation'
 import { connectionEventCondition } from '@/lib/connection-event-condition'
+import { navigateTo } from '@/lib/navigation'
 import { connectionEventSubscriptions } from '@/lib/runtime-connection-events'
 import type { RuntimeTaskInteractionStatus } from '@/types/api'
 import { ChevronRight, CircleAlert, CircleArrowDown, Radio } from 'lucide-react'
@@ -13,17 +14,32 @@ export function ConnectionEventStatus({
   subscriptions,
   interactionStatus,
   onCancel,
+  onRefresh,
+  showLocalGitSettings = false,
   unavailable = false,
   unsupported = false,
 }: {
   subscriptions?: unknown
   interactionStatus?: RuntimeTaskInteractionStatus | null
+  showLocalGitSettings?: boolean
+  onRefresh?: (key: string) => Promise<void>
   onCancel?: (key: string) => Promise<void>
   unavailable?: boolean
   unsupported?: boolean
 }) {
   const { t } = useTranslation('common')
   const conditionId = useId()
+  const [refresh, setRefresh] = useState<{ key: string; pending: boolean } | null>(null)
+  const retry = async (key: string) => {
+    if (!onRefresh || refresh?.pending) return
+    setRefresh({ key, pending: true })
+    try {
+      await onRefresh(key)
+      setRefresh(null)
+    } catch {
+      setRefresh({ key, pending: false })
+    }
+  }
   const [expanded, setExpanded] = useState<string[]>([])
   const [source] = useState(createConnectionEventStatusSource)
   const { cancelled, announcement, pending, unsupportedFailure, errors } = useSyncExternalStore(
@@ -91,7 +107,21 @@ export function ConnectionEventStatus({
         const setupFailed = item.status === 'preparing' && Boolean(item.error_code)
         const executionFailed = ['error', 'needs_attention'].includes(item.status)
         const observing = item.status === 'armed'
-        const failed = setupFailed || executionFailed || (observing && Boolean(observation.error))
+        const autoRetry = observing && item.retry_pending && observation.state === 'error'
+        const gitAuth =
+          (observing || setupFailed) &&
+          (observation.state === 'auth_required' || observation.error === 'git_cli_missing') &&
+          ['@wegent/dsh-connection-git/github', '@wegent/dsh-connection-git/gitlab'].includes(
+            item.source.providerId ?? ''
+          )
+        const retryVisible =
+          onRefresh &&
+          !unavailable &&
+          !unsupported &&
+          !autoRetry &&
+          (setupFailed || (observing && Boolean(observation.error)))
+        const failed =
+          setupFailed || executionFailed || (observing && Boolean(observation.error) && !autoRetry)
         const Icon = failed ? CircleAlert : received ? CircleArrowDown : Radio
         const label = setupFailed
           ? observation.state === 'auth_required'
@@ -117,7 +147,12 @@ export function ConnectionEventStatus({
             <div className="flex min-h-8 min-w-0 items-center gap-1.5">
               <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
               <div role="status" className="min-w-0 flex-1 truncate">
-                {observing ? (
+                {autoRetry ||
+                (retryVisible &&
+                  (item.refresh_pending ||
+                    (refresh?.key === item.subscription_key && refresh.pending))) ? (
+                  <span>{t('workbench.connection_event_sync_retrying')}</span>
+                ) : observing ? (
                   <ResourceObservationStatus observation={observation}>
                     {label}
                   </ResourceObservationStatus>
@@ -151,6 +186,31 @@ export function ConnectionEventStatus({
                 />
                 {t('workbench.event_condition_label', '等待条件')}
               </Button>
+              {gitAuth && showLocalGitSettings && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 min-h-11 shrink-0 whitespace-nowrap px-2 md:min-h-7"
+                  data-testid="connection-event-open-git-settings"
+                  onClick={() => navigateTo('/settings/git-hosting')}
+                >
+                  {t('workbench.connection_event_open_git_settings')}
+                </Button>
+              )}
+              {retryVisible && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 min-h-11 shrink-0 whitespace-nowrap px-2 md:min-h-7"
+                  disabled={Boolean(refresh?.pending || item.refresh_pending)}
+                  data-testid="connection-event-refresh"
+                  onClick={() => void retry(item.subscription_key)}
+                >
+                  {t('workbench.connection_event_refresh')}
+                </Button>
+              )}
               {onCancel && (
                 <Button
                   type="button"
@@ -182,6 +242,9 @@ export function ConnectionEventStatus({
             >
               {conditionOpen && connectionEventCondition(item.match, t)}
             </p>
+            {retryVisible && refresh?.key === item.subscription_key && !refresh.pending && (
+              <div role="status">{t('workbench.connection_event_refresh_failed')}</div>
+            )}
             {onCancel && cancellationUnsupported && !unavailable && (
               <span className="block" data-testid="connection-event-upgrade-required">
                 {t(
