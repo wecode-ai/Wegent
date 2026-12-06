@@ -232,6 +232,20 @@ impl RuntimeWorkRpcHandler {
         restored_bot_grants: bool,
         protected_broker: Option<&crate::task_runtime::mcp_http::HostedCommandExecution>,
     ) -> ExecutionOutcome {
+        let antigravity_started = launch.is_antigravity().then(std::time::Instant::now);
+        let trace_stage = |stage: &str| {
+            if let Some(started) = antigravity_started {
+                log_executor_event(
+                    "Antigravity turn stage",
+                    &[
+                        ("task_id", id.to_owned()),
+                        ("stage", stage.to_owned()),
+                        ("elapsed_ms", started.elapsed().as_millis().to_string()),
+                    ],
+                );
+            }
+        };
+        trace_stage("prepare");
         if let Err(message) = self.validate_project_coordinator_request(request).await {
             return ExecutionOutcome::Failed { message };
         }
@@ -270,6 +284,7 @@ impl RuntimeWorkRpcHandler {
         };
         let scoped_capabilities =
             issue_mcp.is_some() || protected_broker.is_some() || bot_mcp || skills.is_some();
+        trace_stage("open_session");
         let initialize = async {
             let cached = protected_broker.is_none().then(|| lease.take(id)).flatten();
             let mut session = match cached
@@ -278,9 +293,11 @@ impl RuntimeWorkRpcHandler {
                 Some(session) => session,
                 None => AcpSession::launch(&launch, session_id).await?,
             };
+            trace_stage("session_ready");
             if protected_broker.is_none() && !model.is_empty() && model != "acp-default" {
                 session.select_model(model).await?;
             }
+            trace_stage("model_ready");
             Ok::<_, wegent_acp_harness::AcpError>(session)
         };
         let mut session = match tokio::select! {
@@ -376,6 +393,7 @@ impl RuntimeWorkRpcHandler {
                 message: "Could not record ACP input provenance".to_owned(),
             };
         }
+        trace_stage("prompt");
         let (result, stopped_by_owner) = {
             let prompt = session.prompt(
                 vec![json!({"type": "text", "text": text})],
@@ -440,6 +458,11 @@ impl RuntimeWorkRpcHandler {
                 result = &mut prompt => (result, false),
             }
         };
+        trace_stage(if result.is_ok() {
+            "prompt_finished"
+        } else {
+            "prompt_failed"
+        });
         if protected_broker.is_none() && commands_updated {
             let commands =
                 super::composer_catalog::native_commands_from_metadata(session.session_metadata());
