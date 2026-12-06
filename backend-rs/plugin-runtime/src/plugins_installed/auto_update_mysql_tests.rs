@@ -136,14 +136,14 @@ async fn verify_rollback(
 ) -> MysqlResult<()> {
     let lease = PluginWriteLease::acquire_installed(mysql, Some(redis), 7, Some(&[1])).await?;
     let installed = mysql
-        .with_transaction(async |tx| list_installed_kinds(tx, 7).await)
+        .with_transaction(async |tx| list_installed_kinds(tx, 7, None).await)
         .await?;
     let catalog = load_auto_update_catalog(mysql, Some(redis), resolvers, 7, &installed)
         .await?
         .expect("fixture installation is eligible");
     let failure: MysqlResult<()> = mysql.with_transaction(async |tx| {
             let revision = lease.read_plugin_revisions(tx).await?;
-            let installed = list_installed_kinds(tx, 7).await?;
+            let installed = list_installed_kinds(tx, 7, Some(&[1])).await?;
             assert_eq!(apply_auto_update_batch(tx, &catalog, &installed, 7).await?.updated_count, 1);
             let id: i64 = tx.fetch_one("SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.releaseId')) AS SIGNED) FROM kinds WHERE id=1", ()).await?;
             assert_eq!(id, 2);
@@ -177,7 +177,7 @@ async fn verify_rollback(
 
 async fn verify_stale_batch(mysql: &MysqlService, redis: &RedisService) -> MysqlResult<()> {
     let installed = mysql
-        .with_transaction(async |tx| list_installed_kinds(tx, 7).await)
+        .with_transaction(async |tx| list_installed_kinds(tx, 7, None).await)
         .await?;
     let catalog = load_auto_update_catalog(mysql, Some(redis), &registry(), 7, &installed)
         .await?
@@ -189,7 +189,7 @@ async fn verify_stale_batch(mysql: &MysqlService, redis: &RedisService) -> Mysql
     let stale = tokio::spawn(async move {
         stale_mysql
             .with_transaction(async |tx| {
-                let installed = list_installed_kinds(tx, 7).await?;
+                let installed = list_installed_kinds(tx, 7, None).await?;
                 snapshot_tx.send(()).unwrap();
                 resume_rx.await.unwrap();
                 apply_auto_update_batch(tx, &catalog, &installed, 7).await

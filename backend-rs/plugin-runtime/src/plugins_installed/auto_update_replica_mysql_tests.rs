@@ -209,7 +209,7 @@ async fn verify_replaced_owner(
 ) -> Result<()> {
     reset_installation(mysql).await?;
     let installed = mysql
-        .with_transaction(async |tx| list_installed_kinds(tx, 7).await)
+        .with_transaction(async |tx| list_installed_kinds(tx, 7, None).await)
         .await?;
     let catalog = load_auto_update_catalog(mysql, Some(primary), &registry(), 7, &installed)
         .await?
@@ -262,7 +262,7 @@ async fn write_before_replacement<T: MysqlTransaction>(
     token: &str,
 ) -> MysqlResult<()> {
     let revision = lease.read_plugin_revisions(transaction).await?;
-    let installed = list_installed_kinds(transaction, 7).await?;
+    let installed = list_installed_kinds(transaction, 7, Some(&[1])).await?;
     assert_eq!(
         apply_auto_update_batch(transaction, catalog, &installed, 7)
             .await?

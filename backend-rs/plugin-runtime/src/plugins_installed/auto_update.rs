@@ -26,6 +26,7 @@ use crate::plugins_marketplace::db::{
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 use super::auth;
+use super::report::load_installation_scope;
 use super::write_coordination::{
     PluginWriteLease, business_revision, complete_plugin_write, coordination_error, http_error,
 };
@@ -102,24 +103,26 @@ async fn auto_update_installed_plugins(
     .map_err(http_error)
 }
 
-/// Discover candidates without preventing authentication or installation.
+/// Discover candidates or reload only the installations selected for this write.
 async fn list_installed_kinds<T>(
     transaction: &mut T,
     user_id: i64,
+    installed_ids: Option<&[i64]>,
 ) -> MysqlResult<Vec<InstalledKindRow>>
 where
     T: MysqlTransaction,
 {
-    transaction
-        .fetch_all(
-            format!(
-                "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.user_id = ? AND kinds.kind = \
-                 'InstalledPlugin' AND kinds.namespace = 'default' AND kinds.is_active IS true \
-                 ORDER BY kinds.id ASC"
-            ),
-            (user_id,),
-        )
-        .await
+    load_installation_scope(
+        &mut &mut *transaction,
+        &format!(
+            "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.user_id = ? AND kinds.kind = \
+                  'InstalledPlugin' AND kinds.namespace = 'default' AND kinds.is_active IS true"
+        ),
+        " ORDER BY kinds.id ASC",
+        user_id,
+        installed_ids,
+    )
+    .await
 }
 
 /// `db.query(Plugin).filter(Plugin.id.in_(plugin_ids))`.
@@ -240,7 +243,7 @@ where
         return Err(coordination_error("plugin_write_unavailable"));
     }
     let installed_rows = mysql
-        .with_transaction(async |tx| list_installed_kinds(tx, user_id).await)
+        .with_transaction(async |tx| list_installed_kinds(tx, user_id, None).await)
         .await?;
     let Some(catalog) =
         load_auto_update_catalog(mysql, redis, resolvers, user_id, &installed_rows).await?
@@ -305,8 +308,7 @@ where
         lease.deadline,
         mysql.with_transaction(async |tx| {
             let revisions = lease.read_plugin_revisions(tx).await?;
-            let mut current = list_installed_kinds(tx, user_id).await?;
-            current.retain(|row| selected.contains(&row.id));
+            let current = list_installed_kinds(tx, user_id, Some(&selected)).await?;
             let mut response = apply_auto_update_batch(tx, &catalog, &current, user_id).await?;
             if response.updated_count > 0 {
                 let mut query = &mut *tx;
