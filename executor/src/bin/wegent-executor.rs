@@ -264,9 +264,9 @@ fn main() {
     ));
     shutdown_runtime(runtime_instance);
     #[cfg(windows)]
-    let outcome = outcome.and(
-        wegent_executor::agents::confirm_dropped_agent_processes_exited()
-            .map_err(wegent_executor::app::AppError::Server),
+    let outcome = finish_shutdown(
+        outcome,
+        wegent_executor::agents::confirm_dropped_agent_processes_exited(),
     );
     if let Err(error) = outcome {
         wegent_executor::logging::write_executor_error_line(&error.to_string());
@@ -276,12 +276,28 @@ fn main() {
 
 fn shutdown_runtime(runtime_instance: tokio::runtime::Runtime) {
     let started = std::time::Instant::now();
-    runtime_instance.shutdown_timeout(RUNTIME_SHUTDOWN_BUDGET);
-    if started.elapsed() >= RUNTIME_SHUTDOWN_BUDGET {
+    let budget = wegent_executor::agents::remaining_shutdown_budget(RUNTIME_SHUTDOWN_BUDGET);
+    runtime_instance.shutdown_timeout(budget);
+    if started.elapsed() >= budget {
         wegent_executor::logging::write_executor_log_line(&format!(
             "executor runtime shutdown exceeded {}ms; exiting without draining blocking tasks",
-            RUNTIME_SHUTDOWN_BUDGET.as_millis()
+            budget.as_millis()
         ));
+    }
+}
+
+#[cfg(any(windows, test))]
+fn finish_shutdown(
+    outcome: Result<(), wegent_executor::app::AppError>,
+    native_exit: Result<(), String>,
+) -> Result<(), wegent_executor::app::AppError> {
+    use wegent_executor::app::AppError;
+    match outcome {
+        Err(AppError::AgentShutdown(error)) => error
+            .resolve(native_exit.is_ok())
+            .map_err(AppError::AgentShutdown),
+        Err(error) => Err(error),
+        Ok(()) => native_exit.map_err(AppError::Server),
     }
 }
 
@@ -344,6 +360,19 @@ fn install_app_sidecar_lifecycle_watchdog() {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn final_native_exit_does_not_override_the_primary_runtime_error() {
+        use wegent_executor::app::AppError;
+        for native_exit in [Ok(()), Err("cleanup failed".to_owned())] {
+            let outcome =
+                finish_shutdown(Err(AppError::Server("runtime failed".into())), native_exit);
+            assert!(
+                matches!(outcome, Err(AppError::Server(message)) if message == "runtime failed")
+            );
+        }
+        assert!(finish_shutdown(Ok(()), Err("unconfirmed tree".into())).is_err());
+    }
 
     #[test]
     fn open_files_target_uses_configured_limit_when_supported() {

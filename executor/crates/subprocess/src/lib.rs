@@ -110,8 +110,9 @@ impl ProcessTreeGuard {
     }
 
     #[cfg(windows)]
+    /// Confirm the contained tree after its root child's native handle is released.
     pub async fn terminate_and_wait(&mut self) -> std::io::Result<()> {
-        let Some(job) = &self.job else {
+        let Some(job) = &mut self.job else {
             return self.finish_uncontained_termination();
         };
         job.terminate_and_wait().await?;
@@ -121,8 +122,9 @@ impl ProcessTreeGuard {
     }
 
     #[cfg(windows)]
+    /// Retain ownership until the root and all Job members have released their handles.
     pub fn terminate_and_wait_blocking(&mut self) -> std::io::Result<()> {
-        let Some(job) = &self.job else {
+        let Some(job) = &mut self.job else {
             return self.finish_uncontained_termination();
         };
         job.terminate_and_wait_blocking()?;

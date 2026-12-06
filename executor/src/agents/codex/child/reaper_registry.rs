@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+#[cfg(test)]
+use std::time::Duration;
 use std::{
     sync::{Condvar, Mutex},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 #[derive(Default)]
@@ -15,13 +17,15 @@ pub(super) struct ReaperRegistry {
 #[derive(Default)]
 struct ReaperState {
     pending: usize,
-    unconfirmed: bool,
+    failed: usize,
+    abandoned: usize,
     closed: bool,
 }
 
 pub(super) struct ReapCompletion<'a> {
     registry: &'a ReaperRegistry,
     confirmed: bool,
+    failed: bool,
 }
 
 impl ReaperRegistry {
@@ -36,16 +40,21 @@ impl ReaperRegistry {
         Ok(ReapCompletion {
             registry: self,
             confirmed: false,
+            failed: false,
         })
     }
 
+    #[cfg(test)]
     pub(super) fn wait(&self, budget: Duration) -> Result<(), String> {
-        let deadline = Instant::now() + budget;
+        self.wait_until(Instant::now() + budget)
+    }
+
+    pub(super) fn wait_until(&self, deadline: Instant) -> Result<(), String> {
         let mut state = self.state.lock().unwrap();
         // Seal registration before observing pending work, using the same lock.
         state.closed = true;
         loop {
-            if state.unconfirmed {
+            if state.failed > 0 || state.abandoned > 0 {
                 return Err("Could not confirm a dropped Codex process tree exited".into());
             }
             if state.pending == 0 {
@@ -61,11 +70,20 @@ impl ReaperRegistry {
 
 impl ReapCompletion<'_> {
     pub(super) fn confirm(&mut self) {
+        if self.failed {
+            self.registry.state.lock().unwrap().failed -= 1;
+            self.failed = false;
+            self.registry.changed.notify_all();
+        }
         self.confirmed = true;
     }
 
-    pub(super) fn fail(&self) {
-        self.registry.state.lock().unwrap().unconfirmed = true;
+    pub(super) fn fail(&mut self) {
+        if self.failed || self.confirmed {
+            return;
+        }
+        self.registry.state.lock().unwrap().failed += 1;
+        self.failed = true;
         self.registry.changed.notify_all();
     }
 }
@@ -74,7 +92,8 @@ impl Drop for ReapCompletion<'_> {
     fn drop(&mut self) {
         let mut state = self.registry.state.lock().unwrap();
         state.pending -= 1;
-        state.unconfirmed |= !self.confirmed;
+        state.abandoned += usize::from(!self.confirmed);
+        state.failed -= usize::from(self.failed);
         self.registry.changed.notify_all();
     }
 }
@@ -107,13 +126,28 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_reap_recovers_only_after_its_own_exit_confirmation() {
+        let registry = ReaperRegistry::default();
+        let mut failed = registry.register().unwrap();
+        let mut other = registry.register().unwrap();
+        failed.fail();
+        other.confirm();
+        drop(other);
+        assert!(registry.wait(Duration::ZERO).is_err());
+
+        failed.confirm();
+        drop(failed);
+
+        registry.wait(Duration::ZERO).unwrap();
+    }
+
+    #[test]
     fn failed_or_abandoned_reapers_cannot_be_hidden_by_a_later_success() {
         for explicitly_failed in [false, true] {
             let registry = ReaperRegistry::default();
             let mut completion = registry.register().unwrap();
             if explicitly_failed {
                 completion.fail();
-                completion.confirm();
             }
             drop(completion);
             let mut later = registry.register().unwrap();

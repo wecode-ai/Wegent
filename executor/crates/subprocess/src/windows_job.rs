@@ -11,8 +11,9 @@ use windows_sys::Win32::{
     System::{
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
-            JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation,
-            QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+            JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
+            JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+            TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
             JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
             JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
@@ -94,8 +95,8 @@ impl WindowsJob {
     pub(super) fn terminate(&self) -> io::Result<()> {
         self.termination
             .get_or_init(|| {
-                // Stop further child creation before recording handles. Job accounting
-                // can forget terminated members before their process handles signal.
+                // Stop further child creation before recording handles. The snapshot
+                // is complemented by a final accounting check after its handles close.
                 let members = self
                     .set_limits(
                         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
@@ -117,11 +118,11 @@ impl WindowsJob {
         Ok(())
     }
 
-    pub(super) async fn terminate_and_wait(&self) -> io::Result<()> {
+    pub(super) async fn terminate_and_wait(&mut self) -> io::Result<()> {
         self.terminate()?;
-        let members = self.terminated_members()?;
         tokio::time::timeout(Duration::from_secs(5), async {
-            for process in members {
+            let members = self.terminated_members()?;
+            for process in members.iter() {
                 loop {
                     match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
                         WAIT_OBJECT_0 => break,
@@ -129,6 +130,11 @@ impl WindowsJob {
                         _ => return Err(io::Error::last_os_error()),
                     }
                 }
+            }
+            // Process references can keep the Job's active count nonzero after exit.
+            members.clear();
+            while self.active_processes()? != 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
             Ok(())
         })
@@ -141,24 +147,47 @@ impl WindowsJob {
         })?
     }
 
-    pub(super) fn terminate_and_wait_blocking(&self) -> io::Result<()> {
+    pub(super) fn terminate_and_wait_blocking(&mut self) -> io::Result<()> {
         self.terminate()?;
-        for process in self.terminated_members()? {
+        let members = self.terminated_members()?;
+        for process in members.iter() {
             // Retain ownership resources until Windows confirms each process exit.
             if unsafe { WaitForSingleObject(process.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
                 return Err(io::Error::last_os_error());
             }
         }
+        members.clear();
+        while self.active_processes()? != 0 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         Ok(())
     }
 
-    fn terminated_members(&self) -> io::Result<&[OwnedHandle]> {
+    fn terminated_members(&mut self) -> io::Result<&mut Vec<OwnedHandle>> {
         self.termination
-            .get()
+            .get_mut()
             .ok_or_else(|| io::Error::other("Windows process job termination was not requested"))?
-            .as_ref()
-            .map(Vec::as_slice)
-            .map_err(copy_error)
+            .as_mut()
+            .map_err(|error| copy_error(error))
+    }
+
+    fn active_processes(&self) -> io::Result<u32> {
+        // Keep the Job query handle until every member, including one omitted from
+        // the PID snapshot, has exited and released its process references.
+        let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe {
+            QueryInformationJobObject(
+                self.handle.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                std::ptr::addr_of_mut!(accounting).cast(),
+                std::mem::size_of_val(&accounting) as u32,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(accounting.ActiveProcesses)
     }
 
     fn member_handles(&self) -> io::Result<Vec<OwnedHandle>> {

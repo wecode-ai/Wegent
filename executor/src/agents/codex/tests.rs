@@ -769,6 +769,29 @@ async fn terminating_shared_app_servers_releases_every_registered_process() {
     let binary = String::from_utf8(node.stdout).unwrap().trim().to_owned();
     let home = root.path().join("existing");
     let state = registry.state(&binary, Some(home.clone()));
+    let owner = CodexAppServerClient {
+        binary: binary.clone(),
+        home: Some(home.clone()),
+        state: Arc::clone(&state),
+    };
+    let private = {
+        let state = state.lock().await;
+        private_codex_turn_client(
+            &owner,
+            &state,
+            &ExecutionRequest::default(),
+            Default::default(),
+        )
+    };
+    let mut private_child = spawn_idle_app_server_child();
+    let private_stdin = private_child.stdin.take().unwrap();
+    private.state.lock().await.process = Some(CodexAppServerProcess {
+        child: private_child,
+        stdin: Arc::new(Mutex::new(private_stdin)),
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        notifications: CodexNotificationHub::new(),
+        reader_task: tokio::spawn(async {}),
+    });
     let mut child = spawn_idle_app_server_child();
     let stdin = child.stdin.take().expect("the child should expose stdin");
     let mut startup_owner = state.lock().await;
@@ -779,7 +802,7 @@ async fn terminating_shared_app_servers_releases_every_registered_process() {
         notifications: CodexNotificationHub::new(),
         reader_task: tokio::spawn(async {}),
     });
-    let shutdown = registry.terminate();
+    let shutdown = registry.terminate(std::time::Instant::now() + Duration::from_secs(5));
     tokio::pin!(shutdown);
     assert!(futures_util::poll!(&mut shutdown).is_pending());
     assert_shutdown_prevents_native_start(
@@ -797,10 +820,12 @@ async fn terminating_shared_app_servers_releases_every_registered_process() {
         .unwrap();
 
     assert_eq!(
-        terminated, 1,
-        "the registered app-server was not terminated"
+        terminated, 2,
+        "both shared and private app-servers must complete native termination"
     );
     assert!(state.lock().await.process.is_none());
+    assert!(private.state.lock().await.process.is_none());
+    assert!(registry.terminate(std::time::Instant::now()).await.is_ok());
     for (home, private) in [
         (home.clone(), false),
         (root.path().join("after-shutdown"), false),
@@ -1541,6 +1566,9 @@ async fn stopping_a_dropped_codex_retains_auth_until_its_native_descendants_exit
         .open(ownership)
         .unwrap();
     assert!(probe.try_lock_exclusive().is_err());
+    let pending = Arc::new(exit_confirmation::PendingProcessExits::default());
+    child.track_exit(&pending);
+    let initial_failure = pending.error("initial native exit is not confirmed");
     let (before_confirmation, release_reaper) = child.pause_reaper_before_confirmation();
 
     drop(child);
@@ -1552,15 +1580,17 @@ async fn stopping_a_dropped_codex_retains_auth_until_its_native_descendants_exit
         probe.try_lock_exclusive().is_err(),
         "Home ownership was released before the Windows reaper confirmed native exit"
     );
+    assert!(!initial_failure.is_confirmed());
     release_reaper.send(()).unwrap();
 
     timeout(Duration::from_secs(5), async {
-        while probe.try_lock_exclusive().is_err() {
+        while !initial_failure.is_confirmed() || probe.try_lock_exclusive().is_err() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .expect("Home ownership must become available after the complete Windows Job exits");
+    assert!(initial_failure.is_confirmed());
     for (relay, pid) in relays.iter().zip(pids) {
         fs::remove_file(relay).unwrap_or_else(|error| {
             panic!("Home ownership was released while tool PID {pid} still held its file: {error}");
