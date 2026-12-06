@@ -103,15 +103,31 @@ export class SystemInformationProcessTable implements SystemProcessTable {
 }
 
 function withoutReusedWindowsParents(processes: SystemProcessInfo[]): SystemProcessInfo[] {
-  const startedByPid = new Map(processes.map(process => [process.pid, process.startedAt]))
+  const startedByPid = new Map<number, SystemProcessInfo['startedAt']>()
+  for (const process of processes) startedByPid.set(process.pid, process.startedAt)
   // Windows keeps the creator's numeric PID even after that process exits.
   // Compare timestamps from the same process table to drop a reused parent.
   return processes.map(process => {
     const parentStartedAt = startedByPid.get(process.parentPid)
-    return process.startedAt != null && parentStartedAt != null && process.startedAt < parentStartedAt
+    return process.startedAt != null &&
+      parentStartedAt != null &&
+      process.startedAt < parentStartedAt &&
+      !isRepeatedLocalTime(process.startedAt)
       ? { ...process, parentPid: 0 }
       : process
   })
+}
+
+function isRepeatedLocalTime(startedAt: number): boolean {
+  // The dependency reports Windows creation dates without an offset. During a
+  // clock rollback, the parser chooses the first occurrence of an ambiguous time.
+  const offset = new Date(startedAt).getTimezoneOffset()
+  const nextDayOffset = new Date(startedAt + 24 * 60 * 60_000).getTimezoneOffset()
+  const rollbackMinutes = nextDayOffset - offset
+  return (
+    rollbackMinutes > 0 &&
+    new Date(startedAt + rollbackMinutes * 60_000).getTimezoneOffset() === nextDayOffset
+  )
 }
 
 export function toSystemProcessInfo(

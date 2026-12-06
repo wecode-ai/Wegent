@@ -81,6 +81,22 @@ describe('systeminformation process table', () => {
     ])
   })
 
+  it('keeps a possible Windows parent during a local clock rollback', async () => {
+    vi.stubEnv('TZ', 'America/New_York')
+    try {
+      const rows = [
+        processRow({ pid: 42, started: '2026-11-01 01:59:58' }),
+        processRow({ pid: 43, parentPid: 42, started: '2026-11-01 01:00:03' }),
+      ]
+      const table = new SystemInformationProcessTable(async () => processesData(rows), 'win32')
+
+      expect(new Date('2026-11-01T01:00:03').getTimezoneOffset()).toBe(240)
+      expect((await table.read()).processes[1]?.parentPid).toBe(42)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('normalizes Windows CPU shares to per-core percentages', async () => {
     const row = processRow({ pid: 8, cpu: 12.5 })
     const table = new SystemInformationProcessTable(async () => processesData([row]), 'win32', 8)
