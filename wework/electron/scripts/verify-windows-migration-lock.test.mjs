@@ -56,6 +56,19 @@ test('rejects a staged executable without the migration lock protocol', async ()
   )
 })
 
+test.runIf(process.platform !== 'win32')(
+  'rejects an invalid acknowledgement from a successful process',
+  async () => {
+    const { executor } = await packagedApp()
+    await writeFile(
+      executor,
+      '#!/bin/sh\nprintf \'%s\\n\' \'{"protocol_version":0,"locked":false}\'\n',
+      { mode: 0o755 }
+    )
+    await expect(verifyWindowsMigrationLock(executor)).rejects.toThrow('"status":0')
+  }
+)
+
 test.each(['darwin', 'linux'])('leaves %s package verification unchanged', async platform => {
   await expect(
     verifyWindowsMigrationExecutorChecksum({ appOutDir: 'unused', electronPlatformName: platform })
