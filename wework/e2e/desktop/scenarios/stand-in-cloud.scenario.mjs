@@ -243,9 +243,15 @@ export function createDesktopScenario({
         )
         await writeFile(join(resultDir, 'assignment-history-query-plan.json'), stdout)
       } catch (error) {
+        const stderr = typeof error.stderr === 'string' ? error.stderr : ''
+        const exception = stderr.match(/^([\w.]+(?:Error|Exception)):\s*(?:\((\d+),)?/m)
+        const frames = [...stderr.matchAll(/assignment-history-query-plan\.py", line (\d+),/g)]
         console.warn('[assignment-history-query-plan] capture failed', {
           code: error.code,
           signal: error.signal,
+          exception: exception?.[1],
+          databaseErrorCode: exception?.[2],
+          helperLine: frames.at(-1)?.[1],
         })
       }
     },
