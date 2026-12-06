@@ -167,8 +167,7 @@ async function performDshExecutorRequest<T>(
   if (diagnose) modelDiagnosticCounts.set(method, diagnosticCount + 1)
   const diagnosticStart = performance.now()
   const transportDiagnostic = (stage: string, details: Record<string, unknown> = {}) => {
-    const log = stage === 'dispatch' || stage === 'response_done' ? console.info : console.warn
-    log(
+    console.warn(
       '[Wework] Executor transport diagnostic ' +
         JSON.stringify({
           requestId,
@@ -187,17 +186,17 @@ async function performDshExecutorRequest<T>(
     })
   }
   const requestBody = JSON.stringify({ id: requestId, method, params })
-  // The one-second connection heartbeat already has correlated host-side RPC logs.
-  const traceLifecycle = method !== 'executor.backend.status'
-  const bodyBytes = () => new TextEncoder().encode(requestBody).byteLength
+  // The DSH logs the request and response with this same request ID.
   const timeoutFailure = (phase: string) => {
-    if (traceLifecycle) transportDiagnostic('deadline_exceeded', { phase, bodyBytes: bodyBytes() })
+    transportDiagnostic('deadline_exceeded', {
+      phase,
+      bodyBytes: new TextEncoder().encode(requestBody).byteLength,
+    })
     return new DshExecutorTransportError(
       'transport_timeout',
       `Executor request ${method} timed out`
     )
   }
-  if (traceLifecycle) transportDiagnostic('dispatch', { bodyBytes: bodyBytes() })
   const callerSignal = isCancellableRuntimeRead(method) ? options.signal : undefined
   const deadline = AbortSignal.timeout(dshRpcTimeoutMs(method))
   const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline
@@ -276,7 +275,6 @@ async function performDshExecutorRequest<T>(
     })
     throw error
   }
-  if (traceLifecycle) transportDiagnostic('response_done', { status: response.status })
   return body.result
 }
 

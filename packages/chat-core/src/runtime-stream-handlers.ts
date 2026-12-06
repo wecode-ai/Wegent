@@ -155,13 +155,15 @@ export function createRuntimeConversationStreamHandlers(
   handlers: RuntimeConversationStreamHandlers,
   diagnostics?: RuntimeStreamDiagnostics,
 ): ChatStreamHandlers {
-  const taskHandlers = new Map<
-    string,
-    {
-      handlers: ChatStreamHandlers;
-      activeTurnIds: Set<string>;
-    }
-  >();
+  type TaskStreamEntry = {
+    key: string;
+    deviceId: string;
+    taskId: string;
+    handlers: ChatStreamHandlers;
+    activeTurnIds: Set<string>;
+  };
+  const taskHandlers = new Map<string, TaskStreamEntry>();
+  let newest: TaskStreamEntry | undefined;
 
   const evictSettledTaskHandlers = () => {
     while (taskHandlers.size > MAX_RUNTIME_TASK_STREAM_HANDLERS) {
@@ -173,29 +175,32 @@ export function createRuntimeConversationStreamHandlers(
       }
       if (settledKey === undefined) return;
       taskHandlers.delete(settledKey);
+      if (newest?.key === settledKey) newest = undefined;
     }
   };
 
-  const resolve = (payload: { deviceId?: string; taskId?: string }) => {
-    if (!payload.deviceId || !payload.taskId) {
+  type TaskStreamAddress = { deviceId?: string; taskId?: string };
+
+  const resolve = ({ deviceId, taskId }: TaskStreamAddress) => {
+    if (!deviceId || !taskId) {
       console.warn("[Wework] Dropped runtime event without task address", {
-        deviceId: payload.deviceId ?? null,
-        taskId: payload.taskId ?? null,
+        deviceId: deviceId ?? null,
+        taskId: taskId ?? null,
       });
       return null;
     }
-    const address = {
-      deviceId: payload.deviceId,
-      taskId: payload.taskId,
-    };
-    const key = `${address.deviceId}:${address.taskId}`;
+    // Consecutive events already target the most recently used handler.
+    if (newest?.deviceId === deviceId && newest.taskId === taskId) return newest;
+    const key = `${deviceId}:${taskId}`;
     const existing = taskHandlers.get(key);
     if (existing) {
       taskHandlers.delete(key);
       taskHandlers.set(key, existing);
+      newest = existing;
       return existing;
     }
 
+    const address = { deviceId, taskId };
     const activeTurnIds = new Set<string>();
     const streamHandlers = createRuntimeTaskStreamHandlers(
       address,
@@ -242,53 +247,66 @@ export function createRuntimeConversationStreamHandlers(
       },
       diagnostics,
     );
-    const created = { handlers: streamHandlers, activeTurnIds };
+    const created = { key, deviceId, taskId, handlers: streamHandlers, activeTurnIds };
     taskHandlers.set(key, created);
+    newest = created;
     return created;
   };
 
-  const forward = (
-    payload: { deviceId?: string; taskId?: string },
-    dispatch: (streamHandlers: ChatStreamHandlers) => void,
-  ) => {
-    const entry = resolve(payload);
-    if (!entry) return;
-    dispatch(entry.handlers);
-    evictSettledTaskHandlers();
-  };
+  const forward =
+    <Payload extends TaskStreamAddress, Snapshot = never>(
+      dispatch: (
+        streamHandlers: ChatStreamHandlers,
+        payload: Payload,
+        snapshot?: Snapshot,
+      ) => void,
+    ) =>
+    (payload: Payload, snapshot?: Snapshot) => {
+      const entry = resolve(payload);
+      if (!entry) return;
+      dispatch(entry.handlers, payload, snapshot);
+      evictSettledTaskHandlers();
+    };
 
   return {
-    onChatStart: (payload) =>
-      forward(payload, (entry) => entry.onChatStart?.(payload)),
-    onChatChunk: (payload) =>
-      forward(payload, (entry) => entry.onChatChunk?.(payload)),
-    onChatDone: (payload) =>
-      forward(payload, (entry) => entry.onChatDone?.(payload)),
-    onChatError: (payload) =>
-      forward(payload, (entry) => entry.onChatError?.(payload)),
-    onChatRecovered: (payload) =>
-      forward(payload, (entry) => entry.onChatRecovered?.(payload)),
-    onBlockCreated: (payload) =>
-      forward(payload, (entry) => entry.onBlockCreated?.(payload)),
     acceptsToolSnapshotUpdates: true,
-    onBlockUpdated: (payload, snapshot) =>
-      forward(payload, (entry) => entry.onBlockUpdated?.(payload, snapshot)),
-    onSubagentActivity: (payload) =>
-      forward(payload, (entry) => entry.onSubagentActivity?.(payload)),
-    onRuntimeTaskTitleUpdated: (payload) =>
-      forward(payload, (entry) => entry.onRuntimeTaskTitleUpdated?.(payload)),
-    onRuntimeGoalUpdated: (payload) =>
-      forward(payload, (entry) => entry.onRuntimeGoalUpdated?.(payload)),
-    onRuntimeGoalCleared: (payload) =>
-      forward(payload, (entry) => entry.onRuntimeGoalCleared?.(payload)),
-    onRuntimeSupervisorUpdated: (payload) =>
-      forward(payload, (entry) => entry.onRuntimeSupervisorUpdated?.(payload)),
-    onRuntimeTurnUpdated: (payload) =>
-      forward(payload, (entry) => entry.onRuntimeTurnUpdated?.(payload)),
-    onRuntimePlanUpdated: (payload) =>
-      forward(payload, (entry) => entry.onRuntimePlanUpdated?.(payload)),
-    onGuidanceApplied: (payload) =>
-      forward(payload, (entry) => entry.onGuidanceApplied?.(payload)),
+    onChatStart: forward((entry, payload) => entry.onChatStart?.(payload)),
+    onChatChunk: forward((entry, payload) => entry.onChatChunk?.(payload)),
+    onChatDone: forward((entry, payload) => entry.onChatDone?.(payload)),
+    onChatError: forward((entry, payload) => entry.onChatError?.(payload)),
+    onChatRecovered: forward((entry, payload) =>
+      entry.onChatRecovered?.(payload),
+    ),
+    onBlockCreated: forward((entry, payload) =>
+      entry.onBlockCreated?.(payload),
+    ),
+    onBlockUpdated: forward(
+      (entry, payload, snapshot) => entry.onBlockUpdated?.(payload, snapshot),
+    ),
+    onSubagentActivity: forward((entry, payload) =>
+      entry.onSubagentActivity?.(payload),
+    ),
+    onRuntimeTaskTitleUpdated: forward((entry, payload) =>
+      entry.onRuntimeTaskTitleUpdated?.(payload),
+    ),
+    onRuntimeGoalUpdated: forward((entry, payload) =>
+      entry.onRuntimeGoalUpdated?.(payload),
+    ),
+    onRuntimeGoalCleared: forward((entry, payload) =>
+      entry.onRuntimeGoalCleared?.(payload),
+    ),
+    onRuntimeSupervisorUpdated: forward((entry, payload) =>
+      entry.onRuntimeSupervisorUpdated?.(payload),
+    ),
+    onRuntimeTurnUpdated: forward((entry, payload) =>
+      entry.onRuntimeTurnUpdated?.(payload),
+    ),
+    onRuntimePlanUpdated: forward((entry, payload) =>
+      entry.onRuntimePlanUpdated?.(payload),
+    ),
+    onGuidanceApplied: forward((entry, payload) =>
+      entry.onGuidanceApplied?.(payload),
+    ),
     onRuntimeTransportReplaced: (payload) =>
       handlers.onRuntimeTransportReplaced?.(payload),
   };
