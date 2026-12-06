@@ -492,9 +492,14 @@ async fn verify_native_model_device_binding(
     let foreign = route(foreign_user, "native-foreign").await?;
     let native =
         json!({"runtime":"acp","provider":"antigravity","model_id":"fixture","source":"native"});
+    let learning = json!({"model":{
+        "runtime":"claude_code","provider":"cloud","model_id":"learning","source":"cloud",
+        "cloud_model":{"name":"learning","type":"public","namespace":"default","resource_user_id":0}
+    }});
+    let settings = json!({"model":native,"selfLearningModel":learning});
     let initial = |device: &str| {
         serde_json::from_value::<Initialize>(json!({
-            "definitions":[{"roleId":"@primary","name":"Assistant","prompt":"","executionDeviceId":device,"model":native,"settings":{"model":native}}]
+            "definitions":[{"roleId":"@primary","name":"Assistant","prompt":"","executionDeviceId":device,"model":native,"settings":settings}]
         }))
     };
     assert!(matches!(
@@ -508,8 +513,8 @@ async fn verify_native_model_device_binding(
     assert_eq!(spec["shellRef"]["name"], "ACP");
     assert_eq!(spec["execution_policy"]["environment_id"], first);
     assert_eq!(
-        original["assistant"]["definitions"][0]["settings"]["model"],
-        native
+        original["assistant"]["definitions"][0]["settings"],
+        settings
     );
 
     let change = |device: &str| {
@@ -529,10 +534,7 @@ async fn verify_native_model_device_binding(
     let spec = &moved["assistant"]["definitions"][0]["bot"]["spec"];
     assert_eq!(spec["execution_policy"]["environment_id"], next);
     assert_eq!(spec["model_policy"]["model"], native);
-    assert_eq!(
-        moved["assistant"]["definitions"][0]["settings"]["model"],
-        native
-    );
+    assert_eq!(moved["assistant"]["definitions"][0]["settings"], settings);
     assert_eq!(read_account(mysql, user).await?, moved);
     Ok(())
 }
@@ -692,6 +694,16 @@ fn portable_settings_reject_device_state_and_provider_credentials() {
         let settings: DefinitionSettings = serde_json::from_value(json!({"model":cloud})).unwrap();
         assert!(!settings.valid());
     }
+    let learning = json!({"model":{
+        "runtime":"claude_code","provider":"cloud","model_id":"learning","source":"cloud",
+        "cloud_model":{"name":"learning","type":"public","namespace":"default","resource_user_id":0}
+    }});
+    let settings: DefinitionSettings =
+        serde_json::from_value(json!({"selfLearningModel":learning})).unwrap();
+    assert!(settings.valid());
+    let settings: DefinitionSettings =
+        serde_json::from_value(json!({"reviewModel":learning})).unwrap();
+    assert!(!settings.valid());
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Apply source-specific native permission and approval policies.
 use super::*;
-use crate::protocol::{StandInCommandApproval, StandInPermissionMode};
+use crate::protocol::StandInPermissionMode;
 pub(super) use crate::runtime_work::external_work_git_source as git_work;
 use crate::runtime_work::{external_work_kind, external_work_policy};
 
@@ -13,19 +13,6 @@ pub(super) const SOURCE_CONTENT_INSTRUCTIONS: &str = "Wework source-content safe
 
 pub(super) fn applies(request: &ExecutionRequest) -> bool {
     external_work_kind(request).is_some()
-}
-
-pub(super) fn reviewer(request: &ExecutionRequest) -> &'static str {
-    if git_work(request) {
-        return "user";
-    }
-    if external_work_policy(request)
-        .is_some_and(|policy| policy.review == StandInCommandApproval::Ai)
-    {
-        "auto_review"
-    } else {
-        "user"
-    }
 }
 
 /// Persist native review evidence through the same lifecycle as other activities.
