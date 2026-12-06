@@ -8,6 +8,7 @@ import { createGuidanceStory } from '../scenarios/native-guidance.scenario.mjs'
 import { createDesktopScenario as createArchivedForkCleanup } from '../scenarios/archived-fork-cleanup.scenario.mjs'
 import { createDesktopScenario as createArchivedWorktreeCleanup } from '../scenarios/archived-worktree-cleanup.scenario.mjs'
 import { createGoalResumeRouteStory } from '../scenarios/goal-resume-route.scenario.mjs'
+import { createGoalStreamOrderStory } from '../scenarios/goal-stream-order.scenario.mjs'
 import { createDesktopScenario as createGoalNativeCommand } from '../scenarios/goal-native-command.scenario.mjs'
 import { createGoalConcurrencyVerification } from './runtime-goal-concurrency.mjs'
 import { createConcurrencyExecutionVerification } from './runtime-concurrency-execution.mjs'
@@ -1259,6 +1260,28 @@ async function verifyCloudCheckpoint({
         })
         await withScenario(nativeCommand, () => nativeCommand.verify(control))
       })
+      setPhase('cloud-goal-stream-order')
+      const streamOrder = createGoalStreamOrderStory({
+        workbenchReadyTimeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+      })
+      await withCloudRuntimeRequest(cloudEnvironment, request =>
+        withScenario(streamOrder, () =>
+          streamOrder.verify(control, {
+            async openProject() {
+              await control.command('clickWhenEnabled', newChatSelector)
+              await selectE2EModel(control)
+            },
+            rpc: (method, params) => request(method, params, CLOUD_DEVICE_ID),
+            verifyOwner: verifyTaskOwner,
+            waitForCompletedThread: taskId =>
+              waitForCompletedOwnerTaskThread(
+                id => cloudEnvironment.runtimeTask(id),
+                taskId,
+                DEFAULT_STEP_TIMEOUT_MS
+              ),
+          })
+        )
+      )
       setPhase('cloud-goal-concurrency')
       await verifyOwnedRuntimeScenario(
         'goal-concurrency',

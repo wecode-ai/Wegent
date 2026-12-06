@@ -20,6 +20,7 @@
     "wework/e2e/desktop/scenarios/goal-native-command.scenario.mjs",
     "wework/e2e/desktop/scenarios/goal-resume-route.scenario.mjs",
     "wework/e2e/desktop/scenarios/goal-stopped-state.scenario.mjs",
+    "wework/e2e/desktop/scenarios/goal-stream-order.scenario.mjs",
     "wework/e2e/desktop/scenarios/goal-state-sync.scenario.mjs",
     "wework/e2e/desktop/scenarios/native-guidance.scenario.mjs"
   ],
