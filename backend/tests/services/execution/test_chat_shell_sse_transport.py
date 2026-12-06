@@ -305,9 +305,9 @@ async def test_cancel_during_read_cannot_emit_buffered_completion() -> None:
     async with _environment(handler) as (dispatcher, request, target, client, session):
         task = asyncio.create_task(dispatcher._dispatch_sse(request, target, emitter))
         try:
-            await asyncio.wait_for(body.read_started.wait(), timeout=2)
+            await asyncio.wait_for(body.read_started.wait(), _TEST_TIMEOUT_SECONDS)
             session.register_stream.return_value.set()
-            await asyncio.wait_for(asyncio.shield(task), timeout=2)
+            await asyncio.wait_for(asyncio.shield(task), _TEST_TIMEOUT_SECONDS)
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
