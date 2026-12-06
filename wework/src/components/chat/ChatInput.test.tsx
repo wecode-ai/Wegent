@@ -1,3 +1,4 @@
+import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import * as desktopHost from '@/api/dsh/desktopHost'
 import { createModelCatalog } from '@/api/hybrid/modelCatalog'
 import { resolvePluginAssetUrl } from '@/components/plugins/plugin-assets'
@@ -244,6 +245,11 @@ describe('ChatInput', () => {
       disabled: false,
       variant: 'desktop' as const,
       contextHeader: <div data-testid="work-item-context-summary">WORK-1 · 下一步：验收</div>,
+      messageSequenceTarget: {
+        scope: 'test-task',
+        draftOwner: createScopedDraftStore(),
+        submit: vi.fn(),
+      },
     }
     const { rerender } = render(<ChatInput {...props} allowContextHeaderCollapse goal={goal} />)
 
@@ -266,7 +272,10 @@ describe('ChatInput', () => {
     expect(composer).not.toHaveAttribute('data-short-collapse', 'true')
     rerender(<ChatInput {...props} allowContextHeaderCollapse />)
     expect(composer).toHaveAttribute('data-short-collapse', 'true')
+    expect(composer).toContainElement(screen.getByTestId('composer-message-sequence'))
     expect(composer).toContainElement(screen.getByTestId('work-item-context-summary'))
+    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    expect(composer).not.toHaveAttribute('data-short-collapse', 'true')
   })
 
   test('shows pending supervision as task context above the editor', () => {

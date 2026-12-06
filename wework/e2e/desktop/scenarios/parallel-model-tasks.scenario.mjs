@@ -143,16 +143,36 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
     const paneTitle = `${focusedPane} [data-testid^="workbench-pane-title-"]`
     const forms = `${panes} ${testId('project-chat-composer-form')}`
     const focusedForm = `${focusedPane} ${testId('project-chat-composer-form')}`
-    const collapses = `${forms}[data-short-collapse="true"][data-short-expanded="false"]`
-    const waitForCompactForms = () =>
-      until(
-        async () => JSON.parse(await control.command('getElementMetrics', collapses)),
-        boxes =>
-          boxes.length === GRID_MODELS.length &&
-          boxes.every(box => box.height > 0 && box.height <= 48),
-        'The four idle composers did not fit on one line',
-        uiTimeoutMs
-      )
+    const waitForCompactForms = async () => {
+      let boxes
+      try {
+        await until(
+          async () => {
+            boxes = JSON.parse(
+              await control.command('getElementMetrics', forms, {
+                value: JSON.stringify({
+                  attributeNames: ['data-short-collapse', 'data-short-expanded'],
+                }),
+              })
+            )
+            return boxes
+          },
+          measured =>
+            measured.length === GRID_MODELS.length &&
+            measured.every(
+              box =>
+                box.attributes['data-short-collapse'] === 'true' &&
+                box.attributes['data-short-expanded'] === 'false' &&
+                box.height > 0 &&
+                box.height <= 48
+            ),
+          'The four idle composers did not fit on one line',
+          uiTimeoutMs
+        )
+      } catch (cause) {
+        throw new Error(`Four-grid composer layout: ${JSON.stringify(boxes)}`, { cause })
+      }
+    }
     await control.command('clickWhenEnabled', paneTitle, waitOptions)
     await waitForCompactForms()
     await captureScreenshot(control, 'parallel-models-08-four-corners.png', 'body')
