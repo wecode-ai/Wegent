@@ -232,10 +232,7 @@ where
                         });
                     }
                 }
-                let _ = self
-                    .client
-                    .send_heartbeat(self.client.config.heartbeat_timeout)
-                    .await;
+                let _ = self.client.send_heartbeat().await;
             }
         }
 

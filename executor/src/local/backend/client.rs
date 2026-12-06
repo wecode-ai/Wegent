@@ -139,18 +139,18 @@ where
         Ok(Some(route_id))
     }
 
-    pub async fn send_heartbeat(&self, timeout: Duration) -> Result<bool, String> {
-        let response = self
-            .transport
-            .call(HEARTBEAT_EVENT, self.heartbeat_payload(), timeout)
-            .await?;
-        Ok(ack_success(&response))
-    }
-
-    pub async fn emit_liveness_heartbeat(&self) -> Result<(), String> {
-        self.transport
-            .emit(HEARTBEAT_EVENT, self.heartbeat_payload())
-            .await
+    pub async fn send_heartbeat(&self) -> Result<(), String> {
+        let timeout = self.config.heartbeat_timeout;
+        let response = tokio::time::timeout(
+            timeout,
+            self.transport
+                .call(HEARTBEAT_EVENT, self.heartbeat_payload(), timeout),
+        )
+        .await
+        .map_err(|_| "device:heartbeat timed out".to_owned())??;
+        ack_success(&response)
+            .then_some(())
+            .ok_or_else(|| "device heartbeat was rejected by backend".to_owned())
     }
 
     pub async fn pull_runtime_work(

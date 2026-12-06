@@ -34,6 +34,8 @@ struct RuntimeWorkPollTransport {
     close_handler: Arc<TestMutex<Option<ConnectionClosedHandler>>>,
     close_during_registration: Arc<AtomicBool>,
     register_ack: Arc<TestMutex<Option<Value>>>,
+    heartbeat_replies: Arc<TestMutex<std::collections::VecDeque<Value>>>,
+    heartbeat_calls: Arc<AtomicUsize>,
 }
 
 impl LocalBackendTransport for RuntimeWorkPollTransport {
@@ -56,12 +58,29 @@ impl LocalBackendTransport for RuntimeWorkPollTransport {
     ) -> TransportFuture<'a, Value> {
         Box::pin(async move {
             match event {
-                "device:register" => Ok(self
-                    .register_ack
-                    .lock()
-                    .unwrap()
-                    .clone()
-                    .unwrap_or_else(|| json!({"success": true}))),
+                "device:register" => {
+                    if self
+                        .close_during_registration
+                        .swap(false, AtomicOrdering::AcqRel)
+                    {
+                        let on_close = self.close_handler.lock().unwrap().clone().unwrap();
+                        on_close();
+                    }
+                    Ok(self
+                        .register_ack
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .unwrap_or_else(|| json!({"success": true})))
+                }
+                "device:heartbeat" => {
+                    self.heartbeat_calls.fetch_add(1, AtomicOrdering::AcqRel);
+                    let reply = self.heartbeat_replies.lock().unwrap().pop_front();
+                    match reply {
+                        Some(reply) => Ok(reply),
+                        None => std::future::pending().await,
+                    }
+                }
                 "runtime.tasks.pull" => {
                     assert!(payload["runner_catalog"]["models"].is_array());
                     let pull_index = self.pull_calls.fetch_add(1, AtomicOrdering::AcqRel);
@@ -112,18 +131,8 @@ impl LocalBackendTransport for RuntimeWorkPollTransport {
         })
     }
 
-    fn emit<'a>(&'a self, event: &'a str, _payload: Value) -> TransportFuture<'a, ()> {
-        Box::pin(async move {
-            if event == "device:heartbeat"
-                && self
-                    .close_during_registration
-                    .swap(false, AtomicOrdering::AcqRel)
-            {
-                let on_close = self.close_handler.lock().unwrap().clone().unwrap();
-                on_close();
-            }
-            Ok(())
-        })
+    fn emit<'a>(&'a self, _event: &'a str, _payload: Value) -> TransportFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
     }
 
     fn on(&self, _event: &str, _handler: EventHandler) {}
@@ -323,6 +332,33 @@ async fn heartbeat_reconnects_when_an_event_relay_marks_the_connection_unavailab
     .expect("connection status should trigger reconnect before the heartbeat interval");
 
     assert!(!stable_connection);
+    assert_eq!(transport.disconnect_calls.load(AtomicOrdering::Acquire), 1);
+}
+
+#[tokio::test]
+async fn heartbeat_reconnect_requires_consecutive_missing_confirmations() {
+    let transport = RuntimeWorkPollTransport::default();
+    transport.heartbeat_replies.lock().unwrap().extend([
+        json!({"error": "Device is not registered"}),
+        json!({"success": true}),
+        json!({"error": "Stale device connection"}),
+    ]);
+    let mut config = backend_config("local-device");
+    config.heartbeat_interval = Duration::ZERO;
+    config.heartbeat_timeout = Duration::from_millis(10);
+    let runner = LocalBackendRunner::new_for_app_sidecar(config, transport.clone())
+        .with_connection_status(Arc::new(AtomicBool::new(true)));
+
+    let was_healthy =
+        tokio::time::timeout(Duration::from_secs(1), runner.heartbeat_until_reconnect())
+            .await
+            .expect("two consecutive missing confirmations must trigger reconnect");
+
+    assert!(
+        was_healthy,
+        "the successful acknowledgement resets the failure count"
+    );
+    assert_eq!(transport.heartbeat_calls.load(AtomicOrdering::Acquire), 4);
     assert_eq!(transport.disconnect_calls.load(AtomicOrdering::Acquire), 1);
 }
 
