@@ -132,6 +132,7 @@ interface ProjectChatComposerProps {
   alwaysShowComposerToolbar?: boolean
   inputLeadingContext?: ReactNode
   contextHeader?: ReactNode
+  allowContextHeaderCollapse?: boolean
   /** Called when Backspace is pressed on an empty composer (e.g. dismiss Plugin Creator). */
   onDismissInputLeadingContext?: () => void
   toolbarLeadingContext?: ReactNode
@@ -227,6 +228,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       alwaysShowComposerToolbar = false,
       inputLeadingContext,
       contextHeader,
+      allowContextHeaderCollapse,
       onDismissInputLeadingContext,
       toolbarLeadingContext,
       projectWorkBarMiddleContext,
@@ -344,6 +346,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
           onConfigureSupervisor={onConfigureSupervisor}
           inputLeadingContext={inputLeadingContext}
           contextHeader={contextHeader}
+          allowContextHeaderCollapse={allowContextHeaderCollapse}
           onDismissInputLeadingContext={onDismissInputLeadingContext}
           hasToolbarLeadingContext={Boolean(toolbarLeadingContext)}
           planModeActive={planModeActive}

@@ -237,17 +237,15 @@ describe('ChatInput', () => {
       updatedAt: 1780000000000,
     }
 
-    render(
-      <ChatInput
-        value=""
-        onChange={vi.fn()}
-        onSubmit={vi.fn()}
-        disabled={false}
-        variant="desktop"
-        contextHeader={<div data-testid="work-item-context-summary">WORK-1 · 下一步：验收</div>}
-        goal={goal}
-      />
-    )
+    const props = {
+      value: '',
+      onChange: vi.fn(),
+      onSubmit: vi.fn(),
+      disabled: false,
+      variant: 'desktop' as const,
+      contextHeader: <div data-testid="work-item-context-summary">WORK-1 · 下一步：验收</div>,
+    }
+    const { rerender } = render(<ChatInput {...props} allowContextHeaderCollapse goal={goal} />)
 
     const rail = screen.getByTestId('composer-context-rail')
     const composer = screen.getByTestId('project-chat-composer-form')
@@ -264,6 +262,11 @@ describe('ChatInput', () => {
     expect(rail.compareDocumentPosition(screen.getByTestId('chat-message-input'))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING
     )
+    rerender(<ChatInput {...props} />)
+    expect(composer).not.toHaveAttribute('data-short-collapse', 'true')
+    rerender(<ChatInput {...props} allowContextHeaderCollapse />)
+    expect(composer).toHaveAttribute('data-short-collapse', 'true')
+    expect(composer).toContainElement(screen.getByTestId('work-item-context-summary'))
   })
 
   test('shows pending supervision as task context above the editor', () => {

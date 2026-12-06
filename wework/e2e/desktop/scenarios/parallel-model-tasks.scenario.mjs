@@ -139,7 +139,42 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
       'The initial message was clipped in one or more four-grid panes',
       uiTimeoutMs
     )
+    const focusedPane = `${split} section[data-focused="true"]`
+    const paneTitle = `${focusedPane} [data-testid^="workbench-pane-title-"]`
+    const forms = `${panes} ${testId('project-chat-composer-form')}`
+    const focusedForm = `${focusedPane} ${testId('project-chat-composer-form')}`
+    const collapses = `${forms}[data-short-collapse="true"][data-short-expanded="false"]`
+    const waitForCompactForms = () =>
+      until(
+        async () => JSON.parse(await control.command('getElementMetrics', collapses)),
+        boxes =>
+          boxes.length === GRID_MODELS.length &&
+          boxes.every(box => box.height > 0 && box.height <= 48),
+        'The four idle composers did not fit on one line',
+        uiTimeoutMs
+      )
+    await control.command('clickWhenEnabled', paneTitle, waitOptions)
+    await waitForCompactForms()
     await captureScreenshot(control, 'parallel-models-08-four-corners.png', 'body')
+
+    await control.command('clickWhenEnabled', `${focusedPane} ${composer}`, waitOptions)
+    await control.command(
+      'waitFor',
+      `${focusedForm}[data-short-expanded="true"] ${testId('composer-toolbar')}`,
+      waitOptions
+    )
+    await control.command(
+      'waitFor',
+      `${focusedForm} ${testId('composer-context-rail')}`,
+      waitOptions
+    )
+    await captureScreenshot(
+      control,
+      'parallel-models-09-four-corners-composer-expanded.png',
+      'body'
+    )
+    await control.command('clickWhenEnabled', paneTitle, waitOptions)
+    await waitForCompactForms()
 
     for (const [index, pane] of rectangles.entries()) {
       const address = pane.attributes['data-workbench-pane-host']

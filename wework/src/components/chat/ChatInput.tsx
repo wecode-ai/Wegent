@@ -62,6 +62,7 @@ import {
   useCallback,
   useContext,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -253,6 +254,7 @@ export interface ChatInputProps {
   onPause?: () => void
   showWorkspaceMenu?: boolean
   contextHeader?: ReactNode
+  allowContextHeaderCollapse?: boolean
   inputLeadingContext?: ReactNode
   onDismissInputLeadingContext?: () => void
   toolbarLeadingContext?: ReactNode
@@ -397,6 +399,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onPause,
     showWorkspaceMenu,
     contextHeader,
+    allowContextHeaderCollapse,
     inputLeadingContext,
     onDismissInputLeadingContext,
     toolbarLeadingContext,
@@ -471,6 +474,10 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   }
 
   const displayedGoal = visibleRuntimeGoal(goal)
+  const hasEventSubscriptions = useMemo(
+    () => connectionEventSubscriptions(eventSubscriptions).length > 0,
+    [eventSubscriptions]
+  )
   const inputPlaceholder = goalDraftActive
     ? t('workbench.goal_input_placeholder', 'WeWork 应该往哪个方向努力?')
     : (placeholder ?? t('workbench.input_placeholder', '随心输入'))
@@ -769,6 +776,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   ) : null
 
   if (variant === 'desktop') {
+    const hasExecutionContext = hasEventSubscriptions || Boolean(displayedGoal && !goalDraftActive)
     return (
       <PluginTrialSelectionContext.Provider value={controls.showTrialGuide}>
         <div className="w-full min-w-0">
@@ -877,11 +885,9 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             showWorkspaceMenu={showWorkspaceMenu}
             collapseWhenIdle={collapseWhenIdle}
             alwaysShowComposerToolbar={alwaysShowComposerToolbar || isMobile}
+            allowContextHeaderCollapse={allowContextHeaderCollapse && !hasExecutionContext}
             contextHeader={
-              (contextHeader ||
-                onCancelEventSubscription ||
-                connectionEventSubscriptions(eventSubscriptions).length > 0 ||
-                (displayedGoal && !goalDraftActive)) && (
+              (contextHeader || onCancelEventSubscription || hasExecutionContext) && (
                 <div
                   data-testid="composer-context-rail"
                   className={[

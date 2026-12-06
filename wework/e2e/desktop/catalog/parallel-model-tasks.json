@@ -11,6 +11,7 @@
     }
   },
   "paths": [
+    "packages/collaboration/src/composer/ProjectChatComposer.module.css",
     "packages/collaboration/src/controls/ModelSelector.tsx",
     "packages/collaboration/src/controls/ModelSelectorDesktopSources.tsx",
     "packages/collaboration/src/controls/ModelSelectorParallelOptions.tsx",
