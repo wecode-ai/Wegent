@@ -3713,6 +3713,24 @@ impl RuntimeWorkRpcHandler {
                     .entry(task_id.to_owned())
                     .or_default()
                     .insert(message_id.to_owned());
+                // A pre-dispatch cancellation settles an otherwise idle task.
+                // A different queued, preparing or running turn keeps ownership.
+                let _operation = self.turn_queue_operation.lock().await;
+                if let Some(link) = self.local_task_link(task_id).filter(|link| {
+                    !link.running
+                        && link.completed_at.is_none()
+                        && link.interaction_status.is_none()
+                        && matches!(link.status.as_str(), "active" | "pending")
+                        && !self.is_busy_local_task(task_id)
+                        && !self
+                            .turn_scheduler
+                            .lock()
+                            .expect("runtime turn scheduler lock should not be poisoned")
+                            .active_task_ids
+                            .contains_key(task_id)
+                }) {
+                    self.settle_cancelled_idle_task(task_id, runtime_session_id_from_link(&link));
+                }
             }
         }
         let mut response = self

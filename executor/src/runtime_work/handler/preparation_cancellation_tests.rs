@@ -112,6 +112,7 @@ async fn pending_message_cancel_does_not_stop_another_message_on_the_same_task()
             .unwrap();
         assert_eq!(response["accepted"], true);
         assert!(!handler.preparing_turns.lock().unwrap()["task"].cancellation_requested);
+        assert_eq!(handler.local_task_link("task").unwrap().status, "active");
     }
     assert_eq!(
         handler.cancelled_pending_sends.lock().unwrap()["task"],
