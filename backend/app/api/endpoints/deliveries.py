@@ -440,6 +440,13 @@ async def create_loop_item(
         )
 
     # Lock waits must leave the event loop free to finish other transactions.
+    if project.task_provider == "local" and not selected_automation_id:
+        item = await run_in_threadpool(
+            loop_item_service.create, db, project.id, current_user.id, values
+        )
+        db.refresh(item)
+        return _loop_item_response(db, item, current_user)
+
     created = await run_in_threadpool(
         loop_item_provider_router.create, db, project, current_user, values
     )
