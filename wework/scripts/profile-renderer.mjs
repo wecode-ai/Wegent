@@ -39,6 +39,7 @@ import {
 import {
   readRendererCatalogActivity,
   readRendererCpuDiagnostics,
+  resolveRendererLongFrames,
   sanitizeRendererCpuProfile,
 } from './renderer-profile-diagnostics.mjs'
 
@@ -1459,6 +1460,17 @@ export function createDesktopScenario({
             'utf8'
           ).catch(() => '')
           report.turnDeliveryTimings = readTurnDeliveryTimings(runtimeLog, turnUpdates)
+        }
+        if (exceededLimits.some(({ metric }) => metric === 'tenTaskCpuPercent')) {
+          const log = await readFile(
+            join(resultDir, 'electron-user-data', 'logs', 'runtime-launch.log'),
+            'utf8'
+          ).catch(() => '')
+          report.concurrentLongFrames = await resolveRendererLongFrames(
+            log,
+            rendererOrigin,
+            concurrentCpuSamples.foreground
+          ).catch(() => [])
         }
         await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), report)
         console.log('[renderer-profile]', JSON.stringify(measurements))

@@ -1,3 +1,4 @@
+import { SourceMap } from 'node:module'
 import { availableParallelism, loadavg } from 'node:os'
 import { withTimeout } from '../e2e/desktop/modules/shared.mjs'
 
@@ -72,4 +73,60 @@ export function readRendererCatalogActivity() {
     failed: counters?.failed ?? 0,
     pending: counters?.pending ?? 0,
   }
+}
+
+/** Resolve frame scripts against the exact assets served by the isolated renderer. */
+export async function resolveRendererLongFrames(log, origin, samples) {
+  const frames = []
+  const prefix = '[Wework] Runtime task create diagnostic '
+  for (const line of log.split('\n')) {
+    const index = line.indexOf(prefix)
+    if (index < 0 || !line.includes('"stage":"browser-long-frame"')) continue
+    try {
+      const frame = JSON.parse(line.slice(index + prefix.length))
+      const at = Date.parse(frame.timestamp) - frame.duration
+      if (at >= samples[0].atUnixMs && at <= samples.at(-1).atUnixMs) frames.push(frame)
+    } catch {
+      // A truncated log line must not discard the other samples.
+    }
+  }
+  const assets = new Map()
+  const longest = frames.sort((a, b) => b.duration - a.duration).slice(0, 8)
+  async function asset(source) {
+    if (!/^[\w.-]+\.js$/.test(source)) return null
+    const read = async suffix => {
+      const url = new URL('/wework/app/assets/' + source + suffix, origin)
+      const result = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(2000) })
+      if (!result.ok) throw new Error('Renderer asset unavailable')
+      return result.text()
+    }
+    if (!assets.has(source))
+      assets.set(
+        source,
+        Promise.all([read(''), read('.map')])
+          .then(([bundle, map]) => ({ bundle, map: new SourceMap(JSON.parse(map)) }))
+          .catch(() => null)
+      )
+    return assets.get(source)
+  }
+  return Promise.all(
+    longest.map(async frame => ({
+      ...frame,
+      scripts: await Promise.all(
+        frame.scripts.map(async script => {
+          if (!Number.isSafeInteger(script.position) || script.position < 0) return script
+          const files = await asset(script.source)
+          if (!files || script.position >= files.bundle.length) return script
+          const lines = files.bundle.slice(0, script.position).split('\n')
+          const entry = files.map.findEntry(lines.length - 1, lines.at(-1).length)
+          return {
+            ...script,
+            originalSource: entry.originalSource,
+            originalLine: entry.originalLine,
+            originalColumn: entry.originalColumn,
+          }
+        })
+      ),
+    }))
+  )
 }
