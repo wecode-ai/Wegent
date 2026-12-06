@@ -96,7 +96,9 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn reconcile_local_project_coordination(&self) {
-        let revoked = LocalTaskStore::open(self.task_store_path.as_ref())
+        let revoked = self
+            .issue_store_pool
+            .open(&self.task_store_path)
             .and_then(|store| store.reconcile_project_coordination_authority());
         let revoked = match revoked {
             Ok(rows) => rows,

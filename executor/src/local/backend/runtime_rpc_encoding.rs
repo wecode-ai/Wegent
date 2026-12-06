@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use flate2::{write::GzEncoder, Compression};
+use serde::{ser::SerializeMap, Serialize, Serializer};
 use serde_json::{json, value::RawValue, Value};
 use wegent_execution_contracts::ipc::AppIpcRuntimeResult;
 
@@ -54,16 +55,7 @@ impl TaskListEncoder {
             }
         }
 
-        let raw = if events.is_empty() {
-            serde_json::value::to_raw_value(&projection)?
-        } else {
-            let mut response = projection.clone();
-            for (workspace, task, history) in &events {
-                response["workspaces"][*workspace]["tasks"][*task]["runtimeHandle"]
-                    [CONNECTION_EVENT_SUBSCRIPTIONS] = (**history).clone();
-            }
-            serde_json::value::to_raw_value(&response)?
-        };
+        let raw = serialize_task_list(&projection, &events)?;
         let raw_size = raw.get().len();
         if raw_size <= APP_IPC_COMPRESSION_THRESHOLD_BYTES {
             return Ok(AppIpcRuntimeResult::Serialized(raw.into()));
@@ -88,6 +80,94 @@ impl TaskListEncoder {
             drop(replaced);
         }
         Ok(AppIpcRuntimeResult::Serialized(encoding))
+    }
+}
+
+// Only the objects on the history path need an overlay. All other values,
+// including the event histories, are serialized directly from the projection.
+fn serialize_task_list(
+    projection: &Value,
+    events: &[(usize, usize, Arc<Value>)],
+) -> serde_json::Result<Box<RawValue>> {
+    if events.is_empty() {
+        return serde_json::value::to_raw_value(projection);
+    }
+
+    // The task projection collects events in workspace and task display order.
+    let mut remaining = events;
+    let workspaces: Vec<_> = projection["workspaces"]
+        .as_array()
+        .expect("task inventory workspaces")
+        .iter()
+        .enumerate()
+        .map(|(workspace_index, workspace)| {
+            let count = remaining.partition_point(|event| event.0 == workspace_index);
+            let (mut workspace_events, rest) = remaining.split_at(count);
+            remaining = rest;
+            if workspace_events.is_empty() {
+                return WithField::Unchanged(workspace);
+            }
+
+            let tasks: Vec<_> = workspace["tasks"]
+                .as_array()
+                .expect("task inventory tasks")
+                .iter()
+                .enumerate()
+                .map(|(task_index, task)| {
+                    let count = workspace_events.partition_point(|event| event.1 == task_index);
+                    let (task_events, rest) = workspace_events.split_at(count);
+                    workspace_events = rest;
+                    let Some((_, _, history)) = task_events.last() else {
+                        return WithField::Unchanged(task);
+                    };
+                    WithField::Replaced(
+                        task,
+                        "runtimeHandle",
+                        WithField::Replaced(
+                            &task["runtimeHandle"],
+                            CONNECTION_EVENT_SUBSCRIPTIONS,
+                            history.as_ref(),
+                        ),
+                    )
+                })
+                .collect();
+            debug_assert!(workspace_events.is_empty());
+            WithField::Replaced(workspace, "tasks", tasks)
+        })
+        .collect();
+    debug_assert!(remaining.is_empty());
+
+    serde_json::value::to_raw_value(&WithField::Replaced(projection, "workspaces", workspaces))
+}
+
+enum WithField<'a, T> {
+    Unchanged(&'a Value),
+    Replaced(&'a Value, &'static str, T),
+}
+
+impl<T: Serialize> Serialize for WithField<'_, T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (object, field, replacement) = match self {
+            Self::Unchanged(value) => return value.serialize(serializer),
+            Self::Replaced(object, field, replacement) => (object, field, replacement),
+        };
+
+        let fields = object.as_object();
+        let existing = fields.is_some_and(|fields| fields.contains_key(*field));
+        let mut map = serializer.serialize_map(Some(
+            fields.map_or(0, |fields| fields.len()) + usize::from(!existing),
+        ))?;
+        for (key, value) in fields.into_iter().flatten() {
+            if key == field {
+                map.serialize_entry(key, replacement)?;
+            } else {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        if !existing {
+            map.serialize_entry(field, replacement)?;
+        }
+        map.end()
     }
 }
 
@@ -368,6 +448,34 @@ mod tests {
                 [0]["id"],
             "event"
         );
+    }
+
+    #[test]
+    fn task_history_encoding_preserves_workspace_and_field_order() {
+        let first = Arc::new(json!([{"message": "正在运行🙂"}]));
+        let last = Arc::new(json!([{"message": "完成"}]));
+        let events = vec![(0, 1, Arc::clone(&first)), (2, 0, Arc::clone(&last))];
+        let projection = json!({
+            "success": true,
+            "workspaces": [
+                {"name": "first", "tasks": [{}, {"runtimeHandle": {
+                    "id": "first",
+                    "connectionEventSubscriptions": [],
+                    "status": "running"
+                }}]},
+                {"name": "untouched", "tasks": [{}]},
+                {"name": "last", "tasks": [{"runtimeHandle": null}]}
+            ],
+            "total": 3
+        });
+        let mut expected = projection.clone();
+        expected["workspaces"][0]["tasks"][1]["runtimeHandle"][CONNECTION_EVENT_SUBSCRIPTIONS] =
+            (*first).clone();
+        expected["workspaces"][2]["tasks"][0]["runtimeHandle"][CONNECTION_EVENT_SUBSCRIPTIONS] =
+            (*last).clone();
+
+        let encoded = serialize_task_list(&projection, &events).unwrap();
+        assert_eq!(encoded.get(), serde_json::to_string(&expected).unwrap());
     }
 
     #[test]

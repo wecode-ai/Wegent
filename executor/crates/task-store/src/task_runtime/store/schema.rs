@@ -1,4 +1,4 @@
-use super::*;
+use super::{project_coordination_commands::COORDINATION_ACTIVE_EXECUTIONS_SQL, *};
 
 pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
     if schema_is_current(connection)? {
@@ -309,13 +309,14 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
     Ok(())
 }
 
-pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 11 FROM sqlite_master
+pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 14 FROM sqlite_master
          WHERE (type='table' AND name='binding_runtime_observations')
             OR (type = 'index'
          AND name IN ('ix_loop_items_bound_runtime_task', 'ix_loop_items_unfinished_arrangement_user',
                       'ix_coordination_assignment_attempt', 'ix_stand_in_role_request_root', 'ix_stand_in_role_request_parent',
                       'ix_loop_items_git_sent_event', 'ix_issue_feedback_owner', 'ix_exec_item_latest',
-                      'ix_loop_items_board_projection', 'ix_loop_items_runner_history'))";
+                      'ix_loop_items_board_projection', 'ix_loop_items_runner_history', 'ix_exec_runner_device_history',
+                      'ix_exec_coordination_review', 'ix_exec_local_queue'))";
 
 fn ensure_runtime_query_schema(connection: &Connection) -> Result<(), rusqlite::Error> {
     connection.execute_batch(&format!(
@@ -325,6 +326,13 @@ fn ensure_runtime_query_schema(connection: &Connection) -> Result<(), rusqlite::
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS ix_exec_item_latest
             ON loop_item_executions(loop_item_id, id DESC);
+         CREATE INDEX IF NOT EXISTS ix_exec_local_queue
+            ON loop_item_executions(id) WHERE execution_environment='local' AND status='queued';
+         CREATE INDEX IF NOT EXISTS ix_exec_coordination_review
+            ON loop_item_executions(id) WHERE {COORDINATION_ACTIVE_EXECUTIONS_SQL};
+         CREATE INDEX IF NOT EXISTS ix_exec_runner_device_history
+            ON loop_item_executions(loop_item_id, runtime_device_id)
+            WHERE runtime_device_id!='';
          CREATE INDEX IF NOT EXISTS ix_loop_items_board_projection
             ON loop_items(cloud_project_id, sort_order, updated_at DESC, id, {})
             WHERE resource_type='task' AND deleted_at IS NULL;

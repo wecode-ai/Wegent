@@ -50,23 +50,22 @@ impl LocalTaskStore {
         use std::sync::LazyLock;
         static BOARD_SQL: LazyLock<String> = LazyLock::new(|| {
             format!(
-                "SELECT 0, payload, description, metadata FROM (
+                "SELECT payload, description, metadata FROM (
                      SELECT {BOARD_ITEM_SQL} AS payload, description, metadata
                      FROM loop_items INDEXED BY ix_loop_items_board_projection
                      WHERE cloud_project_id=?1 AND resource_type='task' AND deleted_at IS NULL
                      ORDER BY sort_order, updated_at DESC, id
                  )
                  UNION ALL
-                 SELECT DISTINCT 1, json_array(t.id,binding.device_id,NULL), NULL, NULL
+                 SELECT DISTINCT NULL, t.id, binding.device_id
                  FROM loop_items t INDEXED BY ix_loop_items_board_projection
                  CROSS JOIN loop_items binding INDEXED BY ix_loop_items_runner_history
                     ON binding.loop_item_id=t.id
                  WHERE t.cloud_project_id=?1 AND t.resource_type='task' AND t.deleted_at IS NULL
                    AND binding.resource_type='execution' AND binding.device_id!=''
                  UNION ALL
-                 SELECT 1, json_array(t.id,NULL,
-                     json_array(e.id,e.status,e.observed_state,e.sync_state,
-                                a.name,a.title,a.metadata,e.completed_at)), NULL, NULL
+                 SELECT json_array(e.id,e.status,e.observed_state,e.sync_state,
+                                   a.name,a.title,a.metadata,e.completed_at), t.id, NULL
                  FROM (SELECT 1 WHERE EXISTS(SELECT 1 FROM loop_item_executions)) available
                  CROSS JOIN loop_items t INDEXED BY ix_loop_items_board_projection
                  CROSS JOIN loop_item_executions e ON e.id=(
@@ -80,13 +79,15 @@ impl LocalTaskStore {
                      ))
                  WHERE t.cloud_project_id=?1 AND t.resource_type='task' AND t.deleted_at IS NULL
                  UNION ALL
-                 SELECT DISTINCT 1, json_array(t.id,e.runtime_device_id,NULL), NULL, NULL
-                 FROM (SELECT 1 WHERE EXISTS(SELECT 1 FROM loop_item_executions)) available
+                 SELECT DISTINCT NULL, t.id, e.runtime_device_id
+                 FROM (SELECT 1 WHERE EXISTS(
+                     SELECT 1 FROM loop_item_executions INDEXED BY ix_exec_runner_device_history
+                     WHERE runtime_device_id!=''
+                 )) available
                  CROSS JOIN loop_items t INDEXED BY ix_loop_items_board_projection
-                 CROSS JOIN loop_item_executions e INDEXED BY ix_exec_item_latest ON e.loop_item_id=t.id
+                 CROSS JOIN loop_item_executions e INDEXED BY ix_exec_runner_device_history
+                     ON e.loop_item_id=t.id
                  WHERE t.cloud_project_id=?1 AND t.resource_type='task' AND t.deleted_at IS NULL
-                   AND CASE WHEN json_valid(t.metadata)
-                            THEN json_type(t.metadata,'$.runner_binding') END IS NULL
                    AND e.runtime_device_id!=''"
             )
         });
@@ -96,31 +97,31 @@ impl LocalTaskStore {
         let mut devices = HashMap::<String, HashSet<String>>::new();
         let mut executions = HashMap::new();
         while let Some(row) = rows.next()? {
-            if row.get::<_, i64>(0)? == 0 {
-                let mut item = decode_board_json::<LoopItem>(row, 1)?;
-                item.description = row.get(2)?;
-                item.metadata = row
-                    .get::<_, Option<String>>(3)?
-                    .and_then(|metadata| serde_json::from_str(&metadata).ok())
-                    .unwrap_or_else(|| json!({}));
-                items.push(item);
-                continue;
-            }
-            let (id, device, execution): (
-                String,
-                Option<String>,
-                Option<projections::ExecutionProjectionRow>,
-            ) = decode_board_json(row, 1)?;
-            if let Some(device) = device.filter(|device| !device.is_empty()) {
-                devices.entry(id.clone()).or_default().insert(device);
-            }
-            if let Some(execution) = execution {
-                executions.insert(id, execution.project());
+            // Board objects and execution arrays retain their JSON projection.
+            // Runner rows use native columns so SQLite can deduplicate device IDs directly.
+            match row.get_ref(0)? {
+                rusqlite::types::ValueRef::Null => {
+                    devices.entry(row.get(1)?).or_default().insert(row.get(2)?);
+                }
+                rusqlite::types::ValueRef::Text(payload) if payload.starts_with(b"[") => {
+                    let execution: projections::ExecutionProjectionRow = decode_board_json(row, 0)?;
+                    executions.insert(row.get::<_, String>(1)?, execution.project());
+                }
+                _ => {
+                    let mut item = decode_board_json::<LoopItem>(row, 0)?;
+                    item.description = row.get(1)?;
+                    item.metadata = row
+                        .get::<_, Option<String>>(2)?
+                        .and_then(|metadata| serde_json::from_str(&metadata).ok())
+                        .unwrap_or_else(|| json!({}));
+                    items.push(item);
+                }
             }
         }
         Ok(items
             .into_iter()
             .map(|mut item| {
+                // Use the deserialized metadata for routing, as point reads do.
                 if item.metadata.get("runner_binding").is_none() {
                     if let Some(devices) = devices.remove(&item.id) {
                         crate::task_runtime::runner_history::apply_devices(

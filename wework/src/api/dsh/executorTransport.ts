@@ -22,6 +22,7 @@ let disconnectExecutorEventStream: (() => void) | null = null
 const INITIAL_RECONNECT_DELAY_MS = 500
 const MAX_RECONNECT_DELAY_MS = 10_000
 const EVENT_DELIVERY_SLICE_MS = 8
+const EVENT_DELIVERY_BLOCK_SIZE = 256
 const modelDiagnosticsDeadline = performance.now() + 30_000
 const modelDiagnosticMethods = new Set([
   'runtime.tasks.list',
@@ -58,10 +59,10 @@ interface DshExecutorEventEnvelope {
   payload: Record<string, unknown>
 }
 
-interface PendingExecutorEvent {
-  event: DshExecutorEventEnvelope
+interface PendingExecutorEvents {
+  events: DshExecutorEventEnvelope[]
   throughSubscriber: number
-  next?: PendingExecutorEvent
+  next?: PendingExecutorEvents
 }
 
 interface DshExecutorErrorBody {
@@ -354,8 +355,9 @@ function connectDshExecutorEventStream(
   // microtask checkpoint (and a React commit) after each listener. Deliver
   // bursts together so presentation observes the ordered state once per slice.
   const delivery = new MessageChannel()
-  let head: PendingExecutorEvent | undefined
-  let tail: PendingExecutorEvent | undefined
+  let head: PendingExecutorEvents | undefined
+  let tail: PendingExecutorEvents | undefined
+  let headIndex = 0
   let deliveryScheduled = false
   function scheduleDelivery() {
     if (deliveryScheduled) return
@@ -371,9 +373,13 @@ function connectDshExecutorEventStream(
       | { status: string; sequence: number; startedAt: number; endedAt: number }
       | undefined
     while (head) {
-      const { event, throughSubscriber, next } = head
-      head = next
-      if (!head) tail = undefined
+      const { events, throughSubscriber, next } = head
+      const event = events[headIndex++]
+      if (headIndex === events.length) {
+        head = next
+        headIndex = 0
+        if (!head) tail = undefined
+      }
       const status =
         import.meta.env.VITE_WEWORK_E2E === 'true' && event.event === 'runtime.turn.updated'
           ? (event.payload.data as { status?: unknown } | undefined)?.status
@@ -425,10 +431,17 @@ function connectDshExecutorEventStream(
 
   function enqueue(event: DshExecutorEventEnvelope, throughSubscriber: number) {
     if (closed) return
-    const entry = { event, throughSubscriber }
-    if (tail) tail.next = entry
-    else head = entry
-    tail = entry
+    if (
+      tail?.throughSubscriber === throughSubscriber &&
+      tail.events.length < EVENT_DELIVERY_BLOCK_SIZE
+    ) {
+      tail.events.push(event)
+      return
+    }
+    const block = { events: [event], throughSubscriber }
+    if (tail) tail.next = block
+    else head = block
+    tail = block
     scheduleDelivery()
   }
 

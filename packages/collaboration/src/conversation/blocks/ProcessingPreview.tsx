@@ -87,7 +87,10 @@ export function ProcessingSummaryHeader({
       {isRunning || duration ? (
         <span className="ml-auto inline-flex shrink-0 items-center gap-1">
           {isRunning ? (
-            <CompositedSpinner className="h-3 w-3 text-blue-500" strokeWidth={1.8} />
+            <CompositedSpinner
+              className="h-3 w-3 text-blue-500 [contain:paint]"
+              strokeWidth={1.8}
+            />
           ) : null}
           {duration}
         </span>
@@ -176,10 +179,11 @@ export function LiveProcessingPreview({
 
   useLayoutEffect(() => {
     if (hasExpandedDetail) return
-    // Coalesce tool updates before reading layout for the preview's scroll position.
+    // Coalesce tool updates before scrolling the preview.
     const frame = requestAnimationFrame(() => {
       const scrollArea = scrollRef.current
-      if (scrollArea) scrollArea.scrollTop = scrollArea.scrollHeight
+      // The browser clamps the offset to the current scroll range.
+      if (scrollArea) scrollArea.scrollTop = Number.MAX_SAFE_INTEGER
     })
     return () => cancelAnimationFrame(frame)
   }, [rows.length, showThinking, hasExpandedDetail])

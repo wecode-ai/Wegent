@@ -3,7 +3,6 @@ import type { ChatCancelAck, ChatCancelPayload, ChatGuideAck, ChatGuidePayload }
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type { LocalExecutorEvent } from '@/desktop/localExecutor'
 import { observeRuntimePluginInvocation } from '@/features/plugins/pluginInvocationTelemetry'
-import { batchRuntimeConversationBlockNotifications } from '@/features/workbench/runtimeConversationCacheStore'
 import {
   isRuntimeChatStreamDebugEnabled,
   measureRuntimeStreamEvent,
@@ -177,27 +176,15 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
         (event.event === 'runtime.turn.updated' || event.event === 'response.created')
       const startedAt = measureHandler ? performance.now() : 0
       try {
-        const decoded = (decodedPayload ??= decodeResponseApiPayload(event.payload))
-        const deliver = () =>
+        measureRuntimeStreamEvent(event.event, () => {
           emitDecodedResponseApiEvent(
             subscription.handlers,
             event.event,
-            decoded,
+            (decodedPayload ??= decodeResponseApiPayload(event.payload)),
             subscription.state,
             { isDevelopment: import.meta.env.DEV }
           )
-        const blockId =
-          event.event === 'response.block.updated'
-            ? (decoded.data.blockId ?? decoded.data.block_id)
-            : undefined
-        const snapshot = decoded.data.block as { id?: unknown } | null | undefined
-        if (typeof blockId === 'string' && snapshot?.id === blockId) {
-          measureRuntimeStreamEvent(event.event, () =>
-            batchRuntimeConversationBlockNotifications(blockId, deliver)
-          )
-        } else {
-          measureRuntimeStreamEvent(event.event, deliver)
-        }
+        })
       } catch (error) {
         console.error('[Wework] Runtime chat stream handler failed', {
           event: event.event,

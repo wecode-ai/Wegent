@@ -51,6 +51,25 @@ describe("assistant view identity", () => {
     expect(updated.at(-1)?.blocks).toBe(previous.blocks);
   });
 
+  it("reuses display order while applying successive updates to the last reasoning block", () => {
+    const original = { ...turn, items: [text, reasoning] };
+    const previous = projectRuntimeConversationTurn(original).at(-1)!;
+    let turns = [original];
+    for (const contentDelta of [" the", " reply"]) {
+      turns = reduceRuntimeConversationTurns(turns, {
+        type: "block_updated",
+        subtaskId: turn.id!,
+        blockId: reasoning.id,
+        updates: { contentDelta, status: "streaming" },
+      });
+    }
+
+    const updated = projectRuntimeConversationTurn(turns[0]);
+    expect(updated).toEqual(projectRuntimeConversationTurn(structuredClone(turns[0])));
+    expect(updated.at(-1)?.streamingThinkingContent).toBe("Plan the reply");
+    expect(updated.at(-1)?.runtimeDisplayItems).toBe(previous.runtimeDisplayItems);
+  });
+
   it("projects the canonical turn identity on users whose request alias was rebound", () => {
     const result = projectRuntimeConversationTurn({
       ...turn,

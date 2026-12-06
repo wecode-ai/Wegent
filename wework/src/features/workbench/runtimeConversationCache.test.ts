@@ -44,7 +44,6 @@ import {
   takeInterruptedRuntimeConversationGuidance,
   restoreOptimisticallyInterruptedRuntimeConversation,
 } from './runtimeConversationCache'
-import { batchRuntimeConversationBlockNotifications } from './runtimeConversationCacheStore'
 import { getLatestRuntimeLiveActivityFromTurns } from './runtimeThinking'
 
 const address = {
@@ -169,25 +168,19 @@ describe('runtimeConversationCache', () => {
     const observed = vi.fn(() => getRuntimeConversationMessages(address).at(-1)?.blocks)
     const unsubscribe = subscribeRuntimeConversation(address, observed)
 
-    batchRuntimeConversationBlockNotifications('tool-1', () => {
-      applyRuntimeConversationAction(address, {
-        type: 'block_created',
+    applyRuntimeConversationAction(address, {
+      type: 'block_updated',
+      subtaskId: 'turn-1',
+      blockId: 'tool-1',
+      snapshotBlock: {
+        id: 'tool-1',
         subtaskId: 'turn-1',
-        block: {
-          id: 'tool-1',
-          subtaskId: 'turn-1',
-          type: 'tool',
-          toolName: 'bash',
-          status: 'done',
-          createdAt: 123,
-        },
-      })
-      applyRuntimeConversationAction(address, {
-        type: 'block_updated',
-        subtaskId: 'turn-1',
-        blockId: 'tool-1',
-        updates: { status: 'done', toolOutput: 'finished' },
-      })
+        type: 'tool',
+        toolName: 'bash',
+        status: 'done',
+        createdAt: 123,
+      },
+      updates: { status: 'done', toolOutput: 'finished' },
     })
 
     expect(observed).toHaveBeenCalledTimes(1)

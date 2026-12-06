@@ -63,7 +63,6 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         // Native marketplace edits and full config rewrites share one transaction boundary.
         let _configuration = self.bundled_plugin_marketplace_reconciliation.lock().await;
-        let name = target.plugin_key.clone();
         // Completed turns can still own live processes in the app-server.
         let _turn_admission = self.turn_queue_operation.lock().await;
         let active_tasks = self
@@ -72,19 +71,23 @@ impl RuntimeWorkRpcHandler {
             .expect("runtime turn scheduler lock should not be poisoned")
             .active_task_ids
             .len();
-        let background_terminals = self.background_terminal_count();
-        if active_tasks > 0 || background_terminals > 0 {
+        let (blocker, count) = if active_tasks > 0 {
+            ("active_tasks", active_tasks)
+        } else {
+            ("background_terminals", self.background_terminal_count())
+        };
+        if count > 0 {
             log_executor_event(
                 "bundled plugin cache synchronization deferred",
                 &[
-                    ("plugin", name),
+                    ("plugin", target.plugin_key),
                     ("reason", "scheduler_or_background".to_owned()),
-                    ("active_tasks", active_tasks.to_string()),
-                    ("background_terminals", background_terminals.to_string()),
+                    (blocker, count.to_string()),
                 ],
             );
             return Ok(json!({"status": "deferred", "updated": false}));
         }
+        let name = target.plugin_key.clone();
         let result = self
             .codex_app_server
             .mutate_configuration_if_idle(|| async move {

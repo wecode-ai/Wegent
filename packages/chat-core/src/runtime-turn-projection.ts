@@ -25,19 +25,18 @@ interface FlatTurnProjection {
   textOnly: boolean;
 }
 const flatTurnProjections = new WeakMap<RuntimeConversationTurn, FlatTurnProjection>();
-const precedingTextProjections = new WeakMap<RuntimeConversationTurn, FlatTurnProjection>();
+const precedingTailProjections = new WeakMap<RuntimeConversationTurn, FlatTurnProjection>();
 
-/** The reducer has replaced only the established last text item. Retain the
- * last rendered view across intermediate snapshots that never reach React. */
-export function retainProjectionForTailText(
+/** Keep the last rendered view across revisions that replace only the last item. */
+export function retainProjectionForTailItem(
   before: RuntimeConversationTurn,
   after: RuntimeConversationTurn,
 ) {
-  const projection = flatTurnProjections.get(before) ?? precedingTextProjections.get(before);
-  if (projection) precedingTextProjections.set(after, projection);
+  const projection = flatTurnProjections.get(before) ?? precedingTailProjections.get(before);
+  if (projection) precedingTailProjections.set(after, projection);
 }
 
-function extendTextProjection(
+function updateTailProjection(
   turn: RuntimeConversationTurn,
   previous: FlatTurnProjection,
 ): FlatTurnProjection | undefined {
@@ -45,21 +44,40 @@ function extendTextProjection(
   const items = message?.runtimeDisplayItems;
   const before = items?.at(-1);
   const after = turn.items.at(-1);
-  if (
-    !message ||
-    !items ||
-    before?.type !== "assistant_text" ||
-    after?.type !== "assistant_text" ||
-    before.id !== after.id
-  ) return;
-  const displayItems = items.slice();
-  displayItems[displayItems.length - 1] = { ...before, content: after.content };
+  if (!message || !items || !before || !after || before.id !== after.id) return;
+
+  let next: WorkbenchMessage;
+  if (before.type === "assistant_text" && after.type === "assistant_text") {
+    const displayItems = items.slice();
+    displayItems[displayItems.length - 1] = { ...before, content: after.content };
+    next = {
+      ...message,
+      content: message.content.slice(0, message.content.length - before.content.length) + after.content,
+      runtimeDisplayItems: displayItems,
+    };
+  } else {
+    const blocks = message.blocks;
+    const lastBlock = blocks?.at(-1);
+    if (
+      before.type !== "block" ||
+      after.type !== "block" ||
+      after.block.type !== "thinking" ||
+      !blocks ||
+      lastBlock?.type !== "thinking" ||
+      lastBlock.id !== after.block.id
+    ) return;
+
+    const nextBlocks = blocks.slice();
+    nextBlocks[nextBlocks.length - 1] = after.block;
+    next = {
+      ...message,
+      blocks: nextBlocks,
+      streamingThinkingContent: turn.streamingThinkingContent,
+    };
+  }
+
   const messages = previous.messages.slice();
-  messages[messages.length - 1] = {
-    ...message,
-    content: message.content.slice(0, message.content.length - before.content.length) + after.content,
-    runtimeDisplayItems: displayItems,
-  };
+  messages[messages.length - 1] = next;
   return { messages, textOnly: previous.textOnly };
 }
 
@@ -85,7 +103,7 @@ export function projectRuntimeConversationTurns(
   const hierarchy = turns.some(
     (turn) =>
       !flatTurnProjections.has(turn) &&
-      !precedingTextProjections.has(turn) &&
+      !precedingTailProjections.has(turn) &&
       turn.items.some(
         (item) =>
           item.type === "block" &&
@@ -97,9 +115,9 @@ export function projectRuntimeConversationTurns(
   return turns.flatMap((turn) => {
     const cached = flatTurnProjections.get(turn);
     if (cached && (!hierarchy || cached.textOnly)) return cached.messages;
-    const preceding = precedingTextProjections.get(turn);
+    const preceding = precedingTailProjections.get(turn);
     if (preceding && (!hierarchy || preceding.textOnly)) {
-      const updated = extendTextProjection(turn, preceding);
+      const updated = updateTailProjection(turn, preceding);
       if (updated) {
         flatTurnProjections.set(turn, updated);
         return updated.messages;

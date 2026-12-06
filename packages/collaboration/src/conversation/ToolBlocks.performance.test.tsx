@@ -182,7 +182,7 @@ describe('processing clock render isolation', () => {
     }
   })
 
-  it('follows a burst of tool rows with one layout read in the next frame', () => {
+  it('follows a burst of tool rows once in the next frame without reading its height', () => {
     const first = tool()
     const second = { ...first, id: 'second' }
     const third = { ...first, id: 'third' }
@@ -191,20 +191,26 @@ describe('processing clock render isolation', () => {
       '[data-testid="processing-live-preview-scroll"]'
     )!
     const readHeight = vi.fn(() => 400)
+    const writeOffset = vi.fn((offset: number) => {
+      scrollTop = Math.min(offset, 400)
+    })
+    let scrollTop = 0
     Object.defineProperty(viewport, 'scrollHeight', { get: readHeight })
+    Object.defineProperty(viewport, 'scrollTop', { get: () => scrollTop, set: writeOffset })
 
     render(<ToolBlocksDisplay blocks={[first, second]} isStreaming />)
     render(<ToolBlocksDisplay blocks={[first, second, third]} isStreaming />)
-    expect(readHeight).not.toHaveBeenCalled()
+    expect(writeOffset).not.toHaveBeenCalled()
 
     act(() => vi.advanceTimersToNextFrame())
-    expect(readHeight).toHaveBeenCalledTimes(1)
+    expect(readHeight).not.toHaveBeenCalled()
+    expect(writeOffset).toHaveBeenCalledTimes(1)
     expect(viewport.scrollTop).toBe(400)
 
     render(<ToolBlocksDisplay blocks={[first]} isStreaming />)
     render(null)
     act(() => vi.advanceTimersToNextFrame())
-    expect(readHeight).toHaveBeenCalledTimes(1)
+    expect(writeOffset).toHaveBeenCalledTimes(1)
   })
 
   it('keeps completed tool rows stable while reasoning streams into the live preview', () => {

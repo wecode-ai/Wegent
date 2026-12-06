@@ -399,46 +399,7 @@ export function scheduleStreamingConversationNotification(key: string): void {
   pendingStreamingNotifications.set(key, () => globalThis.clearTimeout(timer))
 }
 
-type RuntimeBlockAction = Extract<
-  RuntimePaneMessageAction,
-  { type: 'block_created' | 'block_updated' }
->
-let blockNotifications: { blockId: string; pending: Map<string, RuntimeBlockAction> } | undefined
-
-/** A native completion can merge its block and apply its patch synchronously. */
-export function batchRuntimeConversationBlockNotifications(
-  blockId: string,
-  handle: () => void
-): void {
-  const previous = blockNotifications
-  const pending = new Map<string, RuntimeBlockAction>()
-  blockNotifications = { blockId, pending }
-  try {
-    handle()
-  } finally {
-    blockNotifications = previous
-    for (const [key, action] of pending) deliverRuntimeConversationNotification(key, action)
-  }
-}
-
 export function notifyRuntimeConversation(
-  key: string,
-  action?: RuntimePaneMessageAction,
-  coalesced = false
-): void {
-  const batch = blockNotifications
-  if (
-    batch &&
-    ((action?.type === 'block_created' && action.block.id === batch.blockId) ||
-      (action?.type === 'block_updated' && action.blockId === batch.blockId))
-  ) {
-    batch.pending.set(key, action)
-    return
-  }
-  deliverRuntimeConversationNotification(key, action, coalesced)
-}
-
-function deliverRuntimeConversationNotification(
   key: string,
   action?: RuntimePaneMessageAction,
   coalesced = false

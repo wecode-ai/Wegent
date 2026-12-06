@@ -4,6 +4,7 @@ import type {
   RuntimeTokenUsageBreakdown,
 } from "./runtime";
 
+import { normalizeToolName as normalizeRuntimeToolName } from "./runtime-stream-helpers";
 import type { ChatStreamHandlers } from "./runtime-stream-types";
 
 const blockStateHandlers = ['onBlockCreated', 'onBlockUpdated'] as const
@@ -504,16 +505,15 @@ export function emitBlockUpdated(
     fileChanges?: ChatBlock["fileChanges"];
     renderPayload?: unknown;
   },
+  snapshot?: ChatBlock,
 ): void {
   if (!blockId) {
     warnDroppedResponseBlock(eventName, "missing_block_id", base, { updates });
     return;
   }
-  handlers.onBlockUpdated?.({
-    ...base,
-    blockId,
-    ...updates,
-  });
+  const payload = { ...base, blockId, ...updates };
+  if (snapshot) handlers.onBlockUpdated?.(payload, snapshot);
+  else handlers.onBlockUpdated?.(payload);
 }
 
 export function emitToolArgumentsUpdate(
@@ -641,16 +641,24 @@ export function emitResponseBlockUpdated(
   data: Record<string, unknown>,
 ): void {
   const block = data.block;
-  if (
-    handlers.onBlockCreated &&
-    typeof block === "object" &&
-    block !== null &&
-    !Array.isArray(block)
-  ) {
-    handlers.onBlockCreated({
-      ...base,
-      block: block as ChatBlock,
-    });
+  const blockId = stringField(data, "blockId") ?? stringField(data, "block_id");
+  let snapshot: ChatBlock | undefined;
+  if (typeof block === "object" && block !== null && !Array.isArray(block)) {
+    const candidate = block as ChatBlock;
+    if (
+      handlers.acceptsToolSnapshotUpdates &&
+      handlers.onBlockUpdated &&
+      candidate.type === "tool" &&
+      blockId !== undefined &&
+      candidate.id === blockId
+    ) {
+      const rawBlock = asRecord(block);
+      const toolName = stringField(rawBlock, "toolName") ?? stringField(rawBlock, "tool_name");
+      if (toolName && normalizeRuntimeToolName(toolName) !== "contextcompaction") {
+        snapshot = candidate;
+      }
+    }
+    if (!snapshot) handlers.onBlockCreated?.({ ...base, block: candidate });
   }
   if (!handlers.onBlockUpdated) return;
   const updates = recordField(data, "updates");
@@ -686,7 +694,7 @@ export function emitResponseBlockUpdated(
     handlers,
     "response.block.updated",
     base,
-    stringField(data, "blockId") ?? stringField(data, "block_id"),
+    blockId,
     {
       ...(typeof updates.content === "string" && { content: updates.content }),
       ...(typeof contentDelta === "string" && { contentDelta }),
@@ -721,6 +729,7 @@ export function emitResponseBlockUpdated(
       ...(completedAt !== undefined && { completedAt }),
       ...(durationMs !== undefined && { durationMs }),
     },
+    snapshot,
   );
 }
 

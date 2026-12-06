@@ -442,6 +442,52 @@ describe('DSH executor transport', () => {
     time.mockRestore()
   })
 
+  test('drains a batch across slices and keeps each frame’s subscription boundary', async () => {
+    const sources: FakeEventSource[] = []
+    vi.stubGlobal(
+      'EventSource',
+      class extends FakeEventSource {
+        constructor(url: string) {
+          super(url)
+          sources.push(this)
+        }
+      }
+    )
+    let elapsed = 0
+    const time = vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
+    const received: number[] = []
+    let firstSlice: number[] = []
+    const unsubscribe = subscribeDshExecutorEvents(event => {
+      received.push(event.sequence)
+      elapsed++
+      if (event.sequence === 1) queueMicrotask(() => (firstSlice = [...received]))
+    })
+    const lateListener = vi.fn()
+    let unsubscribeLate: (() => void) | undefined
+    try {
+      sources[0].onmessage?.({
+        data: JSON.stringify(
+          Array.from({ length: 300 }, (_, index) =>
+            eventEnvelope(index + 1, 'response.output_text.delta')
+          )
+        ),
+      } as MessageEvent<string>)
+      unsubscribeLate = subscribeDshExecutorEvents(lateListener)
+      emitExecutorEvent(sources[0].onmessage, eventEnvelope(301, 'response.completed'))
+
+      await vi.waitFor(() => expect(received).toHaveLength(301))
+      expect(received).toEqual(Array.from({ length: 301 }, (_, index) => index + 1))
+      expect(firstSlice).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+      expect(lateListener).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ sequence: 301 })
+      )
+    } finally {
+      unsubscribeLate?.()
+      unsubscribe()
+      time.mockRestore()
+    }
+  })
+
   test('shares one stream across subscribers and closes it after the last unsubscribe', async () => {
     const sources: FakeEventSource[] = []
     vi.stubGlobal(
