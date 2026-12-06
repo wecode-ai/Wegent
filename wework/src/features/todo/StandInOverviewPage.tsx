@@ -1155,7 +1155,11 @@ export function StandInOverviewPage({
             onRestoreTask={
               props.services.runtimeWorkApi
                 ? async address => {
-                    await props.services.runtimeWorkApi!.unarchiveConversation(address)
+                    const receipt =
+                      await props.services.runtimeWorkApi!.unarchiveConversation(address)
+                    if (!receipt.accepted) {
+                      throw new Error(receipt.error || t('workbench.archived_unarchive_failed'))
+                    }
                   }
                 : undefined
             }

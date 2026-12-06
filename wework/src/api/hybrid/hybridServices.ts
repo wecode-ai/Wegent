@@ -1501,7 +1501,7 @@ export function createHybridWorkbenchServices(
       const request = routeByAddress(address).unarchiveConversation(address)
       if (isLocalDeviceId(address.deviceId)) return request
       return request.then(response => {
-        invalidateCloudArchiveCache()
+        if (response.accepted) invalidateCloudArchiveCache()
         return response
       })
     },

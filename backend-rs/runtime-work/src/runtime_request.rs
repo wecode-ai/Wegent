@@ -440,7 +440,9 @@ fn runtime_rpc_failure(result: &Value, method: &str) -> RuntimeRpcError {
                 "runtime.tasks.guidance" if code == "no_active_turn" => {
                     Some(json!({ "guidanceReceipt": result }))
                 }
-                "runtime.tasks.rollback" | "runtime.tasks.compact" => {
+                "runtime.tasks.rollback"
+                | "runtime.tasks.compact"
+                | "runtime.archived_conversations.unarchive" => {
                     Some(json!({ "taskReceipt": result }))
                 }
                 _ => None,
@@ -1008,6 +1010,11 @@ mod tests {
                 "runtime.tasks.compact",
                 None,
                 "runtime task session is not ready",
+            ),
+            (
+                "runtime.archived_conversations.unarchive",
+                None,
+                "Failed to restore archived worktree",
             ),
         ] {
             let mut receipt = json!({
