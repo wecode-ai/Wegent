@@ -381,13 +381,16 @@ impl RuntimeWorkRpcHandler {
             || source.ephemeral
             || source.runtime != "codex"
             || runtime_owner::request_user_id(&request) != Some(owner)
-            || source.runtime_handle.get("personalRuntimeControlScope").is_some_and(|scope| {
-                !matches!(
-                    StandInPermissionSource::from_queued_value(Some(scope)),
-                    StandInPermissionSource::ControlSavedTask(saved)
-                        if Some(saved) == ControlAccountScope::from_connection(connection)
-                )
-            })
+            || source
+                .runtime_handle
+                .get("personalRuntimeControlScope")
+                .is_some_and(|scope| {
+                    !matches!(
+                        StandInPermissionSource::from_queued_value(Some(scope)),
+                        StandInPermissionSource::ControlSavedTask(saved)
+                            if Some(saved) == ControlAccountScope::from_connection(connection)
+                    )
+                })
             || crate::workbench_control::restricted_request(&request)
             || !super::turns::personal_runtime_scope(&request, &source.runtime_handle)
             || payload["source"]["deviceId"].as_str() != Some(current_route.as_str())
@@ -407,7 +410,10 @@ impl RuntimeWorkRpcHandler {
             "title": payload["title"],
         });
         if !payload["modelSelection"].is_null() && !payload["modelSelection"].is_object() {
-            return Err(AppIpcError::new("bad_request", "modelSelection must be an object"));
+            return Err(AppIpcError::new(
+                "bad_request",
+                "modelSelection must be an object",
+            ));
         }
         let saved_selection = source
             .runtime_handle
@@ -420,7 +426,8 @@ impl RuntimeWorkRpcHandler {
         if let Some(mut selection) =
             super::creation::normalized_selection(&json!({"modelSelection": selection}))?
         {
-            let requested_options = super::creation::normalized_model_options(&selection["options"]);
+            let requested_options =
+                super::creation::normalized_model_options(&selection["options"]);
             let mut options = serde_json::Map::new();
             for key in [
                 "runnerModelProvider",

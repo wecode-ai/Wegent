@@ -259,7 +259,8 @@ where
                     .and_then(Value::as_str)
                     .unwrap_or("<missing>")
                     .to_owned();
-                let app_fork = config.device_type == "app" && method == "runtime.tasks.fork_at_turn";
+                let app_fork =
+                    config.device_type == "app" && method == "runtime.tasks.fork_at_turn";
                 if config.device_type == "app" {
                     // Scoped grants are issued by the Backend after validating the caller.
                     let access_scope = payload.get("appTaskAccessScope").and_then(Value::as_str);

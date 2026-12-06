@@ -192,7 +192,9 @@ impl RuntimeWorkRpcHandler {
 
         // Codex discovery only exposes model/list. Keep the user-selected model
         // lookup on this runtime and skip the multi-runtime catalog and merge.
-        let catalog = self.list_codex_models(json!({"includeHidden": false})).await?;
+        let catalog = self
+            .list_codex_models(json!({"includeHidden": false}))
+            .await?;
         let configs: Vec<_> = catalog["data"]
             .as_array()
             .into_iter()
@@ -211,7 +213,9 @@ impl RuntimeWorkRpcHandler {
             [] => Err(creation_error(
                 "Selected model is unavailable on this device; refresh the Wework model catalog",
             )),
-            _ => Err(creation_error("Model provider is ambiguous; select an exact provider")),
+            _ => Err(creation_error(
+                "Model provider is ambiguous; select an exact provider",
+            )),
         }
     }
 

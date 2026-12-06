@@ -512,13 +512,29 @@ fn app_fork_requires_the_exact_registered_source_and_target() {
         "source": {"deviceId":"app-record-72"},
         "target": {"deviceId":"app-record-72"},
     });
-    assert!(same_app_fork_route(&payload, "app-record-72", "app-record-72"));
-    assert!(!same_app_fork_route(&payload, "shared-host", "app-record-72"));
+    assert!(same_app_fork_route(
+        &payload,
+        "app-record-72",
+        "app-record-72"
+    ));
+    assert!(!same_app_fork_route(
+        &payload,
+        "shared-host",
+        "app-record-72"
+    ));
     payload["source"]["deviceId"] = json!("app-record-73");
-    assert!(!same_app_fork_route(&payload, "app-record-72", "app-record-72"));
+    assert!(!same_app_fork_route(
+        &payload,
+        "app-record-72",
+        "app-record-72"
+    ));
     payload["source"]["deviceId"] = json!("app-record-72");
     payload["target"]["deviceId"] = json!("app-record-73");
-    assert!(!same_app_fork_route(&payload, "app-record-72", "app-record-72"));
+    assert!(!same_app_fork_route(
+        &payload,
+        "app-record-72",
+        "app-record-72"
+    ));
 }
 
 fn same_app_fork_route(payload: &Value, submitted_device: &str, logical_device: &str) -> bool {

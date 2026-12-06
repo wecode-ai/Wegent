@@ -492,10 +492,12 @@ impl RuntimeWorkRpcHandler {
             if let ("runtime.tasks.fork_at_turn", Some(owner)) =
                 (method.as_str(), data["appForkOwnerUserId"].as_i64())
             {
-                let denied = || AppIpcError::new(
-                    "permission_denied",
-                    "A current App connection for the task owner is required",
-                );
+                let denied = || {
+                    AppIpcError::new(
+                        "permission_denied",
+                        "A current App connection for the task owner is required",
+                    )
+                };
                 let (backend_url, binding) = socket.as_ref().ok_or_else(denied)?;
                 let connection = self
                     .verified_grant_connection()

@@ -1237,7 +1237,9 @@ impl RuntimeWorkRpcHandler {
             supervisor_evaluating: Arc::new(Mutex::new(HashSet::new())),
             supervisor_model_configs: Arc::new(Mutex::new(HashMap::new())),
             runtime_model_configs: Arc::new(Mutex::new(HashMap::new())),
-            creation_model_profiles: Arc::new(Mutex::new(creation::CreationModelProfiles::default())),
+            creation_model_profiles: Arc::new(Mutex::new(
+                creation::CreationModelProfiles::default(),
+            )),
             submitted_model_bindings: Arc::new(Mutex::new(HashMap::new())),
             local_runner_models: Arc::new(Mutex::new(runner_catalog::LocalRunnerModels::default())),
             active_collaboration_rounds: Arc::new(Mutex::new(HashSet::new())),
