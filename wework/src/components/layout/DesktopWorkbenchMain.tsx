@@ -1,3 +1,4 @@
+import type { RuntimeTaskAddress } from '@/types/api'
 import { WORKBENCH_MAIN_HEADER_PORTAL_ID } from '@/components/topnav/TitlebarActionsPortal'
 import {
   defaultAppearance,
@@ -27,7 +28,7 @@ import type {
   LocalHarnessWorkbenchSession,
 } from './localHarnessWorkbench'
 import {
-  getRuntimeWorkbenchPaneKeys,
+  indexRuntimeWorkbenchPanes,
   getWorkbenchPaneKey,
   resolveRuntimeWorkbenchPane,
   type WorkbenchPaneIdentity,
@@ -114,10 +115,11 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     [onLocalHarnessSessionClose, handleLocalHarnessSessionExit]
   )
 
-  const runtimePaneKeys = useMemo(
-    () => getRuntimeWorkbenchPaneKeys(state.runtimeWork),
+  const runtimePanes = useMemo(
+    () => indexRuntimeWorkbenchPanes(state.runtimeWork),
     [state.runtimeWork]
   )
+  const runtimePaneKeys = useMemo(() => [...runtimePanes.keys()], [runtimePanes])
   const activePaneKey = getWorkbenchPaneKey(props.activePane)
   const resolvePane = useCallback(
     (paneKey: string) => {
@@ -132,14 +134,14 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
         activeLayout?.root.type === 'pane' &&
         activeLayout.root.paneKey === paneKey &&
         paneKey.startsWith('runtime:') &&
-        !runtimePaneKeys.includes(paneKey)
+        !runtimePanes.has(paneKey)
       return canShowBlankStartupPane ? props.activePane : null
     },
     [
       activePaneKey,
       props.activePane,
       props.splitGroups?.activeLayout,
-      runtimePaneKeys,
+      runtimePanes,
       state.runtimeWork,
     ]
   )
@@ -256,6 +258,17 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     },
     [focusLayoutPane, focusPane]
   )
+  const groupLaunchedTasks = splitGroups?.groupLaunchedTasks
+  const onParallelTasksReady = useCallback(
+    (sourcePaneKey: string, addresses: readonly RuntimeTaskAddress[]) =>
+      groupLaunchedTasks?.(
+        addresses.map(currentRuntimeTask =>
+          getWorkbenchPaneKey({ currentRuntimeTask, currentProject: null })
+        ),
+        sourcePaneKey
+      ),
+    [groupLaunchedTasks]
+  )
   const renderWorkbenchPane = useCallback(
     (pane: WorkbenchPaneIdentity) => (
       <DesktopWorkbenchPane
@@ -276,6 +289,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
         initialWorkspaceState={workspaceSource.readPaneWorkspaceState(getWorkbenchPaneKey(pane))}
         onWorkspaceStateChange={rememberPaneWorkspaceState}
         onRuntimeTaskCreated={transferPaneWorkspaceState}
+        onParallelTasksReady={groupLaunchedTasks ? onParallelTasksReady : undefined}
         onLocalHarnessSessionStarted={registerLocalHarnessSession}
         localHarnessSessions={localHarnessSessions}
         activeLocalHarnessSession={
@@ -301,6 +315,8 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       markBrowserOpenRequestHandled,
       rememberPaneWorkspaceState,
       transferPaneWorkspaceState,
+      groupLaunchedTasks,
+      onParallelTasksReady,
       registerLocalHarnessSession,
       localHarnessSessions,
       activePaneKey,

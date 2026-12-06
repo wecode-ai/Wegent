@@ -145,19 +145,22 @@ const script = execFileSync(
   ],
   { input: workflow, encoding: "utf8" },
 );
-for (const [buildResult, shardResult, expected] of [
+for (const [buildResult, shardResult, expected, scheduled = "true"] of [
   ["success", "success", 0],
   ["skipped", "success", 1],
   ["success", "skipped", 1],
   ["failure", "success", 1],
   ["success", "failure", 1],
   ["success", "cancelled", 1],
+  ["failure", "skipped", 1],
+  ["failure", "skipped", 0, "false"],
 ]) {
-  const result = spawnSync("bash", ["-c", script], {
+  const result = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
     env: {
       ...process.env,
       CHANGES_RESULT: "success",
-      RUN_WINDOWS_DESKTOP_CORE_E2E: "true",
+      GITHUB_STEP_SUMMARY: "/dev/null",
+      RUN_WINDOWS_DESKTOP_CORE_E2E: scheduled,
       WINDOWS_DESKTOP_CORE_BUILD_RESULT: buildResult,
       WINDOWS_DESKTOP_CORE_E2E_RESULT: shardResult,
     },
@@ -167,6 +170,17 @@ for (const [buildResult, shardResult, expected] of [
     result.status,
     expected,
     `${buildResult}/${shardResult}: ${result.stdout}${result.stderr}`,
+  );
+  const unsuccessful = [];
+  if (scheduled === "true" && buildResult !== "success") {
+    unsuccessful.push(`- Windows Wework desktop Core E2E build completed with: ${buildResult}`);
+  }
+  if (scheduled === "true" && shardResult !== "success") {
+    unsuccessful.push(`- Windows Wework desktop Core E2E completed with: ${shardResult}`);
+  }
+  assert.deepEqual(
+    result.stdout.split("\n").filter((line) => line.startsWith("- ")),
+    unsuccessful,
   );
 }
 assert.ok(

@@ -1,3 +1,5 @@
+import type { RuntimeMessageSequenceBatch } from '@/api/runtimeMessageSequence'
+import type { CodeCommentContext } from '@/types/workspace-files'
 import type {
   Attachment,
   ModelSelectionConfig,
@@ -27,6 +29,11 @@ export interface SendRequestUserInputResponseOptions {
 }
 
 export interface RuntimePaneSendOptions {
+  initialMessageSequence?: RuntimeMessageSequenceBatch
+  initialSequenceCodeComments?: CodeCommentContext[]
+  prepareInitialMessageSequence?: (deviceId: string) => Promise<RuntimeMessageSequenceBatch>
+  sequenceDraftScope?: string
+  onSequenceModelSelection?: (selection: ModelSelectionConfig | null | undefined) => void
   standaloneAttachments?: Attachment[]
   // Identifies the draft attachment whose full UI group belongs to a standalone submission.
   draftAttachmentSourceId?: number
@@ -38,12 +45,16 @@ export interface RuntimePaneSendOptions {
   runtimeExecutablePath?: string
   runtimePermissionMode?: 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions'
   modelSelection?: ModelSelectionConfig | null
+  parallelModels?: readonly { label: string; selection: ModelSelectionConfig }[]
+  onParallelTaskReady?: (address: RuntimeTaskAddress, onError: (error: unknown) => void) => void
+  onParallelTasksReady?: (addresses: readonly RuntimeTaskAddress[]) => void
   additionalContext?: RuntimeAdditionalContext
   cloudProjectId?: string
   origin?: RuntimeTaskCreateRequest['origin']
   initialSupervisor?: RuntimeSupervisorCreateInput | null
   wegentTeamId?: number
   onRuntimeTaskCreated?: (address: RuntimeTaskAddress) => void
+  onRuntimeTaskCreationAbandoned?: (address: RuntimeTaskAddress) => void
   onRuntimeTaskReady?: (address: RuntimeTaskAddress) => void
 }
 
@@ -58,6 +69,7 @@ export interface SendRuntimeMessageOptions {
 export interface RuntimeMessageSendResult {
   accepted: boolean
   queued: boolean
+  sequenceQueued?: boolean
   queuePosition?: number | null
   guidanceTurnId?: string
 }

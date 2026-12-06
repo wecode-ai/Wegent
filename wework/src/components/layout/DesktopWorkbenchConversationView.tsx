@@ -1,3 +1,5 @@
+import { ComposerMessageSequenceQueue } from '@/components/chat/composer/ComposerMessageSequenceQueue'
+import { useDesktopPaneMessageSequence } from './useDesktopPaneMessageSequence'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
 import { useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react'
 import { ConversationEventContext } from '@/components/chat/composer/ConversationEventContext'
@@ -42,9 +44,11 @@ import { runtimeProjectWorkKey } from '@/lib/runtime-project'
 import { TaskIssueShare, type TaskIssueShareHandle } from '@/features/todo/TaskIssueShare'
 import { WorkbenchHarnessModelSelector } from './WorkbenchHarnessModelSelector'
 import { WorkbenchHarnessSelector } from './WorkbenchHarnessSelector'
+import { useWorkbenchParallelModels } from './useWorkbenchParallelModels'
 import { requestOpenCloudDeviceSettings } from './workbenchShellEvents'
 import { WorktreeCreationStatus } from './WorktreeCreationStatus'
 import type { PaneTranscript } from './workbenchPaneConversationPresentation'
+import type { RuntimeTaskAddress } from '@/types/api'
 
 function DesktopTranscript({
   transcript,
@@ -152,6 +156,7 @@ export function DesktopWorkbenchConversationView({
     activeNewChatRuntime,
     activeHarnessDisplayError,
     submitWorkbenchInput,
+    canLaunchParallelTasks,
     workbenchTitle,
     pendingRequestUserInput,
     paneQueuedMessages,
@@ -194,10 +199,73 @@ export function DesktopWorkbenchConversationView({
     clearCurrentGoal,
     showPageTopBar,
   } = model
+  const sequenceTask =
+    currentRuntimeTask &&
+    !currentRuntimeTask.projectSession &&
+    !currentRuntimeTask.runtimeHandle?.origin &&
+    !runtimeTaskSummary?.parent &&
+    (currentRuntimeUsesCodex || currentRuntimeTask.runtime === 'claude_code')
+      ? currentRuntimeTask
+      : null
+  const messageSequenceTarget = useDesktopPaneMessageSequence({
+    scope: paneSession.scopeKey,
+    draftOwner: paneSession.draftStore,
+    task: sequenceTask,
+    optimistic: runtimeTaskSummary?.optimistic === true,
+    deviceId: activeDeviceId,
+    devices,
+    services,
+    create:
+      !currentRuntimeTask &&
+      (activeNewChatRuntime === 'codex' || activeNewChatRuntime === 'claude_code')
+        ? async (batch, prepare, bind, modelSnapshot) => {
+            const first = batch.steps[0]
+            let address: RuntimeTaskAddress | undefined
+            await submitWorkbenchInput(first.content, {
+              initialMessageSequence: batch,
+              initialSequenceCodeComments:
+                first.mode === 'goal' ? undefined : paneSession.codeCommentContexts,
+              prepareInitialMessageSequence: prepare,
+              sequenceDraftScope: paneSession.scopeKey,
+              standaloneAttachments: first.attachments ?? [],
+              ...(modelSnapshot.selection !== undefined
+                ? { modelSelection: modelSnapshot.selection }
+                : {}),
+              onSequenceModelSelection: selection => {
+                modelSnapshot.selection = selection
+              },
+              onRuntimeTaskCreated: bind,
+              onRuntimeTaskReady: ready => {
+                address = ready
+              },
+            })
+            if (!address) throw new Error(t('workbench.message_sequence_submit_failed'))
+            return address
+          }
+        : undefined,
+  })
+
   const { messages: paneMessages, transcript } = paneSession
   const hasTask = currentRuntimeTask !== null
   const transcriptLoading = paneSession.transcriptLoading
   const selectionSharingMounted = hasTask && paneVisible && workbenchVisible
+  const parallelComposer = useWorkbenchParallelModels({
+    enabled:
+      canLaunchParallelTasks &&
+      !hasTask &&
+      !paneSession.goalDraftActive &&
+      activeNewChatRuntime === 'codex',
+    projectChat: paneModelChat,
+    submit: submitWorkbenchInput,
+    setError: paneSession.setError,
+  })
+  const newTaskChat = useMemo(
+    () =>
+      parallelComposer.selection
+        ? { ...projectChatWithModelSelectorSignal, parallelSelection: parallelComposer.selection }
+        : projectChatWithModelSelectorSignal,
+    [parallelComposer.selection, projectChatWithModelSelectorSignal]
+  )
   const composerContextHeader = useMemo(
     () =>
       (projectSpaceContext || hasTask) && (
@@ -562,6 +630,12 @@ export function DesktopWorkbenchConversationView({
                                       }
                                     />
                                   )}
+                                  {messageSequenceTarget?.queue && (
+                                    <ComposerMessageSequenceQueue
+                                      key={paneSession.scopeKey}
+                                      {...messageSequenceTarget.queue}
+                                    />
+                                  )}
                                   <ScopedDraftChatInput
                                     alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                                     autoFocus
@@ -571,6 +645,7 @@ export function DesktopWorkbenchConversationView({
                                     writeDraft={paneSession.setInputForScope}
                                     onDraftEdit={paneSession.onDraftEdit}
                                     onSubmit={submitPaneInput}
+                                    messageSequenceTarget={messageSequenceTarget}
                                     disabled={composerDisabled || !paneVisible || !workbenchVisible}
                                     showPluginPicker={!hasConversation}
                                     submitDisabled={paneSession.status.isSubmitting}
@@ -595,6 +670,7 @@ export function DesktopWorkbenchConversationView({
                                     }
                                     onSelectCloudProject={handleSelectCloudProject}
                                     contextHeader={composerContextHeader}
+                                    allowContextHeaderCollapse
                                     isStreaming={paneIsBusy}
                                     onPause={pauseCurrentResponse}
                                     onCompactContext={
@@ -824,7 +900,8 @@ export function DesktopWorkbenchConversationView({
                         paneSession.onDraftEdit()
                         setCentralHarnessError(null)
                       }}
-                      onSubmit={submitWorkbenchInput}
+                      onSubmit={parallelComposer.submit}
+                      messageSequenceTarget={messageSequenceTarget}
                       disabled={
                         centralHarnessStarting ||
                         ((activeNewChatRuntime === 'codex' ||
@@ -857,7 +934,7 @@ export function DesktopWorkbenchConversationView({
                           : t('workbench.input_placeholder', '随心输入')
                       }
                       variant="desktop"
-                      projectChat={projectChatWithModelSelectorSignal}
+                      projectChat={newTaskChat}
                       projectWork={emptyProjectWork}
                       projectWorkBarMiddleContext={projectSpaceContext}
                       projectWorkBarTrailingContext={

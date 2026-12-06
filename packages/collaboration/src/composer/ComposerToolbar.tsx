@@ -16,7 +16,7 @@ import {
 } from './ComposerSendButton'
 import { ComposerModePill, GoalDraftPill } from './GoalDraftPill'
 
-import type { ModelSelectorCloseReason } from '../controls/model-selector-types'
+import type { ModelSelectorCloseReason, ParallelModelSelection } from '../controls/model-selector-types'
 
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
@@ -49,6 +49,7 @@ export interface ComposerToolbarProps {
   selectedModel: UnifiedModel | null
   activeModel?: UnifiedModel | null
   selectedModelOptions: ModelOptions
+  parallelSelection?: ParallelModelSelection
   modelSelectorOpenSignal?: number
   onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
   isModelSelectionReady: boolean
@@ -103,6 +104,7 @@ export function ComposerToolbar({
   selectedModel,
   activeModel,
   selectedModelOptions,
+  parallelSelection,
   modelSelectorOpenSignal,
   onModelSelectorOpenChange,
   onSelectModel,
@@ -269,6 +271,7 @@ export function ComposerToolbar({
               selectedModel: displayedSelectedModel,
               selectedModelOptions: selectedModelOptions,
               nextTurn: isStreaming && modelChangePending,
+              parallelSelection,
               openSignal: modelSelectorOpenSignal,
               onOpenChange: onModelSelectorOpenChange,
               disabled: disabled,

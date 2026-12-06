@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from '@/hooks/useTranslation'
-import { updateAppPreferences, type QuickPhrase } from '@/desktop/appPreferences'
+import { updateAppPreferences } from '@/desktop/appPreferences'
+import type { QuickPhraseEntry } from '@wegent/chat-core/composer-quick-phrases'
 import { useQuickPhrases } from '@/hooks/useQuickPhrases'
 import { SettingsPage, SettingsPageHeader } from '@/components/settings/settings-ui'
 import { track } from '@/telemetry/client'
@@ -14,7 +15,7 @@ export function QuickPhrasesSettingsPage() {
   const phrases = useQuickPhrases()
   const [error, setError] = useState('')
 
-  const save = async (next: QuickPhrase[], action: QuickPhraseChangeAction) => {
+  const save = async (next: QuickPhraseEntry[], action: QuickPhraseChangeAction) => {
     try {
       await updateAppPreferences({ quickPhrases: next })
       setError('')

@@ -5,6 +5,7 @@ import {
   closeActiveWorkbenchPane,
   focusActiveWorkbenchPane,
   getActiveWorkbenchLayout,
+  groupLaunchedWorkbenchTasks,
   placeActiveWorkbenchTask,
   splitActiveWorkbenchPane,
   updateActiveWorkbenchSplitSizes,
@@ -74,6 +75,11 @@ export function useWorkbenchSplitGroups({
       ),
     [activePaneKey, commit]
   )
+  const groupLaunchedTasks = useCallback(
+    (paneKeys: readonly string[], sourcePaneKey: string) =>
+      commit(current => groupLaunchedWorkbenchTasks(current, paneKeys, sourcePaneKey)),
+    [commit]
+  )
   const updateSizes = useCallback(
     (splitId: string, sizes: Record<string, number>) =>
       commit(current => updateActiveWorkbenchSplitSizes(current, splitId, sizes)),
@@ -90,6 +96,7 @@ export function useWorkbenchSplitGroups({
       closePane,
       splitPane,
       placeTask,
+      groupLaunchedTasks,
       updateSizes,
     }),
     [
@@ -98,6 +105,7 @@ export function useWorkbenchSplitGroups({
       closePane,
       focusPane,
       placeTask,
+      groupLaunchedTasks,
       splitMode,
       splitPane,
       state,

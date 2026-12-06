@@ -4,9 +4,20 @@ import { includeDraftAttachmentGroup } from '@wegent/collaboration/composer'
 
 import i18n from '@/i18n'
 
+import { isRuntimeConversationArchived } from '@/features/workbench/runtimeConversationCacheStore'
 import { isRuntimeTaskBusyError } from '@/features/workbench/runtimePaneStatus'
+import {
+  enqueueSequenceFollower,
+  readSequenceAdmission,
+} from '@/features/workbench/runtimeMessageSequenceAdmission'
+import { hasWaitingSequenceFollowers } from '@/features/workbench/runtimeConversationCache'
+import { getRuntimeConversationQueueController } from '@/features/workbench/runtimeConversationQueueController'
 import { runtimeTaskLifecycleTransitionChanged } from '@/features/workbench/runtimeTaskLifecycle'
 
+import type {
+  RuntimeTaskLaunchBatch,
+  SendCurrentInputOptions,
+} from '@/features/workbench/workbenchContextTypes'
 import { resolveAutomaticModel } from '@/features/workbench/runtimeModelSelection'
 import { toSelectionConfig } from '@/features/workbench/workbenchModelSelection'
 import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
@@ -94,6 +105,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       codeCommentContexts: draftCodeComments,
       compactRuntimePaneTask,
       currentRuntimeTask,
+      draftStore,
       goalDraftActive,
       getInput,
       getInputRevisionForScope,
@@ -106,6 +118,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       queuedMessageBusyBlocks,
       resetAttachments: resetDraftAttachments,
       sendCurrentInput,
+      sendRuntimePaneMessage,
       setGoalDraftActiveForScope,
       setRuntimeGoal,
     } = sessionOwner.frame
@@ -127,12 +140,24 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       setQueuedMessages,
     } = sessionOwner.commands
 
+    const sequenceAdmission = options.sequenceDraftScope
+      ? readSequenceAdmission(draftStore, options.sequenceDraftScope)
+      : undefined
+    if (options.sequenceDraftScope && !sequenceAdmission?.scopes.has(inputScopeKey)) {
+      throw new Error(i18n.t('workbench.message_sequence_submit_failed'))
+    }
+    if (options.parallelModels?.length && readSequenceAdmission(draftStore, inputScopeKey)) {
+      setErrorForScope(inputScopeKey, i18n.t('workbench.parallel_models_sequence_starting'))
+      return false
+    }
+
     const { attachments: draftAttachments, captureAttachments } = attachmentState
     const { getDraftEditVersion } = sessionOwner.commands
 
     const input = getInput()
     const standalone = options.standaloneAttachments !== undefined
-    const codeCommentContexts = standalone ? [] : draftCodeComments
+    const codeCommentContexts =
+      options.initialSequenceCodeComments ?? (standalone ? [] : draftCodeComments)
     const resetAttachments = () => {
       if (!standalone) resetDraftAttachments()
     }
@@ -217,6 +242,19 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       : captureAttachments()
     const hasCodeComments = codeCommentContexts.length > 0
     const paneIsBusy = readCurrentPaneBusy()
+    // Guidance and interruption deliberately address an active turn.
+    const ordinarySubmission =
+      !currentRuntimeTask || !paneIsBusy || (!options.interruptWhenBusy && !options.guideWhenBusy)
+    const followsSequence =
+      ordinarySubmission && currentRuntimeTask && hasWaitingSequenceFollowers(currentRuntimeTask)
+    const enqueueFollower = (message: RuntimePaneQueuedMessage) =>
+      ordinarySubmission &&
+      enqueueSequenceFollower(draftStore, inputScopeKey, message, address =>
+        getRuntimeConversationQueueController(address).attach({
+          lifecycleStore,
+          sendRuntimePaneMessage,
+        })
+      )
     debugComposerEvent('pane-send-called', {
       hasSubmittedValue: inputOverride !== undefined,
       submittedValue: textMetrics(inputOverride),
@@ -249,9 +287,9 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       )
       // Errors belong to the previous action; a new goal submission starts fresh.
       setError(null)
-      if (currentRuntimeTask) {
-        const draftGoal = createPendingRuntimeGoal(submittedInput)
-        const initialGoal = runtimeGoalCreateInput(draftGoal)
+      const draftGoal = createPendingRuntimeGoal(submittedInput)
+      const initialGoal = runtimeGoalCreateInput(draftGoal)
+      if (currentRuntimeTask || readSequenceAdmission(draftStore, inputScopeKey)) {
         const baseMessage: RuntimePaneQueuedMessage = {
           id: `queued-runtime-pane-${crypto.randomUUID()}`,
           content: goalMessage.content,
@@ -270,6 +308,17 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
 
         resetAttachments()
         clearSubmittedInput()
+        const queuedMessage: RuntimePaneQueuedMessage = { ...baseMessage, initialGoal }
+        if (enqueueFollower(queuedMessage)) {
+          setGoalDraftActive(false)
+          return true
+        }
+        if (!currentRuntimeTask) return false
+        if (followsSequence) {
+          setGoalDraftActive(false)
+          setQueuedMessages(messages => [...messages, { ...queuedMessage, sequenceFollower: true }])
+          return true
+        }
         if (paneIsBusy && options.guideWhenBusy) {
           setQueuedMessages(messages => [...messages, { ...baseMessage, status: 'sending' }])
           const response = await setRuntimeGoal({
@@ -297,10 +346,6 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           return true
         }
 
-        const queuedMessage: RuntimePaneQueuedMessage = {
-          ...baseMessage,
-          initialGoal,
-        }
         if (paneIsBusy) {
           syncRuntimeGoal(lifecycleStore, currentRuntimeTask, draftGoal)
           setGoalDraftActive(false)
@@ -315,7 +360,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
             sendError = nextError
           },
         })
-        if (result.queued) {
+        if (result.queued && !result.sequenceQueued) {
           retainRuntimeQueuedMessage(queuedMessage, result.queuePosition)
         }
         if (result.accepted) {
@@ -332,8 +377,6 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         return result.accepted
       }
 
-      const draftGoal = createPendingRuntimeGoal(submittedInput)
-      const initialGoal = runtimeGoalCreateInput(draftGoal)
       const optimisticMessage = createRuntimeUserMessage(
         goalMessage.content,
         goalMessage.attachments,
@@ -357,7 +400,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       let errorScopeKey = inputScopeKey
       let submissionScopeKey = inputScopeKey
       let reportedError = false
-      let sent: boolean | RuntimeTaskAddress
+      let sent: boolean | RuntimeTaskAddress = false
       try {
         sent = await sendCurrentInput(goalMessage.content, {
           forceNewTask: true,
@@ -428,6 +471,8 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           reportScopeError(errorScopeKey, error)
         }
         throw error
+      } finally {
+        if (!sent && seededGoalAddress) options.onRuntimeTaskCreationAbandoned?.(seededGoalAddress)
       }
       if (sent) {
         clearSubmittedInput()
@@ -486,15 +531,27 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       }
     }
 
+    const firstSequenceStep = options.initialMessageSequence?.steps[0]
+    const sequenceGoal =
+      firstSequenceStep?.mode === 'goal'
+        ? { objective: firstSequenceStep.content, status: 'active' as const }
+        : null
     const pendingInitialGoal =
-      !standalone &&
+      sequenceGoal ??
+      (!standalone &&
       !currentRuntimeTask &&
       pendingGoalState &&
       isUnboundPendingGoalState(pendingGoalState)
         ? runtimeGoalCreateInput(pendingGoalState.goal)
-        : null
+        : null)
     const effectiveSubmittedInput = submittedInput || pendingInitialGoal?.objective.trim() || ''
-    if (!effectiveSubmittedInput && currentAttachments.length === 0 && !hasCodeComments) {
+    if (
+      !effectiveSubmittedInput &&
+      currentAttachments.length === 0 &&
+      !firstSequenceStep?.attachmentIds?.length &&
+      !options.prepareInitialMessageSequence &&
+      !hasCodeComments
+    ) {
       void sendCurrentInput('', {
         ...(!currentRuntimeTask ? { forceNewTask: true } : {}),
         attachments: [],
@@ -529,12 +586,41 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       visibleSubmittedInput,
       currentAttachments
     )
-    if (!currentRuntimeTask) {
+    const makeQueuedMessage = (): RuntimePaneQueuedMessage => ({
+      id: `queued-runtime-pane-${crypto.randomUUID()}`,
+      content: hasCodeComments
+        ? appendCodeCommentContexts(messageInput, codeCommentContexts)
+        : messageInput,
+      ...(hasCodeComments
+        ? { displayContent: messageInput, codeComments: codeCommentContexts }
+        : {}),
+      status: 'queued',
+      createdAt: new Date().toISOString(),
+      attachments: persistAttachmentReferences(currentAttachments),
+      ...(hasImageMarkupComments(currentAttachments)
+        ? { imageMarkupDraftText: visibleSubmittedInput }
+        : {}),
+      additionalContext: resolvedAdditionalContext,
+      cloudProjectId: options.cloudProjectId,
+      origin: options.origin,
+      ...getRuntimeModelFields(),
+    })
+    if (
+      !sequenceAdmission &&
+      readSequenceAdmission(draftStore, inputScopeKey) &&
+      enqueueFollower(makeQueuedMessage())
+    ) {
+      resetAttachments()
+      clearSubmittedInput()
+      if (!standalone) clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
+      return true
+    }
+    if (!currentRuntimeTask || sequenceAdmission) {
       let errorScopeKey = inputScopeKey
       let submissionScopeKey = inputScopeKey
       let reportedError = false
       const optimisticMessage = createRuntimeUserMessage(messageInput, messageAttachments, {
-        id: `runtime-local-pane-${crypto.randomUUID()}`,
+        id: firstSequenceStep?.id ?? `runtime-local-pane-${crypto.randomUUID()}`,
         runtimeGoalRequest: Boolean(pendingInitialGoal),
         codeComments: codeCommentContexts,
       })
@@ -545,35 +631,76 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       )
       // Record the local message synchronously before any async model/workspace preparation.
       draftMessage.admit()
+      if (sequenceAdmission && codeCommentContexts.length) {
+        clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
+      }
       clearSubmittedInput()
       resetAttachments()
-      let sent: boolean | RuntimeTaskAddress
+      const parallelModels = options.onParallelTasksReady ? (options.parallelModels ?? []) : []
+      const launchBatch: RuntimeTaskLaunchBatch | undefined = parallelModels.length
+        ? { attachmentsByDevice: new Map() }
+        : undefined
+      const submissionModel = resolveSubmissionModelSelection()
+      const launchOptions: SendCurrentInputOptions = {
+        launchBatch,
+        forceNewTask: true,
+        attachments: messageAttachments,
+        preserveAttachments: true,
+        optimisticUserMessage: optimisticMessage,
+        codeCommentContexts,
+        initialGoal: pendingInitialGoal,
+        additionalContext: resolvedAdditionalContext,
+        cloudProjectId: options.cloudProjectId,
+        origin: options.origin,
+        initialSupervisor: options.initialSupervisor,
+        ...(options.runtime ? { runtime: options.runtime } : {}),
+        ...(options.runtimeExecutablePath
+          ? { runtimeExecutablePath: options.runtimeExecutablePath }
+          : {}),
+        ...(options.runtimePermissionMode
+          ? { runtimePermissionMode: options.runtimePermissionMode }
+          : {}),
+        ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
+        ...submissionModel,
+      }
+      const launchParallelModel = async ({ label, selection }: (typeof parallelModels)[number]) => {
+        let error = ''
+        try {
+          const address = await sendCurrentInput(messageInput, {
+            ...launchOptions,
+            openInMainPane: false,
+            modelSelection: selection,
+            optimisticUserMessage: {
+              ...optimisticMessage,
+              id: `runtime-local-pane-${crypto.randomUUID()}`,
+            },
+            onError: message => {
+              error = message
+            },
+          })
+          if (isRuntimeTaskAddress(address)) return { address }
+        } catch (cause) {
+          error = cause instanceof Error ? cause.message : ''
+        }
+        return { error: `${label} · ${error || i18n.t('workbench.project_chat_send_failed')}` }
+      }
+      let parallelLaunches: ReturnType<typeof launchParallelModel>[] = []
+      let sent: boolean | RuntimeTaskAddress = false
+      let primaryError = ''
+      let primaryAddress: RuntimeTaskAddress | undefined
       try {
-        sent = await sendCurrentInput(messageInput, {
-          forceNewTask: true,
-          attachments: messageAttachments,
-          preserveAttachments: true,
-          optimisticUserMessage: optimisticMessage,
-          codeCommentContexts,
-          initialGoal: pendingInitialGoal,
-          additionalContext: resolvedAdditionalContext,
-          cloudProjectId: options.cloudProjectId,
-          origin: options.origin,
-          initialSupervisor: options.initialSupervisor,
-          ...(options.runtime ? { runtime: options.runtime } : {}),
-          ...(options.runtimeExecutablePath
-            ? { runtimeExecutablePath: options.runtimeExecutablePath }
-            : {}),
-          ...(options.runtimePermissionMode
-            ? { runtimePermissionMode: options.runtimePermissionMode }
-            : {}),
-          ...(options.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
-          ...resolveSubmissionModelSelection(),
+        options.onSequenceModelSelection?.(submissionModel.modelSelection)
+        const primaryLaunch = sendCurrentInput(messageInput, {
+          ...launchOptions,
+          initialMessageSequence: options.initialMessageSequence,
+          prepareInitialMessageSequence: options.prepareInitialMessageSequence,
           onError: nextError => {
             reportedError = true
-            setErrorForScope(errorScopeKey, nextError)
+            if (launchBatch) primaryError = nextError
+            else setErrorForScope(errorScopeKey, nextError)
           },
           onRuntimeTaskOptimisticOpen: (address, context) => {
+            primaryAddress = address
             errorScopeKey = getRuntimeTaskChatScopeKey(address)
             submissionScopeKey = errorScopeKey
             restoreRevisions.set(submissionScopeKey, {
@@ -609,14 +736,52 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
             submissionScopeKey = inputScopeKey
           },
         })
+        parallelLaunches = parallelModels.map(launchParallelModel)
+        sent = await primaryLaunch
       } catch (error) {
-        draftMessage.remove()
-        restoreSubmittedInput(submissionScopeKey, visibleSubmittedInput)
-        restoreAttachments(submissionScopeKey, currentAttachments)
-        if (!reportedError) {
-          reportScopeError(errorScopeKey, error)
+        if (!parallelLaunches.length) {
+          draftMessage.remove()
+          restoreSubmittedInput(submissionScopeKey, visibleSubmittedInput)
+          restoreAttachments(submissionScopeKey, currentAttachments)
+          if (!reportedError) reportScopeError(errorScopeKey, error)
+          throw error
         }
-        throw error
+        primaryError =
+          error instanceof Error ? error.message : i18n.t('workbench.project_chat_send_failed')
+      } finally {
+        // Rejected launches can leave a failed optimistic row without creating an executor task.
+        if (!sent && primaryAddress) options.onRuntimeTaskCreationAbandoned?.(primaryAddress)
+      }
+      if (parallelLaunches.length) {
+        const outcomes = await Promise.all(parallelLaunches)
+        const secondaryAddresses = outcomes.flatMap(({ address }) =>
+          address && !isRuntimeConversationArchived(address) ? [address] : []
+        )
+        const addresses = [
+          ...(isRuntimeTaskAddress(sent) && !isRuntimeConversationArchived(sent) ? [sent] : []),
+          ...secondaryAddresses,
+        ]
+        for (const address of secondaryAddresses) {
+          options.onParallelTaskReady?.(address, error => {
+            reportScopeError(getRuntimeTaskChatScopeKey(address), error)
+          })
+        }
+        if (addresses[0]) {
+          options.onParallelTasksReady?.(addresses)
+          launchBatch?.reconcile?.(addresses[0])
+        }
+        const errors = outcomes.flatMap(outcome => (outcome.error ? [outcome.error] : []))
+        if (primaryError) errors.unshift(primaryError)
+        if (!sent && addresses.length) {
+          errors.unshift(i18n.t('workbench.parallel_primary_failed'))
+          draftMessage.remove()
+          clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
+        }
+        if (errors.length) {
+          const scope = addresses[0] ? getRuntimeTaskChatScopeKey(addresses[0]) : errorScopeKey
+          setErrorForScope(scope, errors.join('\n'))
+        }
+        if (!sent && addresses.length) return true
       }
       if (sent) {
         if (!isRuntimeTaskAddress(sent)) {
@@ -642,7 +807,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
             )
           }
         }
-        clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
+        if (!sequenceAdmission) clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
       } else {
         draftMessage.remove()
         restoreSubmittedInput(submissionScopeKey, visibleSubmittedInput)
@@ -651,30 +816,12 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       return Boolean(sent)
     }
 
-    const queuedMessage: RuntimePaneQueuedMessage = {
-      id: `queued-runtime-pane-${crypto.randomUUID()}`,
-      content: hasCodeComments
-        ? appendCodeCommentContexts(messageInput, codeCommentContexts)
-        : messageInput,
-      ...(hasCodeComments
-        ? { displayContent: messageInput, codeComments: codeCommentContexts }
-        : {}),
-      status: 'queued',
-      createdAt: new Date().toISOString(),
-      attachments: persistAttachmentReferences(currentAttachments),
-      ...(hasImageMarkupComments(currentAttachments)
-        ? { imageMarkupDraftText: visibleSubmittedInput }
-        : {}),
-      additionalContext: resolvedAdditionalContext,
-      cloudProjectId: options.cloudProjectId,
-      origin: options.origin,
-      ...getRuntimeModelFields(),
-    }
+    const queuedMessage = makeQueuedMessage()
 
     resetAttachments()
     clearSubmittedInput()
-    if (paneIsBusy) {
-      if (options.interruptWhenBusy) {
+    if (paneIsBusy || followsSequence) {
+      if (paneIsBusy && options.interruptWhenBusy) {
         const sent = await interruptAndSendQueuedMessage(queuedMessage)
         if (!sent) {
           restoreSubmittedInput(inputScopeKey, submittedInput)
@@ -684,9 +831,12 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         }
         return sent
       }
-      setQueuedMessages(messages => [...messages, queuedMessage])
+      setQueuedMessages(messages => [
+        ...messages,
+        followsSequence ? { ...queuedMessage, sequenceFollower: true } : queuedMessage,
+      ])
       clearCodeCommentsAfterCommit('send_success', codeCommentContexts)
-      if (options.guideWhenBusy) {
+      if (paneIsBusy && options.guideWhenBusy) {
         await sendQueuedMessageAsGuidance(queuedMessage)
       }
       return true
@@ -701,7 +851,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
         sendError = nextError
       },
     })
-    if (result.queued) {
+    if (result.queued && !result.sequenceQueued) {
       retainRuntimeQueuedMessage(queuedMessage, result.queuePosition)
     }
     if (result.accepted) {
