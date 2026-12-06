@@ -17,9 +17,8 @@
 }
 
 .wework-stepped-dot-spinner-frames {
-  display: block;
+  display: none;
   height: 100%;
-  visibility: hidden;
   background-color: currentColor;
   mask-size: 100% 100%;
   mask-repeat: no-repeat;
@@ -30,12 +29,16 @@
 
 @supports (mask-image: none) {
   .wework-stepped-dot-spinner-frames {
-    visibility: visible;
+    display: block;
   }
 
   .wework-stepped-dot-spinner-dot {
-    visibility: hidden;
+    display: none;
   }
+}
+
+.wework-stepped-dot-spinner[data-animation-running='true'] > .wework-stepped-dot-spinner-frames {
+  animation-play-state: running;
 }
 
 @keyframes wework-stepped-dot-frames {

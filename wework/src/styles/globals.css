@@ -549,6 +549,21 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   z-index: 1;
 }
 
+.runtime-task-row:is(
+  :hover,
+  :focus-visible,
+  :has(:focus-visible, [data-sidebar-title-actions]:focus-within)
+) {
+  & .runtime-task-row-metadata {
+    visibility: hidden;
+  }
+
+  & [data-sidebar-title-actions] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 .sidebar-task-title-viewport {
   --sidebar-title-fade-start: 0px;
   --sidebar-title-fade-end: 12px;
