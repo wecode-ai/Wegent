@@ -77,11 +77,7 @@ export async function queueCloudQuotaGoals({
     assert.equal(goal.objective, marker)
     assert.ok(['blocked', 'usageLimited'].includes(goal.status))
     assert.equal(plan.count, 1)
-    // Other tasks can read this Goal's prompt through tools. Only the original
-    // Codex conversation can consume the remaining rounds of its model plan.
-    const promptCacheKey = plan.calls[0].body.prompt_cache_key
-    assert.ok(typeof promptCacheKey === 'string' && promptCacheKey.length)
-    plan.promptCacheKey = promptCacheKey
+    bindPlanToNativeConversation(plan)
     goals.push({ action, address, goal, initial, marker, plan })
     if (action !== 'continue') {
       const updated = await request(
@@ -109,6 +105,7 @@ export async function queueCloudQuotaGoals({
   const ordinaryInitial = await readQueuedTask(request, ordinaryAddress)
   assert.ok(ordinaryInitial.threadId, 'The ordinary cloud task must have a native thread')
   assert.equal(ordinary.count, 1)
+  bindPlanToNativeConversation(ordinary)
   const reopenOrdinaryTask = async () => {
     await control.command(
       'clickWhenEnabled',
@@ -237,6 +234,14 @@ export async function queueCloudQuotaGoals({
       assert.equal(ordinary.count, 1)
     },
   }
+}
+
+function bindPlanToNativeConversation(plan) {
+  // Other tasks can read the prompt through tools. Only the original Codex
+  // conversation can consume the remaining rounds of this plan.
+  const promptCacheKey = plan.calls[0].body.prompt_cache_key
+  assert.ok(typeof promptCacheKey === 'string' && promptCacheKey.length)
+  plan.promptCacheKey = promptCacheKey
 }
 
 async function readTask(request, address) {
