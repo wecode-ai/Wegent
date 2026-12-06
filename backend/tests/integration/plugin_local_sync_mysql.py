@@ -112,6 +112,14 @@ def verify(engine, url):
                 "is_read BOOL NOT NULL,"
                 "created_at DATETIME NOT NULL)"
             )
+            db.exec_driver_sql(
+                "CREATE TABLE resource_members ("
+                "id INTEGER NOT NULL PRIMARY KEY,"
+                "resource_type VARCHAR(50) NOT NULL,"
+                "entity_type VARCHAR(20) NOT NULL,"
+                "status VARCHAR(20) NOT NULL,"
+                "resource_id BIGINT NOT NULL)"
+            )
         command.stamp(config, "f3a7c9e1b2d4")
         tables = set(inspect(engine).get_table_names())
         command.upgrade(config, "head")
