@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IssueTimelineActions } from './IssueTimelineActions'
 
 const copy = {
-  label: 'Copy Markdown',
+  label: 'Copy',
   copiedLabel: 'Copied',
   failedLabel: 'Copy failed',
   getContent: () => '## Review\n\n- Keep `format`',
@@ -20,13 +20,13 @@ describe('IssueTimelineActions', () => {
     render(<IssueTimelineActions rootId="reply" copy={{ ...copy, copyText }} />)
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Copy Markdown' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
     })
 
     expect(copyText).toHaveBeenCalledWith(copy.getContent())
     expect(screen.getByRole('button', { name: 'Copied' })).toHaveTextContent('Copied')
     act(() => vi.advanceTimersByTime(1500))
-    expect(screen.getByRole('button', { name: 'Copy Markdown' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
   })
 
   it('shows a failure and permits a retry', async () => {
@@ -38,7 +38,7 @@ describe('IssueTimelineActions', () => {
     render(<IssueTimelineActions rootId="reply" copy={{ ...copy, copyText }} />)
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Copy Markdown' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
     })
     const failed = screen.getByRole('button', { name: 'Copy failed' })
     expect(failed).toHaveTextContent('Copy failed')

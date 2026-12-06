@@ -225,7 +225,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
             copy={
               actionLayout.showInlineCopy && copyMarkdown
                 ? {
-                    label: t('workbench.task_activity_copy_markdown'),
+                    label: t('workbench.task_activity_copy'),
                     copiedLabel: t('workbench.task_activity_copied'),
                     failedLabel: t('workbench.task_activity_copy_failed'),
                     getContent: () => copyMarkdown,
@@ -489,7 +489,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                           copy={
                             rootCopyMarkdown
                               ? {
-                                  label: t('workbench.task_activity_copy_markdown'),
+                                  label: t('workbench.task_activity_copy'),
                                   copiedLabel: t('workbench.task_activity_copied'),
                                   failedLabel: t('workbench.task_activity_copy_failed'),
                                   getContent: () => rootCopyMarkdown,
