@@ -194,10 +194,35 @@ export function createDesktopScenario(options) {
             assert.equal(after.tokenBudget, before.tokenBudget)
             assert.ok(after.tokensUsed >= before.tokensUsed)
             assert.ok(after.timeUsedSeconds >= before.timeUsedSeconds)
-            await control.command(
-              'waitFor',
-              `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="pause-goal-button"]`
-            )
+            try {
+              await control.command(
+                'waitFor',
+                `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="pause-goal-button"]`
+              )
+            } catch (error) {
+              // Capture the held turn before cleanup clears the Goal and releases the model.
+              const [debugResult, domResult] = await Promise.allSettled([
+                control
+                  .command('getWorkbenchDebugSnapshot', 'body', { value: 'state-only' })
+                  .then(JSON.parse),
+                control.command('snapshot', ACTIVE_WORKBENCH_SELECTOR).then(JSON.parse),
+              ])
+              const debug = debugResult.status === 'fulfilled' ? debugResult.value : null
+              const dom = domResult.status === 'fulfilled' ? domResult.value : null
+              const lifecycle = debug?.workbench?.activeLifecycle
+              console.error('[desktop-e2e-goal-pause]', {
+                action,
+                taskId: address.taskId,
+                threadId: before.threadId,
+                requests,
+                turn: lifecycle?.turn,
+                goalStatus: lifecycle?.goalStatus,
+                goalExecutionStatus: lifecycle?.task?.goalExecutionStatus,
+                isBusy: debug?.pane?.status?.isBusy,
+                goalControls: dom?.testIds.filter(id => id.includes('goal')),
+              })
+              throw error
+            }
             releaseRecovered()
             await waitForWorkbenchDebugState(
               control,
