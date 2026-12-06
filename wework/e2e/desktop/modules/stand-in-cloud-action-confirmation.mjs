@@ -5,6 +5,7 @@ import { isReplyPredictionRequest, requestContainsToolOutput } from './response-
 import { shellCommandResponse } from './shell-command-response.mjs'
 import {
   approvedWriteEvents,
+  configureStandInManualReview,
   createStandInWriteApprovalTask,
   verifyStandInWriteApproval,
 } from './stand-in-write-approval.mjs'
@@ -58,6 +59,7 @@ export function createCloudActionConfirmation(workspacePath) {
         row => row.runtime === 'codex' && row.is_default
       )
       assert.ok(model, 'The cloud assistant must have a native default model')
+      await configureStandInManualReview(rpc, userId, settings)
       for (const decision of ['cancel', 'allow']) {
         const taskId = `cloud-action-confirmation-${decision}`
         const file = join(workspacePath, filename(decision))
@@ -117,6 +119,18 @@ export function createCloudActionConfirmation(workspacePath) {
           JSON.stringify({ decision, deviceId, taskId })
         )
       }
+      const current = await rpc('runtime.stand_in.personal.get', { userId })
+      await rpc('runtime.stand_in.personal.save', {
+        userId,
+        settings: {
+          ...current,
+          roles: current.roles.map(role =>
+            role.id === settings.roles[0].id
+              ? { ...role, taskPermissions: settings.roles[0].taskPermissions }
+              : role
+          ),
+        },
+      })
     },
   }
 }

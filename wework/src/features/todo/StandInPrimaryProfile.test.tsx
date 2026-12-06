@@ -447,7 +447,7 @@ test('choosing a learning model preserves the legacy instructions and review mod
   expect(primary?.preferences).toBe('Private context')
 })
 
-test('defaults confirmed assistant full access to automatic command execution', async () => {
+test('keeps the default tool reviewer when granting full access', async () => {
   const user = userEvent.setup()
   const { save } = openPrimaryProfile()
   await user.click(screen.getByTestId('stand-in-primary-execution-toggle'))
@@ -456,10 +456,10 @@ test('defaults confirmed assistant full access to automatic command execution', 
 
   await user.click(trigger)
   await user.click(screen.getByTestId('permission-mode-full-access'))
-  expect(screen.getByTestId('command-approval-confirm-option-automatic')).toBeChecked()
   await user.click(screen.getByTestId('full-access-confirm-submit'))
+  expect(screen.getByTestId('stand-in-manual-tool-review')).not.toBeChecked()
   expect(save()).toMatchObject({
-    taskPermissions: { permissionMode: 'full-access', commandApproval: 'automatic' },
+    taskPermissions: { permissionMode: 'full-access' },
   })
 })
 

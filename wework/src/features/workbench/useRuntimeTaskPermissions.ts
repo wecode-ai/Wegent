@@ -22,7 +22,7 @@ interface PermissionMutation {
 function samePermissions(left: StandInTaskPermissions, right: StandInTaskPermissions) {
   return (
     left.permissionMode === right.permissionMode &&
-    (left.commandApproval ?? 'manual') === (right.commandApproval ?? 'manual')
+    (left.commandApproval ?? 'ai') === (right.commandApproval ?? 'ai')
   )
 }
 
@@ -98,7 +98,7 @@ export function useRuntimeTaskPermissions(
   return {
     permissionControls: {
       value: permissions.permissionMode,
-      commandApproval: permissions.commandApproval ?? 'manual',
+      commandApproval: permissions.commandApproval ?? 'ai',
       disabled: !active || current?.pending === true,
       onChange: (permissionMode, commandApproval = permissions.commandApproval) => {
         void save({ permissionMode, commandApproval })

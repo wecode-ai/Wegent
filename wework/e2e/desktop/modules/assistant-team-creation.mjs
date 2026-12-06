@@ -41,7 +41,12 @@ export async function verifyAssistantTeamCreation(
     await click('stand-in-advanced-open')
     await control.command(
       'waitFor',
-      `${mode}:is([aria-label*="完整访问"][aria-label*="人工确认高危命令"], [aria-label*="Full access"][aria-label*="Confirm risky commands manually"])`,
+      `${mode}:is([aria-label*="完整访问"], [aria-label*="Full access"])`,
+      { visible: true, timeoutMs: 5000 }
+    )
+    await control.command(
+      'waitFor',
+      `${select('stand-in-manual-tool-review')}[aria-checked="false"]`,
       { visible: true, timeoutMs: 5000 }
     )
     await click('stand-in-back')
@@ -72,7 +77,9 @@ export async function verifyAssistantTeamCreation(
     const added = (await read()).filter(role => !previous.has(role.id))
     assert.equal(added.length, 1)
     assert.equal(added[0].name, name)
-    assert.equal((await readPermissions(added[0].id))?.permissionMode, 'full-access')
+    const permissions = await readPermissions(added[0].id)
+    assert.equal(permissions?.permissionMode, 'full-access')
+    assert.notEqual(permissions.commandApproval, 'manual')
     return added[0]
   }
 

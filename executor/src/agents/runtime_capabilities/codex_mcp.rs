@@ -133,7 +133,7 @@ fn remove_managed_servers(servers: &mut BTreeMap<String, Value>) {
     servers.retain(|name, _| !is_managed_server(name));
 }
 
-pub(super) fn is_managed_server(name: &str) -> bool {
+pub(in crate::agents) fn is_managed_server(name: &str) -> bool {
     matches!(
         name,
         crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME
@@ -167,6 +167,14 @@ fn prepare_runtime(
             resolved = native_definition(resolved)?;
             crate::mcp_utils::validate_mcp_server_definition(&resolved)?;
             validation::validate(&resolved)?;
+            if crate::agents::codex::uses_assistant_tool_reviewer(request) {
+                resolved["default_tools_approval_mode"] = json!("prompt");
+                if let Some(tools) = resolved.get_mut("tools").and_then(Value::as_object_mut) {
+                    for tool in tools.values_mut() {
+                        tool["approval_mode"] = json!("prompt");
+                    }
+                }
+            }
             // A connector is a capability, never a prerequisite for the whole turn.
             resolved["required"] = json!(false);
             let mut staged = Map::new();
