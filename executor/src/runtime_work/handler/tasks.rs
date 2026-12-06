@@ -11,6 +11,9 @@ use super::turns::{ControlAccountScope, StandInPermissionSource, TurnAdmission};
 use super::*;
 use crate::agents::CodexScopedInputAdmission;
 use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
+use crate::runtime_work::remote_task_access::{
+    PreparedConsent, RemoteTaskAccess, REMOTE_FORK_ACCESS,
+};
 use wegent_execution_contracts::ipc::SocketConnectionBinding;
 
 #[path = "startup_recovery.rs"]
@@ -18,6 +21,48 @@ mod startup_recovery;
 
 const REMOTE_FORK_CONSENT_LOST: &str =
     "Current remote task consent is required to fork this App task";
+
+struct RemoteForkConsent<'a> {
+    access: RemoteTaskAccess,
+    binding: &'a SocketConnectionBinding,
+}
+
+impl RemoteForkConsent<'_> {
+    fn check(&self) -> Result<(), AppIpcError> {
+        if (self.binding)() && self.access.enabled() {
+            return Ok(());
+        }
+        Err(AppIpcError::new(
+            "permission_denied",
+            REMOTE_FORK_CONSENT_LOST,
+        ))
+    }
+
+    fn native_admission(&self) -> CodexScopedInputAdmission {
+        let prepared = Arc::new(Mutex::new(PreparedConsent::Pending));
+        let snapshot = Arc::clone(&prepared);
+        let access = self.access.clone();
+        let access_for_prepare = access.clone();
+        let binding = Arc::clone(self.binding);
+        CodexScopedInputAdmission {
+            prepare: Arc::new(move || {
+                let consent = access_for_prepare.prepare_consent();
+                *snapshot.lock().expect("fork consent snapshot lock") = consent;
+            }),
+            try_admit: Box::new(move || {
+                if !binding() {
+                    return Err(REMOTE_FORK_CONSENT_LOST.to_owned());
+                }
+                let consent = *prepared.lock().expect("fork consent snapshot lock");
+                match consent {
+                    PreparedConsent::Pending => Ok(false),
+                    PreparedConsent::Denied => Err(REMOTE_FORK_CONSENT_LOST.to_owned()),
+                    PreparedConsent::Enabled(revision) => Ok(access.consent_is_current(revision)),
+                }
+            }),
+        }
+    }
+}
 
 pub(super) enum OwnerMessage {
     Direct,
@@ -371,6 +416,10 @@ impl RuntimeWorkRpcHandler {
         connection: &ConnectionConfig,
         binding: &SocketConnectionBinding,
     ) -> Result<Value, AppIpcError> {
+        let access = REMOTE_FORK_ACCESS
+            .try_with(Clone::clone)
+            .map_err(|_| AppIpcError::new("permission_denied", REMOTE_FORK_CONSENT_LOST))?;
+        let consent = RemoteForkConsent { access, binding };
         let denied = || {
             AppIpcError::new(
                 "permission_denied",
@@ -506,8 +555,8 @@ impl RuntimeWorkRpcHandler {
         } else {
             self.resolve_local_model_reference(&mut request, &source.local_task_id)?;
         }
-        check_remote_fork_consent(Some(binding))?;
-        self.fork_task_link_at_turn(source, intent, Some(request), Some(binding))
+        consent.check()?;
+        self.fork_task_link_at_turn(source, intent, Some(request), Some(&consent))
             .await
     }
 
@@ -537,7 +586,7 @@ impl RuntimeWorkRpcHandler {
         source: RuntimeTaskLink,
         payload: Value,
         resolved_request: Option<ExecutionRequest>,
-        binding: Option<&SocketConnectionBinding>,
+        consent: Option<&RemoteForkConsent<'_>>,
     ) -> Result<Value, AppIpcError> {
         let requested_turn_id = string_field(&payload, "lastTurnId")
             .or_else(|| string_field(&payload, "last_turn_id"))
@@ -604,17 +653,7 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
-        let admission = binding.map(|binding| {
-            let binding = std::sync::Arc::clone(binding);
-            CodexScopedInputAdmission {
-                prepare: std::sync::Arc::new(|| {}),
-                try_admit: Box::new(move || {
-                    binding()
-                        .then_some(true)
-                        .ok_or_else(|| REMOTE_FORK_CONSENT_LOST.to_owned())
-                }),
-            }
-        });
+        let admission = consent.map(RemoteForkConsent::native_admission);
         self.ensure_notification_router().await;
         let response = match self
             .codex_app_server
@@ -667,7 +706,9 @@ impl RuntimeWorkRpcHandler {
             }),
         );
         self.upsert_local_task(link);
-        check_remote_fork_consent(binding)?;
+        if let Some(consent) = consent {
+            consent.check()?;
+        }
         let (transcript, setup_error) =
             match self.transcript(json!({ "taskId": local_task_id })).await {
                 Ok(transcript) => (Some(transcript), None),
@@ -682,7 +723,9 @@ impl RuntimeWorkRpcHandler {
                     (None, Some(error.message))
                 }
             };
-        check_remote_fork_consent(binding)?;
+        if let Some(consent) = consent {
+            consent.check()?;
+        }
         log_executor_event(
             "runtime task fork completed",
             &[
@@ -4198,16 +4241,6 @@ impl RuntimeWorkRpcHandler {
         }
         self.upsert_local_task(link);
     }
-}
-
-fn check_remote_fork_consent(binding: Option<&SocketConnectionBinding>) -> Result<(), AppIpcError> {
-    if binding.is_some_and(|binding| !binding()) {
-        return Err(AppIpcError::new(
-            "permission_denied",
-            REMOTE_FORK_CONSENT_LOST,
-        ));
-    }
-    Ok(())
 }
 
 pub(super) fn validate_fork_submitted_model(

@@ -325,7 +325,6 @@ where
                                 let backend_url = config.backend_url.clone();
                                 let binding = Arc::new(move || {
                                     socket()
-                                        && (!app_fork || remote_task_access.enabled())
                                         && connection_snapshot.lock().ok().is_some_and(|snapshot| {
                                             snapshot.as_ref().is_some_and(|current| {
                                                 current.backend_url == config.backend_url
@@ -347,9 +346,18 @@ where
                                         binding,
                                     )
                                 } else {
-                                    handler
-                                        .handle_socket_runtime_rpc(payload, backend_url, binding)
-                                        .await
+                                    let request = handler.handle_socket_runtime_rpc(
+                                        payload,
+                                        backend_url,
+                                        binding,
+                                    );
+                                    if app_fork {
+                                        crate::runtime_work::remote_task_access::REMOTE_FORK_ACCESS
+                                            .scope(remote_task_access, request)
+                                            .await
+                                    } else {
+                                        request.await
+                                    }
                                 }
                             }
                             None => Err(AppIpcError::new(
