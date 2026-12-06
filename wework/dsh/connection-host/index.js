@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { handleConnectionRpc } from './rpc.js'
+import { createHostPublication } from './host-publication.js'
 import {
   createScopedPackages,
   isTemporaryProvider,
@@ -34,13 +35,17 @@ export async function apply(ctx) {
   await client.start()
   const token = randomBytes(32).toString('hex')
   const dependencies = new ConnectionDependencies(
-    (method, params) =>
-      method === 'plugin/installed'
-        ? client.request('runtime.connections.dependencies.inventory', {
-            localOnly: params.localOnly,
-            sources: params.sources,
-          })
-        : client.request('runtime.codex.app_server.request', { method, params }),
+    async (method, params) => {
+      if (method !== 'plugin/installed')
+        return client.request('runtime.codex.app_server.request', { method, params })
+      // Executor filters these sources against the last host registration.
+      const pendingPublication = params.localOnly && publication.ensureCurrent()
+      if (pendingPublication) await pendingPublication
+      return client.request('runtime.connections.dependencies.inventory', {
+        localOnly: params.localOnly,
+        sources: params.sources,
+      })
+    },
     satisfies
   )
   const runtime = createConnectionRuntime({
@@ -48,9 +53,26 @@ export async function apply(ctx) {
     request: (method, params, options) =>
       client.request(method, params, undefined, undefined, options),
     satisfies,
-    beforeRequest: () => publishHost(),
+    beforeRequest: () => publication.publish(),
   })
   const { registry } = runtime
+  const publication = createHostPublication({
+    port: () => ctx.webServer.port,
+    revision: () => registry.revision,
+    register: (port, poll, signal) =>
+      client.request(
+        'runtime.connections.host',
+        {
+          url: `http://127.0.0.1:${port}${BASE_PATH}`,
+          token,
+          ...runtime.registration(),
+          ...(poll ? { poll: true } : {}),
+        },
+        undefined,
+        undefined,
+        { signal }
+      ),
+  })
   const desktopApprovals = () => ctx.get?.('weworkDesktop')?.runtime
   const remoteTemporary = createScopedPackages()
   let desktopTemporary
@@ -166,22 +188,6 @@ export async function apply(ctx) {
         }
       }
     })
-  }
-  const publishHost = async (poll = false, signal) => {
-    const port = ctx.webServer.port
-    if (port)
-      await client.request(
-        'runtime.connections.host',
-        {
-          url: `http://127.0.0.1:${port}${BASE_PATH}`,
-          token,
-          ...runtime.registration(),
-          ...(poll ? { poll: true } : {}),
-        },
-        undefined,
-        undefined,
-        { signal }
-      )
   }
   async function collect(providerId, input, signal) {
     if (!registry.entries.has(providerId)) {
@@ -306,7 +312,7 @@ export async function apply(ctx) {
             const options = body.input ?? {}
             const { providerId } = options
             if (catalogSource === 'device') {
-              await publishHost(false, signal)
+              await publication.publish(false, signal)
               const active = await registry.catalog(options)
               return {
                 items: await installedProviders(
@@ -334,7 +340,7 @@ export async function apply(ctx) {
               }
               return { items: (await temporary?.catalog(packageScope, options, signal)) ?? [] }
             }
-            await publishHost(false, signal)
+            await publication.publish(false, signal)
             const activeItems = await registry.catalog(options)
             if (providerId && activeItems.length) return { items: activeItems }
             const includesTemporary = !providerId || isTemporaryProvider(providerId)
@@ -427,7 +433,7 @@ export async function apply(ctx) {
               return account.call(body.providerId, body.method, body.input, signal)
           }
           if (['planDependencyInstallation', 'dependencyPlan'].includes(body.method)) {
-            await publishHost()
+            await publication.publish()
             const entry = registry.entries.get(body.providerId)
             if (!entry)
               throw new ConnectionError('connection_unavailable', 'Connection is not active')
@@ -473,7 +479,7 @@ export async function apply(ctx) {
       plan: entries => [{ key: 'heartbeat', query: null, entries }],
       poll(_, signal) {
         void refreshAccount()
-        return publishHost(true, signal)
+        return publication.publish(true, signal)
       },
       select: () => undefined,
     })
