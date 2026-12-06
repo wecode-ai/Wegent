@@ -33,11 +33,15 @@ const BASE = 'WEWORK_SEQUENCE_EXISTING_CONTEXT'
 const FIRST = 'WEWORK_SEQUENCE_FIRST_MESSAGE'
 const GOAL = 'WEWORK_SEQUENCE_GOAL'
 const LAST = 'WEWORK_SEQUENCE_LAST_MESSAGE'
+const FOLLOW_UP = 'WEWORK_SEQUENCE_SINGLE_FOLLOW_UP'
+const EDITED_FOLLOW_UP = `${FOLLOW_UP}_EDITED`
+const UNSENT_DRAFT = 'Keep this unrelated composer draft.'
 const SETTLED = 'Message sequence conversation is ready.'
 const FIRST_ANSWER = 'The first queued message has finished.'
 const INTERMEDIATE = 'The objective needs another turn.'
 const GOAL_ANSWER = 'The queued Goal is complete.'
 const LAST_ANSWER = 'The final queued message kept the original context.'
+const FOLLOW_UP_ANSWER = 'The standalone message followed the sequence.'
 const COMPLETE_GOAL = 'complete-queued-goal'
 const NEW_FIRST = 'WEWORK_SEQUENCE_NEW_SESSION_GOAL'
 const NEW_LAST = 'WEWORK_SEQUENCE_NEW_SESSION_LAST'
@@ -92,6 +96,10 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
                 COMPLETE_NEW_GOAL,
                 selectTool(body, 'update_goal', { status: 'complete' })
               )
+      } else if (input.includes(FOLLOW_UP)) {
+        assert.ok(input.includes(LAST_ANSWER), 'The standalone message overtook the group')
+        assert.ok(input.includes(EDITED_FOLLOW_UP), 'The queued edit was not sent')
+        output = [assistantMessage(FOLLOW_UP_ANSWER)]
       } else if (input.includes(LAST)) {
         lastSentBeforeGoal ||= !input.includes(GOAL_ANSWER)
         assert.ok(input.includes(FIRST_ANSWER), 'The final message lost the first turn context')
@@ -215,6 +223,52 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
         batch.steps.slice(1).map(step => step.id)
       )
       assert.equal(lastSentBeforeGoal, false)
+      const panel = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="conversation-queue-panel"]`
+      const goalRow = `[data-testid="conversation-queue-row-${batch.steps[1].id}"]`
+      await control.command('waitFor', `${panel}:not(:has(${goalRow}))`, {
+        text: LAST,
+        timeoutMs: 10_000,
+      })
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: FOLLOW_UP })
+      await control.command(
+        'clickWhenEnabled',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
+      )
+      const merged = await waitForValue(
+        get,
+        snapshot => snapshot.steps.some(step => step.content === FOLLOW_UP),
+        'The standalone message was not persisted behind the group while the Goal was running',
+        6_000
+      )
+      assert.deepEqual(
+        merged.steps.slice(0, -1).map(step => step.id),
+        waitingStepIds
+      )
+      const followUpRow = `[data-testid="conversation-queue-row-${merged.steps.at(-1).id}"]`
+      await control.command('waitFor', `${panel}:not(:has(${goalRow})) ${followUpRow}`, {
+        text: FOLLOW_UP,
+        timeoutMs: 10_000,
+      })
+      assert.equal(await control.command('getElementCount', panel, { visible: true }), '1')
+      const followUpId = merged.steps.at(-1).id
+      const openEdit = async () => {
+        await control.command('clickWhenEnabled', `[data-testid="queue-more-button-${followUpId}"]`)
+        await control.command('clickWhenEnabled', `[data-testid="queue-edit-button-${followUpId}"]`)
+        await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, { text: FOLLOW_UP })
+      }
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: UNSENT_DRAFT })
+      await openEdit()
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: 'Discard this edit.' })
+      await control.command('clickWhenEnabled', '[data-testid="cancel-sequence-composer-edit"]')
+      await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, { text: UNSENT_DRAFT })
+      await openEdit()
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: EDITED_FOLLOW_UP })
+      await control.command(
+        'clickWhenEnabled',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
+      )
+      await control.command('waitFor', followUpRow, { text: EDITED_FOLLOW_UP })
+      await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, { text: UNSENT_DRAFT })
     } finally {
       clearTimeout(deadline)
       releaseGoal()
@@ -222,6 +276,10 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
     await control.command('waitFor', '[data-testid="message-assistant"]', {
       text: LAST_ANSWER,
       timeoutMs: 15_000,
+    })
+    await control.command('waitFor', '[data-testid="message-assistant"]', {
+      text: FOLLOW_UP_ANSWER,
+      timeoutMs: 10_000,
     })
     await waitForWorkbenchDebugState(
       control,

@@ -183,10 +183,6 @@ async function verifyConcurrentCases(control, runtime) {
       await assertWaiting(control, runtime, taskId, true)
       const transcript = await runtime.transcript(taskId)
       const interactions = await readMcpInteractions(control, taskId, () => transcript)
-      await writeFile(
-        join(resultDir, `permission-concurrent-${action}-transcript.json`),
-        JSON.stringify(transcript)
-      )
       const original = interactions.find(
         payload => payload.interactionKind === 'mcp_form' && payload.interactionStatus === 'pending'
       )
@@ -200,8 +196,8 @@ async function verifyConcurrentCases(control, runtime) {
       assert.notEqual(String(ordinary.requestId), String(original.requestId))
       assert.equal(ordinary.interactionStatus, 'pending')
       assert.equal(ordinary.response, undefined)
-      // The ordinary-first case keeps the real MCP timer running through both reloads.
-      // Its pending state is recorded in the transcript and checked again after each reload.
+      // In the ordinary-first case the native MCP deadline spans both reloads.
+      // Keep diagnostic capture off the path to answering that form.
       if (!ordinaryFirst) {
         await captureVerificationScreenshot(
           control,
@@ -227,14 +223,19 @@ async function verifyConcurrentCases(control, runtime) {
       } else await settleMcp(control, action)
       await reloadMainWindow(control, 'Reload failed after settling only one concurrent request')
       await assertRemaining(control, runtime, taskId, original, ordinaryFirst, status)
-      if (ordinaryFirst) await settleMcp(control, action)
-      else {
+      if (!ordinaryFirst) {
         await captureVerificationScreenshot(
           control,
           `permission-concurrent-${action}-one-pending-reloaded.png`
         )
-        await control.command('click', ordinaryOption)
       }
+
+      if (ordinaryFirst) await settleMcp(control, action)
+      else await control.command('click', ordinaryOption)
+      await writeFile(
+        join(resultDir, `permission-concurrent-${action}-transcript.json`),
+        JSON.stringify(transcript)
+      )
       releaseMcp()
       await control.awaitScenarioRequestCount(CONCURRENT_SCENARIO, (index + 1) * 5)
       // Assert before allowing the model to finish: turn completion cannot clear waiting for us.
