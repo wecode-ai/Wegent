@@ -6,12 +6,13 @@ import {
   assistantDefinitionName,
   createPersonalAssistantAccountApi,
   type PersonalAssistantAccount,
+  type PersonalAssistantDefinitionInput,
 } from '@/api/personalAssistantAccount'
 import { newStandInRole, type PersonalStandInSettings } from '@/api/personalStandIn'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { DeviceInfo } from '@/types/api'
 import type { CloudWorkCheckStatus } from '@/types/workbench'
-import { createAssistantSourcesModel } from '@/features/collaboration-exp/assistant/assistantSourcesModel'
+import { createAssistantSourcesModel } from '../../../dsh/ui-collaboration-exp/src/assistant/assistantSourcesModel'
 import { PersonalAssistantAccountSetup } from './PersonalAssistantAccountSetup'
 import {
   collectPersonalAssistantDefinitionBackups,
@@ -231,7 +232,12 @@ test('imports a local profile before probing an old remote binding and keeps loc
     ...blank,
     userId: 0,
     version: 1,
-    primary: { enabled: true, prompt: 'Handle support requests', preferences: '' },
+    primary: {
+      enabled: true,
+      prompt: 'Handle support requests',
+      preferences: '',
+      taskPermissions: { permissionMode: 'full-access', commandApproval: 'automatic' } as const,
+    },
   }
   const { personalGet, binding, initialize } = setup(null, blank, 'docker')
   personalGet.mockImplementation(async user => (user === 0 ? legacy : blank))
@@ -245,6 +251,7 @@ test('imports a local profile before probing an old remote binding and keeps loc
     prompt: legacy.primary.prompt,
     executionDeviceId: 'mac',
   })
+  expect(assistantDefinitionInputs(name, settings, device)[0]).not.toHaveProperty('taskPermissions')
   expect(binding).not.toHaveBeenCalled()
 })
 
@@ -548,6 +555,7 @@ test('keeps a conflicting device definition in the local backup and projects the
 test('saving and retrying a new shared role never uploads a device-only profile', async () => {
   const local = { ...newStandInRole('mac', 'local'), name: 'Private device role' }
   const newRole = { ...newStandInRole('mac', 'new'), name: 'New shared role', prompt: 'Review' }
+  const definitionSettings = { enabled: false, collaborationPolicy: newRole.collaboration.policy }
   let device = { ...blank, roles: [local] }
   const updateDefinitions = vi.fn().mockRejectedValueOnce(new Error('Offline'))
   const current = {
@@ -571,6 +579,7 @@ test('saving and retrying a new shared role never uploads a device-only profile'
         team: makeTeam(newRole.name),
         bot: { metadata: { ...account.defaultTeamRef, displayName: newRole.name } },
         ghost: { spec: { systemPrompt: newRole.prompt } },
+        settings: definitionSettings,
       },
     ],
   })
@@ -605,8 +614,59 @@ test('saving and retrying a new shared role never uploads a device-only profile'
       name: newRole.name,
       prompt: newRole.prompt,
       executionDeviceId: newRole.executionDeviceId,
+      settings: definitionSettings,
     },
   ])
+})
+
+test('reopening a stopped profile completes a locally committed deletion after cloud failure', async () => {
+  const role = newStandInRole('mac', 'local-only')
+  let device: PersonalStandInSettings = {
+    ...blank,
+    roles: [role],
+    lifecycle: { status: 'stopped' },
+  }
+  let current = account
+  const updateDefinitions = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('Offline'))
+    .mockResolvedValue({ ...account, revision: 'retired', retiredRoleIds: [role.id] })
+  const personalSave = vi.fn(async () => {
+    device = { ...device, version: device.version + 1, roles: [] }
+    return device
+  })
+  const services = {
+    personalAssistantAccountApi: { updateDefinitions, get: async () => current },
+    standInApi: { personalGet: async () => device, personalSave },
+  } as unknown as WorkbenchServices
+  const reopen = (backend = 'https://retirement.example') =>
+    personalAssistantDeviceSettings(
+      services,
+      () => current,
+      updated => {
+        current = updated
+      },
+      backend
+    ).standInApi!
+  const settings = await reopen().personalGet(7, 'mac')
+  await expect(
+    reopen().personalSave(7, { ...settings, roles: [] }, 'mac', undefined, {
+      kind: 'delete',
+      roleId: role.id,
+    })
+  ).rejects.toMatchObject({ code: 'cloud_definition_save_unconfirmed' })
+  await reopen('https://other.example').personalGet(7, 'mac')
+  expect(updateDefinitions).toHaveBeenCalledTimes(1)
+  const recovered = await reopen().personalGet(7, 'mac')
+  expect(recovered).toMatchObject({
+    roles: [],
+    lifecycle: { status: 'stopped' },
+    cloudDefinitionRevision: 'retired',
+  })
+  expect(updateDefinitions).toHaveBeenLastCalledWith(account.revision, [], role.id)
+  await reopen().personalGet(7, 'mac')
+  expect(updateDefinitions).toHaveBeenCalledTimes(2)
+  expect(personalSave).toHaveBeenCalledTimes(1)
 })
 
 test('applying a conversation proposal publishes only the changed shared definition', async () => {
@@ -833,3 +893,354 @@ test.each([false, true])(
     ])
   }
 )
+
+test('proposal projection aligns local drafts with cloud definitions without phantom add/remove diffs', async () => {
+  const devRole = {
+    ...newStandInRole('dev-mac', 'dev-role'),
+    name: 'Dev Role',
+    prompt: 'Local dev prompt',
+    enabled: true,
+  }
+  const orphanRole = {
+    ...newStandInRole('stale-unknown-device', 'orphan-role'),
+    name: 'Orphan Legacy Role',
+    prompt: 'Old orphan prompt',
+    enabled: true,
+  }
+  const createdRole = {
+    ...newStandInRole('dev-mac', 'created-role'),
+    name: 'Created Role',
+    prompt: 'Fresh role prompt',
+    enabled: true,
+  }
+  const rawDevice: PersonalStandInSettings = {
+    userId: 7,
+    executionDeviceId: 'dev-mac',
+    version: 10,
+    primary: { enabled: true, prompt: 'Stale local primary prompt', preferences: '' },
+    roles: [devRole, orphanRole],
+  }
+  const currentAccount: PersonalAssistantAccount = {
+    ...account,
+    definitions: [
+      {
+        roleId: '@primary',
+        team: makeTeam('Default'),
+        bot: {
+          metadata: account.defaultTeamRef,
+          spec: { execution_policy: { mode: 'local', environment_id: 'dev-mac' } },
+        },
+        ghost: { spec: { systemPrompt: 'Cloud primary prompt' } },
+      },
+      {
+        roleId: devRole.id,
+        team: makeTeam('Dev Role'),
+        bot: {
+          metadata: { name: 'dev-role-bot', namespace: 'default' },
+          spec: { execution_policy: { mode: 'local', environment_id: 'dev-mac' } },
+        },
+        ghost: { spec: { systemPrompt: 'Cloud dev prompt' } },
+      },
+      {
+        roleId: 'prod-role',
+        team: makeTeam('Prod Role'),
+        bot: {
+          metadata: { name: 'prod-role-bot', namespace: 'default' },
+          spec: { execution_policy: { mode: 'local', environment_id: 'prod-mac' } },
+        },
+        ghost: { spec: { systemPrompt: 'Prod duties' } },
+      },
+    ],
+  }
+  const workspaceProposal = {
+    id: 'proposal-workspace',
+    summary: 'Update Dev Role workspace',
+    status: 'pending' as const,
+    settings: {
+      ...rawDevice,
+      roles: [
+        {
+          ...devRole,
+          workspace: {
+            projectKey: 'demo-repo',
+            executionMode: 'git_worktree' as const,
+            branch: 'main',
+          },
+        },
+        orphanRole,
+      ],
+    },
+  }
+  const addRemoveProposal = {
+    id: 'proposal-add-remove',
+    summary: 'Replace Dev Role with Created Role',
+    status: 'pending' as const,
+    settings: {
+      ...rawDevice,
+      roles: [orphanRole, createdRole],
+    },
+  }
+  const rawPersonalGet = vi.fn(async () => rawDevice)
+  const rawProposal = vi
+    .fn()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(workspaceProposal)
+    .mockResolvedValueOnce(addRemoveProposal)
+  const api = personalAssistantDeviceSettings(
+    {
+      personalAssistantAccountApi: { updateDefinitions: vi.fn() },
+      standInApi: {
+        personalGet: rawPersonalGet,
+        proposal: rawProposal,
+      },
+    } as unknown as WorkbenchServices,
+    () => currentAccount,
+    vi.fn(),
+    '',
+    deviceId => deviceId === 'dev-mac' || deviceId === 'prod-mac'
+  ).standInApi!
+
+  expect(await api.proposal(7, 'dev-mac')).toBeNull()
+  expect(rawPersonalGet).not.toHaveBeenCalled()
+
+  const projectedCurrent = await api.personalGet(7, 'dev-mac')
+  const projectedWorkspaceProposal = await api.proposal(7, 'dev-mac')
+  expect(projectedWorkspaceProposal).not.toBeNull()
+  expect(projectedWorkspaceProposal!.settings.primary).toEqual(projectedCurrent.primary)
+  expect(projectedWorkspaceProposal!.settings.roles.map(r => r.id)).toEqual([
+    'dev-role',
+    'prod-role',
+  ])
+  expect(projectedWorkspaceProposal!.settings.roles.find(r => r.id === 'prod-role')).toEqual(
+    projectedCurrent.roles.find(r => r.id === 'prod-role')
+  )
+  expect(
+    projectedWorkspaceProposal!.settings.roles.find(r => r.id === 'dev-role')?.workspace
+  ).toEqual({
+    projectKey: 'demo-repo',
+    executionMode: 'git_worktree',
+    branch: 'main',
+  })
+
+  const projectedAddRemove = await api.proposal(7, 'dev-mac')
+  expect(projectedAddRemove!.settings.roles.map(r => r.id)).toEqual(['created-role', 'prod-role'])
+  expect(projectedAddRemove!.settings.roles.find(r => r.id === 'prod-role')).toEqual(
+    projectedCurrent.roles.find(r => r.id === 'prod-role')
+  )
+})
+
+test('ordinary cloud role saves preserve account permissions and explicit changes use the account revision', async () => {
+  const role = {
+    ...newStandInRole('cloud-1', 'cloud-role'),
+    name: 'Cloud assistant',
+    prompt: 'Rule V1',
+    version: 1,
+    taskPermissions: { permissionMode: 'full-access', commandApproval: 'automatic' } as const,
+    goalMode: false,
+    workspace: { projectKey: 'device-only', executionMode: 'current_workspace' } as const,
+  }
+  const initialAccount: PersonalAssistantAccount = {
+    ...account,
+    revision: 'rev-1',
+    definitions: [
+      {
+        roleId: '@primary',
+        team: makeTeam('Default'),
+        bot: {
+          metadata: { ...account.defaultTeamRef, displayName: 'Default' },
+          spec: { execution_policy: { mode: 'fixed', environment_id: 'cloud-1' } },
+        },
+        ghost: { spec: { systemPrompt: 'Default instructions' } },
+      },
+      {
+        roleId: role.id,
+        taskPermissions: { permissionMode: 'workspace-write', commandApproval: 'ai' },
+        settings: { enabled: false, goalMode: true },
+        team: makeTeam(role.name),
+        bot: {
+          metadata: { ...account.defaultTeamRef, displayName: role.name },
+          spec: { execution_policy: { mode: 'fixed', environment_id: 'cloud-1' } },
+        },
+        ghost: { spec: { systemPrompt: role.prompt } },
+      },
+    ],
+  }
+  let device: PersonalStandInSettings = {
+    ...blank,
+    executionDeviceId: 'cloud-1',
+    roles: [role],
+  }
+  let latestAccount = initialAccount
+  const personalSave = vi.fn(async (_user: number, settings: PersonalStandInSettings) => {
+    device = { ...settings, version: device.version + 1 }
+    return device
+  })
+  const updateDefinitions = vi.fn(
+    async (revision: string, defs: PersonalAssistantDefinitionInput[]) => ({
+      ...latestAccount,
+      revision: revision === 'rev-1' ? 'rev-2' : 'rev-3',
+      definitions: latestAccount.definitions.map((definition, index) => ({
+        ...definition,
+        taskPermissions: defs[index]?.taskPermissions ?? definition.taskPermissions,
+        settings: defs[index]?.settings ?? definition.settings,
+        ghost: { spec: { systemPrompt: defs[index]?.prompt ?? '' } },
+      })),
+    })
+  )
+  const services = {
+    personalAssistantAccountApi: { updateDefinitions, get: vi.fn(async () => latestAccount) },
+    standInApi: {
+      personalGet: async () => device,
+      personalSave,
+    },
+  } as unknown as WorkbenchServices
+  const projectedServices = personalAssistantDeviceSettings(
+    services,
+    () => latestAccount,
+    next => {
+      latestAccount = next
+    }
+  )
+  const { result } = renderHook(() =>
+    usePersonalStandIn(projectedServices, 7, 'cloud-1', 'local-mac')
+  )
+  await waitFor(() => expect(result.current.saved?.roles[0]?.prompt).toBe('Rule V1'))
+  expect(result.current.saved?.roles[0]?.taskPermissions).toEqual({
+    permissionMode: 'workspace-write',
+    commandApproval: 'ai',
+  })
+  expect(result.current.saved?.roles[0]).toMatchObject({
+    goalMode: true,
+    workspace: role.workspace,
+  })
+  expect(result.current.saved?.roles[0]?.preferences).toBeUndefined()
+  act(() => result.current.updateRole(role.id, value => ({ ...value, prompt: 'Rule V2' })))
+  await act(async () =>
+    expect(await result.current.save(undefined, { kind: 'update', roleId: role.id })).toMatchObject(
+      { cloudDefinitionRevision: 'rev-2' }
+    )
+  )
+  expect(personalSave).toHaveBeenCalledTimes(1)
+  expect(personalSave.mock.calls[0]?.[1].roles).toEqual([
+    expect.objectContaining({ id: role.id, prompt: 'Rule V2', executionDeviceId: 'cloud-1' }),
+  ])
+  expect(updateDefinitions.mock.calls[0]?.[1][1]).not.toHaveProperty('taskPermissions')
+  expect(updateDefinitions.mock.calls[0]?.[1][1]).not.toHaveProperty('settings')
+  const revoke = { permissionMode: 'read-only' } as const
+  act(() => result.current.updateRole(role.id, value => ({ ...value, taskPermissions: revoke })))
+  await act(async () => {
+    await result.current.save(undefined, {
+      kind: 'update',
+      roleId: role.id,
+      permissionEdit: {
+        revision: 'rev-2',
+        before: { permissionMode: 'workspace-write', commandApproval: 'ai' },
+        only: true,
+      },
+    })
+  })
+  expect(updateDefinitions).toHaveBeenLastCalledWith('rev-2', [
+    expect.objectContaining({ roleId: '@primary' }),
+    expect.objectContaining({ roleId: role.id, taskPermissions: revoke }),
+  ])
+  expect(device.roles[0]?.taskPermissions).toEqual(role.taskPermissions)
+  expect(personalSave).toHaveBeenCalledTimes(1)
+  expect(result.current.saved?.roles[0]?.taskPermissions).toEqual(revoke)
+  const edited = result.current.saved!
+  await expect(
+    projectedServices.standInApi!.personalSave(
+      7,
+      { ...edited, roles: [{ ...edited.roles[0], taskPermissions: role.taskPermissions }] },
+      'cloud-1',
+      undefined,
+      {
+        kind: 'update',
+        roleId: role.id,
+        permissionEdit: {
+          revision: 'rev-3',
+          before: { permissionMode: 'workspace-write' },
+          only: true,
+        },
+      }
+    )
+  ).rejects.toMatchObject({ code: 'version_conflict' })
+  const earlierPermission = initialAccount.definitions[1].taskPermissions
+  latestAccount = {
+    ...latestAccount,
+    revision: 'rev-4',
+    definitions: latestAccount.definitions.map(definition =>
+      definition.roleId === role.id
+        ? { ...definition, taskPermissions: earlierPermission }
+        : definition
+    ),
+  }
+  await expect(
+    projectedServices.standInApi!.personalSave(
+      7,
+      { ...edited, cloudDefinitionRevision: 'rev-4' },
+      'cloud-1',
+      undefined,
+      {
+        kind: 'update',
+        roleId: role.id,
+        permissionEdit: { revision: 'rev-2', before: earlierPermission, only: true },
+      }
+    )
+  ).rejects.toMatchObject({ code: 'version_conflict' })
+  expect(personalSave).toHaveBeenCalledTimes(1)
+  expect(updateDefinitions).toHaveBeenCalledTimes(2)
+})
+
+test('explicit permission edits promote only a verified device role without importing its grant', async () => {
+  const role = {
+    ...newStandInRole('mac', 'device-role'),
+    name: 'Device role',
+    taskPermissions: { permissionMode: 'full-access' } as const,
+  }
+  const grant = { permissionMode: 'workspace-write' } as const
+  const device = { ...blank, roles: [role] }
+  const personalSave = vi.fn()
+  const updateDefinitions = vi.fn(async () => ({
+    ...account,
+    revision: 'promoted',
+    definitions: [
+      {
+        roleId: role.id,
+        bot: { metadata: { ...account.defaultTeamRef, displayName: role.name } },
+        team: makeTeam(role.name),
+        ghost: { spec: { systemPrompt: role.prompt } },
+        taskPermissions: grant,
+      },
+    ],
+  }))
+  const services = {
+    personalAssistantAccountApi: { updateDefinitions },
+    standInApi: { personalGet: async () => device, personalSave },
+  } as unknown as WorkbenchServices
+  const api = personalAssistantDeviceSettings(services, () => account, vi.fn()).standInApi!
+  const settings = await api.personalGet(7, 'mac')
+  expect(settings.roles[0].taskPermissions).toBeUndefined()
+  await expect(
+    api.personalSave(
+      7,
+      { ...settings, roles: [{ ...settings.roles[0], taskPermissions: grant }] },
+      'mac',
+      undefined,
+      {
+        kind: 'update',
+        roleId: role.id,
+        permissionEdit: { revision: account.revision, only: true },
+      }
+    )
+  ).resolves.toMatchObject({ cloudDefinitionRevision: 'promoted' })
+  expect(updateDefinitions).toHaveBeenCalledExactlyOnceWith(account.revision, [
+    {
+      roleId: role.id,
+      name: role.name,
+      prompt: role.prompt,
+      executionDeviceId: 'mac',
+      taskPermissions: grant,
+    },
+  ])
+  expect(personalSave).not.toHaveBeenCalled()
+})

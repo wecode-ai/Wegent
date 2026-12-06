@@ -29,18 +29,41 @@ pub struct NormalizedAddress {
 }
 
 pub(crate) fn normalized_address(request: &TranscriptRequest) -> NormalizedAddress {
-    let workspace_path = request
-        .workspace_path
-        .as_deref()
-        .filter(|path| !path.is_empty())
-        .and_then(normalize_workspace_path);
-    let runtime_handle = runtime_address_team_id(request.runtime_handle.as_ref())
-        .map(|team_id| json!({"wegentTeam": {"id": team_id}}));
-    NormalizedAddress {
-        device_id: request.device_id.clone(),
-        workspace_path,
-        task_id: request.local_task_id.trim().to_string(),
-        runtime_handle,
+    NormalizedAddress::new(
+        request.device_id.clone(),
+        request.workspace_path.as_deref(),
+        &request.local_task_id,
+        request.runtime_handle.as_ref(),
+    )
+}
+
+impl NormalizedAddress {
+    pub(crate) fn new(
+        device_id: String,
+        workspace_path: Option<&str>,
+        task_id: &str,
+        runtime_handle: Option<&Value>,
+    ) -> Self {
+        Self {
+            device_id,
+            workspace_path: workspace_path.and_then(normalize_workspace_path),
+            task_id: task_id.trim().to_owned(),
+            runtime_handle: runtime_address_team_id(runtime_handle)
+                .map(|team_id| json!({"wegentTeam": {"id": team_id}})),
+        }
+    }
+
+    pub(crate) fn payload(&self) -> Map<String, Value> {
+        let mut payload = Map::new();
+        payload.insert("deviceId".into(), json!(self.device_id));
+        if let Some(workspace_path) = &self.workspace_path {
+            payload.insert("workspacePath".into(), json!(workspace_path));
+        }
+        payload.insert("taskId".into(), json!(self.task_id));
+        if let Some(runtime_handle) = &self.runtime_handle {
+            payload.insert("runtimeHandle".into(), runtime_handle.clone());
+        }
+        payload
     }
 }
 
@@ -56,21 +79,7 @@ pub(crate) fn runtime_address_team_id(handle: Option<&Value>) -> Option<i64> {
 /// `_runtime_transcript_payload`: the address fields followed by the paging
 /// flags the caller supplied.
 pub fn transcript_payload(request: &TranscriptRequest, address: &NormalizedAddress) -> Value {
-    let mut payload = Map::new();
-    payload.insert(
-        "deviceId".to_string(),
-        Value::String(address.device_id.clone()),
-    );
-    if let Some(workspace_path) = address.workspace_path.as_ref() {
-        payload.insert(
-            "workspacePath".to_string(),
-            Value::String(workspace_path.clone()),
-        );
-    }
-    payload.insert("taskId".to_string(), Value::String(address.task_id.clone()));
-    if let Some(runtime_handle) = address.runtime_handle.as_ref() {
-        payload.insert("runtimeHandle".to_string(), runtime_handle.clone());
-    }
+    let mut payload = address.payload();
     if let Some(limit) = request.limit {
         payload.insert("limit".to_string(), Value::from(limit));
     }

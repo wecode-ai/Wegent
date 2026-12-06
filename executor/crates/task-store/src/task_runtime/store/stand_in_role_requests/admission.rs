@@ -30,7 +30,8 @@ fn check_cancellation(
 ) -> Result<(), TaskRuntimeError> {
     let ancestors = intent["roleDelegation"]["ancestors"].as_array();
     for (branch, row) in rows {
-        if row["cancelRequested"] != true || row["intent"]["sourceDevice"] != intent["sourceDevice"]
+        if (row["cancelRequested"] != true && row["cancelGroup"] != true)
+            || row["intent"]["sourceDevice"] != intent["sourceDevice"]
         {
             continue;
         }
@@ -368,6 +369,9 @@ impl LocalTaskStore {
         }
         row["intent"]["message"] = intent["message"].clone();
         row["intent"]["followupRequestId"] = intent["followupRequestId"].clone();
+        if let Some(owner) = intent.get("followupOwnerRequest") {
+            row["intent"]["followupOwnerRequest"] = owner.clone();
+        }
         if intent.get("dependsOn").is_some() {
             row["dependencyBounds"] = bounds;
             row["intent"]["dependsOn"] = intent["dependsOn"].clone();

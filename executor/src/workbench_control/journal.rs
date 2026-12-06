@@ -7,6 +7,8 @@ use std::{
     path::Path,
 };
 
+const RETAINED_OPERATIONS: usize = 500;
+
 pub(crate) fn transact<T>(
     path: &Path,
     update: impl FnOnce(&mut Value) -> Result<T, AppIpcError>,
@@ -40,6 +42,7 @@ pub(crate) fn transact<T>(
     }
     let original = state.clone();
     let result = update(&mut state)?;
+    prune_operations(&mut state);
     if original == state {
         return Ok(result);
     }
@@ -48,6 +51,31 @@ pub(crate) fn transact<T>(
     })?;
     crate::runtime_work::store::atomic_write_file(path, &bytes).map_err(io_error)?;
     Ok(result)
+}
+
+fn prune_operations(state: &mut Value) {
+    let Some(operations) = state.get_mut("operations").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if operations.len() <= RETAINED_OPERATIONS {
+        return;
+    }
+    let mut ordered = operations
+        .iter()
+        .map(|(key, value)| {
+            (
+                value["created_at"].as_i64().unwrap_or_default(),
+                key.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    ordered.sort_by_key(|(created_at, _)| *created_at);
+    for (_, key) in ordered
+        .into_iter()
+        .take(operations.len().saturating_sub(RETAINED_OPERATIONS))
+    {
+        operations.remove(&key);
+    }
 }
 
 #[cfg(test)]
@@ -63,5 +91,23 @@ mod tests {
             json!({})
         );
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn old_operations_are_bounded() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("journal.json");
+        transact(&path, |state| {
+            for index in 0..=RETAINED_OPERATIONS {
+                state["operations"][format!("op-{index}")] = json!({"created_at":index});
+            }
+            Ok(())
+        })
+        .unwrap();
+        let operations = transact(&path, |state| Ok(state["operations"].clone())).unwrap();
+        let operations = operations.as_object().unwrap();
+        assert_eq!(operations.len(), RETAINED_OPERATIONS);
+        assert!(!operations.contains_key("op-0"));
+        assert!(operations.contains_key(&format!("op-{RETAINED_OPERATIONS}")));
     }
 }

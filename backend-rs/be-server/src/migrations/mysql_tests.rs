@@ -32,6 +32,47 @@ async fn assistant_shares_preserve_cross_account_boundaries() -> Result<()> {
     .await
 }
 
+#[tokio::test]
+#[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; uses an isolated schema"]
+async fn connector_authorization_resolves_an_alternate_published_slug() -> Result<()> {
+    use wegent_connector_apps::{ConnectorAppAvailability, connector_app_availability};
+
+    isolated(async |mysql| {
+        upgrade(mysql).await?;
+        crate::initialization::connectors(mysql).await?;
+        mysql.execute(
+            "UPDATE kinds SET name='published-ai-table', json=JSON_SET(json,'$.spec.mcpUrl','https://MCP-GW.DINGTALK.COM/oauth/server/aitable/') WHERE kind='ConnectorApp' AND namespace='system' AND user_id=0 AND name='dingtalk_aitable'",
+            (),
+        ).await?;
+        assert!(matches!(
+            connector_app_availability(mysql, "dingtalk_aitable", "user").await?,
+            ConnectorAppAvailability::OAuth { slug } if slug == "published-ai-table"
+        ));
+        assert!(matches!(
+            connector_app_availability(mysql, "dingtalk_sheet", "user").await?,
+            ConnectorAppAvailability::OAuth { slug } if slug == "dingtalk_sheet"
+        ));
+        mysql.execute(
+            "UPDATE kinds SET json=JSON_SET(json,'$.spec.visibility','roles','$.spec.allowedRoles',JSON_ARRAY('admin')) WHERE kind='ConnectorApp' AND namespace='system' AND user_id=0 AND name='published-ai-table'",
+            (),
+        ).await?;
+        assert!(matches!(
+            connector_app_availability(mysql, "dingtalk_aitable", "user").await?,
+            ConnectorAppAvailability::Unavailable
+        ));
+        mysql.execute(
+            "UPDATE kinds SET json=JSON_SET(json,'$.spec.mcpUrl','https://mcp-gw.dingtalk.com/oauth/server/AITABLE','$.spec.visibility','all') WHERE kind='ConnectorApp' AND namespace='system' AND user_id=0 AND name='published-ai-table'",
+            (),
+        ).await?;
+        assert!(matches!(
+            connector_app_availability(mysql, "dingtalk_aitable", "user").await?,
+            ConnectorAppAvailability::Missing
+        ));
+        Ok(())
+    })
+    .await
+}
+
 pub(crate) async fn isolated(test: impl AsyncFnOnce(&MysqlService) -> Result<()>) -> Result<()> {
     // Share the existing service without multiplying simultaneous DDL workloads.
     static DATABASE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);

@@ -11,15 +11,75 @@ import type {
 } from "./runtime-conversation";
 
 type UserItem = Extract<RuntimeConversationItem, { type: "user_message" }>;
+type BlockItem = Extract<RuntimeConversationItem, { type: "block" }>;
+type DisplayBlock = Extract<RuntimeAssistantDisplayItem, { type: "block" }>;
+
+const displayBlocks = new WeakMap<BlockItem, DisplayBlock>();
 
 const userProjections = new WeakMap<
   UserItem,
   { turnId: string | null; message: WorkbenchMessage }
 >();
-const textTurnProjections = new WeakMap<
-  RuntimeConversationTurn,
-  WorkbenchMessage[]
->();
+interface FlatTurnProjection {
+  messages: WorkbenchMessage[];
+  textOnly: boolean;
+}
+const flatTurnProjections = new WeakMap<RuntimeConversationTurn, FlatTurnProjection>();
+const precedingTailProjections = new WeakMap<RuntimeConversationTurn, FlatTurnProjection>();
+
+/** Keep the last rendered view across revisions that replace only the last item. */
+export function retainProjectionForTailItem(
+  before: RuntimeConversationTurn,
+  after: RuntimeConversationTurn,
+) {
+  const projection = flatTurnProjections.get(before) ?? precedingTailProjections.get(before);
+  if (projection) precedingTailProjections.set(after, projection);
+}
+
+function updateTailProjection(
+  turn: RuntimeConversationTurn,
+  previous: FlatTurnProjection,
+): FlatTurnProjection | undefined {
+  const message = previous.messages.at(-1);
+  const items = message?.runtimeDisplayItems;
+  const before = items?.at(-1);
+  const after = turn.items.at(-1);
+  if (!message || !items || !before || !after || before.id !== after.id) return;
+
+  let next: WorkbenchMessage;
+  if (before.type === "assistant_text" && after.type === "assistant_text") {
+    const displayItems = items.slice();
+    displayItems[displayItems.length - 1] = { ...before, content: after.content };
+    next = {
+      ...message,
+      content: message.content.slice(0, message.content.length - before.content.length) + after.content,
+      runtimeDisplayItems: displayItems,
+    };
+  } else {
+    const blocks = message.blocks;
+    const lastBlock = blocks?.at(-1);
+    if (
+      before.type !== "block" ||
+      after.type !== "block" ||
+      after.block.type !== "thinking" ||
+      !blocks ||
+      lastBlock?.type !== "thinking" ||
+      lastBlock.id !== after.block.id
+    ) return;
+
+    const nextBlocks = blocks.slice();
+    nextBlocks[nextBlocks.length - 1] = after.block;
+    next = {
+      ...message,
+      blocks: nextBlocks,
+      streamingThinkingContent: turn.streamingThinkingContent,
+    };
+  }
+
+  const messages = previous.messages.slice();
+  messages[messages.length - 1] = next;
+  return { messages, textOnly: previous.textOnly };
+}
 
 export function runtimeAssistantViewId(
   turnId: string,
@@ -40,6 +100,43 @@ export function projectRuntimeConversationTurns(
 ): WorkbenchMessage[] {
   // A child can keep streaming after guidance splits its parent's display
   // message, or after the root starts another turn. Resolve ownership first.
+  const hierarchy = turns.some(
+    (turn) =>
+      !flatTurnProjections.has(turn) &&
+      !precedingTailProjections.has(turn) &&
+      turn.items.some(
+        (item) =>
+          item.type === "block" &&
+          (item.block.type === "subagent" || item.block.parentToolUseId),
+      ),
+  )
+    ? resolveBlockHierarchy(turns)
+    : undefined;
+  return turns.flatMap((turn) => {
+    const cached = flatTurnProjections.get(turn);
+    if (cached && (!hierarchy || cached.textOnly)) return cached.messages;
+    const preceding = precedingTailProjections.get(turn);
+    if (preceding && (!hierarchy || preceding.textOnly)) {
+      const updated = updateTailProjection(turn, preceding);
+      if (updated) {
+        flatTurnProjections.set(turn, updated);
+        return updated.messages;
+      }
+    }
+    const messages = projectTurn(turn, hierarchy);
+    // Text projections are independent of child ownership across turns.
+    const textOnly = turn.items.every(
+      (item) =>
+        item.type === "assistant_text" ||
+        (item.type === "user_message" && !item.message.runtimeGuidance),
+    );
+    if (!hierarchy || textOnly)
+      flatTurnProjections.set(turn, { messages, textOnly });
+    return messages;
+  });
+}
+
+function resolveBlockHierarchy(turns: RuntimeConversationTurn[]) {
   const blocks = turns.flatMap((turn) => processingBlocks(turn.items));
   const nonSubagentParentIds = new Set(
     blocks
@@ -51,22 +148,7 @@ export function projectRuntimeConversationTurns(
       .filter((block) => block.type === "subagent")
       .map((block) => [block.id, block]),
   );
-  return turns.flatMap((turn) => {
-    const cached = textTurnProjections.get(turn);
-    if (cached) return cached;
-    const messages = projectTurn(turn, blocksById, nonSubagentParentIds);
-    // Tool blocks can share ownership across turns; only text turns are local.
-    if (
-      turn.items.every(
-        (item) =>
-          item.type === "assistant_text" ||
-          (item.type === "user_message" && !item.message.runtimeGuidance),
-      )
-    ) {
-      textTurnProjections.set(turn, messages);
-    }
-    return messages;
-  });
+  return { blocksById, nonSubagentParentIds };
 }
 
 function projectUserItem(
@@ -95,8 +177,7 @@ function projectUserItem(
 
 function projectTurn(
   turn: RuntimeConversationTurn,
-  blocksById: ReadonlyMap<string, ProcessingBlock>,
-  nonSubagentParentIds: ReadonlySet<string>,
+  hierarchy: ReturnType<typeof resolveBlockHierarchy> | undefined,
 ): WorkbenchMessage[] {
   // A send cancelled before native turn/start has no backend history to keep.
   // Do not project its optimistic prompt after a later turn has taken the tail.
@@ -108,7 +189,11 @@ function projectTurn(
     return [];
   }
   const messages: WorkbenchMessage[] = [];
-  let assistantItems: RuntimeConversationItem[] = [];
+  let displayItems: RuntimeAssistantDisplayItem[] = [];
+  let blocks: ProcessingBlock[] = [];
+  let text: string[] = [];
+  let firstTextAt: string | undefined;
+
   let followsGuidance = false;
   let assistantAnchor = "assistant";
   let hasUser = false;
@@ -118,15 +203,11 @@ function projectTurn(
       isLast &&
       turn.status !== "done" &&
       (turn.id !== null || turn.stoppedNotice === true);
-    if (assistantItems.length === 0 && !shouldProjectEmptyAssistant) {
+    if (displayItems.length === 0 && !shouldProjectEmptyAssistant) {
       return;
     }
-    const textItems = assistantItems.filter(
-      (item) => item.type === "assistant_text",
-    );
-    const blocks = processingBlocks(assistantItems);
     const createdAt =
-      textItems[0]?.createdAt ??
+      firstTextAt ??
       (blocks[0] ? new Date(blocks[0].createdAt).toISOString() : "");
     messages.push({
       id: runtimeAssistantViewId(
@@ -134,7 +215,7 @@ function projectTurn(
         assistantAnchor,
       ),
       role: "assistant",
-      content: textItems.map((item) => item.content).join("\n\n"),
+      content: text.join("\n\n"),
       status: isLast ? turnStatus(turn) : "done",
       runtimeStatus: isLast ? turn.status : "done",
       subtaskId: turn.id ?? undefined,
@@ -142,14 +223,7 @@ function projectTurn(
       runtimeMessageIndex: turn.runtimeMessageIndex,
       runtimeClientUserMessageId: turn.clientUserMessageId ?? undefined,
       blocks: blocks.length > 0 ? blocks : undefined,
-      runtimeDisplayItems: assistantItems.flatMap<RuntimeAssistantDisplayItem>(
-        (item) =>
-          item.type === "assistant_text"
-            ? [{ id: item.id, type: item.type, content: item.content }]
-            : item.type === "block"
-              ? [{ id: item.id, type: item.type }]
-              : [],
-      ),
+      runtimeDisplayItems: displayItems,
       fileChanges: isLast ? turn.fileChanges : undefined,
       error: isLast ? turn.error : undefined,
       errorType: isLast ? turn.errorType : undefined,
@@ -165,17 +239,20 @@ function projectTurn(
       runtimeGuidanceContinuation: followsGuidance || undefined,
       createdAt,
     });
-    assistantItems = [];
+    displayItems = [];
+    text = [];
+    blocks = [];
+    firstTextAt = undefined;
     followsGuidance = false;
   };
 
   for (const item of turn.items) {
     if (item.type === "user_message") {
-      const hadAssistant = assistantItems.length > 0;
+      const hadAssistant = displayItems.length > 0;
       const splitsReply =
         hasUser ||
         item.message.runtimeGuidance === true ||
-        assistantItems.some((item) => item.type === "assistant_text");
+        text.length > 0;
       if (splitsReply) flushAssistant(false, hadAssistant);
       hasUser = true;
       messages.push(projectUserItem(item, turn.id));
@@ -190,7 +267,8 @@ function projectTurn(
       }
       if (followsGuidance && turn.id !== null) {
         const block = projectedGuidanceBlock(item.message, turn.id);
-        assistantItems.push({ id: block.id, type: "block", block });
+        blocks.push(block);
+        displayItems.push({ id: block.id, type: "block" });
       }
       continue;
     }
@@ -198,16 +276,23 @@ function projectTurn(
       // An unloaded parent does not turn a child into root output. The flat
       // canonical items retain it until its parent is available.
       if (
+        hierarchy &&
         item.block.parentToolUseId &&
-        !nonSubagentParentIds.has(item.block.parentToolUseId)
+        !hierarchy.nonSubagentParentIds.has(item.block.parentToolUseId)
       )
         continue;
-      assistantItems.push({
-        ...item,
-        block: blocksById.get(item.block.id) ?? item.block,
-      });
+      blocks.push(hierarchy?.blocksById.get(item.block.id) ?? item.block);
+      // Content deltas reuse the canonical block items from earlier snapshots.
+      let display = displayBlocks.get(item);
+      if (!display) {
+        display = { id: item.id, type: "block" };
+        displayBlocks.set(item, display);
+      }
+      displayItems.push(display);
     } else {
-      assistantItems.push(item);
+      if (text.length === 0) firstTextAt = item.createdAt;
+      text.push(item.content);
+      displayItems.push({ id: item.id, type: item.type, content: item.content });
     }
   }
   flushAssistant(true, false);

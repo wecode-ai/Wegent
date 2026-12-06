@@ -1,21 +1,19 @@
-import { AppearanceSettingsPage } from '@/features/appearance/AppearanceSettingsPage'
-import { HooksSettingsPage } from '@/features/hooks/HooksSettingsPage'
-import { AboutSettingsPage } from '@/components/settings/AboutSettingsPage'
-import { AppshotsSettingsPage } from '@/components/settings/AppshotsSettingsPage'
-import { ArchivedConversationsSettingsPage } from '@/components/settings/ArchivedConversationsSettingsPage'
-import { BrowserSettingsPage } from '@/components/settings/BrowserSettingsPage'
-import { ConnectionsDeviceSettingsPage } from '@/components/settings/ConnectionsSettingsPage'
-import { ComputerUseSettingsPage } from '@/components/settings/ComputerUseSettingsPage'
-import { ContextSettingsPage } from '@/components/settings/ContextSettingsPage'
-import { ExecutionEnvironmentsSettingsPage } from '@/components/settings/ExecutionEnvironmentsSettingsPage'
-import { GeneralSettingsPage } from '@/components/settings/GeneralSettingsPage'
-import { HarnessSettingsPage } from '@/components/settings/HarnessSettingsPage'
-import { KeyboardShortcutsSettingsPage } from '@/components/settings/KeyboardShortcutsSettingsPage'
-import { ModelSettingsPage } from '@/components/settings/ModelSettingsPage'
-import { PluginSettingsPage } from '@/components/settings/PluginSettingsPage'
-import { ProxySettingsPage } from '@/components/settings/ProxySettingsPage'
-import { QuickPhrasesSettingsPage } from '@/components/settings/QuickPhrasesSettingsPage'
-import { RuntimeSettingsPage } from '@/components/settings/RuntimeSettingsPage'
+import { AppearanceSettingsPage } from './AppearanceSettingsPage'
+import { HooksSettingsPage } from './HooksSettingsPage'
+import { AboutSettingsPage } from './AboutSettingsPage'
+import { AppshotsSettingsPage } from './AppshotsSettingsPage'
+import { ArchivedConversationsSettingsPage } from './ArchivedConversationsSettingsPage'
+import { ComputerUseSettingsPage } from './ComputerUseSettingsPage'
+import { ContextSettingsPage } from './ContextSettingsPage'
+import { ExecutionEnvironmentsSettingsPage } from './ExecutionEnvironmentsSettingsPage'
+import { GeneralSettingsPage } from './GeneralSettingsPage'
+import { HarnessSettingsPage } from './HarnessSettingsPage'
+import { KeyboardShortcutsSettingsPage } from './KeyboardShortcutsSettingsPage'
+import { ModelSettingsPage } from './ModelSettingsPage'
+import { ProxySettingsPage } from './ProxySettingsPage'
+import { QuickPhrasesSettingsPage } from './QuickPhrasesSettingsPage'
+import { RuntimeSettingsPage } from './RuntimeSettingsPage'
+import { WorkspaceOpenersSettingsPage } from '@/components/settings/WorkspaceOpenersSettingsPage'
 import type { WeworkDshSettingsModuleProps } from '@/features/dsh-runtime/DshSettingsSurface'
 
 export default function CoreSettingsPage({
@@ -25,7 +23,6 @@ export default function CoreSettingsPage({
   onOpenCloudSettings,
   onOpenRuntimeTask,
   onRefreshWorkLists,
-  autoOpenAddCloudDeviceDialog,
 }: WeworkDshSettingsModuleProps) {
   switch (page.id) {
     case 'about':
@@ -41,14 +38,6 @@ export default function CoreSettingsPage({
           onOpenRuntimeTask={onOpenRuntimeTask}
           onRefreshWorkLists={onRefreshWorkLists}
           onLeaveSettings={onBack}
-        />
-      )
-    case 'browser':
-      return <BrowserSettingsPage />
-    case 'connections':
-      return (
-        <ConnectionsDeviceSettingsPage
-          autoOpenAddCloudDeviceDialog={Boolean(autoOpenAddCloudDeviceDialog)}
         />
       )
     case 'computer-use':
@@ -67,8 +56,6 @@ export default function CoreSettingsPage({
       return <KeyboardShortcutsSettingsPage />
     case 'model-settings':
       return <ModelSettingsPage onOpenCloudSettings={onOpenCloudSettings} />
-    case 'plugins':
-      return <PluginSettingsPage />
     case 'proxy':
       return <ProxySettingsPage />
     case 'quick-phrases':
@@ -82,6 +69,8 @@ export default function CoreSettingsPage({
           modelApi={services?.modelApi}
         />
       )
+    case 'workspace-openers':
+      return <WorkspaceOpenersSettingsPage />
     default:
       throw new Error(`Unknown core settings page: ${page.id}`)
   }

@@ -46,6 +46,7 @@ function controlFixture(compact, memberSettings = false) {
       )
       assert.deepEqual(input, {
         value: input.value,
+        target: `${scoped(`[data-testid="collaboration-project-view-select"][data-available-views~="${input.value}"]:has([data-value="${input.value}"])`)}, ${scoped(`[data-testid="collaboration-tab-${input.value}"][aria-current="page"]`)}`,
         visible: true,
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
       })

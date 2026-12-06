@@ -529,18 +529,21 @@ class ConnectorRuntimeService:
         *,
         app_slug: str | None = None,
     ) -> tuple[list[ConnectorApp], dict[str, Any]]:
-        """Return connected apps plus every stored connection in one read."""
-        connections = connector_connection_service.list_for_user(db, user_id=user.id)
+        """Return connected apps and the grants relevant to this discovery."""
+        visible = ConnectorAppService.list_visible_apps(db, user)
+        # Skill-loaded apps are only reachable through their scoped server.
+        selected = (
+            [app for app in visible if app.slug == app_slug]
+            if app_slug
+            else [app for app in visible if app.tool_loading_mode == "static"]
+        )
+        connections = connector_connection_service.list_for_apps(
+            db,
+            user_id=user.id,
+            slugs=(app.slug for app in selected if app.auth_type != "none"),
+        )
         connected: list[ConnectorApp] = []
-        for app in ConnectorAppService.list_visible_apps(db, user):
-            if app_slug:
-                if app.slug != app_slug:
-                    continue
-            elif app.tool_loading_mode != "static":
-                # The unscoped surface is the eager `wegent-connectors` MCP.
-                # Skill-loaded apps are only reachable through their scoped
-                # server after `load_skill` activates the app.
-                continue
+        for app in selected:
             if app.auth_type == "none":
                 connected.append(app)
                 continue

@@ -66,9 +66,33 @@ pub fn initialized_source(source: &Value, initialized: &Value) -> Result<Value, 
     Ok(expected)
 }
 
+pub const DEFAULT_WAIT_SECONDS: u32 = 1800;
+
+pub fn wait_seconds(request: &Value) -> Option<u32> {
+    match request.get("timeout_seconds") {
+        None => Some(DEFAULT_WAIT_SECONDS),
+        Some(value) => u32::try_from(value.as_u64()?)
+            .ok()
+            .filter(|seconds| *seconds > 0),
+    }
+}
+
+pub fn wait_deadline(request: &Value, activated_ms: i64) -> Option<i64> {
+    activated_ms.checked_add(i64::from(wait_seconds(request)?) * 1000)
+}
+
+/// Host timer facts have a separate identity from provider events.
+pub fn timeout_event(subscription_id: &str, deadline: i64) -> Value {
+    json!({"eventType":"connection.wait_timeout","subscriptionId":subscription_id,"deadlineMs":deadline,"text":"The wait expired. Check the current source state before acting. If work is still pending, subscribe again with a new subscription_key."})
+}
+
 /// Keep the exact tool request while checking it describes the durable consumer.
 pub fn matches_subscription_request(request: &Value, intent: &Value, wait: &Value) -> bool {
-    request.as_object().is_some_and(|fields| fields.len() == 4)
+    request.as_object().is_some_and(|fields| {
+        fields.len() == 4 + usize::from(request.get("timeout_seconds").is_some())
+    }) && request.get("match").is_some()
+        && wait_seconds(request).is_some()
+        && request["timeout_seconds"] == intent["timeout_seconds"]
         && request["source"].is_object()
         && observation_identity(&request["source"]) == intent["source"]
         && request["match"] == intent["match"]
@@ -95,6 +119,39 @@ pub fn event_identity(source: &Value, event: &Value) -> Value {
     json!([source["providerId"], source["profile"], object])
 }
 
+pub fn requests_review_feedback(filter: &Value) -> bool {
+    let fixed = [
+        ("/eventType", "git.event"),
+        ("/external/eventType", "tracked.review_feedback"),
+        ("/external/entityKind", "change_request"),
+    ];
+    // Other payload predicates can refine demand, but must not exclude possible
+    // review events merely because they omit an explicit event-type equality.
+    let allows = |branch: &Value| {
+        fixed.iter().all(|(field, expected)| {
+            branch.get(*field).is_none_or(|value| value == *expected)
+                && branch
+                    .get("$not")
+                    .and_then(negated_condition)
+                    .is_none_or(|(pointer, value)| pointer != *field || value != *expected)
+        })
+    };
+    allows(filter)
+        && filter.get("$any").is_none_or(|branches| {
+            branches
+                .as_array()
+                .is_some_and(|branches| branches.iter().any(allows))
+        })
+}
+
+pub fn is_git_status_observation(source: &Value) -> bool {
+    source["observeCurrentStatus"] == true
+        && matches!(
+            source["providerId"].as_str(),
+            Some("@wegent/dsh-connection-git/github" | "@wegent/dsh-connection-git/gitlab")
+        )
+}
+
 pub fn matches_event(filter: &Value, event: &Value) -> bool {
     if filter.is_null() {
         return true;
@@ -116,7 +173,15 @@ pub fn matches_event(filter: &Value, event: &Value) -> bool {
                 return false;
             };
             condition_count += branch.len();
-            if condition_count > 32 || branch.keys().any(|key| !key.starts_with('/')) {
+            if condition_count > 32
+                || branch.iter().any(|(key, value)| {
+                    if key == "$not" {
+                        negated_condition(value).is_none()
+                    } else {
+                        !key.starts_with('/')
+                    }
+                })
+            {
                 return false;
             }
         }
@@ -124,16 +189,28 @@ pub fn matches_event(filter: &Value, event: &Value) -> bool {
     fields.iter().all(|(pointer, value)| {
         if pointer == "$any" {
             value.as_array().unwrap().iter().any(|branch| {
-                branch
-                    .as_object()
-                    .unwrap()
-                    .iter()
-                    .all(|(key, expected)| event.pointer(key) == Some(expected))
+                branch.as_object().unwrap().iter().all(|(key, expected)| {
+                    if key == "$not" {
+                        negated_condition(expected).is_some_and(|(pointer, value)| {
+                            event.pointer(pointer).is_some_and(|actual| actual != value)
+                        })
+                    } else {
+                        event.pointer(key) == Some(expected)
+                    }
+                })
             })
         } else {
             pointer.starts_with('/') && event.pointer(pointer) == Some(value)
         }
     })
+}
+
+fn negated_condition(value: &Value) -> Option<(&str, &Value)> {
+    let fields = value.as_object().filter(|fields| fields.len() == 1)?;
+    let (pointer, expected) = fields.iter().next()?;
+    pointer
+        .starts_with('/')
+        .then_some((pointer.as_str(), expected))
 }
 
 /// Consumer activation is independent of a shared collector's opaque cursor.
@@ -156,7 +233,20 @@ pub fn matches_activation(
     }
     parse_time(&source["enabledAfter"])
         .zip(parse_time(&event["at"]))
-        .is_some_and(|(enabled, received)| received >= enabled)
+        .is_some_and(|(enabled, received)| matches_activation_time(event, enabled, received))
+}
+
+/// Second-resolution review feedback represents any instant within that second.
+pub fn matches_activation_time(event: &Value, enabled: i64, received: i64) -> bool {
+    let cutoff = if event["external"]["eventType"] == "tracked.review_feedback"
+        && event["external"]["timestampPrecision"] == "second"
+        && received.rem_euclid(1000) == 0
+    {
+        enabled.div_euclid(1000) * 1000
+    } else {
+        enabled
+    };
+    received >= cutoff
 }
 
 /// Retain events collected during activation, even when a shared cursor advanced.
@@ -196,10 +286,18 @@ pub fn validate_filter(filter: &Value) -> Result<(), &'static str> {
                     .as_object()
                     .filter(|fields| !fields.is_empty())
                     .ok_or("$any alternatives must be nonempty condition objects")?;
-                conditions.extend(branch.keys());
+                for (key, value) in branch {
+                    if key == "$not" {
+                        let (pointer, _) = negated_condition(value)
+                            .ok_or("$not requires one JSON pointer comparison")?;
+                        conditions.push(pointer);
+                    } else {
+                        conditions.push(key.as_str());
+                    }
+                }
             }
         } else {
-            conditions.push(pointer);
+            conditions.push(pointer.as_str());
         }
     }
     if conditions.len() > 32 {
@@ -352,6 +450,25 @@ mod tests {
     }
 
     #[test]
+    fn wait_deadlines_are_relative_to_activation_and_require_positive_seconds() {
+        assert_eq!(wait_deadline(&json!({}), 1200), Some(1_801_200));
+        assert_eq!(
+            wait_deadline(&json!({"timeout_seconds":2}), 1200),
+            Some(3200)
+        );
+        for invalid in [
+            json!(0),
+            json!(-1),
+            json!(1.5),
+            Value::Null,
+            json!("3"),
+            json!(u64::MAX),
+        ] {
+            assert!(wait_deadline(&json!({"timeout_seconds":invalid}), 0).is_none());
+        }
+    }
+
+    #[test]
     fn original_tool_request_matches_only_its_consumer_and_wait_mode() {
         let request = json!({"source":{"id":"resource","policy":{"automatic":true}},"match":{"/type":"updated"},"continuation":"Continue","wait_for_event":true});
         let intent = json!({"source":{"id":"resource"},"match":{"/type":"updated"},"continuation":"Continue"});
@@ -391,6 +508,33 @@ mod tests {
             &corrupt_intent,
             &json!(true)
         ));
+    }
+
+    #[test]
+    fn review_demand_respects_common_and_alternative_event_types() {
+        for (filter, expected) in [
+            (json!({}), true),
+            (json!({"/eventType":"document.updated"}), false),
+            (json!({"/external/eventType":"tracked.status"}), false),
+            (
+                json!({"$any":[{"$not":{"/external/eventType":"tracked.status"}}]}),
+                true,
+            ),
+            (
+                json!({"$any":[{"$not":{"/external/eventType":"tracked.review_feedback"}}]}),
+                false,
+            ),
+            (
+                json!({"/external/eventType":"tracked.status","$any":[{"/external/eventType":"tracked.review_feedback"}]}),
+                false,
+            ),
+            (
+                json!({"$any":[{"/external/eventType":"tracked.status"},{"/external/objectKind":"review_thread"}]}),
+                true,
+            ),
+        ] {
+            assert_eq!(requests_review_feedback(&filter), expected, "{filter}");
+        }
     }
 
     #[test]

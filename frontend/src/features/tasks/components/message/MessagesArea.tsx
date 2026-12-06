@@ -4,7 +4,7 @@
 
 'use client'
 
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTaskSession } from '@/features/tasks/session/TaskSession'
 import type {
   TaskDetail,
@@ -44,6 +44,8 @@ import ExportSelectModal, {
 } from '../share/ExportSelectModal'
 import { taskApis } from '@/apis/tasks'
 import { subtaskApis } from '@/apis/subtasks'
+import { adminApis } from '@/apis/admin'
+import { CONNECTOR_AUTH_REQUIRED, connectorAuthSlugs } from '@/lib/connectorAuthMarkers'
 import { TaskMembersPanel } from '../group-chat'
 import { useUser } from '@/features/common/UserContext'
 import { SendToCollaborationDialog } from '@/features/collaboration/SendToCollaborationDialog'
@@ -78,6 +80,7 @@ import type {
   KnowledgeDocument,
 } from '@/types/knowledge'
 import { getDocumentProtection } from '@/apis/knowledge'
+import type { SendWithModelOptions } from '../chat/useChatStreamHandlers'
 
 type SendMessageOptions = {
   interactiveFormAnswer?: InteractiveFormAnswerPayload
@@ -229,6 +232,7 @@ function StreamingMessageBubble({
 
 interface MessagesAreaProps {
   selectedTeam?: Team | null
+  selectedModel?: Model | null
   selectedRepo?: GitRepoInfo | null
   selectedBranch?: GitBranch | null
   onShareButtonRender?: (button: React.ReactNode) => void
@@ -238,8 +242,9 @@ interface MessagesAreaProps {
   onSendMessageWithModel?: (
     content: string,
     model: Model,
-    existingContexts?: import('@/types/api').SubtaskContextBrief[]
-  ) => void
+    existingContexts?: import('@/types/api').SubtaskContextBrief[],
+    options?: SendWithModelOptions
+  ) => void | Promise<void>
   isGroupChat?: boolean
   onRetry?: (message: Message) => boolean | void | Promise<boolean | void>
   onRetryWithModel?: (
@@ -283,6 +288,7 @@ interface MessagesAreaProps {
 
 function MessagesArea({
   selectedTeam,
+  selectedModel,
   selectedRepo,
   selectedBranch,
   onContentChange,
@@ -331,6 +337,24 @@ function MessagesArea({
     isGroupChat,
     pendingTaskId,
   })
+  const continuationTarget = useRef<{ subtaskId: number } | null>(null)
+  const taskId = selectedTaskDetail?.id
+  const lastMessage = messages.at(-1)
+  const blockedSubtaskId =
+    !isGroupChat &&
+    !isStreaming &&
+    lastMessage?.type === 'ai' &&
+    lastMessage.status === 'completed' &&
+    lastMessage.result?.termination_reason === CONNECTOR_AUTH_REQUIRED &&
+    messages.at(-2)?.type === 'user'
+      ? lastMessage.subtaskId
+      : undefined
+  useLayoutEffect(() => {
+    continuationTarget.current = taskId && blockedSubtaskId ? { subtaskId: blockedSubtaskId } : null
+    return () => {
+      continuationTarget.current = null
+    }
+  }, [blockedSubtaskId, taskId, user?.id])
 
   // Task share modal state
   const [showShareModal, setShowShareModal] = useState(false)
@@ -338,9 +362,13 @@ function MessagesArea({
   const [isSharing, setIsSharing] = useState(false)
 
   // Export modal state
-  const [showExportModal, setShowExportModal] = useState(false)
-  const [exportFormat, setExportFormat] = useState<ExportFormat>('pdf')
-  const [exportableMessages, setExportableMessages] = useState<SelectableMessage[]>([])
+  const [preparedExport, setPreparedExport] = useState<{
+    taskId: number
+    format: ExportFormat
+    messages: SelectableMessage[]
+    hasOlderHistory: boolean
+  } | null>(null)
+  useEffect(() => setPreparedExport(null), [selectedTaskDetail?.id])
 
   // Group chat members panel state
   const [showMembersPanel, setShowMembersPanel] = useState(false)
@@ -512,6 +540,7 @@ function MessagesArea({
       if (!msg.subtaskId) return
       // Skip failed messages (status === 'error') - no need to correct failed responses
       if (msg.status === 'error') return
+      if (msg.result?.termination_reason === CONNECTOR_AUTH_REQUIRED) return
       // Skip empty AI messages - nothing to correct
       if (!msg.content || !msg.content.trim()) return
       // Skip if already has result, is loading, or has been attempted (to avoid infinite retry loops)
@@ -781,11 +810,15 @@ function MessagesArea({
         return
       }
 
-      setExportableMessages(validMessages)
-      setExportFormat(format)
-      setShowExportModal(true)
+      setPreparedExport({
+        taskId: selectedTaskDetail.id,
+        format,
+        messages: validMessages,
+        hasOlderHistory:
+          taskState?.taskId === selectedTaskDetail.id && Boolean(taskState.historyBefore),
+      })
     },
-    [selectedTaskDetail, messages, toast, t]
+    [selectedTaskDetail, messages, taskState?.taskId, taskState?.historyBefore, toast, t]
   )
 
   // Handle PDF export - open modal
@@ -923,6 +956,7 @@ function MessagesArea({
         console.error('No user message found before AI message')
         return
       }
+      if (userMessage.inherited) return
 
       // 3. Get the subtask ID of the user message for API call
       const userSubtaskId = userMessage.subtaskId
@@ -993,6 +1027,73 @@ function MessagesArea({
       t,
       isStreaming,
     ]
+  )
+
+  const continueConnectorRequest = useCallback(
+    async (index: number) => {
+      const original = messages[index - 1]
+      const blocked = messages[index]
+      const target = continuationTarget.current
+      if (
+        !selectedModel ||
+        original?.type !== 'user' ||
+        !target ||
+        target.subtaskId !== blocked?.subtaskId
+      )
+        return
+      const slugs = connectorAuthSlugs(blocked.content)
+      if (!slugs.length) return
+
+      try {
+        const apps = await adminApis.getUserConnectorApps()
+        if (continuationTarget.current !== target) return
+        const ready = new Set(
+          apps
+            .filter(
+              app =>
+                app.connection.status === 'connected' ||
+                (app.connection.status === 'expired' && app.can_refresh)
+            )
+            .map(app => app.slug)
+        )
+        if (slugs.some(slug => !ready.has(slug))) {
+          toast({ title: t('chat:actions.connector_authorization_pending') })
+          return
+        }
+      } catch {
+        if (continuationTarget.current === target) {
+          toast({
+            variant: 'destructive',
+            title: t('common:integrations.connector_apps.load_failed'),
+          })
+        }
+        return
+      }
+      let contexts = original.contexts
+      if (original.attachments?.length) {
+        const attachmentIds = new Set(
+          contexts?.filter(context => context.context_type === 'attachment').map(({ id }) => id)
+        )
+        contexts = [...(contexts ?? [])]
+        for (const attachment of original.attachments) {
+          if (attachmentIds.has(attachment.id)) continue
+          attachmentIds.add(attachment.id)
+          contexts.push({
+            id: attachment.id,
+            context_type: 'attachment',
+            name: attachment.filename,
+            status: attachment.status,
+            file_extension: attachment.file_extension,
+            file_size: attachment.file_size,
+            mime_type: attachment.mime_type,
+          })
+        }
+      }
+      await onSendMessageWithModel?.(original.content, selectedModel, contexts, {
+        preserveDraft: true,
+      })
+    },
+    [messages, onSendMessageWithModel, selectedModel, t, toast]
   )
 
   // Memoize share and export buttons
@@ -1196,16 +1297,11 @@ function MessagesArea({
   const convertToMessage = useCallback(
     (msg: DisplayMessage): Message => {
       // For AI messages, check if there's an applied correction to use instead
-      let content = msg.content
-      if (msg.type === 'ai') {
-        // Check if this message has an applied correction
-        const appliedContent = msg.subtaskId ? appliedCorrections.get(msg.subtaskId) : undefined
-        if (appliedContent) {
-          content = '${$$}$' + appliedContent
-        } else {
-          content = '${$$}$' + msg.content
-        }
-      }
+      const appliedContent =
+        msg.subtaskId && msg.result?.termination_reason !== CONNECTOR_AUTH_REQUIRED
+          ? appliedCorrections.get(msg.subtaskId)
+          : undefined
+      const content = msg.type === 'ai' ? '${$$}$' + (appliedContent || msg.content) : msg.content
 
       return {
         type: msg.type,
@@ -1390,6 +1486,7 @@ function MessagesArea({
             if (
               msg.type === 'ai' &&
               enableCorrectionMode &&
+              msg.result?.termination_reason !== CONNECTOR_AUTH_REQUIRED &&
               (hasCorrectionResult || isCorrecting)
             ) {
               // Find the corresponding user message (previous message)
@@ -1486,14 +1583,23 @@ function MessagesArea({
                   isGroupChat={isGroupChat}
                   isPendingConfirmation={isPendingConfirmation}
                   isEditing={msg.subtaskId ? editingMessageId === String(msg.subtaskId) : false}
-                  onEdit={handleEditMessage}
+                  onEdit={msg.inherited ? undefined : handleEditMessage}
                   onEditSave={handleEditSave}
                   onEditCancel={handleEditCancel}
                   mentionTasks={mentionTasks}
                   currentTaskId={currentTaskId}
                   enableTaskMentions={enableTaskMentions}
                   isLastAiMessage={isLastAiMessage}
-                  onRegenerate={!isGroupChat ? handleRegenerate : undefined}
+                  onRegenerate={!isGroupChat && !msg.inherited ? handleRegenerate : undefined}
+                  onContinueConnectorRequest={
+                    msg === lastMessage &&
+                    taskId &&
+                    blockedSubtaskId &&
+                    selectedModel &&
+                    onSendMessageWithModel
+                      ? continueConnectorRequest
+                      : undefined
+                  }
                   isRegenerating={isRegenerating}
                   onUseAsReference={onUseAsReference}
                   onReEdit={onReEdit}
@@ -1519,16 +1625,17 @@ function MessagesArea({
       />
 
       {/* Export Select Modal */}
-      {selectedTaskDetail?.id && (
+      {preparedExport && selectedTaskDetail?.id === preparedExport.taskId && (
         <ExportSelectModal
-          open={showExportModal}
-          onClose={() => setShowExportModal(false)}
-          messages={exportableMessages}
-          taskId={selectedTaskDetail.id}
+          open
+          onClose={() => setPreparedExport(null)}
+          messages={preparedExport.messages}
+          hasOlderHistory={preparedExport.hasOlderHistory}
+          taskId={preparedExport.taskId}
           taskName={
             selectedTaskDetail?.title || selectedTaskDetail?.prompt?.slice(0, 50) || 'Chat Export'
           }
-          exportFormat={exportFormat}
+          exportFormat={preparedExport.format}
         />
       )}
 

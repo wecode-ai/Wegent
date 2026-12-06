@@ -18,7 +18,11 @@ import {
   type StandInConnectionNavigationHandle,
 } from './StandInConnectionSettings'
 import { createGitConnectionsModel } from './standInGitConnectionsModel'
-import { hasConnectionDraft, rebaseConnectionDraft } from './standInConnectionSettingsModel'
+import {
+  createConnectionSettingsModel,
+  hasConnectionDraft,
+  rebaseConnectionDraft,
+} from './standInConnectionSettingsModel'
 import { useStandInInbox } from './useStandInInbox'
 import { useStandInInstance } from './useStandInInstance'
 import { createStandInInstanceSource } from './standInInstanceSource'
@@ -28,6 +32,188 @@ import { newStandInRole } from '@/api/personalStandIn'
 
 const devices: DeviceInfo[] = []
 const account = { userId: 1, backendUrl: 'https://current.example/api' }
+
+it('shows the selected connection when the connection directory fails', async () => {
+  const provider = {
+    id: 'test-provider',
+    displayName: 'Test provider',
+    availability: { status: 'ready' },
+    dependencies: [],
+  }
+  const connectionProviders = vi.fn(async (_deviceId: string, options: { providerId?: string }) => {
+    if (options.providerId !== provider.id) throw new Error('Directory unavailable')
+    return { items: [provider] }
+  })
+  const input = {
+    api: { connectionProviders } as unknown as StandInExecutorApi,
+    deviceId: 'mac',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const unsubscribe = model.subscribe(() => {}, input)
+  try {
+    await waitFor(() => expect(model.getSnapshot().error).toBeTruthy())
+    model.setView(provider.id)
+    await waitFor(() => expect(model.getSnapshot().provider).toEqual(provider))
+    expect(model.getSnapshot()).toMatchObject({ title: provider.displayName, error: null })
+  } finally {
+    unsubscribe()
+  }
+})
+
+it('keeps device discovery and installed state available while independent requests are pending', async () => {
+  const provider = {
+    id: 'device-provider',
+    displayName: 'Device provider',
+    availability: { status: 'unchecked' },
+    dependencies: [{ status: 'ready' }],
+  }
+  const accountDirectory = Promise.withResolvers<{ items: unknown[] }>()
+  const accountCheck = Promise.withResolvers<{ items: unknown[] }>()
+  const input = {
+    api: {
+      connectionProviders: async (
+        _deviceId: string,
+        options: { catalogSource: string; checkAccounts: boolean }
+      ) => {
+        if (options.catalogSource === 'account') return accountDirectory.promise
+        if (options.checkAccounts) return accountCheck.promise
+        return { items: [provider] }
+      },
+    } as unknown as StandInExecutorApi,
+    deviceId: 'mac',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const unsubscribe = model.subscribe(() => {}, input)
+  try {
+    await waitFor(() => expect(model.getSnapshot().providers).toEqual([provider]))
+    expect(model.getSnapshot().loading).toBe(true)
+    model.setView(provider.id)
+    await waitFor(() =>
+      expect(model.getSnapshot()).toMatchObject({
+        installed: true,
+        accountLoading: true,
+        loading: false,
+      })
+    )
+    const authorized = { ...provider, availability: { status: 'ready' } }
+    accountCheck.resolve({ items: [authorized] })
+    await waitFor(() =>
+      expect(model.getSnapshot()).toMatchObject({ accountLoading: false, provider: authorized })
+    )
+  } finally {
+    accountDirectory.resolve({ items: [] })
+    accountCheck.resolve({ items: [] })
+    unsubscribe()
+  }
+})
+
+it('resolves the selected provider again when the execution device changes', async () => {
+  const provider = {
+    id: 'shared-provider',
+    displayName: 'Shared provider',
+    availability: { status: 'unchecked' },
+    dependencies: [],
+  }
+  const connectionProviders = async (
+    deviceId: string,
+    { catalogSource }: { catalogSource: string }
+  ) => {
+    if (deviceId === 'offline-account' && catalogSource === 'account') {
+      throw new Error('Account catalog offline')
+    }
+    const source = deviceId === 'first' ? 'account' : 'device'
+    return { items: deviceId !== 'offline-account' && catalogSource === source ? [provider] : [] }
+  }
+  const input = {
+    api: { connectionProviders } as unknown as StandInExecutorApi,
+    deviceId: 'first',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const stop = model.subscribe(() => {}, input)
+  try {
+    await waitFor(() => expect(model.getSnapshot().providers).toEqual([provider]))
+    model.setView(provider.id)
+    const stopSecond = model.subscribe(() => {}, { ...input, deviceId: 'second' })
+    try {
+      await waitFor(() =>
+        expect(model.getSnapshot()).toMatchObject({ provider, detailResolved: true })
+      )
+    } finally {
+      stopSecond()
+    }
+    const stopOffline = model.subscribe(() => {}, { ...input, deviceId: 'offline-account' })
+    try {
+      await waitFor(() =>
+        expect(model.getSnapshot()).toMatchObject({
+          detailResolved: false,
+          loading: false,
+          error: expect.any(String),
+        })
+      )
+    } finally {
+      stopOffline()
+    }
+  } finally {
+    stop()
+  }
+})
+
+it('keeps an install in flight when returning to the same device and provider', async () => {
+  const pending = Promise.withResolvers<unknown>()
+  const provider = {
+    id: 'install-provider',
+    displayName: 'Install provider',
+    availability: { status: 'dependency_missing' },
+    dependencies: [{ alias: 'package', status: 'missing' }],
+  } as Parameters<ReturnType<typeof createConnectionSettingsModel>['install']>[0]
+  const installConnectionDependencies = vi.fn(() => pending.promise)
+  const input = {
+    api: {
+      connectionProviders: async () => ({ items: [provider] }),
+      installConnectionDependencies,
+    } as unknown as StandInExecutorApi,
+    deviceId: 'first',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const stop = model.subscribe(() => {}, input)
+  const selectDevice = (deviceId: string) => model.subscribe(() => {}, { ...input, deviceId })
+  try {
+    model.setView(provider.id)
+    const attempt = model.install(provider)
+    selectDevice('second')()
+    const stopReturning = selectDevice('first')
+    try {
+      await waitFor(() => expect(model.getSnapshot().detailResolved).toBe(true))
+      expect(model.getSnapshot().loading).toBe(true)
+      await model.install(provider)
+      expect(installConnectionDependencies).toHaveBeenCalledTimes(1)
+      pending.resolve(undefined)
+      await attempt
+      await waitFor(() => expect(model.getSnapshot().loading).toBe(false))
+    } finally {
+      stopReturning()
+    }
+  } finally {
+    pending.resolve(undefined)
+    stop()
+  }
+})
 
 const cloudDevice = (id: string, status: DeviceInfo['status'] = 'online'): DeviceInfo =>
   ({
@@ -173,7 +359,7 @@ it('adopts a refreshed DingTalk boundary after saving a project while retaining 
   )
 })
 
-it('drops the active wizard on Back and changes the scope list only after Save', async () => {
+it('confirms before dropping an unsaved scope on Back and allows explicit discard', async () => {
   const initial = newStandInPrimaryRole('local')
   function Editor() {
     const navigation = useRef<StandInConnectionNavigationHandle>(null)
@@ -183,6 +369,9 @@ it('drops the active wizard on Back and changes the scope list only after Save',
       <>
         <button type="button" onClick={() => navigation.current?.back()}>
           Back
+        </button>
+        <button type="button" onClick={() => navigation.current?.discardScope()}>
+          Discard
         </button>
         <button
           type="button"
@@ -217,6 +406,17 @@ it('drops the active wizard on Back and changes the scope list only after Save',
   await add()
   await all()
   await user.click(screen.getByRole('button', { name: 'Back' }))
+  expect(screen.getByTestId('stand-in-scope-discard')).toBeVisible()
+  await user.click(screen.getByTestId('stand-in-scope-keep-editing'))
+  expect(screen.queryByTestId('stand-in-scope-discard')).not.toBeInTheDocument()
+  expect(screen.getByTestId('stand-in-processing-settings')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Back' }))
+  await user.click(screen.getByTestId('stand-in-scope-discard'))
+  expect(screen.queryByTestId(row)).not.toBeInTheDocument()
+  await add()
+  await all()
+  await user.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(screen.queryByTestId('stand-in-scope-discard')).not.toBeInTheDocument()
   expect(screen.queryByTestId(row)).not.toBeInTheDocument()
   await add()
   await all()

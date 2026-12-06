@@ -17,6 +17,7 @@ import {
 import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 import { setNativeCatalogOverride } from '../modules/model-catalog-recovery.mjs'
+import { readConversationEventReceipt } from '../modules/conversation-event-receipt.mjs'
 import { createEventHumanWait } from '../modules/conversation-event-human-wait.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
@@ -116,38 +117,50 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
   const event = (
     id,
     text,
-    topicId = phase === 'workflow_conflict' ? WORKFLOW_CONFLICT_TOPIC : 'release-document'
+    topicId = phase === 'review_feedback'
+      ? PREEXISTING_CHECKS_TOPIC
+      : phase === 'workflow_conflict'
+        ? WORKFLOW_CONFLICT_TOPIC
+        : 'release-document'
   ) => ({
     id,
-    eventType: phase === 'workflow_conflict' ? 'git.event' : 'message.received',
+    eventType: ['review_feedback', 'workflow_conflict'].includes(phase)
+      ? 'git.event'
+      : 'message.received',
     topicId,
     text,
     at: new Date().toISOString(),
-    ...(phase === 'workflow'
+    ...(phase === 'review_feedback'
       ? {
-          objectId: WORKFLOW_CONFLICT_TOPIC,
+          objectId: PREEXISTING_CHECKS_TOPIC,
           version: id,
-          external: {
-            eventType: 'tracked.workflow_run',
-            payload: {
-              id: 44231414768,
-              head_sha: 'a'.repeat(40),
-              status: 'completed',
-              conclusion: 'failure',
-            },
-          },
+          external: { eventType: 'tracked.review_feedback', payload: { body: 'Review feedback' } },
         }
-      : phase === 'workflow_conflict'
+      : phase === 'workflow'
         ? {
             objectId: WORKFLOW_CONFLICT_TOPIC,
             version: id,
             external: {
-              eventType: 'tracked.workflow_run_pr_conflict',
-              url: 'https://github.com/org/repo/pull/17',
-              payload: { id: 44231414768, head_sha: 'a'.repeat(40), run_attempt: 1 },
+              eventType: 'tracked.workflow_run',
+              payload: {
+                id: 44231414768,
+                head_sha: 'a'.repeat(40),
+                status: 'completed',
+                conclusion: 'failure',
+              },
             },
           }
-        : {}),
+        : phase === 'workflow_conflict'
+          ? {
+              objectId: WORKFLOW_CONFLICT_TOPIC,
+              version: id,
+              external: {
+                eventType: 'tracked.workflow_run_pr_conflict',
+                url: 'https://github.com/org/repo/pull/17',
+                payload: { id: 44231414768, head_sha: 'a'.repeat(40), run_attempt: 1 },
+              },
+            }
+          : {}),
   })
 
   async function verifyWorkflowReplay(control, getTask, originalEvent) {
@@ -155,9 +168,11 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
     const marker = `${MARKER}_${phase}`
     const subscription = (task, key) =>
       task.runtimeHandle?.connectionEventSubscriptions?.find(item => item.subscription_key === key)
-    const original = subscription((await getTask()).task, `${MARKER}_workflow`)
+    const { taskId } = (await getTask()).task
+    const readReceipt = key => readConversationEventReceipt(executorHome, taskId, key)
+    const original = readReceipt(`${MARKER}_workflow`)
     assert.equal(original?.status, 'delivered')
-    assert.ok(original.operation_id)
+    assert.ok(original.operationId)
 
     await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
       value: `${marker} 通过另一条监听核对同一工作流结果。`,
@@ -170,7 +185,7 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
       'The second workflow subscription must be armed in the idle original thread',
       modelResponseTimeoutMs
     )
-    assert.notEqual(subscription(before, marker).observation_id, original.observation_id)
+    assert.notEqual(subscription(before, marker).observation_id, original.observationId)
     const beforeTurnId = before.executionState.turnId ?? before.executionState.latestTurnId
     assert.ok(beforeTurnId)
     const requestsBefore = modelRequests
@@ -182,7 +197,7 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
     })
     await saveEvents()
     const replay = await waitForValue(
-      async () => subscription((await getTask()).task, marker),
+      async () => readReceipt(marker),
       item => ['delivered', 'needs_attention', 'error'].includes(item?.status) && item,
       'The idle conversation must settle the duplicate workflow event',
       30000
@@ -190,12 +205,12 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
     const journal = JSON.parse(
       await readFile(join(executorHome, 'runtime-work/control-operations.json'), 'utf8')
     )
-    const receipt = journal.operations[replay.operation_id]
+    const receipt = journal.operations[replay.operationId]
     assert.equal(replay.status, 'delivered', JSON.stringify(receipt?.error ?? replay))
-    assert.equal(replay.error_code, null)
-    assert.notEqual(replay.operation_id, original.operation_id)
+    assert.equal(replay.errorCode, null)
+    assert.notEqual(replay.operationId, original.operationId)
     assert.equal(receipt?.delivery_status, 'accepted')
-    assert.equal(receipt.result.commandId, original.operation_id)
+    assert.equal(receipt.result.commandId, original.operationId)
     await control.command('waitFor', '[data-testid="connection-event-status"]', { visible: false })
     const { task: after } = await getTask()
     assert.equal(after.threadId, before.threadId)
@@ -428,8 +443,10 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
 
         for (const story of [
           'ordinary',
+          'review_feedback',
           'workflow',
           'workflow_conflict',
+          'timeout',
           'goal',
           'human',
           'cancel',
@@ -438,10 +455,25 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
         ]) {
           phase = story
           await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
-            value: `${MARKER}_${phase} ${['ordinary', 'workflow', 'workflow_conflict'].includes(phase) ? '' : '请创建持续目标，'}请订阅文档变化并在变化后继续。`,
+            value: `${MARKER}_${phase} ${['ordinary', 'review_feedback', 'workflow', 'workflow_conflict'].includes(phase) ? '' : '请创建持续目标，'}请订阅文档变化并在变化后继续。`,
           })
           await control.command('waitFor', ACTIVE_SEND_BUTTON_SELECTOR, { enabled: true })
           await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+          if (phase === 'timeout') {
+            await control.command('waitFor', assistant, {
+              text: `${MARKER}_timeout_RENEWED`,
+              timeoutMs: modelResponseTimeoutMs,
+            })
+            events.push(event('after-timeout', `${MARKER}_timeout_EVENT_RECEIVED`))
+            await saveEvents()
+            await control.command('waitFor', assistant, {
+              text: `${MARKER}_timeout_DONE`,
+              timeoutMs: modelResponseTimeoutMs,
+            })
+            const resumed = await rpc(control, 'runtime.tasks.get', { address: originalAddress })
+            assert.equal(resumed.task.threadId, initialThread)
+            continue
+          }
           if (phase === 'human') {
             assert.ok(originalAddress)
             await waitForValue(
@@ -682,6 +714,19 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
           // A negative observation window verifies that unrelated events and a
           // user pause never start model turns. This is not a UI readiness delay.
           events.push(event(`${phase}-ignored`, 'Unrelated document signal', 'unrelated-document'))
+          if (phase === 'review_feedback') {
+            const success = event('review-settled-ci', 'Already confirmed CI success')
+            success.external = {
+              eventType: 'tracked.status',
+              headSha: PREEXISTING_CHECKS_HEAD,
+              objectKind: 'settled_ci_probe',
+              payload: {
+                headRefOid: PREEXISTING_CHECKS_HEAD,
+                statusCheckRollup: { state: 'SUCCESS' },
+              },
+            }
+            events.push(success)
+          }
           if (phase === 'workflow_conflict') {
             const stale = event('workflow-conflict-stale', 'Conflict on a stale head')
             stale.external.payload.head_sha = 'b'.repeat(40)
@@ -703,6 +748,23 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
             }
           }
           await saveEvents()
+          if (phase === 'review_feedback') {
+            await waitForValue(
+              getTask,
+              result =>
+                result.task.runtimeHandle?.connectionEventSubscriptions?.some(
+                  item =>
+                    item.subscription_key === `${MARKER}_${phase}` &&
+                    item.resource_events?.some(
+                      event =>
+                        event.topicId === PREEXISTING_CHECKS_TOPIC &&
+                        event.external?.objectKind === 'settled_ci_probe'
+                    )
+                ),
+              'The real collector must capture the previously confirmed CI success',
+              30000
+            )
+          }
           if (phase === 'workflow' || phase === 'workflow_conflict') {
             const savedAt = Date.now()
             await waitForValue(
@@ -730,6 +792,19 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
               30000
             )
           }
+          if (phase === 'review_feedback') {
+            assert.equal(
+              (await getTask()).task.runtimeHandle?.connectionEventSubscriptions?.find(
+                item => item.subscription_key === `${MARKER}_${phase}`
+              )?.status,
+              'armed'
+            )
+            assert.equal(
+              modelRequests,
+              requestsBefore,
+              'Confirmed CI success must keep the review wait armed'
+            )
+          }
           const deadline = Date.now() + (phase === 'pause' ? 17000 : 1500)
           while (Date.now() < deadline) {
             assert.equal(modelRequests, requestsBefore, 'Waiting must not poll through model turns')
@@ -754,14 +829,9 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
           await saveEvents()
           if (phase === 'workflow') {
             await waitForValue(
-              getTask,
-              result =>
-                result.task.runtimeHandle?.connectionEventSubscriptions?.some(
-                  item =>
-                    item.subscription_key === `${MARKER}_workflow` &&
-                    item.status === 'delivered' &&
-                    item.operation_id
-                ),
+              async () =>
+                readConversationEventReceipt(executorHome, address.taskId, `${MARKER}_workflow`),
+              receipt => receipt?.status === 'delivered' && Boolean(receipt.operationId),
               'The running turn must accept the matching event',
               30000
             )

@@ -1,7 +1,7 @@
 import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createDesktopScenario as createCatalogScenario } from './stand-in-model-catalog.scenario.mjs'
 import { openStoryPrimary, STORY_CHAT as CHAT } from '../modules/stand-in-source-story-evidence.mjs'
@@ -140,7 +140,7 @@ export function executionModelEvents(body, context) {
   }
   if (requestContainsToolOutput(body, callId)) {
     const result = JSON.parse(readMcpToolOutput(body, callId))
-    assert.equal(result.success, true, 'The real primary stand-in must create its work')
+    assert.equal(result.accepted, true, 'The real primary stand-in must create its work')
     completed.set(name, result.taskId)
     return { name, events: [assistantMessage(`工作已创建：${name}`)], retryEvidence }
   }
@@ -154,6 +154,7 @@ export function executionModelEvents(body, context) {
         requestId: callId,
         title: `模型调用验证 ${name}`,
         message: `${marker}_WORK_${name}`,
+        ...(testCase.taskExecution ? { execution: testCase.taskExecution } : {}),
       },
       searchCallId: `${callId}-search`,
       toolCallId: callId,
@@ -175,6 +176,7 @@ export function createDesktopScenario(options) {
   let officialCalls = 0
   let officialFailures = 0
   let cloudRetryCalls = 0
+  let legacyNativeSetup = false
   let retryTaskId, retryThreadId, retryMessageIds, retrySameNativeThread, recoveredHistory
   return {
     ...catalog,
@@ -185,9 +187,15 @@ export function createDesktopScenario(options) {
       cloud = environment
       await catalog.prepareCloud(cloud)
       catalogProxy = await new TransportFaultProxy(cloud.backendUrl).start()
-      catalogProxy.rule = entry => {
-        if (entry.method === 'GET' && entry.path === '/api/models/unified')
+      catalogProxy.rule = (entry, request) => {
+        if (entry.method === 'GET' && entry.path === '/api/models/unified') {
+          if (
+            legacyNativeSetup &&
+            new URL(request.url, catalogProxy.url).searchParams.get('include_config') === 'false'
+          )
+            return 'disconnect'
           entry.responseTimingId = randomUUID()
+        }
         return null
       }
       appEnvironment.WEWORK_E2E_CLOUD_BACKEND_URL = catalogProxy.url
@@ -302,6 +310,17 @@ export function createDesktopScenario(options) {
       assert.equal(typeof previousConfig.config.model, 'string')
       const setCatalogProvider = (provider, model = previousConfig.config.model) =>
         writeCodexModelConfig(control, { provider, model }, options.uiTimeoutMs)
+      const selectedWorkspace = join(options.resultDir, 'assistant-task-workspace')
+      await mkdir(selectedWorkspace, { recursive: true })
+      const selectedProject = await rpc('runtime.projects.upsert_local', {
+        projectKey: 'assistant-task-workspace',
+        name: 'Assistant task workspace',
+        roots: [selectedWorkspace],
+        runtime: 'codex',
+      })
+      assert.equal(selectedProject.success, true)
+      const device = await rpc('runtime.stand_in.device_identity', {})
+      assert.ok(device.deviceId)
       const cases = [
         {
           name: 'cloud',
@@ -317,6 +336,12 @@ export function createDesktopScenario(options) {
           upstream: native.local_model_id,
           type: 'runtime',
           reasoning: 'high',
+          taskExecution: {
+            deviceId: device.backendDeviceId,
+            modelName: native.model_id,
+            modelProvider: native.provider,
+            projectKey: selectedProject.projectKey,
+          },
         },
       ]
       for (const testCase of cases) executionCases.set(testCase.name, testCase)
@@ -369,7 +394,9 @@ export function createDesktopScenario(options) {
             model.model_id === OFFICIAL_MODEL
         )
         assert.ok(official, 'The subscription must expose the real official runner catalog')
-        // No options means the real default-provider thread has no saved identity.
+        // A legacy thread has no saved selection. Isolate the cloud catalog
+        // during native setup, then re-enable it before retrying via the picker.
+        legacyNativeSetup = true
         const officialAddress = await rpc('runtime.stand_in.conversation', {
           userId,
           message: `${marker}_OFFICIAL`,
@@ -404,6 +431,7 @@ export function createDesktopScenario(options) {
           'The official model did not expose its single real failed turn',
           options.modelResponseTimeoutMs
         )
+        legacyNativeSetup = false
         assert.equal(officialCalls, 2)
         assert.equal(officialFailures, 1)
         assert.equal(failed.threadId, primaryThreadId)
@@ -613,6 +641,13 @@ export function createDesktopScenario(options) {
             assert.equal(task.runtimeHandle.modelSelection.options.reasoning, testCase.reasoning)
           }
           if (current === 'custom') {
+            assert.equal(await realpath(task.workspacePath), await realpath(selectedWorkspace))
+            assert.equal(task.runtimeHandle.origin.type, 'stand_in_task')
+            assert.equal(task.runtimeHandle.origin.initiatedBy, 'stand_in')
+            assert.equal(task.runtimeHandle.origin.sourceTaskId, primaryTaskId)
+            assert.equal(task.runtimeHandle.origin.deviceId, device.deviceId)
+          }
+          if (current === 'custom') {
             const log = await readFile(join(options.resultDir, 'executor.log'), 'utf8')
             assert.ok(
               log
@@ -761,6 +796,7 @@ export function createDesktopScenario(options) {
           )
         }
       } finally {
+        legacyNativeSetup = false
         try {
           await setCatalogProvider(native.provider)
           const restored = (await rpc('runtime.runner.catalog', {})).models

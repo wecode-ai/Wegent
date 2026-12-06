@@ -11,7 +11,6 @@ import {
   getRuntimeTaskReminderKey,
 } from '@/features/workbench/runtimeTaskReminders'
 import { getRuntimeTaskThreadId } from '@/features/workbench/workbenchRuntimeHelpers'
-import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle'
 
 import { runtimeProjectToProject, runtimeProjectUiId } from '@/lib/runtime-project'
 import { getLocalRuntimeStateDeviceId } from '@/lib/runtime-project-state'
@@ -20,7 +19,6 @@ import { useCollapsedReadConversations } from './useCollapsedReadConversations'
 
 import {
   getRuntimeChatSidebarTaskItems,
-  getRuntimeTaskAddress,
   getRuntimeSidebarTaskItems,
 } from './runtimeTaskSidebarHelpers'
 
@@ -229,15 +227,15 @@ export function useDesktopSidebarCatalog({
     () => getRuntimeChatSidebarTaskItems(chatWorkspaces),
     [chatWorkspaces]
   )
-  const visibleChatTaskItems = useMemo(
-    () =>
-      showOfflineDeviceItems
-        ? chatTaskItems
-        : getRuntimeChatSidebarTaskItems(
-            chatWorkspaces.filter(workspace => !isRuntimeWorkspaceOffline(workspace, devices))
-          ),
-    [chatTaskItems, chatWorkspaces, devices, showOfflineDeviceItems]
-  )
+  const visibleChatTaskItems = useMemo(() => {
+    if (showOfflineDeviceItems) return chatTaskItems
+    const online = chatWorkspaces.filter(
+      workspace => !isRuntimeWorkspaceOffline(workspace, devices)
+    )
+    return online.length === chatWorkspaces.length
+      ? chatTaskItems
+      : getRuntimeChatSidebarTaskItems(online)
+  }, [chatTaskItems, chatWorkspaces, devices, showOfflineDeviceItems])
   const chatTaskItemsWithPinState = useMemo(
     () =>
       visibleChatTaskItems.map(item => {
@@ -253,36 +251,40 @@ export function useDesktopSidebarCatalog({
       }),
     [runtimeTaskPinOverrides, visibleChatTaskItems]
   )
-  const { collapsibleTaskKeys, keepVisibleTaskKeys } = useMemo(() => {
+  const { collapsibleTaskKeys, nativeWaitingTaskKeys } = useMemo(() => {
     const collapsibleTaskKeys = new Set<string>()
-    const keepVisibleTaskKeys = new Set(visibleUnreadRuntimeTaskKeys)
-    if (currentRuntimeTask) keepVisibleTaskKeys.add(getRuntimeTaskReminderKey(currentRuntimeTask))
-    const items = [
+    const nativeWaitingTaskKeys = new Set<string>()
+    for (const { workspace, task } of [
       ...allSidebarRuntimeProjects.flatMap(projectWork =>
         getRuntimeSidebarTaskItems(projectWork.deviceWorkspaces)
       ),
       ...chatTaskItems,
-    ]
-    for (const { workspace, task } of items) {
+    ]) {
       const key = getRuntimeTaskReminderItemKey(workspace, task)
-      const lifecycleKey = getRuntimeTaskLifecycleKey(getRuntimeTaskAddress(workspace, task))
       collapsibleTaskKeys.add(key)
-      if (
-        busyTaskKeys.has(lifecycleKey) ||
-        waitingTaskKeys.has(lifecycleKey) ||
-        isRuntimeTaskWaiting(task)
-      ) {
-        keepVisibleTaskKeys.add(key)
-      }
+      if (isRuntimeTaskWaiting(task)) nativeWaitingTaskKeys.add(key)
     }
-    return { collapsibleTaskKeys, keepVisibleTaskKeys }
+    return { collapsibleTaskKeys, nativeWaitingTaskKeys }
+  }, [allSidebarRuntimeProjects, chatTaskItems])
+  const selectedTaskKey = currentRuntimeTask && getRuntimeTaskReminderKey(currentRuntimeTask)
+  const keepVisibleTaskKeys = useMemo(() => {
+    const keys = new Set(visibleUnreadRuntimeTaskKeys)
+    if (selectedTaskKey) keys.add(selectedTaskKey)
+    for (const key of nativeWaitingTaskKeys) keys.add(key)
+    for (const key of busyTaskKeys) {
+      if (collapsibleTaskKeys.has(key)) keys.add(key)
+    }
+    for (const key of waitingTaskKeys) {
+      if (collapsibleTaskKeys.has(key)) keys.add(key)
+    }
+    return keys
   }, [
-    allSidebarRuntimeProjects,
-    chatTaskItems,
-    currentRuntimeTask,
+    visibleUnreadRuntimeTaskKeys,
+    selectedTaskKey,
+    nativeWaitingTaskKeys,
     busyTaskKeys,
     waitingTaskKeys,
-    visibleUnreadRuntimeTaskKeys,
+    collapsibleTaskKeys,
   ])
   const { collapsedReadTaskKeys, collapseReadConversations, expandReadConversations } =
     useCollapsedReadConversations(storageScope, collapsibleTaskKeys, keepVisibleTaskKeys)

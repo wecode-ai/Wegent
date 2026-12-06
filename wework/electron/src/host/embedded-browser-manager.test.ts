@@ -105,13 +105,20 @@ describe('EmbeddedBrowserManager lifecycle', () => {
           new AbortController().signal
         )
         for (const status of ['running', 'idle'] as const) {
-          manager.emitAgentState('workspace-browser', status, { action: 'inspect' })
+          const startedOperation =
+            status === 'running' ? { action: 'inspect', target: '#fixture' } : undefined
+          manager.emitAgentState('workspace-browser', status, {
+            action: 'inspect',
+            target: '#fixture',
+            startedOperation,
+          })
           expect(events.at(-1)?.payload).toMatchObject({
             status: 'needs_user',
             action: 'fill',
             errorCode: 'approval_required',
             approval,
           })
+          expect(events.at(-1)?.payload.startedOperation).toEqual(startedOperation)
         }
         manager.emitAgentState('workspace-browser', 'error', {
           action: 'inspect',
@@ -205,6 +212,52 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     }
   })
 
+  test('emits a batch retry start only for the expired operation', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-approval-retry-'))
+    const events: BrowserHostEvent[] = []
+    const manager = new EmbeddedBrowserManager(directory, event => events.push(event))
+    const label = 'workspace-browser'
+    const operation = { action: 'fill', target: '#editor' }
+    try {
+      manager.emitAgentState(label, 'needs_user', {
+        ...operation,
+        message: 'Browser action approval was expired.',
+        errorCode: 'approval_expired',
+      })
+      const expiredEvent = events.at(-1)?.payload
+      expect(manager.agentApprovalStates()).toEqual([
+        {
+          label,
+          status: 'needs_user',
+          action: operation.action,
+          target: operation.target,
+          message: 'Browser action approval was expired.',
+          errorCode: 'approval_expired',
+          approval: null,
+          createdAtUnixMs: expiredEvent?.createdAtUnixMs,
+        },
+      ])
+      manager.emitAgentState(label, 'running', { action: 'batch', target: null })
+      const count = events.length
+      manager.emitAgentStepStarted(label, { action: 'inspect', target: '#editor' })
+      manager.emitAgentStepStarted(label, { action: 'fill', target: '#other' })
+      expect(events).toHaveLength(count)
+      expect(manager.agentApprovalStates()).toHaveLength(1)
+      manager.emitAgentStepStarted(label, operation)
+      expect(events.at(-1)?.payload).toMatchObject({
+        label,
+        status: 'running',
+        startedOperation: operation,
+      })
+      expect(manager.agentApprovalStates()).toEqual([])
+      expect(events).toHaveLength(count + 1)
+      manager.emitAgentStepStarted(label, operation)
+      expect(events).toHaveLength(count + 1)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   test('does not display or consume expired browser approvals', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wework-browser-approval-'))
     const events: BrowserHostEvent[] = []
@@ -227,6 +280,45 @@ describe('EmbeddedBrowserManager lifecycle', () => {
         now.mockRestore()
       }
     } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test('uses the committed document for approval while a navigation is pending', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-approval-page-'))
+    const manager = new EmbeddedBrowserManager(directory)
+    const contents = new FakeWebContents()
+    const label = 'workspace-browser'
+    const committed = 'https://example.test/committed'
+    const requested = 'https://example.test/pending'
+    const loading = Promise.withResolvers<void>()
+    try {
+      contents.commitUrl(committed)
+      manager.attach(label, contents as unknown as WebContents)
+      await manager.open({
+        label,
+        url: committed,
+        bounds: { x: 0, y: 0, width: 800, height: 600 },
+        visible: true,
+        navigateExisting: true,
+      })
+      contents.loadURL.mockImplementationOnce(() => loading.promise)
+      const navigation = manager.navigate(label, requested)
+      try {
+        await vi.waitFor(() => expect(contents.loadURL).toHaveBeenCalledWith(requested))
+        expect(manager.state(label).url).toBe(requested)
+        expect(manager.approvalPage(label)?.url).toBe(committed)
+        const approval = manager.registerAgentApproval(label, 'fill', {
+          error: { code: 'approval_required' },
+        })!
+        expect(approval.pageUrl).toBe(committed)
+        manager.resolveAgentApproval(label, approval.approvalId, false)
+      } finally {
+        loading.resolve()
+        await navigation
+      }
+    } finally {
+      manager.close(label)
       await rm(directory, { recursive: true, force: true })
     }
   })
@@ -640,6 +732,29 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     await rm(directory, { recursive: true, force: true })
   })
 
+  test('skips cursor arrival wait when the embedded browser is hidden', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
+    const manager = new EmbeddedBrowserManager(directory)
+    const contents = new FakeWebContents()
+    contents.loadURL.mockImplementation(async url => {
+      contents.commitUrl(url)
+    })
+    manager.attach('workspace-browser', contents as unknown as WebContents)
+    await manager.open({
+      label: 'workspace-browser',
+      url: 'https://example.test/',
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      visible: false,
+      navigateExisting: true,
+    })
+
+    const moveSequence = manager.showAgentCursor('workspace-browser', 120, 80)
+    await expect(
+      manager.waitForAgentCursorArrival('workspace-browser', moveSequence, 50)
+    ).resolves.toBe(true)
+    await rm(directory, { recursive: true, force: true })
+  })
+
   test('completes a close without a replacement and waits for attachment only on reopen', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
     const events: BrowserHostEvent[] = []
@@ -752,7 +867,7 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     vi.advanceTimersByTime(2_000)
 
     manager.emitAgentState('workspace-browser', 'running', { action: 'click' })
-    vi.advanceTimersByTime(4_000)
+    vi.advanceTimersByTime(5_000)
 
     expect(events.filter(event => event.type === 'agent-cursor').at(-1)?.payload).toMatchObject({
       visible: true,
@@ -796,6 +911,68 @@ describe('EmbeddedBrowserManager lifecycle', () => {
         status: 'paused',
       },
     })
+    await rm(directory, { recursive: true, force: true })
+  })
+
+  test('reloadAndWait stays pending until did-finish-load, rejects on load failure, and rejects when superseded', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
+    const manager = new EmbeddedBrowserManager(directory)
+    const contents = new FakeWebContents()
+    contents.loadURL.mockImplementation(async url => {
+      contents.commitUrl(url)
+    })
+    manager.attach('workspace-browser', contents as unknown as WebContents)
+    await manager.open({
+      label: 'workspace-browser',
+      url: 'https://example.test/',
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      visible: true,
+      navigateExisting: true,
+    })
+
+    let reloadSettled = false
+    const reloadPromise = manager.reloadAndWait('workspace-browser', 1_000).then(() => {
+      reloadSettled = true
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(reloadSettled).toBe(false)
+    expect(contents.reload).toHaveBeenCalledTimes(1)
+    contents.emit('did-start-navigation', {}, 'https://example.test/', false, true)
+    contents.emit('did-redirect-navigation', {}, 'https://example.test/redirected', false, true)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(reloadSettled).toBe(false)
+    contents.emit('did-finish-load')
+    await expect(reloadPromise).resolves.toBeUndefined()
+    expect(reloadSettled).toBe(true)
+
+    const supersededPromise = manager.reloadAndWait('workspace-browser', 1_000)
+    contents.emit('did-start-navigation', {}, 'https://example.test/', false, true)
+    contents.emit('did-start-navigation', {}, 'https://other.test/', false, true)
+    contents.emit('did-finish-load')
+    await expect(supersededPromise).rejects.toThrow('superseded')
+
+    const failedPromise = manager.reloadAndWait('workspace-browser', 1_000)
+    contents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'https://example.test/', true)
+    await expect(failedPromise).rejects.toThrow('ERR_NAME_NOT_RESOLVED')
+
+    const provisionalAborted = manager.reloadAndWait('workspace-browser', 1_000)
+    contents.emit('did-fail-provisional-load', {}, -3, 'ERR_ABORTED', 'https://example.test/', true)
+    await expect(provisionalAborted).rejects.toThrow('aborted')
+
+    // Cancelled navigation must not invoke loadURL or stop a superseding navigation.
+    contents.loadURL.mockClear()
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(
+      manager.navigate('workspace-browser', 'https://cancelled.test/', {
+        signal: preAborted.signal,
+      })
+    ).rejects.toThrow('Browser operation cancelled')
+    expect(contents.loadURL).not.toHaveBeenCalled()
+
+    await manager.searchHistory({ text: '' })
     await rm(directory, { recursive: true, force: true })
   })
 
@@ -853,6 +1030,99 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     expect(contents.openDevTools).not.toHaveBeenCalled()
     expect(contents.closeDevTools).not.toHaveBeenCalled()
     await rm(directory, { recursive: true, force: true })
+  })
+
+  test('routes panel shortcuts by guest focus independently of active browser aliases', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
+    const events: BrowserHostEvent[] = []
+    const host = new FakeWebContents()
+    const manager = new EmbeddedBrowserManager(
+      directory,
+      event => events.push(event),
+      undefined,
+      undefined,
+      id => (id === host.id ? 'main' : null)
+    )
+    const contents = Object.assign(new FakeWebContents(), {
+      isFocused: vi.fn(() => true),
+      hostWebContents: host,
+    })
+    contents.loadURL.mockImplementation(async url => {
+      contents.commitUrl(url)
+    })
+    const input = {
+      label: 'workspace-browser',
+      url: 'https://example.test/',
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      visible: true,
+      navigateExisting: true,
+      rightWorkspacePanel: true,
+    }
+    manager.attach(input.label, contents as unknown as WebContents)
+    try {
+      const state = await manager.open(input)
+      const key = {
+        key: 'B',
+        code: 'KeyB',
+        shift: true,
+        meta: process.platform === 'darwin',
+        control: process.platform !== 'darwin',
+      }
+      expect(
+        emitBeforeInput(contents, { ...key, isAutoRepeat: true }).preventDefault
+      ).toHaveBeenCalledOnce()
+      expect(
+        emitBeforeInput(contents, { ...key, isComposing: true }).preventDefault
+      ).not.toHaveBeenCalled()
+      expect(emitBeforeInput(contents, key).preventDefault).toHaveBeenCalledOnce()
+
+      manager.setActiveTab(input.label, 'workspace-browser-other')
+      expect(manager.state(input.label).visible).toBe(false)
+      expect(emitBeforeInput(contents, key).preventDefault).toHaveBeenCalledOnce()
+      contents.isFocused.mockReturnValue(false)
+      expect(emitBeforeInput(contents, key).preventDefault).not.toHaveBeenCalled()
+      contents.isFocused.mockReturnValue(true)
+      await manager.open({ ...input, rightWorkspacePanel: false })
+      expect(emitBeforeInput(contents, key).preventDefault).not.toHaveBeenCalled()
+      expect(events.filter(event => event.type === 'toggle-panel-request')).toEqual([
+        expect.objectContaining({
+          payload: { label: input.label, nativeLabel: state.nativeLabel },
+        }),
+        expect.objectContaining({
+          payload: { label: input.label, nativeLabel: state.nativeLabel },
+        }),
+      ])
+
+      // Native guests must follow the configured shortcut for their owning window.
+      await manager.open(input)
+      const defaultSidePanelKey = {
+        key: process.platform === 'darwin' ? '∫' : 'b',
+        code: 'KeyB',
+        alt: true,
+        meta: process.platform !== 'win32',
+        control: process.platform === 'win32',
+      }
+      manager.setRightPanelShortcut(
+        'main',
+        process.platform === 'win32' ? 'Control+Alt+B' : 'Alt+Command+B'
+      )
+      manager.setRightPanelShortcut('another-window', null)
+      expect(emitBeforeInput(contents, defaultSidePanelKey).preventDefault).toHaveBeenCalledOnce()
+      manager.setRightPanelShortcut('main', 'Control+Alt+L')
+      expect(emitBeforeInput(contents, defaultSidePanelKey).preventDefault).not.toHaveBeenCalled()
+      const remapped = { key: 'l', code: 'KeyL', alt: true, control: true }
+      expect(emitBeforeInput(contents, remapped).preventDefault).toHaveBeenCalledOnce()
+      manager.setRightPanelShortcut('main', 'Alt+L')
+      expect(
+        emitBeforeInput(contents, { ...remapped, control: false }).preventDefault
+      ).not.toHaveBeenCalled()
+      manager.setRightPanelShortcut('main', null)
+      expect(emitBeforeInput(contents, remapped).preventDefault).not.toHaveBeenCalled()
+      expect(emitBeforeInput(contents, key).preventDefault).toHaveBeenCalledOnce()
+      expect(events.filter(event => event.type === 'toggle-panel-request')).toHaveLength(5)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 
   test('shows the browser context menu and routes its actions', async () => {
@@ -1169,7 +1439,8 @@ describe('EmbeddedBrowserManager lifecycle', () => {
 
   test('keeps existing browser routes valid after relabeling a browser entry', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
-    const manager = new EmbeddedBrowserManager(directory)
+    const events: BrowserHostEvent[] = []
+    const manager = new EmbeddedBrowserManager(directory, event => events.push(event))
     const contents = new FakeWebContents()
     contents.loadURL.mockImplementation(async url => {
       contents.commitUrl(url)
@@ -1186,8 +1457,18 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     })
     manager.setActiveTab(temporaryLabel, temporaryLabel)
     manager.setActiveTab('workspace-browser', temporaryLabel)
+    manager.setAgentControlPaused(temporaryLabel, true)
 
     manager.relabel(temporaryLabel, taskLabel)
+    expect(
+      events.some(
+        event =>
+          event.type === 'agent-state' &&
+          event.payload.label === temporaryLabel &&
+          event.payload.status === 'closed'
+      )
+    ).toBe(true)
+    expect(manager.agentApprovalStates()).toMatchObject([{ label: taskLabel, status: 'paused' }])
 
     expect(manager.activeLabel(temporaryLabel)).toBe(taskLabel)
     expect(manager.activeLabel('workspace-browser')).toBe(taskLabel)
@@ -1198,6 +1479,11 @@ describe('EmbeddedBrowserManager lifecycle', () => {
 
     contents.close()
     expect(manager.has(taskLabel)).toBe(false)
+    expect(manager.agentApprovalStates()).toEqual([])
+    expect(events.filter(event => event.type === 'agent-state').at(-1)?.payload).toMatchObject({
+      label: taskLabel,
+      status: 'closed',
+    })
     await rm(directory, { recursive: true, force: true })
   })
 

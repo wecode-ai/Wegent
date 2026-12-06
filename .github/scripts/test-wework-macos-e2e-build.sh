@@ -208,24 +208,29 @@ EOF
 chmod +x "$repo/.github/scripts/build-macos-e2e-runtimes.sh" "$repo/bin/pnpm"
 
 verify_build() {
-  local include_backend="$1" fail_runtime="$2" fail_install="$3" expected="$4"
-  local case_id="$include_backend-$fail_runtime-$fail_install"
+  local include_backend="$1" fail_runtime="$2" fail_install="$3" expected="$4" opt_level="${5:-3}"
+  local case_id="$include_backend-$fail_runtime-$fail_install-$opt_level"
   local events="$temp_dir/build-$case_id.events" status=0
   touch "$events"
   (
     cd "$repo"
     PATH="$repo/bin:$PATH" TEST_RUNTIME_ROOT="$temp_dir/runtime-$case_id" \
-      BUILD_EVENTS="$events" INCLUDE_BACKEND="$include_backend" \
+      BUILD_EVENTS="$events" INCLUDE_BACKEND="$include_backend" GITHUB_OUTPUT="$temp_dir/output-$case_id" \
+      CARGO_PROFILE_RELEASE_OPT_LEVEL="$opt_level" \
       FAIL_RUNTIME_BUILD="$fail_runtime" FAIL_DEPENDENCIES="$fail_install" \
       bash -e -o pipefail "$temp_dir/build.sh"
   ) || status=$?
   test "$status" -eq "$((fail_install || fail_runtime))"
   test "$(cat "$events")" = "$expected"
+  if [[ "$include_backend" == false && "$status" == 0 ]]; then
+    grep -Fxq "executor-opt-level=$opt_level" "$temp_dir/output-$case_id"
+  fi
 }
 
 verify_build true 0 0 $'runtimes\npackage'
 verify_build true 1 0 runtimes
-verify_build false 0 0 package
+verify_build false 0 0 package 0
+verify_build false 0 0 package 3
 verify_build false 0 1 ''
 
 echo "Wework macOS E2E build tests passed"

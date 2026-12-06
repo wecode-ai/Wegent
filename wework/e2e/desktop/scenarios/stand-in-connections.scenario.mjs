@@ -1,11 +1,16 @@
 import {
   openStandInSettings,
+  verifyStandInProfileBackdrop,
   verifyStandInProfileNavigation,
 } from '../modules/stand-in-profile-navigation.mjs'
 import { createStandInDingTalkFixture } from '../modules/stand-in-dingtalk-fixture.mjs'
 import { verifyPrimaryDingTalkConnections } from '../modules/stand-in-primary-dingtalk-connections.mjs'
 import { openConnectionTypePicker } from '../modules/stand-in-flows.mjs'
 import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
+import { until } from '../modules/plugin-regression-fixture.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { verifyStandInProjectConnectionNames } from '../modules/stand-in-project-connections.mjs'
@@ -22,8 +27,75 @@ const SCENARIO_ROLE = 'dingtalk-connection-scenario'
 export function createDesktopScenario(options) {
   const { uiTimeoutMs, workbenchReadyTimeoutMs } = options
   const fixture = createStandInDingTalkFixture(options)
+  let authServer
+  let pendingAuth
+  let cloud
+  let assistantOwnerToken
+  async function verifyInstallAndAuthorize(control) {
+    await ensureExperimentalFeaturesEnabled(control)
+    await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+    await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
+    await openStandInSettings(control)
+    const gates = runtimeTransportGates(control)
+    try {
+      // Keep the independent account directory request pending while the device directory renders.
+      await gates.arm({
+        id: 'account-connection-directory',
+        kind: 'response',
+        name: 'runtime.connections.catalog',
+        where: [{ path: 'params.catalogSource', equals: 'account' }],
+      })
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-connections-open"]')
+      await openConnectionTypePicker(control)
+      await gates.wait('account-connection-directory')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-add-dingtalk-connection"]')
+      const install = `[data-testid="stand-in-install-dependencies-${DINGTALK}"]`
+      await control.command('waitFor', install)
+      await gates.release('account-connection-directory')
+      await fixture.publish(cloud)
+      await fixture.setAuthState('network-pending')
+      await control.command('clickWhenEnabled', install)
+      await control.command('waitFor', '[data-testid="stand-in-connection-installed"]', {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+      await control.command('waitFor', '[data-testid="stand-in-connection-account-checking"]')
+      await until(
+        () => pendingAuth,
+        Boolean,
+        'The external account request must be pending',
+        uiTimeoutMs
+      )
+      await fixture.setAuthState('expired')
+      pendingAuth.end('{}')
+      assert.ok(!(await fixture.operations()).includes('login'))
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-dingtalk-connect"]')
+      await control.command('waitFor', '[data-testid="stand-in-dingtalk-add-scope"]')
+      assert.equal(await fixture.authState(), 'ready')
+      assert.ok((await fixture.operations()).includes('login'))
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-profile-close"]')
+    } finally {
+      pendingAuth?.end('{}')
+      await gates.reset()
+    }
+  }
   return {
-    prepareApp: fixture.prepareApp,
+    setCloudEnvironment(value, token) {
+      cloud = value
+      assistantOwnerToken = token
+    },
+    async prepareApp(context) {
+      await fixture.prepareApp(context)
+      authServer = createServer((_request, response) => {
+        pendingAuth = response
+      })
+      authServer.listen(0, '127.0.0.1')
+      await once(authServer, 'listening')
+      context.appEnvironment.WEWORK_E2E_DINGTALK_AUTH_ENDPOINT = `127.0.0.1:${authServer.address().port}`
+    },
+    async cleanup() {
+      authServer?.closeAllConnections()
+      if (authServer) await new Promise(resolve => authServer.close(resolve))
+    },
     async verify(control) {
       const initial = await requestExecutor(
         control,
@@ -46,7 +118,7 @@ export function createDesktopScenario(options) {
         assert.ok(provider, 'The real Wework plugin registry must expose the DingTalk provider')
         assert.deepEqual(provider.resourceKinds, ['group', 'direct'])
         assert.equal(provider.dependencies[0].source.pluginId, 'dingtalk@wework')
-        await fixture.install(control)
+        await verifyInstallAndAuthorize(control)
         // Startup sync also restarts Codex. Both local markets and the installed
         // dependency must survive that boundary, rather than exist only in memory.
         const restarted = await requestExecutor(
@@ -99,6 +171,8 @@ export function createDesktopScenario(options) {
         await control.command('waitFor', '[data-testid="stand-in-overview"]')
         await verifyPrimaryDingTalkConnections(control, USER, fixture, {
           ...options,
+          cloud,
+          assistantOwnerToken,
           project,
           secondProject,
         })
@@ -154,6 +228,7 @@ export function createDesktopScenario(options) {
           nextButtonPattern: /^stand-in-(?:overview-role-.+|create-role)$/,
         })
         await verifyStandInProfileNavigation(control, options.captureScreenshot)
+        await verifyStandInProfileBackdrop(control)
         await openStandInSettings(control)
         await verifyProjectFieldFocus(control, 'stand-in-preferences', {
           includeParent: true,

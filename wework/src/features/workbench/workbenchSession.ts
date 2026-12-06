@@ -154,7 +154,7 @@ export function createWorkbenchSession(
   }
   const routeNavigation = createWorkbenchRouteNavigation(state, operations.stableOpenRuntimeTask)
   const harnessLauncher = createHarnessAppLaunchActor()
-  const diagnostics = createWorkbenchDebugPublisher(state.lifecycleStore.subscribe)
+  const diagnostics = createWorkbenchDebugPublisher()
   const coreDshModels = createCoreDshModelPublisher()
   const workbenchTelemetry = createWorkbenchTelemetry(state)
   const ownerObservations = createWorkbenchOwnerObservations(state, tabId)
@@ -385,10 +385,9 @@ export function createWorkbenchSession(
     consumeQueuedPluginTrial: () => {
       if (canNavigate() && input?.consumePluginTrials) operations.stableConsumeQueuedPluginTrial()
     },
-    invalidatePluginCatalog: () => {
+    invalidatePluginApps: () => {
       if (!isHeld() || !input) return
       const resources = state.resources
-      resources.localSkillsCacheRef.current.clear()
       resources.localAppsLoadGenerationRef.current += 1
       resources.localAppsInflightRef.current = null
       if (!resources.localAppsRequestedRef.current) return

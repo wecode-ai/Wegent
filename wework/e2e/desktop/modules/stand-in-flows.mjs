@@ -9,11 +9,11 @@ export async function sendStandInNotificationFollowUp(control, content, prompt) 
   })
 }
 
-/** Open the project picker, follow the explicit link into personal settings. */
+/** Open the project assistant list, then follow the selected role's settings button. */
 export async function openProjectStandIn(
   control,
   entry,
-  { connect = false, requirements = true, onConnections } = {}
+  { connect = false, requirements = true, onConnections, roleId } = {}
 ) {
   await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
   const projectLink = '[data-testid="personal-home-open-in-project"]'
@@ -24,18 +24,11 @@ export async function openProjectStandIn(
     await control.command('clickWhenEnabled', projectLink)
   // Returning from personal settings remounts the project page asynchronously.
   await control.command('clickWhenEnabled', entry)
-  await control.command('waitFor', '[data-testid="stand-in-project-select"]')
-  const selected = await control.command('getValue', '[data-testid="stand-in-project-select"]')
-  if (!selected) {
-    const value = await control.command(
-      'getAttribute',
-      '[data-testid="stand-in-project-select"] option:not([disabled]):not([value="__new"])',
-      { value: 'value' }
-    )
-    if (!value) throw new Error('The project picker must offer an existing personal stand-in')
-    await control.command('select', '[data-testid="stand-in-project-select"]', { value })
-  }
-  await control.command('clickWhenEnabled', '[data-testid="stand-in-personal-settings-link"]')
+  await control.command('waitFor', '[data-testid="stand-in-project-setup"]')
+  const settingsSelector = roleId
+    ? `[data-testid="stand-in-project-settings-${roleId}"]`
+    : '[data-testid^="stand-in-project-settings-"]:not([data-testid="stand-in-project-settings-@primary"])'
+  await control.command('clickWhenEnabled', settingsSelector)
   await control.command('waitFor', '[data-testid="stand-in-role-name"]')
   if (connect) {
     await editProjectSource(control, true)

@@ -203,8 +203,8 @@ async fn runtime_capacity_rpc_reports_scheduler_truth() {
             .expect("runtime turn scheduler lock should not be poisoned");
         scheduler.settings = RuntimeSettings::uniform(4);
         scheduler.active_task_ids = HashMap::from([
-            ("active-1".to_owned(), RuntimeTaskKind::Personal),
-            ("active-2".to_owned(), RuntimeTaskKind::Personal),
+            ("active-1".to_owned(), RuntimeTaskKind::Personal.into()),
+            ("active-2".to_owned(), RuntimeTaskKind::Personal.into()),
         ]);
         scheduler.queued_turns = VecDeque::from([SpawnTurnRequest::new(
             "queued-1".to_owned(),
@@ -241,7 +241,7 @@ async fn create_task_persists_collaboration_member_runtime_profiles() {
         scheduler.settings = RuntimeSettings::uniform(1);
         scheduler
             .active_task_ids
-            .insert("busy".into(), RuntimeTaskKind::Personal);
+            .insert("busy".into(), RuntimeTaskKind::Personal.into());
     }
     let profiles = json!([{
         "memberIds": ["agent-2"],
@@ -309,7 +309,10 @@ fn deferred_worktree_preparation_can_be_cancelled_before_runtime_start() {
             .expect("preparing turn map lock should not be poisoned")
             .get("task-1"),
         Some(&PreparingTurn {
+            client_user_message_id: None,
             owner_request: None,
+            quota_recheck: None,
+            issue_grant_owner: None,
             cancellation_requested: true
         })
     );
@@ -601,7 +604,10 @@ async fn cancel_timeout_defers_same_session_until_execution_exits() {
     cancel_rx
         .try_recv()
         .expect("stop request should reach the worker");
-    handler.submit_continuation(first, false).await.unwrap();
+    handler
+        .submit_continuation(first, super::turns::StandInPermissionSource::SourcePolicy)
+        .await
+        .unwrap();
     assert!(handler.is_queued_local_task("task-1"));
     assert!(handler
         .turn_scheduler
@@ -906,7 +912,7 @@ async fn automatic_prune_removes_old_archived_worktree_and_preserves_snapshot() 
 
     let batch = handler
         .worktrees
-        .prune_auto_batch(&handler.store.list_task_summaries(true))
+        .prune_auto_batch(&handler.store.list_task_summaries(true), &handler.store)
         .expect("automatic prune batch should succeed");
 
     assert_eq!(batch.removed.len(), 1);
@@ -3624,7 +3630,7 @@ async fn codex_app_server_restart_rpc_returns_success() {
 #[tokio::test]
 async fn codex_app_server_restart_waits_for_process_wide_gate() {
     let handler = RuntimeWorkRpcHandler::new("device-2", "unused-codex-binary");
-    let restart_guard = codex_app_server_restart_gate().lock().await;
+    let restart_guard = codex_app_server_restart_gate().write().await;
     let pending_restart = tokio::spawn(async move {
         handler
             .restart_codex_app_server_with_expected_models(json!({"ifIdle": true}), Vec::new())
@@ -3669,7 +3675,7 @@ async fn codex_app_server_restart_requires_confirmation_for_active_turns() {
 #[tokio::test]
 async fn codex_model_discovery_waits_for_app_server_restart() {
     let (handler, root) = isolated_runtime_work_handler("catalog-restart-serialization");
-    let restart_guard = codex_app_server_restart_gate().lock().await;
+    let restart_guard = codex_app_server_restart_gate().write().await;
     {
         let discovery = handler.list_codex_models(json!({"includeHidden": true}));
         tokio::pin!(discovery);
@@ -3710,7 +3716,7 @@ async fn codex_account_switch_waits_for_model_discovery() {
     let home = tempfile::tempdir().unwrap();
     let _home = ScalarEnv::set("WEGENT_CODEX_HOME", home.path().to_str().unwrap());
     let (handler, root) = isolated_runtime_work_handler("catalog-account-serialization");
-    let discovery_guard = codex_app_server_restart_gate().lock().await;
+    let discovery_guard = codex_app_server_restart_gate().read().await;
     let switching = handler.switch_codex_account(json!({"accountId": "next-account"}));
     tokio::pin!(switching);
     let waiting = tokio::time::timeout(Duration::from_millis(100), &mut switching).await;
@@ -4576,10 +4582,10 @@ fn cached_codex_link_stays_visible_until_provider_thread_is_discovered() {
     link.running = false;
     link.status = "active".to_owned();
 
-    assert!(!is_cached_codex_link_hidden(&link, &HashSet::new()));
+    assert!(!thread_already_listed(&link, &HashSet::new()));
 
     let discovered_thread_ids = HashSet::from(["thread-1".to_owned()]);
-    assert!(is_cached_codex_link_hidden(&link, &discovered_thread_ids));
+    assert!(thread_already_listed(&link, &discovered_thread_ids));
 }
 
 #[cfg(unix)]
@@ -4786,9 +4792,10 @@ fn task_list_keeps_the_persisted_workspace_when_provider_cwd_changes() {
         "turns": [{"status": "completed"}]
     });
 
-    let link = handler
-        .link_from_thread(&provider_thread)
-        .expect("persisted task should produce a task link");
+    let link = handler.link_from_thread(
+        &provider_thread,
+        handler.local_task_by_thread_id("thread-1"),
+    );
 
     assert_eq!(link.workspace_path, "/tmp/task-workspace");
     assert_eq!(
@@ -5263,6 +5270,35 @@ async fn async_question_state_survives_completion_and_clears_on_next_send() {
         .interaction_status
         .is_none());
     let _ = fs::remove_file(index_path);
+}
+
+#[test]
+fn stopping_codex_keeps_async_questions_but_releases_blocking_requests() {
+    let index = temp_runtime_work_index_path("stopped-question");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(index.clone());
+    for (status, expected) in [
+        (
+            INTERACTION_AWAITING_USER_REPLY,
+            Some(INTERACTION_AWAITING_USER_REPLY),
+        ),
+        (INTERACTION_WAITING_FOR_USER_INPUT, None),
+    ] {
+        let mut link = RuntimeTaskLink::new_pending(
+            status.to_owned(),
+            "/tmp/project".to_owned(),
+            "Question".to_owned(),
+        );
+        link.interaction_status = Some(status.to_owned());
+        handler.upsert_local_task(link);
+        let execution = start_test_execution(&handler, status);
+        handler.request_active_turn_stop(status);
+        assert!(handler.settle_cancelled_local_task_execution(status, execution));
+        let stopped = handler.local_task_link(status).unwrap();
+        assert_eq!(stopped.status, "cancelled");
+        assert_eq!(stopped.interaction_status.as_deref(), expected);
+    }
+    let _ = fs::remove_file(index);
 }
 
 #[test]

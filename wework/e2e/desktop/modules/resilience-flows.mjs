@@ -1,5 +1,5 @@
 import { waitForSnapshot } from './conversation-layout.mjs'
-import { sendPromptWithButton } from './conversation-navigation.mjs'
+import { sendPromptWithButton, verifyPausedQueueLifecycle } from './conversation-navigation.mjs'
 import { collectWindowsProcessIdentity, processInstanceMatches } from '../process-lifecycle.mjs'
 
 import {
@@ -123,9 +123,14 @@ async function verifyModelProxyRestartRecovery({
   control,
   executorLogPath,
   restartDesktopApp,
+  restartExecutor = restartDesktopApp,
+  openConversation = () => control.command('click', '[data-testid="new-chat-button"]'),
+  readExecutorProcessId = async timeoutMs =>
+    (await waitForExecutorRuntimeEvidence(control, executorLogPath, timeoutMs)).processIds.at(-1),
+  verifyTask,
 }) {
   control.setScenario('model_proxy_restart')
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await openConversation()
   await control.command('waitFor', composerSelector, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
@@ -143,8 +148,8 @@ async function verifyModelProxyRestartRecovery({
   const initialSnapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
   const taskId = initialSnapshot.workbench?.currentRuntimeTask?.taskId
   assert.ok(taskId, 'The model-proxy restart task did not expose its runtime task ID')
-  const executorBeforeRestart = await waitForExecutorRuntimeEvidence(control, executorLogPath)
-  const executorProcessIdBeforeRestart = executorBeforeRestart.processIds.at(-1)
+  await verifyTask?.(taskId)
+  const executorProcessIdBeforeRestart = await readExecutorProcessId()
   assert.ok(executorProcessIdBeforeRestart, 'The original executor process ID was not recorded')
   const executorIdentityBeforeRestart = await collectWindowsProcessIdentity(
     executorProcessIdBeforeRestart
@@ -156,14 +161,9 @@ async function verifyModelProxyRestartRecovery({
     )
   }
 
-  await restartDesktopApp()
+  await restartExecutor()
 
-  const executorAfterRestart = await waitForExecutorRuntimeEvidence(
-    control,
-    executorLogPath,
-    WORKBENCH_READY_TIMEOUT_MS
-  )
-  const executorProcessIdAfterRestart = executorAfterRestart.processIds.at(-1)
+  const executorProcessIdAfterRestart = await readExecutorProcessId(WORKBENCH_READY_TIMEOUT_MS)
   assert.ok(executorProcessIdAfterRestart, 'The restarted executor process ID was not recorded')
   const executorIdentityAfterRestart = await collectWindowsProcessIdentity(
     executorProcessIdAfterRestart
@@ -238,6 +238,7 @@ async function verifyModelProxyRestartRecovery({
     2,
     'The restarted conversation did not issue exactly one follow-up model request'
   )
+  await verifyTask?.(taskId)
   const recoveredSnapshot = JSON.parse(await control.command('snapshot', ACTIVE_WORKBENCH_SELECTOR))
   assert.equal(
     recoveredSnapshot.testIds.includes('assistant-error-card'),
@@ -461,11 +462,15 @@ async function verifyModelServiceConnectionError({ composerSelector, control }) 
   assert.equal(recollapsedSnapshot.testIds.includes('assistant-error-details'), false)
 }
 
-async function verifyAnthropicEmptyResponseRecovery({ composerSelector, control }) {
+async function verifyAnthropicEmptyResponseRecovery({
+  composerSelector,
+  control,
+  newChatSelector = '[data-testid="new-chat-button"]',
+}) {
   const anthropicModel = CLOUD_MODEL_CASES.find(model => model.protocol === 'anthropic')
   assert.ok(anthropicModel, 'The Anthropic cloud model fixture is missing')
   control.setScenario('anthropic_empty_response')
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('click', newChatSelector)
   await waitForWorkbenchDebugState(
     control,
     snapshot =>
@@ -521,7 +526,58 @@ async function verifyAnthropicEmptyResponseRecovery({ composerSelector, control 
   )
 }
 
+async function verifyConversationSendAndQueue({
+  composerSelector,
+  control,
+  setPhase,
+  rejectionPhase,
+  queuePhase,
+  verifySubmittedTask,
+  queueOptions,
+}) {
+  setPhase(rejectionPhase)
+  await verifyFollowUpSendRejectionNotice({ composerSelector, control })
+  await verifySubmittedTask?.()
+  setPhase(queuePhase)
+  await verifyPausedQueueLifecycle({ composerSelector, control, ...queueOptions })
+}
+
+async function verifyConversationTurnRecovery({
+  composerSelector,
+  control,
+  setPhase,
+  phases,
+  verifyRetry,
+  readTask,
+  targetName,
+  prepareReconnectTask,
+}) {
+  const verifyContinuingTask = async (expected, step) => {
+    const task = await readTask()
+    assert.equal(
+      task.taskId,
+      expected.taskId,
+      `The ${step} turn changed its ${targetName} conversation`
+    )
+  }
+  setPhase(phases.retry)
+  await verifyRetry(control, composerSelector)
+  const retryTask = await readTask()
+  setPhase(phases.rateLimit)
+  await verifyRateLimitRecovery({ composerSelector, control })
+  await verifyContinuingTask(retryTask, 'rate limit recovery')
+  setPhase(phases.connectionFailure)
+  await verifyModelServiceConnectionError({ composerSelector, control })
+  await verifyContinuingTask(retryTask, 'model connection failure')
+  const reconnectTask = (await prepareReconnectTask?.()) ?? retryTask
+  setPhase(phases.reconnect)
+  await verifyReconnectRecovery({ composerSelector, control })
+  await verifyContinuingTask(reconnectTask, 'stream reconnect')
+}
+
 export {
+  verifyConversationSendAndQueue,
+  verifyConversationTurnRecovery,
   verifyReconnectRecovery,
   verifyFollowUpSendRejectionNotice,
   verifyRateLimitRecovery,

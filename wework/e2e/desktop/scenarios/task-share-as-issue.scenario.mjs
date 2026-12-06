@@ -1,15 +1,22 @@
 import { standInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
+import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
-import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
+import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
+import { reloadMainWindow, waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { selectWorkbenchTheme } from '../modules/appearance-theme.mjs'
 import { selectE2EModel } from '../modules/shared.mjs'
 import { verifyIssueCreationColumns } from '../modules/independent-issue-draft.mjs'
 import { switchPersonalPluginAccount } from '../modules/plugin-personal-uninstall-flow.mjs'
+import {
+  initializeFixtureAssistant,
+  prepareStandInOnboardingFixture,
+} from '../modules/stand-in-onboarding-fixture.mjs'
 import {
   seedNativeTerminalHistory,
   TERMINAL_HISTORY_TURN_COUNT,
@@ -26,6 +33,7 @@ import {
 } from '../modules/response-protocol.mjs'
 
 const prompt = 'Investigate a model error for conversation sharing'
+const remotePrompt = `${prompt} in the remote project`
 const generatedFilename = 'model-error.txt'
 const generatedContent = 'Empty payload reproduction'
 const generatedImage = 'preview-example.png'
@@ -64,6 +72,8 @@ export function createDesktopScenario({
 }) {
   let cloud, colleague, colleagueToken, outsiderToken, project, restrictedProject
   let projectAssignee, projectAssigneeToken
+  let cloudEnvironment
+  const remoteWorkspace = join(workspacePath, 'remote-share-source')
   async function request(
     path,
     {
@@ -120,9 +130,138 @@ export function createDesktopScenario({
     await wait(control, `${selector('independent-issue-project')}[data-value="${target.id}"]`)
   }
 
+  async function verifyRemoteShare(control) {
+    await mkdir(remoteWorkspace, { recursive: true })
+    const { composerSelector } = await createCloudProjectFixture(control, remoteWorkspace)
+    await control.command('fill', composerSelector, { value: remotePrompt })
+    await click(control, `${activePane} ${selector('send-message-button')}`)
+    await wait(control, `${activePane} ${selector('message-assistant')}`, {
+      text: reply,
+      timeoutMs: modelResponseTimeoutMs,
+    })
+    await waitForWorkbenchDebugState(
+      control,
+      snapshot => snapshot.pane?.status?.taskExecution?.running === false,
+      'The remote source task must finish before it can be shared',
+      modelResponseTimeoutMs
+    )
+    const address = await readCloudProjectTask(control, cloudEnvironment, remoteWorkspace)
+    const share = `${activePane} ${selector('task-share-as-issue')}`
+    await click(control, share)
+    await wait(control, selector('independent-issue-dialog'), { visible: true })
+    const title = 'Remote task excerpt and artifact'
+    await control.command('fill', selector('independent-issue-title'), { value: title })
+    await inviteColleague(control)
+    const assignee = selector(`issue-participant-assignee-human:${colleague.id}`)
+    await click(control, `${assignee}[aria-pressed="true"]`)
+    await wait(control, `${assignee}[aria-pressed="false"]`)
+    await control.command('markElementWithText', selector('task-issue-share-excerpt'), {
+      text: reply,
+      value: 'remote-share-excerpt',
+    })
+    const excerpt = '[data-e2e-anchor-id="remote-share-excerpt"]'
+    await click(control, excerpt)
+    await wait(control, `${excerpt}[aria-pressed="true"]`)
+    const fileTile = `${selector('task-issue-share-conversation-files')} li:has([title="${generatedFilename}"])`
+    await click(control, `${fileTile} button[data-testid^="task-issue-share-preview-"]`)
+    await wait(control, selector('cloud-file-preview-text'), { text: generatedContent })
+    await click(control, selector('cloud-file-preview-close'))
+    await click(control, `${fileTile} button[aria-pressed="false"]`)
+    await wait(control, `${fileTile} button[aria-pressed="true"]`)
+    await click(control, selector('independent-issue-save'))
+    await wait(control, selector('independent-issue-actions'), { visible: true })
+
+    const { items } = await request('/v1/personal-issues?scope=created')
+    const issue = items.find(row => row.title === title)
+    assert.ok(issue)
+    const issuePath = `/v1/personal-issues/${issue.id}`
+    const source = await request(`${issuePath}/source`)
+    assert.equal(source.device_id, address.deviceId)
+    assert.equal(source.task_id, address.taskId)
+    await request(`${issuePath}/source`, { token: colleagueToken, status: 404 })
+    const detail = await request(issuePath, { token: colleagueToken })
+    assert.equal(detail.assignee_id, null)
+    assert.ok(detail.description.includes(reply))
+    assert.ok(!detail.description.includes(remotePrompt), 'Unselected remote prompt was shared')
+    const files = detail.metadata.share.files
+    assert.deepEqual(
+      files.map(file => file.filename),
+      [generatedFilename]
+    )
+    const [file] = files
+    const attachment = `${issuePath}/attachments/${file.id}`
+    await assertAttachment(attachment, colleagueToken, 200, generatedContent)
+    await assertAttachment(attachment, outsiderToken, 404)
+    await click(control, selector('independent-issue-open-source'))
+    await wait(control, selector('independent-issue-dialog'), { visible: false })
+    await wait(control, `${activePane} ${selector('message-assistant')}`, { text: reply })
+    const reopened = await readCloudProjectTask(control, cloudEnvironment, remoteWorkspace)
+    assert.equal(reopened.taskId, address.taskId)
+    await verifyRemoteSharePreference(control, address)
+  }
+
+  async function verifyRemoteSharePreference(control, source) {
+    const picker = selector('independent-issue-project')
+    const dialog = selector('independent-issue-dialog')
+    const share = `${activePane} ${selector('task-share-as-issue')}`
+    const openShare = async expectedTarget => {
+      await click(control, share)
+      await wait(control, dialog, { visible: true })
+      await wait(control, `${picker}:enabled[data-value="${expectedTarget}"]`)
+    }
+    const closeShare = async changed => {
+      await click(control, selector('independent-issue-close'))
+      if (changed) await click(control, selector('independent-issue-discard-confirm'))
+      await wait(control, dialog, { visible: false })
+    }
+
+    await openShare('')
+    await selectProject(control, project)
+    await closeShare(true)
+
+    const otherWorkspace = join(workspacePath, 'remote-share-other-source')
+    await mkdir(otherWorkspace, { recursive: true })
+    const { composerSelector } = await createCloudProjectFixture(control, otherWorkspace)
+    await control.command('fill', composerSelector, { value: remotePrompt })
+    await click(control, `${activePane} ${selector('send-message-button')}`)
+    await wait(control, `${activePane} ${selector('message-assistant')}`, {
+      text: reply,
+      timeoutMs: modelResponseTimeoutMs,
+    })
+    const other = await readCloudProjectTask(control, cloudEnvironment, otherWorkspace)
+    assert.equal(other.deviceId, source.deviceId)
+    assert.notEqual(other.taskId, source.taskId)
+    await openShare('')
+    await selectProject(control, restrictedProject)
+    await closeShare(true)
+
+    await reloadMainWindow(control)
+    for (const [address, workspace, target] of [
+      [source, remoteWorkspace, project],
+      [other, otherWorkspace, restrictedProject],
+    ]) {
+      await click(control, selector(`runtime-local-task-row-${address.taskId}`))
+      await waitForWorkbenchDebugState(
+        control,
+        ({ workbench }) =>
+          workbench?.currentRuntimeTask?.taskId === address.taskId &&
+          workbench.currentRuntimeTask.deviceId === address.deviceId,
+        'The original cloud source task must open before checking its share target',
+        uiTimeoutMs
+      )
+      const restored = await readCloudProjectTask(control, cloudEnvironment, workspace)
+      assert.equal(restored.taskId, address.taskId)
+      assert.equal(restored.deviceId, address.deviceId)
+      await openShare(target.id)
+      await closeShare(false)
+    }
+  }
+
   return {
     requiresCloudEnvironment: true,
-    requiresRemoteExecutor: false,
+    setCloudEnvironment(environment) {
+      cloudEnvironment = environment
+    },
     async prepareCloud(environment) {
       cloud = environment
       await request('/admin/setup-complete', { body: {} })
@@ -209,7 +348,7 @@ export function createDesktopScenario({
             selectShellToolCommand(
               body,
               `node -e "const fs=require('node:fs');const path=require('node:path');const cwd=process.env.WEGENT_TASK_WORKSPACE || process.cwd();fs.writeFileSync(path.join(cwd,'${generatedFilename}'),'${generatedContent}');fs.writeFileSync(path.join(cwd,'${generatedImage}'),Buffer.from('${imageData}','base64'))"`,
-              workspacePath
+              input.includes(remotePrompt) ? remoteWorkspace : workspacePath
             )
           )
       response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
@@ -333,7 +472,10 @@ export function createDesktopScenario({
       await click(control, share)
       await wait(control, dialog, { visible: true })
       await inviteColleague(control)
-      await click(control, selector(`issue-participant-assignee-human:${colleague.id}`))
+      await wait(
+        control,
+        `${selector(`issue-participant-assignee-human:${colleague.id}`)}[aria-pressed="true"]`
+      )
       await control.command('fill', title, { value: 'Model error follow-up' })
       await control.command('fill', description, {
         value: 'Please verify the empty response case.',
@@ -524,7 +666,10 @@ export function createDesktopScenario({
       const issueAttachments = await request(`/v1/loop-items/${issue.id}/attachments`, {
         token: colleagueToken,
       })
-      assert.deepEqual(issueAttachments.map(file => file.id), [files[0].id])
+      assert.deepEqual(
+        issueAttachments.map(file => file.id),
+        [files[0].id]
+      )
       const attachmentContent = `/v1/loop-item-attachments/${files[0].id}/content`
       await assertAttachment(attachmentContent, colleagueToken, 200, generatedContent)
       await assertAttachment(attachmentContent, outsiderToken, 404)
@@ -615,6 +760,10 @@ export function createDesktopScenario({
       await wait(control, selector('issue-project-scope'), { visible: true })
       await wait(control, selector('independent-issue-search-people'), { visible: true })
       await inviteColleague(control, projectAssignee)
+      await wait(
+        control,
+        `${selector(`issue-participant-assignee-human:${colleague.id}`)}[aria-pressed="true"]`
+      )
       await click(control, selector(`issue-participant-assignee-human:${projectAssignee.id}`))
       await selectAttachment(control, 'project-notes.txt', 'Project reproduction')
       const recipientColumn = await metrics(selector('issue-participants'))
@@ -807,7 +956,11 @@ export function createDesktopScenario({
       await click(control, selector('independent-issue-close'))
       await click(control, selector('conversation-find-close-button'))
 
+      await verifyRemoteShare(control)
+      const { deviceId } = JSON.parse(await control.command('getLocalExecutorStatus', 'body'))
+      await initializeFixtureAssistant(cloud.backendUrl, colleagueToken, deviceId)
       await switchPersonalPluginAccount(control, { ...cloud, authToken: colleagueToken })
+      await prepareStandInOnboardingFixture(control, cloud, uiTimeoutMs, colleagueToken)
       const badge = selector('workspace-tab-issue-assignment-count')
       await wait(control, badge, { text: '0' })
       const userId = colleague.id
@@ -893,8 +1046,17 @@ export function createDesktopScenario({
       await wait(control, `${reviewArticle} [role="img"][aria-label]`, { visible: true })
       await captureScreenshot(control, '12-assigned-independent-issue-assistant-reply.png')
 
-      // A selected fragment in a middle message retains context, order and explicit scope.
       await click(control, selector('independent-issue-close'))
+      await click(control, selector('collaboration-primary-home'))
+      await wait(control, selector('personal-home'), { visible: true })
+      await click(control, selector('personal-home-tab-stand-in'))
+      await click(control, selector('personal-home-assistant-view-toggle'))
+      await wait(control, selector(`personal-home-role-${reviewer.id}`), {
+        text: revoked.title,
+        visible: true,
+      })
+
+      // A selected fragment in a middle message retains context, order and explicit scope.
       await click(control, selector('workspace-tab-select-fixed-task'))
       await click(control, selector('runtime-chat-section-new-chat-button'))
       await wait(control, composer, { visible: true })
@@ -1041,6 +1203,45 @@ export function createDesktopScenario({
       assert.match(userDetail.description, /^(?:你|You) · SELECTION_SHARE_FOLLOWUP$/)
       await captureScreenshot(control, '16-user-selection-saved-dark.png')
       await click(control, selector('independent-issue-close'))
+
+      const localNames = ['Share source A', 'Share source B']
+      for (const name of localNames) {
+        const path = join(workspacePath, name)
+        await mkdir(path, { recursive: true })
+        await control.command('seedLocalProject', 'body', { value: JSON.stringify({ name, path }) })
+      }
+      await reloadMainWindow(control)
+      const openNewProjectTaskShare = async (name, expectedTarget) => {
+        const { projectId } = await waitForSingleProjectByTitle(control, name, name, uiTimeoutMs)
+        const row = selector(`project-row-${projectId}`)
+        await control.command('hover', row)
+        await click(control, `${row} ${selector('project-new-conversation-button')}`)
+        await selectE2EModel(control)
+        await control.command('fill', composer, { value: reviewPrompt })
+        await click(control, `${activePane} ${selector('send-message-button')}`)
+        await wait(control, assistant, { text: reviewReply, timeoutMs: modelResponseTimeoutMs })
+        await click(control, share)
+        await wait(control, dialog, { visible: true })
+        await wait(control, selector('issue-project-loading'), { visible: false })
+        assert.equal(
+          Number(await control.command('getElementCount', selector('issue-project-retry'))),
+          0
+        )
+        await wait(
+          control,
+          `${selector('independent-issue-project')}:enabled[data-value="${expectedTarget}"]`
+        )
+      }
+      await openNewProjectTaskShare(localNames[0], '')
+      await selectProject(control, project)
+      await click(control, selector('independent-issue-close'))
+      await click(control, selector('independent-issue-discard-confirm'))
+      await openNewProjectTaskShare(localNames[1], '')
+      await click(control, selector('independent-issue-close'))
+      await reloadMainWindow(control)
+      await openNewProjectTaskShare(localNames[0], project.id)
+      await click(control, selector('independent-issue-close'))
+      await wait(control, dialog, { visible: false })
     },
   }
 }

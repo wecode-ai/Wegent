@@ -1,5 +1,5 @@
 import {
-  assistantDefinitionName,
+  assistantDefinitionInput,
   type PersonalAssistantAccount,
   type PersonalAssistantStopIntent,
 } from '@/api/personalAssistantAccount'
@@ -254,11 +254,8 @@ export function createAccountStandInInstanceSource({
     if (!currentAccount || !publishNextAccount || !cloud) return
     if (configuredPrimaryStandInDevice(currentAccount) === deviceId) return
     const definitions = currentAccount.definitions.map(entry => ({
-      roleId: entry.roleId,
-      name: assistantDefinitionName(entry) ?? '',
-      prompt: entry.ghost.spec.systemPrompt,
-      executionDeviceId:
-        entry.roleId === '@primary' ? deviceId : entry.bot.spec?.execution_policy?.environment_id,
+      ...assistantDefinitionInput(entry),
+      ...(entry.roleId === '@primary' ? { executionDeviceId: deviceId } : {}),
     }))
     try {
       publishNextAccount(await cloud.updateDefinitions(currentAccount.revision, definitions))
@@ -687,6 +684,12 @@ export function createAccountStandInInstanceSource({
           !sameTarget(binding.target, expectedTarget) ||
           (input.version !== undefined && binding.version !== input.version)
         ) {
+          console.warn('[Wework] Assistant stop confirmation expired', {
+            targetChanged: !sameTarget(binding.target, expectedTarget),
+            confirmedVersion: input.version,
+            currentVersion: binding.version,
+            currentStatus: binding.status,
+          })
           throw Object.assign(new Error('version conflict'), { code: 'version_conflict' })
         }
         // This is the profile observed when the user confirmed this target. It
@@ -705,6 +708,7 @@ export function createAccountStandInInstanceSource({
             observation?.devices ?? []
           )
           if (latestReachable && latestReachable !== expectedTarget.deviceId) {
+            console.warn('[Wework] Assistant stop target changed during account refresh')
             observation?.publishAccount?.(latest)
             pinnedSelection = undefined
             refreshAfterMutation = true

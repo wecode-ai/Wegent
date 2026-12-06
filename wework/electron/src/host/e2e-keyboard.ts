@@ -2,6 +2,11 @@ import type { KeyboardInputEvent, WebContents } from 'electron'
 import { HostCapabilityError } from './capability-router.js'
 
 const KEYS: Record<string, string> = {
+  Meta: 'Meta',
+  Control: 'Control',
+  '1': '1',
+  '[': '[',
+  ']': ']',
   Tab: 'Tab',
   Enter: 'Enter',
   Backspace: 'Backspace',
@@ -19,6 +24,7 @@ const KEYS: Record<string, string> = {
   B: 'B',
   C: 'C',
   F: 'F',
+  J: 'J',
   M: 'M',
   R: 'R',
   S: 'S',
@@ -75,6 +81,7 @@ export async function sendE2EKey(
   }
   requireAvailableContents(contents)
   const modifiers: KeyboardInputEvent['modifiers'] = parts.map(part => MODIFIERS[part])
+  if (phase === 'down' && Object.hasOwn(MODIFIERS, mainKey)) modifiers.push(MODIFIERS[mainKey])
   if (focus) {
     await focusInputContents(contents, focusWindow)
   }

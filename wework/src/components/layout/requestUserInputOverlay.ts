@@ -97,23 +97,36 @@ export function pendingRequestUserInputPayloads(
 ): RequestUserInputPayload[] {
   const asyncPayloads: RequestUserInputPayload[] = []
   let planPayload: RequestUserInputPayload | null = null
-  for (const message of [...messages].reverse()) {
+  let humanReplySeen = false
+  for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex--) {
+    const message = messages[messageIndex]
     if (isDeliveredRequestUserInputReply(message)) {
+      if (message.runtimeGuidance === true) {
+        // Steered guidance can answer async questions without settling a still-blocking approval.
+        humanReplySeen = true
+        continue
+      }
       break
     }
 
-    for (const block of [...(message.blocks ?? [])].reverse()) {
-      if (!isPendingRequestUserInputBlock(block, hiddenRequestUserInputIds)) continue
-      const payload = block.renderPayload
-      if (!isAsyncRequestUserInputPayload(payload)) return [payload]
-      asyncPayloads.unshift(payload)
+    const blocks = message.blocks
+    if (blocks) {
+      for (let blockIndex = blocks.length - 1; blockIndex >= 0; blockIndex--) {
+        const block = blocks[blockIndex]
+        if (!isPendingRequestUserInputBlock(block, hiddenRequestUserInputIds)) continue
+        const payload = block.renderPayload
+        if (!isAsyncRequestUserInputPayload(payload)) return [payload]
+        if (!humanReplySeen) asyncPayloads.push(payload)
+      }
     }
 
-    planPayload ??= pendingImplementationPlanPayload(message, hiddenRequestUserInputIds)
+    if (!humanReplySeen) {
+      planPayload ??= pendingImplementationPlanPayload(message, hiddenRequestUserInputIds)
+    }
   }
   if (asyncPayloads.length === 0) return planPayload ? [planPayload] : []
   const seen = new Set<string>()
-  return asyncPayloads.filter(payload => {
+  return asyncPayloads.reverse().filter(payload => {
     const key = requestUserInputPayloadKey(payload)
     if (!key) return true
     if (seen.has(key)) return false
@@ -128,11 +141,9 @@ function pendingImplementationPlanPayload(
 ): RequestUserInputPayload | null {
   if (message.role !== 'assistant' || message.status === 'streaming') return null
 
-  const planBlock = [...(message.blocks ?? [])]
-    .reverse()
-    .find(
-      block => block.type === 'plan' && block.status === 'done' && Boolean(block.content.trim())
-    )
+  const planBlock = message.blocks?.findLast(
+    block => block.type === 'plan' && block.status === 'done' && Boolean(block.content.trim())
+  )
   if (!planBlock) return null
 
   const itemId = `implementation-plan:${message.id}:${planBlock.id}`

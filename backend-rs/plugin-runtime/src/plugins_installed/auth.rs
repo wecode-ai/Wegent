@@ -40,6 +40,7 @@ pub(crate) const INVALID_API_KEY_DETAIL: &str = "Invalid or expired API key";
 
 /// `API_KEY_PREFIX` (`app/core/auth_utils.py`).
 const API_KEY_PREFIX: &str = "wg-";
+const INVALID_SYNC_QUERY: &str = "invalid_sync_query";
 /// `KEY_TYPE_PERSONAL` (`app/models/api_key.py`).
 const KEY_TYPE_PERSONAL: &str = "personal";
 /// `api_keys` columns of SQLAlchemy's `db.query(APIKey)` projection.
@@ -179,8 +180,15 @@ impl brz_http_server::Authenticator<SyncDeviceUser> for crate::auth::AppAuthenti
         // `_get_plugin_sync_user` binds `reconcile` from the same query string
         // the endpoint declares, so the dependency sees the flag before the
         // handler runs.
-        let reconcile = query_bool(request.query(), "reconcile");
-        if reconcile
+        let query = brz_http_server::__private::QueryParams::new(request.query());
+        let reconcile = reconcile_flag(query.get("reconcile"));
+        if reconcile.is_err() && bearer_token(&headers.view()).is_some() {
+            // FastAPI validates the dependency's query before calling its JWT verifier.
+            return Err(brz_http_server::AuthFailure::invalid_credentials(
+                INVALID_SYNC_QUERY,
+            ));
+        }
+        if reconcile == Ok(true)
             && let Some(token) = bearer_token(&headers.view())
             && token.starts_with(API_KEY_PREFIX)
         {
@@ -223,12 +231,22 @@ impl brz_http_server::Authenticator<SyncDeviceUser> for crate::auth::AppAuthenti
 
     fn reject(
         &self,
-        _request: brz_http_server::AuthRequest<'_>,
+        request: brz_http_server::AuthRequest<'_>,
         failure: brz_http_server::AuthFailure,
         arena: &brz_http_server::EphemeralBytesArena,
     ) -> brz_http_server::Response {
         use brz_http_server::IntoHttpError as _;
         match failure {
+            brz_http_server::AuthFailure::InvalidCredentials {
+                challenge: INVALID_SYNC_QUERY,
+            } => {
+                let query = brz_http_server::__private::QueryParams::new(request.query());
+                super::sync_device::sync_query(
+                    query.get("device_id"),
+                    reconcile_flag(query.get("reconcile")),
+                )
+                .expect_err("invalid reconcile flag")
+            }
             brz_http_server::AuthFailure::MissingCredentials {
                 challenge: NOT_AUTHENTICATED,
             } => crate::http_compat::FastApiError::unauthorized(NOT_AUTHENTICATED_DETAIL),
@@ -244,23 +262,16 @@ impl brz_http_server::Authenticator<SyncDeviceUser> for crate::auth::AppAuthenti
     }
 }
 
-/// FastAPI's scalar query binding for `reconcile: bool = False`: the first
-/// occurrence wins and only the documented truthy spellings are true.
-fn query_bool(query: Option<&str>, name: &str) -> bool {
-    let Some(query) = query else {
-        return false;
-    };
-    for pair in query.split('&') {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if key != name {
-            continue;
-        }
-        return matches!(
-            value.to_ascii_lowercase().as_str(),
-            "1" | "on" | "t" | "true" | "y" | "yes"
-        );
+/// Pydantic's accepted boolean spellings for the sync endpoint.
+pub(super) fn reconcile_flag(value: Option<&str>) -> Result<bool, &str> {
+    match value {
+        None => Ok(false),
+        Some(value) => match value.to_ascii_lowercase().as_str() {
+            "1" | "on" | "t" | "true" | "y" | "yes" => Ok(true),
+            "0" | "off" | "f" | "false" | "n" | "no" => Ok(false),
+            _ => Err(value),
+        },
     }
-    false
 }
 
 /// `find_valid_api_key(key_type='personal')` and the owner read
@@ -569,13 +580,20 @@ mod tests {
 
     #[test]
     fn reconcile_flag_matches_fastapi_bool_binding() {
-        assert!(query_bool(Some("device_id=d1&reconcile=true"), "reconcile"));
-        assert!(query_bool(Some("reconcile=1"), "reconcile"));
-        assert!(query_bool(Some("reconcile=YES"), "reconcile"));
-        assert!(!query_bool(Some("reconcile=false"), "reconcile"));
-        assert!(!query_bool(Some("device_id=d1"), "reconcile"));
-        assert!(!query_bool(Some("reconcile=maybe"), "reconcile"));
-        assert!(!query_bool(None, "reconcile"));
+        use brz_http_server::__private::QueryParams;
+        for (query, expected) in [
+            ("reconcile=true&reconcile=n", Ok(false)),
+            ("reconcile=false&%72econcile=%59", Ok(true)),
+            ("reconcile=YES", Ok(true)),
+            ("reconcile=f", Ok(false)),
+            ("reconcile=maybe", Err("maybe")),
+            ("device_id=d1", Ok(false)),
+        ] {
+            assert_eq!(
+                reconcile_flag(QueryParams::new(Some(query)).get("reconcile")),
+                expected
+            );
+        }
     }
 
     /// `_get_plugin_sync_user`'s device-key branch reads

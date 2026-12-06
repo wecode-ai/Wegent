@@ -1,6 +1,8 @@
 //! Configuration acceptance resumes only its verified, still-current owner request.
 use super::*;
+use crate::runtime_work::store::OWNER_STOPPED_THROUGH;
 use crate::task_runtime::mcp::StandInMcpIdentity;
+use wegent_local_task_store::StandInProfileDraft;
 
 pub(super) const OWNER: &str = "standInOwnerRequest";
 const EXPECTED: &str = "standInExpectedOwnerRequest";
@@ -8,6 +10,12 @@ const EXPECTED: &str = "standInExpectedOwnerRequest";
 #[cfg(test)]
 #[path = "stand_in_proposal_continuations_tests.rs"]
 mod tests;
+
+pub(super) fn owner_revision_is_after_last_stop(link: &RuntimeTaskLink, revision: u64) -> bool {
+    link.runtime_handle[OWNER_STOPPED_THROUGH]
+        .as_u64()
+        .is_none_or(|stopped_through| revision > stopped_through)
+}
 
 fn denied() -> AppIpcError {
     AppIpcError::new(
@@ -176,9 +184,10 @@ impl RuntimeWorkRpcHandler {
         let Some(task) = runtime_task_id(payload) else {
             return;
         };
+        // Send has already refreshed through task lookup before taking its gate.
         let origin = self
-            .local_task_link(&task)
-            .map(|link| link.runtime_handle["origin"].clone())
+            .store
+            .read_loaded_task(&task, |link| link.runtime_handle["origin"].clone())
             .or_else(|| {
                 execution_request(payload).and_then(|request| request.extra.get("origin").cloned())
             });
@@ -188,12 +197,15 @@ impl RuntimeWorkRpcHandler {
         let Some(user) = origin["userId"].as_i64().filter(|id| *id >= 0) else {
             return;
         };
-        if !self.matches_identity_conversation(
+        if !stand_in_conversations::scoped_conversation_task_id(
             user,
             origin["standInId"].as_str(),
             &origin["conversationScope"],
-            &task,
-        ) {
+        )
+        .is_ok_and(|identity| {
+            self.store
+                .identity_conversation_matches_loaded(&identity, &task)
+        }) {
             return;
         }
         let id = payload
@@ -221,12 +233,13 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         expected: &Value,
     ) -> Result<(), AppIpcError> {
+        let mut cancelled = merge_owner_state(expected, expected).ok_or_else(denied)?;
+        cancelled["cancelled"] = json!(true);
+        let revision = cancelled["revision"].as_u64().ok_or_else(denied)?;
         let _lifecycle = self
             .stand_in_lifecycle_gate
             .lock()
             .expect("stand-in lifecycle gate poisoned");
-        let mut cancelled = merge_owner_state(expected, expected).ok_or_else(denied)?;
-        cancelled["cancelled"] = json!(true);
         self.store
             .try_update_task(task, |link| {
                 if let Some(projected) =
@@ -234,12 +247,30 @@ impl RuntimeWorkRpcHandler {
                 {
                     link.runtime_handle[OWNER] = projected;
                 }
+                if cancelled["roleId"].is_null() || cancelled["roleId"] == "@primary" {
+                    let stopped_through = link.runtime_handle[OWNER_STOPPED_THROUGH]
+                        .as_u64()
+                        .unwrap_or(0);
+                    link.runtime_handle[OWNER_STOPPED_THROUGH] =
+                        json!(stopped_through.max(revision));
+                }
             })
             .map_err(|error| {
                 AppIpcError::new("owner_request_persistence_failed", error.to_string())
             })?
             .ok_or_else(denied)?;
         Ok(())
+    }
+
+    pub(super) fn stand_in_followup_is_after_last_stop(&self, task: &str, owner: &Value) -> bool {
+        let Some(revision) = owner["revision"].as_u64() else {
+            return false;
+        };
+        self.store
+            .read_task(task, |link| {
+                owner_revision_is_after_last_stop(link, revision)
+            })
+            .unwrap_or(false)
     }
 
     pub(super) fn stand_in_owner_request_matches(
@@ -253,11 +284,10 @@ impl RuntimeWorkRpcHandler {
         })
     }
 
-    pub(super) fn propose_stand_in_profile(
+    pub(super) fn owner_identity_conversation(
         &self,
         identity: &StandInMcpIdentity,
-        args: &Value,
-    ) -> Result<Value, AppIpcError> {
+    ) -> Result<RuntimeTaskLink, AppIpcError> {
         let actor = self.local_task_link(&identity.task_id).ok_or_else(denied)?;
         let origin = &actor.runtime_handle["origin"];
         let task = &identity.task_id;
@@ -281,6 +311,16 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
+        Ok(actor)
+    }
+
+    pub(super) fn propose_stand_in_profile(
+        &self,
+        identity: &StandInMcpIdentity,
+        args: &Value,
+    ) -> Result<Value, AppIpcError> {
+        let actor = self.owner_identity_conversation(identity)?;
+        let task = &identity.task_id;
         if args
             .get("continueCurrentRequest")
             .is_some_and(|value| !value.is_boolean())
@@ -297,15 +337,33 @@ impl RuntimeWorkRpcHandler {
                 owner["cancelled"] != true
                     && actor.runtime_handle["executionRequest"][OWNER] == *owner
             });
+        let draft = match (args.get("newRole"), args.get("settings"), args.get("editAndCreate")) {
+            (Some(role), None, None) => StandInProfileDraft::CreateRole {
+                version: args["version"].as_i64().ok_or_else(|| {
+                    AppIpcError::new("bad_request", "version from get_profile is required")
+                })?,
+                role: role.clone(),
+            },
+            (None, Some(settings), None | Some(Value::Bool(false))) => {
+                StandInProfileDraft::Edit(settings.clone())
+            }
+            (None, Some(settings), Some(Value::Bool(true))) => {
+                StandInProfileDraft::EditAndCreate(settings.clone())
+            }
+            _ => return Err(AppIpcError::new(
+                "bad_request",
+                "Supply newRole with version or settings. editAndCreate is optional and only applies to settings.",
+            )),
+        };
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
         let mut proposal = store
-            .propose_stand_in_settings_with_continuation(
+            .propose_stand_in_profile(
                 identity.user,
                 &self.device_id,
                 identity.role.as_deref(),
                 args["summary"].as_str().unwrap_or_default(),
-                args["settings"].clone(),
+                draft,
                 continuation.clone(),
             )
             .map_err(super::stand_in::settings_error)?;
@@ -314,7 +372,9 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn flush_stand_in_proposal_continuations(&self) -> Result<(), AppIpcError> {
-        let store = LocalTaskStore::open(self.task_store_path.as_ref())
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
             .map_err(super::stand_in::settings_error)?;
         for row in store
             .pending_stand_in_proposal_continuations(&self.device_id)

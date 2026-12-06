@@ -3,25 +3,6 @@
 
 use super::*;
 
-struct PendingSkillReload {
-    request_id: u64,
-    handle: CodexAppServerHandle,
-}
-
-impl Drop for PendingSkillReload {
-    fn drop(&mut self) {
-        // A cancelled reload has no receiver left. Retaining its pending entry
-        // would indefinitely defer recovery of the invalidated process.
-        if let Ok(mut pending) = self.handle.pending.try_lock() {
-            pending.remove(&self.request_id);
-        } else {
-            let handle = self.handle.clone();
-            let request_id = self.request_id;
-            tokio::spawn(async move { handle.remove_pending(request_id).await });
-        }
-    }
-}
-
 struct SkillConfigurationUpdate<'a> {
     _activation: &'a tokio::sync::RwLockWriteGuard<'static, ()>,
     completed: bool,
@@ -59,7 +40,7 @@ impl CodexAppServerClient {
         let (request_id, handle, response_rx) = self
             .prepare_request_with_process(false, None, "config/batchWrite", &params)
             .await?;
-        let _pending = PendingSkillReload {
+        let _pending = PendingCodexRequest {
             request_id,
             handle: handle.clone(),
         };
@@ -70,28 +51,31 @@ impl CodexAppServerClient {
             request_id,
             handle,
             response_rx,
+            None,
         )
         .await?;
         Ok(())
     }
 }
 
+pub(super) fn registered_clients() -> Vec<CodexAppServerClient> {
+    let states = shared_codex_app_server_states()
+        .lock()
+        .expect("Codex app-server shared state registry should not be poisoned");
+    states
+        .iter()
+        .map(|((binary, home), state)| CodexAppServerClient {
+            binary: binary.clone(),
+            home: home.clone(),
+            state: state.clone(),
+        })
+        .collect::<Vec<_>>()
+}
+
 /// Refresh only running processes belonging to this published capability Home.
 /// Native reload updates loaded threads' user layers for their next turn.
 pub(crate) async fn reload_skill_configuration(home: &Path) -> Result<usize, String> {
-    let clients = {
-        let states = shared_codex_app_server_states()
-            .lock()
-            .expect("Codex app-server shared state registry should not be poisoned");
-        states
-            .iter()
-            .map(|((binary, home), state)| CodexAppServerClient {
-                binary: binary.clone(),
-                home: home.clone(),
-                state: state.clone(),
-            })
-            .collect::<Vec<_>>()
-    };
+    let clients = registered_clients();
     let mut refreshed = 0;
     for client in clients {
         let state = client.state.lock().await;

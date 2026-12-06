@@ -1,3 +1,5 @@
+import * as automationModule from '../../../dsh/ui-automations/src/route'
+import { installDshUiTestContributions } from '@/test/setup.dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createRef } from 'react'
@@ -15,16 +17,21 @@ import { WorkbenchContext } from '@/features/workbench/useWorkbench'
 import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
 import { personalStandInFixture } from './personalStandInSettings.testFixtures'
 import { standInOverviewFixture } from './StandInOverviewPage.testFixtures'
+import { StandInCreateTeam } from './StandInCreateTeam'
 import { StandInPrimaryProfile } from './StandInPrimaryProfile'
+import { StandInReviewAdoption } from './StandInReviewAdoption'
 import { StandInSettingsPage } from './StandInSettingsPage'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
 
 function openPrimaryProfile(
   selfLearningEnabled?: boolean,
   cloudDefinitionRevision?: string,
-  teamRef?: string
+  teamRef?: string,
+  routineRoleEnabled = false
 ) {
   const { settings } = personalStandInFixture()
+  if (routineRoleEnabled)
+    settings.roles[0] = { ...settings.roles[0], enabled: true, name: 'Summary specialist' }
   settings.cloudDefinitionRevision = cloudDefinitionRevision
   const { services } = standInOverviewFixture().props
   const model: RunnerModel = {
@@ -54,7 +61,7 @@ function openPrimaryProfile(
   const onSave = vi
     .fn<(value: PersonalStandInSettings) => Promise<void>>()
     .mockResolvedValue(undefined)
-  render(
+  const profile = (value: PersonalStandInSettings) => (
     <AppPreferencesContext.Provider
       value={{
         preferences: { ...defaultAppPreferences, experimentalFeaturesEnabled: true },
@@ -62,7 +69,7 @@ function openPrimaryProfile(
       }}
     >
       <StandInPrimaryProfile
-        settings={settings}
+        settings={value}
         saving={false}
         error={null}
         onSave={onSave}
@@ -75,9 +82,12 @@ function openPrimaryProfile(
       />
     </AppPreferencesContext.Provider>
   )
+  const view = render(profile(settings))
   return {
     model,
     onSave,
+    settings,
+    refresh: (value: PersonalStandInSettings) => view.rerender(profile(value)),
     save: () => {
       fireEvent.click(screen.getByTestId('stand-in-primary-save'))
       return onSave.mock.calls[0]?.[0].primary
@@ -95,6 +105,27 @@ async function enterUnfinishedProjectTag(connectionEntry: string) {
   })
   expect(await screen.findByTestId('stand-in-project-tags-draft-help')).toBeVisible()
 }
+
+test('an ordinary primary draft reconciles a cloud permission change before saving', () => {
+  const { settings, refresh, save, onSave } = openPrimaryProfile(false, 'rev-1')
+  const elevated = { permissionMode: 'full-access', commandApproval: 'automatic' } as const
+  const revoked = { permissionMode: 'read-only' } as const
+  refresh({ ...settings, primary: { ...settings.primary!, taskPermissions: elevated } })
+  fireEvent.change(screen.getByTestId('stand-in-preferences'), {
+    target: { value: 'Edited preferences' },
+  })
+  refresh({
+    ...settings,
+    cloudDefinitionRevision: 'rev-2',
+    primary: { ...settings.primary!, taskPermissions: revoked },
+  })
+
+  expect(save()).toMatchObject({ preferences: 'Edited preferences', taskPermissions: revoked })
+  expect(onSave).toHaveBeenCalledWith(
+    expect.objectContaining({ cloudDefinitionRevision: 'rev-2' }),
+    false
+  )
+})
 
 test('retrying settings requires discarding the profile draft separately from an unfinished project tag', async () => {
   const { settings, services } = personalStandInFixture()
@@ -161,6 +192,65 @@ test('creating an assistant has no instance stop action', async () => {
   )
   expect(await screen.findByTestId('stand-in-create-team')).toBeVisible()
   expect(screen.queryByRole('button', { name: 'Stop assistant' })).toBeNull()
+})
+
+test('StandInCreateTeam hides internal teamRef and marks missing referenced teams unavailable', async () => {
+  const { props } = standInOverviewFixture([])
+  const { rerender } = render(
+    <StandInCreateTeam
+      api={props.services.standInApi!}
+      userId={7}
+      deviceId="device"
+      teamRef="stand-in-team-eb5c79529a5f9e1654ba470dfb5e3872ce1f44edba"
+      disabled={false}
+      onSelect={vi.fn()}
+    />
+  )
+  const trigger = await screen.findByTestId('stand-in-create-team')
+  expect(trigger).toHaveAttribute('data-value', 'new')
+  expect(trigger).not.toHaveTextContent(/stand-in-team-/)
+
+  rerender(
+    <StandInCreateTeam
+      api={props.services.standInApi!}
+      userId={7}
+      deviceId="device"
+      teamRef="LA-missing-team"
+      disabled={false}
+      onSelect={vi.fn()}
+    />
+  )
+  await waitFor(() => expect(trigger).toHaveAttribute('data-value', 'LA-missing-team'))
+  expect(trigger).not.toHaveTextContent(/LA-missing-team/)
+  expect(trigger).toHaveTextContent('已选智能体不可用，请重新选择')
+})
+
+test('StandInReviewAdoption clears applied confirmation when adopted duties are reverted', async () => {
+  const receiptKey = 'stand-in-review-receipt-test'
+  localStorage.removeItem(receiptKey)
+  const save = vi.fn(async () => 2)
+  const props = {
+    name: 'Assistant',
+    baseline: 'Original duties',
+    candidate: 'Improved duties',
+    receiptKey,
+    linked: false,
+    save,
+  }
+  const { rerender } = render(
+    <StandInReviewAdoption {...props} version={1} current="Original duties" />
+  )
+
+  fireEvent.click(screen.getByTestId('stand-in-review-confirm'))
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('已应用'))
+
+  rerender(<StandInReviewAdoption {...props} version={2} current="Improved duties" />)
+  expect(screen.getByRole('status')).toHaveTextContent('已应用')
+
+  rerender(<StandInReviewAdoption {...props} version={3} current="Original duties" />)
+  expect(screen.getByRole('status')).not.toHaveTextContent('已应用')
+  expect(screen.getByTestId('stand-in-review-confirm')).toBeVisible()
+  localStorage.removeItem(receiptKey)
 })
 
 test('closing role settings confirms unsaved role changes after discarding an unfinished project tag', async () => {
@@ -268,6 +358,7 @@ test('keeps a schedule draft within its device scope and clears its editor after
       </WorkbenchContext.Provider>
     </AuthContext.Provider>
   )
+  await installDshUiTestContributions({}, { 'plugins/wework-ui-automations.js': automationModule })
   const view = render(profile(settings))
   fireEvent.click(await screen.findByTestId('create-automation-button'))
   fireEvent.change(await screen.findByTestId('automation-name-input'), {
@@ -340,7 +431,23 @@ test('saves a background review model independently from the assistant model', a
   expect(primary?.model).toBeUndefined()
 })
 
-test('saves a confirmed task permission with the primary profile', async () => {
+test('choosing a learning model preserves the legacy instructions and review model setting', async () => {
+  const { model, save } = openPrimaryProfile()
+  fireEvent.click(screen.getByTestId('stand-in-learning-model-select'))
+  const option = `model-option-${runnerModelKey(model)}`
+  if (!screen.queryByTestId(option)) {
+    fireEvent.click(await screen.findByTestId('model-group-codex-provider:fixture'))
+  }
+  fireEvent.click(await screen.findByTestId(option))
+  const primary = save()
+  expect(primary?.selfLearningModel?.model?.model_id).toBe(model.model_id)
+  expect(primary?.model).toBeUndefined()
+  expect(primary?.reviewModel).toBeUndefined()
+  expect(primary?.prompt).toBe('Ask for evidence')
+  expect(primary?.preferences).toBe('Private context')
+})
+
+test('defaults confirmed assistant full access to automatic command execution', async () => {
   const user = userEvent.setup()
   const { save } = openPrimaryProfile()
   await user.click(screen.getByTestId('stand-in-primary-execution-toggle'))
@@ -349,10 +456,10 @@ test('saves a confirmed task permission with the primary profile', async () => {
 
   await user.click(trigger)
   await user.click(screen.getByTestId('permission-mode-full-access'))
-  await user.click(screen.getByTestId('command-approval-confirm-option-ai'))
+  expect(screen.getByTestId('command-approval-confirm-option-automatic')).toBeChecked()
   await user.click(screen.getByTestId('full-access-confirm-submit'))
   expect(save()).toMatchObject({
-    taskPermissions: { permissionMode: 'full-access', commandApproval: 'ai' },
+    taskPermissions: { permissionMode: 'full-access', commandApproval: 'automatic' },
   })
 })
 
@@ -408,4 +515,36 @@ test('saving edits to a referenced Team requires explicit copy confirmation', as
     false,
     true
   )
+})
+
+test('saving a connection scope notifies parent and warns when other role edits remain unsaved', async () => {
+  const role = newStandInRole('device', 'default')
+  const { props } = standInOverviewFixture([
+    {
+      ...role,
+      name: 'Saved role',
+      enabled: true,
+      collaboration: { ...role.collaboration, enabled: true },
+    },
+  ])
+  const onScopeSaved = vi.fn()
+  render(
+    <StandInSettingsPage
+      {...props}
+      initialProfileId={role.id}
+      initialDeviceId={role.executionDeviceId}
+      onScopeSaved={onScopeSaved}
+    />
+  )
+  fireEvent.change(await screen.findByTestId('stand-in-role-name'), {
+    target: { value: 'Unsaved renamed role' },
+  })
+  fireEvent.click(screen.getByTestId('stand-in-connections-open'))
+  fireEvent.click(await screen.findByTestId('stand-in-add-projects-connection'))
+  fireEvent.click(await screen.findByTestId('stand-in-project-add-scope'))
+  fireEvent.click(await screen.findByTestId('stand-in-all-projects'))
+  fireEvent.click(screen.getByTestId('stand-in-save'))
+
+  await waitFor(() => expect(onScopeSaved).toHaveBeenCalledTimes(1))
+  expect(screen.getByTestId('stand-in-saved')).toHaveTextContent('接收范围已保存，其他修改仍需保存')
 })

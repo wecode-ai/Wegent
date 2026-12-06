@@ -5,7 +5,7 @@ import { ActivityShimmerText } from "../issue-card/ActivityShimmerText";
 const THINKING_PREVIEW_MAX_LENGTH = 96;
 
 export function AssistantThinkingIndicator({
-  content = "",
+  content,
   testId = "thinking-indicator",
   className,
   variant,
@@ -42,7 +42,7 @@ export function AssistantThinkingIndicator({
       </div>
     );
   }
-  const preview = buildThinkingPreview(content);
+  const preview = buildThinkingPreview(content ?? "");
   const text = preview
     ? `${t("thinking.running")} · ${preview}`
     : t("thinking.running");
@@ -72,13 +72,21 @@ function buildThinkingPreview(content: string): string {
 
   if (!normalized) return "";
 
-  const segments = normalized
-    .split(/[。！？!?]+|\.(?=\s|$)/)
-    .map((segment) => segment.trim())
-    .filter(Boolean);
-  const preview = segments[segments.length - 1] ?? normalized;
+  let end = normalized.length;
+  while (end > 0 && (normalized[end - 1] === " " || isSentenceBoundary(normalized, end - 1))) {
+    end--;
+  }
+  let start = end;
+  while (start > 0 && !isSentenceBoundary(normalized, start - 1)) start--;
+  const preview = end === 0 ? normalized : normalized.slice(start, end).trim();
 
   return preview.length <= THINKING_PREVIEW_MAX_LENGTH
     ? preview
     : `${preview.substring(0, THINKING_PREVIEW_MAX_LENGTH - 3)}...`;
+}
+
+function isSentenceBoundary(text: string, index: number): boolean {
+  const character = text[index];
+  return "。！？!?".includes(character) ||
+    (character === "." && (index === text.length - 1 || text[index + 1] === " "));
 }

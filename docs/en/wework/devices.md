@@ -5,6 +5,7 @@ sidebar_position: 7
 # Devices and cloud work
 
 <!-- ui-source: src/components/settings/ConnectionsSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-cloud-work/src/ConnectionsDeviceSettingsPage.tsx -->
 
 If the device list fails to load, it shows the error and a **Retry** action. A failed refresh preserves devices already read for the current connection; switching cloud accounts never carries over the previous account’s list.
 
@@ -36,6 +37,8 @@ On the computer that should execute tasks, open **Settings → Personal → Clou
 If local settings fail to load, the switch stays disabled. Click **Retry** beside the error to read the settings again. Changing the interface language does not interrupt a pending save.
 
 Once enabled, phones and other computers using the same account can select this online computer to view, create, and continue its tasks. Operations execute on the selected computer. Each installation manages its own switch independently, and the current computer is not duplicated in its own remote device list.
+
+To edit the last message in one of this computer's tasks, open the task on this computer.
 
 Turning the switch off blocks subsequent remote task access. Keep Wework running and connected to the cloud on the target computer. This setting does not additionally expose device terminals or IDE access.
 

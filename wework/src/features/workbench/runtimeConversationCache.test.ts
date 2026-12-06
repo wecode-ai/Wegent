@@ -140,6 +140,14 @@ describe('runtimeConversationCache', () => {
     expect(getRuntimeConversationMessages(address)).toBe(projected)
 
     applyRuntimeConversationAction(address, {
+      type: 'block_updated',
+      subtaskId: 'unloaded-turn',
+      blockId: 'missing-block',
+      updates: { status: 'done' },
+    })
+    expect(getRuntimeConversationMessages(address)).toBe(projected)
+
+    applyRuntimeConversationAction(address, {
       type: 'assistant_chunk',
       subtaskId: 'turn-1',
       itemId: 'assistant-1',
@@ -149,6 +157,37 @@ describe('runtimeConversationCache', () => {
     const updated = getRuntimeConversationMessages(address)
     expect(updated).not.toBe(projected)
     expect(getRuntimeConversationMessages(address)).toBe(updated)
+  })
+
+  test('publishes a completed tool snapshot and patch together', () => {
+    applyRuntimeConversationAction(address, {
+      type: 'assistant_started',
+      taskId: address.taskId,
+      subtaskId: 'turn-1',
+    })
+    const observed = vi.fn(() => getRuntimeConversationMessages(address).at(-1)?.blocks)
+    const unsubscribe = subscribeRuntimeConversation(address, observed)
+
+    applyRuntimeConversationAction(address, {
+      type: 'block_updated',
+      subtaskId: 'turn-1',
+      blockId: 'tool-1',
+      snapshotBlock: {
+        id: 'tool-1',
+        subtaskId: 'turn-1',
+        type: 'tool',
+        toolName: 'bash',
+        status: 'done',
+        createdAt: 123,
+      },
+      updates: { status: 'done', toolOutput: 'finished' },
+    })
+
+    expect(observed).toHaveBeenCalledTimes(1)
+    expect(observed.mock.results[0].value).toMatchObject([
+      { id: 'tool-1', status: 'done', toolOutput: 'finished' },
+    ])
+    unsubscribe()
   })
 
   test('reuses the empty projection before a transcript is cached', () => {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -130,14 +131,20 @@ class ConnectorConnectionService:
         return ConnectorConnectionService._row_to_connection(row) if row else None
 
     @staticmethod
-    def list_for_user(db: Session, *, user_id: int) -> dict[str, ConnectorConnection]:
-        """Return every active connection of one user keyed by connector slug."""
+    def list_for_apps(
+        db: Session, *, user_id: int, slugs: Iterable[str]
+    ) -> dict[str, ConnectorConnection]:
+        """Read active grants for the requested connector apps."""
+        names = tuple(dict.fromkeys(slugs))
+        if not names:
+            return {}
         rows = (
             db.query(Kind)
             .filter(
                 Kind.kind == CONNECTOR_CONNECTION_KIND,
                 Kind.namespace == CONNECTOR_CONNECTION_NAMESPACE,
                 Kind.user_id == user_id,
+                Kind.name.in_(names),
                 Kind.is_active,
             )
             .all()

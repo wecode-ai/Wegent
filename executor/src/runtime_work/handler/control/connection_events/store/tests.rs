@@ -2,6 +2,107 @@ use super::*;
 use rusqlite::StatementStatus;
 
 #[test]
+fn due_observations_keep_temporary_provider_task_scopes() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.sqlite");
+    update(&path, Scope::All, |state| {
+        state["observations"]["temporary"] =
+            json!({"source":{"providerId":"temporary-connection:fixture"}});
+        state["observations"]["shared"] = json!({"source":{"providerId":42}});
+        state["observations"]["later"] = json!({"next_poll_at":200});
+        for source in ["temporary", "shared", "later"] {
+            for task in ["first", "second"] {
+                state["operations"][format!("{source}:{task}")] =
+                    json!({"task_id":task,"observation_id":source,"status":"armed"});
+            }
+        }
+        for (source, user, status, expires) in [
+            ("inquiry", json!(7), "waiting", 101),
+            ("shared", json!(7), "waiting", 101),
+            ("foreign", json!(8), "waiting", 101),
+            ("malformed", json!(true), "waiting", 101),
+            ("expired", json!(7), "waiting", 100),
+            ("closed", json!(7), "closed", 101),
+            ("later", json!(7), "waiting", 101),
+        ] {
+            state["inquiries"][source] = json!({"observation_id":source,"task_id":"inquiry-task","user_id":user,"status":status,"expires_at":expires});
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        due_local_observations(&path, 100, |user| user == 7).unwrap(),
+        std::collections::BTreeSet::from([
+            ("inquiry".into(), None),
+            ("shared".into(), None),
+            ("temporary".into(), Some("first".into())),
+            ("temporary".into(), Some("second".into())),
+        ])
+    );
+    assert_eq!(
+        due_local_observations(&path, 100, |_| false).unwrap(),
+        std::collections::BTreeSet::from([
+            ("shared".into(), None),
+            ("temporary".into(), Some("first".into())),
+            ("temporary".into(), Some("second".into())),
+        ])
+    );
+    assert_eq!(
+        due_local_observations(&path, 100, |_| true).unwrap().len(),
+        5
+    );
+}
+
+#[test]
+fn inquiry_polling_skips_terminal_history_until_expiry() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.sqlite");
+    let now = now_ms();
+    update(&path, Scope::All, |state| {
+        for (id, status, expires) in [
+            ("waiting", "waiting", Some(now + 60_000)),
+            ("recovering", "recovered", Some(now + 60_000)),
+            ("receipting", "receipting", Some(now + 60_000)),
+            ("closed", "closed", Some(now + 60_000)),
+            ("expired", "closed", Some(now - 1)),
+            ("missing-expiry", "unknown", None),
+        ] {
+            state["inquiries"][id] = json!({"status":status,"expires_at":expires});
+        }
+        state["inquiries"]["retired"] =
+            json!({"status":"closed","expires_at":now-1,"retired_at":now});
+        state["operations"]["unrelated"] = json!({"status":"armed"});
+        Ok(())
+    })
+    .unwrap();
+    let selected = |maintenance| {
+        read(&path, Scope::InquiryPolling(maintenance), |state| {
+            assert!(state["operations"].as_object().unwrap().is_empty());
+            let mut ids = state["inquiries"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>();
+            ids.sort_unstable();
+            Ok(ids)
+        })
+        .unwrap()
+    };
+    assert_eq!(selected(false), ["recovering", "waiting"]);
+    assert_eq!(
+        selected(true),
+        [
+            "expired",
+            "missing-expiry",
+            "receipting",
+            "recovering",
+            "waiting"
+        ]
+    );
+}
+
+#[test]
 fn admission_write_waits_for_an_external_database_transaction() {
     use std::sync::mpsc;
     use std::thread;
@@ -315,4 +416,52 @@ fn renewal_waits_for_an_in_process_collection_transaction() {
         ));
         renewal_finished.recv().unwrap().unwrap();
     });
+}
+
+#[test]
+fn task_projection_releases_delivered_snapshots_without_deleting_receipts() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.sqlite");
+    let receipt = json!({
+        "task_id": "task",
+        "subscription_key": "wait",
+        "status": "delivered",
+        "source": {
+            "kind": "repository",
+            "providerId": "@wegent/dsh-connection-git/github",
+            "name": "owner/repo",
+            "profile": "[\"https://github.com\",\"fixture\"]",
+            "monitoredObjects": [{"entityKind": "change_request", "number": 1}],
+        },
+        "resource_states": [{"data": {"summary": "x".repeat(16_384)}}],
+        "handled_events": [{
+            "topicId": "https://github.com/owner/repo/pull/1",
+            "external": {"headSha": "head", "objectKind": "check_run", "conclusion": "failure"},
+        }],
+    });
+    update(&path, Scope::All, |state| {
+        state["operations"]["failure"] = receipt.clone();
+        state["operations"]["success"] = receipt.clone();
+        state["operations"]["success"]["handled_events"][0]["external"]["conclusion"] =
+            json!("success");
+        Ok(())
+    })
+    .unwrap();
+    read(&path, Scope::TaskProjection("task"), |state| {
+        let operations = state["operations"].as_object().unwrap();
+        assert_eq!(operations.len(), 1);
+        assert_eq!(
+            operations["failure"]["handled_events"],
+            receipt["handled_events"]
+        );
+        assert!(operations["failure"].get("resource_states").is_none());
+        Ok(())
+    })
+    .unwrap();
+    read(&path, Scope::Task("task"), |state| {
+        assert_eq!(state["operations"]["failure"], receipt);
+        assert_eq!(state["operations"].as_object().unwrap().len(), 2);
+        Ok(())
+    })
+    .unwrap();
 }

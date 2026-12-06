@@ -58,14 +58,14 @@ fn the_provider_skill_ref_becomes_the_public_default() {
     assert!(references[0].get("content_hash").is_none());
 }
 
-/// Without knowledge bases the same name keeps its stored identity.
+/// A stored exact ref keeps its identity even when a provider shares its name.
 #[test]
 fn a_stored_ref_supplies_its_identity_and_a_bare_name_stays_private() {
     let request = request_with(
         vec![json!("wegent-knowledge"), json!("bare")],
         vec![],
         json!({"wegent-knowledge": {"skill_id": 7, "namespace": "ns", "is_public": true}}),
-        None,
+        Some(json!([157464])),
     );
     let references = user_preload_skill_refs(
         &request,
@@ -77,6 +77,37 @@ fn a_stored_ref_supplies_its_identity_and_a_bare_name_stays_private() {
     assert_eq!(references[1]["namespace"], json!("default"));
     assert_eq!(references[1]["is_public"], json!(false));
     assert!(references[1].get("skill_id").is_none());
+}
+
+#[test]
+fn an_unresolved_preload_is_not_advertised_in_the_leader_bot() {
+    let mut leader = json!({"skills": ["configured"]});
+    let resolved = serde_json::Map::from_iter([(
+        "resolved".to_owned(),
+        json!({"skill_id": 42, "namespace": "default"}),
+    )]);
+
+    add_resolved_preload_skills(
+        &mut leader,
+        &["missing".to_owned(), "resolved".to_owned()],
+        &resolved,
+    );
+
+    assert_eq!(leader["skills"], json!(["configured", "resolved"]));
+    assert_eq!(leader["skill_refs"], Value::Object(resolved));
+}
+
+#[test]
+fn late_skill_resolution_preserves_exclusive_resources_from_both_snapshots() {
+    let mut leader = json!({"exclusive_resources": ["initial", "retained"]});
+    preserve_exclusive_resources(
+        &mut leader,
+        BTreeSet::from(["late".into(), "retained".into()]),
+    );
+    assert_eq!(
+        leader["exclusive_resources"],
+        json!(["initial", "late", "retained"])
+    );
 }
 
 /// `_skill_refs_match` (`request_builder.py:2336-2339`): only a ref that

@@ -2,6 +2,9 @@
   "continue_in_wework": "Continue in Wework",
   "title": "Chat",
   "scroll_to_bottom": "Scroll to bottom",
+  "history_load_older": "Load older messages",
+  "history_loading": "Loading older messages…",
+  "history_load_error": "Couldn’t load older messages. Try again.",
   "placeholder": {
     "input": "Type your message here...",
     "empty": "No messages yet. Start a conversation!"
@@ -39,6 +42,8 @@
     "save": "Save",
     "cancel": "Cancel",
     "authorize_connector": "Open app authorization",
+    "continue_connector_request": "Continue after authorizing",
+    "connector_authorization_pending": "Authorize the requested connectors before continuing.",
     "re_edit": "Re-edit",
     "re_edit_tooltip": "Re-edit",
     "forward": "Send to Collaboration"
@@ -89,7 +94,7 @@
     "applied": "Guidance applied",
     "cancel": "Cancel guidance",
     "send_as_message": "Send as message",
-    "status_queued": "Guidance queued",
+    "status_queued": "Guidance received, waiting to apply",
     "status_sending": "Sending guidance",
     "status_failed": "Guidance failed",
     "status_expired": "Guidance expired",
@@ -438,6 +443,7 @@
     "additional_placeholder": "Enter additional thoughts, requirements, or special notes here..."
   },
   "export": {
+    "partial_history": "This export only includes loaded messages. Load earlier messages in the conversation to include them.",
     "export": "Export",
     "export_pdf": "Export PDF",
     "export_docx": "Export DOCX",

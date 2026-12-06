@@ -4,9 +4,11 @@ sidebar_position: 5
 
 # Coding workbench
 
+On macOS, hold `⌘` to see task numbers in the left sidebar. Press `⌘1` through `⌘9` to open the corresponding task. Use `⌘⇧1` through `⌘⇧9` to select a top tab by position, or `⌘⇧[` and `⌘⇧]` to move to the previous or next available tab. Positions start at 1 and follow the displayed order.
+
 <a id="workspace-controls"></a>
 
-<!-- ui-source: src/pages/WorkbenchPage.tsx -->
+<!-- ui-source: dsh/ui-core-apps/src/app-surface.tsx -->
 <!-- ui-source: src/pages/PopoutWorkbenchPage.tsx -->
 
 ## Startup animation
@@ -17,7 +19,9 @@ The startup logo has a left-to-right light sweep. The light band fully exits bef
 
 macOS uses the system menu bar. The frameless Windows and Linux windows show an application-menu button at the left of the title bar (also reachable with `Alt+F` or `F10`).
 
-The menu contains only unambiguous, genuinely useful items: Application (About, Settings, Services, Hide, Quit; About opens the in-app About page), Edit (undo, redo, cut, copy, paste, select all), File (new task tab, new project space tab, close workspace tab), Work (Tasks, Project spaces, Plugins, Scheduled, Applications), View (Search tasks, toggle sidebar/side panel/terminal, toggle full screen, font size), Window (Minimize, Close window, Show main window), and Help (GitHub project, report an issue, developer tools; report an issue opens the in-app feedback dialog).
+The menu contains only unambiguous, genuinely useful items: Application (About, Settings, Clean up component cache, Services, Hide, Quit; About opens the in-app About page), Edit (undo, redo, cut, copy, paste, select all), File (new task tab, new project space tab, close workspace tab), Work (Tasks, Project spaces, Plugins, Scheduled, Applications), View (Search tasks, toggle sidebar/side panel/terminal, toggle full screen, font size), Window (Minimize, Close window, Show main window), and Help (GitHub project, report an issue, developer tools; report an issue opens the in-app feedback dialog).
+
+**Clean up component cache** measures the managed component copies that the installed version no longer uses, shows how many copies and how much space that is, and removes them only after you confirm. It is always visible and reports the space it actually reclaimed. Conversations, sign-in state, settings and project files are never part of that cache, so they are unaffected; when nothing is reclaimable it says so instead of prompting. The app also reclaims these copies on its own as it updates, so this entry is only needed to recover space without waiting for an update.
 
 Menu items follow the current workbench state: when an action is not available on the current surface — for example there is no closable tab, or the active surface is not a task workspace — the item is hidden instead of remaining as a clickable entry that does nothing. Menu actions reuse the controls that already exist in the interface; they never introduce a second navigation path.
 
@@ -50,6 +54,8 @@ On macOS, after switching to another app, clicking the Wework icon in the Dock r
 In a separate window, right-click a tab and choose **Move to main window** to return it with its current page and unsent draft. Fixed tabs remain fixed and restore in the main window after restarting. Moving the last tab closes the separate window; a window with other tabs stays open. If the main window cannot accept the tab, it remains in the separate window.
 
 The Task page and auxiliary product pages such as Plugins and Cloud Work share the same full-bleed desktop content container below the title bar. Switching pages within a tab therefore keeps the left sidebar's position and chrome stable instead of shifting with the page type. Pages may still render their own internal chrome inside this container.
+
+Desktop Tasks, Collaboration and Needs your input share the left-sidebar width preference. Drag the right edge of the sidebar or tab to the divider and use the Left and Right Arrow keys to resize; Home and End reach the current minimum and maximum. Narrow windows reserve space for content and restore the preferred width when wider. Use the configured shortcut (Command+B by default on macOS) to collapse or expand the sidebar on the current page; each page provides its own sidebar controls. At desktop widths (1024px and above), the cloud Agent tab uses the same split-pane appearance and width range. Resize its sidebar by dragging or using the keyboard. The embedded webpage stores its own width preference.
 
 <a id="board-automations"></a>
 
@@ -145,6 +151,10 @@ New tasks appear immediately at the top of their project's task list. Tasks with
 
 Open **top tab bar → + → Needs your input**, or choose **Needs your input** from the title-bar notification bell. The tab collects structured questions from task conversations, projects and your stand-in, plus ordinary Issues currently awaiting you in native local and cloud projects. Its left list groups entries under **Tasks, Projects, and Stand-in**, newest recorded time first within each group. Empty groups are hidden. Each question appears once; project questions initiated by your stand-in belong to Stand-in, and an Issue with a question entry is not repeated as ordinary work.
 
+The Needs your input tab shows the number of pending entries. The count continues to update while you work in Tasks or Collaboration.
+
+In a wide window, drag the right edge of the pending list or use the arrow keys after focusing the divider to resize it. Drag the divider to the left to hide the list and select **Expand sidebar** in the content area to restore it. In narrow windows, **Back to list** switches between the list and details.
+
 List entries and detail headers show a timestamp: the request time for pending questions and the recorded handling time for handled entries. Today's entries show hours and minutes; other dates show month and day, including the year for a different year. Hover over the timestamp for the complete date and time in your local timezone. Missing or invalid timestamps are omitted.
 
 To respond to a local task’s command approval, open it in **Needs your input**, review the command, choose a decision and select **Submit**. The card shows progress while sending. If submission fails, the card displays the reason and keeps your selection. You can retry while the request is still valid.
@@ -157,6 +167,8 @@ To dismiss an item, click the cross, **Dismiss item**, beside its left-list entr
 
 Select **Collapse** or press Esc on a business question card to keep your answers and return to the ordinary message composer. Select **Expand reply** to resume answering. Collapsing never cancels the task or submits an answer. The old card closes after a new message is successfully delivered in the original conversation; failed or queued messages leave the question available to reopen.
 
+If a turn stops after asking an asynchronous question, you can still select an option or type an answer on the pending card. Submitting the answer starts the next turn in the same conversation.
+
 The answer field supports `Shift + Enter` for new lines, `Enter` to submit, and pasting or dropping files and images. Collapsing also preserves attachments. For asynchronous questions, **Skip** only hides the pending card: it sends no message, starts no new reply, and leaves the AI's running state unchanged. Blocking questions receive empty answers to end their wait. Neither action sends the current text or files. A failed skip keeps the question available for retry. Permission approvals and connector authorization do not offer this action.
 
 When you are unsure how to answer a business question, select **Talk it through** on its question card or in the question details in **Needs your input**. Wework opens a **Talk it through** tab in the original task's right sidebar, returning to that task when opened from Needs your input. Discussion sits alongside browser and file tabs instead of taking over the workbench's right side. Switching tasks shows only the destination task's sidebar; returning to the original task or switching sidebar tabs preserves the discussion and unsent message. Opening only prepares an editable question in the composer. Edit it and select Send to begin an independent discussion; opening alone never sends a message. The original question stays open.
@@ -165,7 +177,7 @@ After discussing, select the text you want to use and choose **Fill answer** fro
 
 Async business-question replies use the destination task's model configuration and are not blocked by a model catalog still loading in the current view. Model resolution, device connectivity, and native runtime validation still apply. A question becomes handled only after its answer is accepted.
 
-Answering or cancelling a question in its original task or project view automatically synchronizes and archives it. Handled history retains the source groups. Both handled and dismissed records are stored locally for the current account and survive restarts. Already loaded questions remain available offline and synchronize when the device reconnects. Discovery of questions on a healthy local executor does not depend on its cloud device status.
+Answering or cancelling a question in its original task or project view automatically synchronizes and archives it. Handled history retains the source groups. Both handled and dismissed records are stored locally for the current account and survive restarts. Already loaded task conversation questions remain available offline and synchronize when the device reconnects. Project handoff questions come from the project inbox. Discovery of questions on a healthy local executor does not depend on its cloud device status.
 
 If a system-notification reply fails while the original question is handled in the task view, **Unsent replies** appears above the left list. Its text and question metadata must be durably saved for this account before the native reply queue releases its copy; failed writes leave the original reply queued. Recovery remains available across restarts and after the latest 100 handled-history entries evict an older question. Select and copy the text to continue in the original conversation; it is never automatically resent and does not reopen the question. Use **Discard this draft** when it is no longer needed. An explicitly accepted answer in the task conversation can also settle a cached native question when task discovery or history reads fail, without granting the cache reply permission. Issue handoff questions remain owned by their authoritative inbox.
 
@@ -231,7 +243,11 @@ When no task is running, the Wework Popout Window uses a compact composer with a
 
 ## Files and terminals
 
+<a id="file-tree-path-menu-and-ide"></a>
+
 ### File tree, path menu and IDE
+
+Click a file in the **Files** sidebar to open it in the current preview. To open a separate tab, hold Cmd (macOS) or Ctrl (Windows, Linux) while clicking the file.
 
 1. Open **Files** in the right workspace. Search names/paths in the tree toolbar, refresh the directory or retry a failed load.
 2. Select a file and right-click its path/path-toolbar region for supported actions.
@@ -246,6 +262,20 @@ When no task is running, the Wework Popout Window uses a compact composer with a
 | Reveal location                | Locate the local file or directory in the system file manager                                         |
 
 The titlebar's **Open workspace location** and neighboring IDE dropdown open the working directory and select an available IDE, with a remembered preference. This differs from the device-oriented IDE entry under bottom-panel +; verify device and directory first.
+
+### Choose apps and order
+
+<!-- ui-source: src/components/settings/WorkspaceOpenersSettingsPage.tsx -->
+
+Use **Open location → Manage open-with apps** or **Settings → Coding → Open with** to manage apps detected on the current computer. The list includes only applications found locally. Use the arrows to order apps shown in the menu. Hidden apps appear in a separate **Hidden from menu** section and do not take part in reordering. Hiding does not uninstall the application, and showing it again reuses its previous relative position. **Reset** clears visibility and order preferences.
+
+Wework refreshes local tool detection when the opening menu is shown or the settings page opens. When the application regains focus, it checks again only after the 30-second cooldown. Applications installed or removed during the cooldown may not appear immediately, so use **Refresh** in the settings page for an immediate update. If a listed application was moved or uninstalled, a failed launch refreshes the list and shows a recovery message. The host log records the opener ID, operation, target path and underlying error for investigation in Wework logs and developer tools.
+
+macOS presets include VS Code, VSCodium, Cursor, Zed, Neovide, Emacs, MacVim, Sublime Text, Windsurf, IntelliJ IDEA, PyCharm, WebStorm, GoLand, CLion, Rider, PhpStorm, Android Studio, BBEdit, Nova, Rex, Xcode, Terminal, iTerm2, Ghostty, Warp and Finder.
+
+Windows presets include VS Code, VSCodium, Cursor, Zed, Neovide, Emacs, Sublime Text, Windsurf, IntelliJ IDEA, PyCharm, WebStorm, GoLand, CLion, Rider, PhpStorm, Android Studio, Visual Studio 2022, EditPlus, Windows Terminal, CMD, PowerShell and File Explorer. MacVim is macOS-only. The Linux desktop app only offers a file manager entry, with no other preset editors or terminals.
+
+Presets use each application's stable path-opening behavior. Terminal-only TUI tools such as `nvim`, `hx` and `vim` require a terminal host and are not offered as open-with apps here.
 
 The right workspace displays project files, previews, and change reviews. Multi-root projects show a folder selector in the Files tab. Switching folders changes only the file-tree and preview root; it does not change the execution directory used by the task, terminal, or conversation.
 

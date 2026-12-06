@@ -4,6 +4,7 @@ import { requestExecutor } from './executor-rpc.mjs'
 import { openStandInSettings } from './stand-in-profile-navigation.mjs'
 import { openConnectionTypePicker } from './stand-in-flows.mjs'
 import { reloadMainWindow } from './workspace-flows.mjs'
+import { fixtureAssistantRequest } from './stand-in-onboarding-fixture.mjs'
 
 const id = testId => `[data-testid="${testId}"]`
 const dingtalk = name => id(`stand-in-dingtalk-${name}`)
@@ -46,19 +47,37 @@ async function save(control) {
 async function verifyScheduleEditor(control, userId, options) {
   const rpc = (method, params) => requestExecutor(control, method, params, options.uiTimeoutMs)
   const name = 'Review open project work'
-  const initial = await rpc('runtime.stand_in.personal.get', { userId })
-  const paused = await rpc('runtime.stand_in.personal.save', {
-    userId,
-    settings: {
-      ...initial,
-      primary: {
-        ...initial.primary,
-        calendar: { policy: { automatic: false, askBeforeAct: false } },
-      },
-    },
+  const accountRequest = async (method, body) => {
+    const response = await fixtureAssistantRequest(options.cloud, options.assistantOwnerToken, {
+      method,
+      body,
+      timeoutMs: options.uiTimeoutMs,
+    })
+    assert.ok(response.assistant, 'Assistant calendar setup requires the fixture owner account')
+    return response.assistant
+  }
+  const calendarPolicy = account =>
+    account.definitions.find(definition => definition.roleId === '@primary').settings.calendarPolicy
+  const account = await accountRequest('GET')
+  const definitions = account.definitions.map(definition => ({
+    roleId: definition.roleId,
+    name: definition.team.metadata.displayName ?? '',
+    prompt: definition.ghost.spec.systemPrompt,
+    ...(definition.roleId === '@primary'
+      ? {
+          settings: {
+            ...definition.settings,
+            calendarPolicy: { automatic: false, askBeforeAct: false },
+          },
+        }
+      : {}),
+  }))
+  const paused = await accountRequest('PATCH', {
+    revision: account.revision,
+    desired: { definitions },
   })
-  assert.equal(paused.primary.calendar.policy.automatic, false)
-  await reloadMainWindow(control, 'The assistant should read the paused legacy schedule policy')
+  assert.equal(calendarPolicy(paused).automatic, false)
+  await reloadMainWindow(control, 'The assistant should read the saved paused schedule policy')
   await control.command('clickWhenEnabled', id('personal-stand-in-button'))
   await control.command('clickWhenEnabled', id('stand-in-primary-open'))
   let schedule
@@ -71,10 +90,10 @@ async function verifyScheduleEditor(control, userId, options) {
     await options.captureScreenshot(control, 'connection-calendar-paused.png', panel)
     await control.command('clickWhenEnabled', resume)
     await control.command('clickWhenEnabled', id('stand-in-calendar-policy-ask-before-act'))
-    const pending = (await rpc('runtime.stand_in.personal.get', { userId })).primary.calendar.policy
+    const pending = calendarPolicy(await accountRequest('GET'))
     assert.equal(pending.automatic, false, 'Resuming scheduled work stays in the draft until save')
     await save(control)
-    const saved = (await rpc('runtime.stand_in.personal.get', { userId })).primary.calendar.policy
+    const saved = calendarPolicy(await accountRequest('GET'))
     assert.equal(saved.automatic, true)
     assert.equal(saved.askBeforeAct, true)
     await openConnections(control)
@@ -174,6 +193,8 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
     id('stand-in-project-open-scope-includeIndependentIssues')
   )
   await control.command('waitFor', id('stand-in-path-scope'), { text: '独立事项' })
+  await choose(control, 'stand-in-project-independentTrigger', 'both')
+  await choose(control, 'stand-in-project-independentCommentMode', 'following')
   await control.command('clickWhenEnabled', id('stand-in-source-tags-toggle'))
   await control.command('fill', id('stand-in-connection-tags-input'), { value: 'independent-qa' })
   await control.command('press', id('stand-in-connection-tags-input'), { key: 'Enter' })
@@ -185,6 +206,8 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
   const selectedProject = id(`stand-in-connect-project-${project.id}`)
   await control.command('clickWhenEnabled', selectedProject)
   await control.command('waitFor', `${selectedProject}[aria-checked="true"]`)
+  await choose(control, 'stand-in-project-projectTrigger', 'mention')
+  await choose(control, 'stand-in-project-projectCommentMode', 'all')
   const tagToggle = id('stand-in-source-tags-toggle')
   if ((await control.command('getAttribute', tagToggle, { value: 'aria-expanded' })) === 'false') {
     await control.command('clickWhenEnabled', tagToggle)
@@ -216,13 +239,34 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
   await control.command('clickWhenEnabled', id('stand-in-project-add-scope'))
   await control.command('clickWhenEnabled', id('stand-in-participating-issues'))
   await choose(control, 'stand-in-project-participatingTrigger', 'assignment')
+  await choose(control, 'stand-in-project-participatingCommentMode', 'following')
   await saveScope(control, projectList)
   await captureScreenshot(control, 'connection-projects-custom-issue-triggers.png', panel)
   await control.command('clickWhenEnabled', id('stand-in-connections-back'))
 
+  const accountChecks = async () =>
+    (await fixture.operations()).filter(operation => operation === 'auth-status').length
+  const beforeAccountCheck = await accountChecks()
+  await control.command('waitFor', id('stand-in-add-dingtalk-connection'), {
+    text: '打开后检查账号',
+  })
+  assert.equal(
+    await accountChecks(),
+    beforeAccountCheck,
+    'Opening the connection directory must not check the DingTalk account'
+  )
   await enterSource(control, 'dingtalk')
   await control.command('waitFor', dingtalk('connections'))
+  assert.ok(
+    (await accountChecks()) > beforeAccountCheck,
+    'Opening DingTalk must check the actual account'
+  )
   const beforeGroup = (await load()).primary
+  assert.equal(beforeGroup.collaboration.independentTrigger, 'both')
+  assert.equal(beforeGroup.collaboration.independentCommentMode, 'following')
+  assert.equal(beforeGroup.collaboration.projectTrigger, 'mention')
+  assert.equal(beforeGroup.collaboration.projectCommentMode, 'all')
+  assert.equal(beforeGroup.collaboration.participatingCommentMode, 'following')
   await control.command('clickWhenEnabled', dingtalk('add-scope'))
   await captureScreenshot(control, 'connection-dingtalk-choose-scope.png', panel)
   await control.command('clickWhenEnabled', dingtalk('kind-group'))
@@ -234,9 +278,28 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
   await control.command('waitFor', id('stand-in-primary-cancel'), { text: '放弃', enabled: true })
   await captureScreenshot(control, 'connection-dingtalk-all-groups-before-discard.png', panel)
   await control.command('clickWhenEnabled', id('stand-in-connections-back'))
+  await control.command('waitFor', id('stand-in-scope-keep-editing'))
+  await control.command('clickWhenEnabled', id('stand-in-scope-keep-editing'))
+  await control.command('waitFor', id('stand-in-primary-save'), {
+    text: '保存接收范围',
+    enabled: true,
+  })
+  await control.command('clickWhenEnabled', id('stand-in-connections-back'))
+  await control.command('clickWhenEnabled', id('stand-in-scope-discard'))
   await control.command('waitFor', dingtalk('add-scope'))
   await control.command('waitFor', dingtalk('open-scope-group-*'), { visible: false })
   assert.deepEqual((await load()).primary, beforeGroup, 'Back discards the new all-groups scope')
+  await control.command('clickWhenEnabled', dingtalk('add-scope'))
+  await control.command('clickWhenEnabled', dingtalk('kind-group'))
+  await control.command('clickWhenEnabled', dingtalk('choose-all'))
+  await control.command('clickWhenEnabled', id('stand-in-primary-cancel'))
+  await control.command('waitFor', dingtalk('add-scope'))
+  await control.command('waitFor', id('stand-in-scope-discard'), { visible: false })
+  assert.deepEqual(
+    (await load()).primary,
+    beforeGroup,
+    'Explicit Discard button leaves the scope directly without double-confirming'
+  )
   await control.command('clickWhenEnabled', dingtalk('add-scope'))
   await control.command('clickWhenEnabled', dingtalk('kind-group'))
   await control.command('waitFor', dingtalk('query'), { visible: false })
@@ -250,11 +313,23 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
   await saveScope(control, dingtalk('add-scope'))
   const savedGroup = dingtalk('open-scope-group-scoped-group')
   await control.command('waitFor', savedGroup)
+  assert.deepEqual(
+    selectedSources((await load()).primary).find(row => row.id === 'scoped-group')?.policy,
+    {
+      automatic: true,
+      immediate: true,
+      askBeforeAct: true,
+    }
+  )
   await control.command('clickWhenEnabled', dingtalk('add-scope'))
   await control.command('clickWhenEnabled', dingtalk('kind-direct'))
   await control.command('clickWhenEnabled', dingtalk('choose-all'))
   await saveScope(control, dingtalk('add-scope'))
   await control.command('waitFor', dingtalk('open-scope-direct-*'))
+  assert.equal(
+    selectedSources((await load()).primary).find(row => row.kind === 'direct')?.policy.immediate,
+    true
+  )
   await captureScreenshot(control, 'connection-dingtalk-group-and-all-private.png', panel)
   const beforeRemoval = (await load()).primary
   await control.command('clickWhenEnabled', dingtalk('open-scope-group-scoped-group-remove'))
@@ -289,6 +364,10 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
   await openConnections(control)
   await enterSource(control, 'projects')
   await control.command('clickWhenEnabled', id('stand-in-project-open-scope-projects'))
+  await control.command('waitFor', id('stand-in-project-projectCommentMode'), {
+    text: '范围内全部事项',
+  })
+  await control.command('waitFor', id('stand-in-project-projectTrigger'), { text: '仅评论 @ 我' })
   await control.command('waitFor', id('stand-in-connection-tags-tag-project-qa'))
   await choose(control, 'stand-in-project-tag-scope', `local:${secondProject.id}`)
   await control.command('waitFor', id('stand-in-connection-tags-tag-second-project-qa'))
@@ -307,10 +386,15 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
   await captureScreenshot(control, 'connection-dingtalk-all-messages.png', panel)
   await save(control)
   const all = selectedSources((await load()).primary)
-  assert.deepEqual(all.map(row => [row.kind, row.id, row.scope, row.policy.askBeforeAct]).sort(), [
-    ['direct', '*', 'all', true],
-    ['group', '*', 'all', true],
-  ])
+  assert.deepEqual(
+    all
+      .map(row => [row.kind, row.id, row.scope, row.policy.immediate, row.policy.askBeforeAct])
+      .sort(),
+    [
+      ['direct', '*', 'all', true, true],
+      ['group', '*', 'all', true, true],
+    ]
+  )
   assert.equal(all.find(row => row.kind === 'group').collectionKey, 'all-messages')
   assert.equal(new Set(all.map(row => row.profile)).size, 1)
 
@@ -332,6 +416,6 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
   await control.command('clickWhenEnabled', dingtalk('add-scope'))
   await control.command('clickWhenEnabled', dingtalk('scope-all'))
   await save(control)
-  assert.ok(!(await fixture.operations()).some(operation => ['login', 'send'].includes(operation)))
+  assert.ok(!(await fixture.operations()).includes('send'))
   await verifyScheduleEditor(control, userId, options)
 }

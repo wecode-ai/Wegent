@@ -19,7 +19,9 @@ fn is_cloud_collaboration_issue_origin(origin: &Value) -> bool {
 }
 
 fn is_public_issue_origin(origin: &Value) -> bool {
-    (origin["type"] == "issue_dispatch" && origin["initiatedBy"] == "stand_in")
+    (origin["type"] == "issue_dispatch"
+        && origin["initiatedBy"] == "stand_in"
+        && origin["publicConversation"] != false)
         || is_cloud_collaboration_issue_origin(origin)
 }
 
@@ -65,6 +67,21 @@ impl RuntimeWorkRpcHandler {
         let project = origin["cloudProjectId"].as_str().unwrap_or_default();
         let issue_id = origin["loopItemId"].as_str().unwrap_or_default();
         if origin["projectStore"] == super::stand_in_personal_issues::INDEPENDENT {
+            if origin["triggerCommentId"].is_string() && origin["publicConversation"] == false {
+                let path = super::stand_in_issue_training::issue_path(&[
+                    "v1",
+                    "personal-issues",
+                    issue_id,
+                ])?;
+                let response = self.get_cloud_issue_as(user, &path).await?;
+                if matches!(response.status().as_u16(), 403 | 404) {
+                    return Err(AppIpcError::new(
+                        "source_removed",
+                        "Independent Issue is unavailable",
+                    ));
+                }
+                return Self::read_runtime_response(reqwest::Method::GET, &path, response).await;
+            }
             return self
                 .current_personal_issue(
                     user,
@@ -102,7 +119,7 @@ impl RuntimeWorkRpcHandler {
         path: &str,
     ) -> Result<reqwest::Response, AppIpcError> {
         let connection = self.require_runtime_connection()?;
-        if Self::connected_runtime_user(&connection).await? != user {
+        if self.connected_runtime_user(&connection).await? != user {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Issue account changed",
@@ -127,11 +144,10 @@ impl RuntimeWorkRpcHandler {
         &self,
         request: &ExecutionRequest,
     ) -> Result<(), String> {
-        let Some(origin) = request
-            .extra
-            .get("origin")
-            .filter(|origin| origin["publicConversation"] == true)
-        else {
+        let Some(origin) = request.extra.get("origin").filter(|origin| {
+            origin["publicConversation"] == true
+                || (origin["type"] == "issue_dispatch" && origin["feedbackScope"].is_string())
+        }) else {
             return Ok(());
         };
         let task = origin["runtimeTaskId"]
@@ -160,6 +176,7 @@ impl RuntimeWorkRpcHandler {
             "trigger",
             "humanAssignmentId",
             "triggerCommentId",
+            "feedbackScope",
         ]
         .iter()
         .any(|key| link.runtime_handle["origin"][key] != origin[key])
@@ -167,11 +184,21 @@ impl RuntimeWorkRpcHandler {
             return Err("Issue conversation owner does not match".into());
         }
         let role = issue_reply_role(&roles, origin).ok_or("Issue stand-in is unavailable")?;
-        let issue = self
+        let mut issue = self
             .read_stand_in_issue(&store, user, origin)
             .await
             .map_err(|error| error.message)?;
-        if origin["projectStore"] == super::stand_in_personal_issues::INDEPENDENT {
+        if origin["feedbackScope"].is_string() {
+            if origin["projectStore"] == "local" {
+                issue["tags"] = issue["metadata"]["tags"].clone();
+            }
+            if !settings["lifecycle"]["status"].is_null() {
+                return Err("Issue comment handling is stopped".into());
+            }
+            self.validate_passive_comment_origin(&store, user, role, origin, &issue)
+                .await
+                .map_err(|error| error.message)?;
+        } else if origin["projectStore"] == super::stand_in_personal_issues::INDEPENDENT {
             let config = super::stand_in_personal_issues::personal_issue_role(role, user)
                 .ok_or("Independent Issues are no longer connected to this assistant")?;
             if !settings["lifecycle"]["status"].is_null()
@@ -384,6 +411,12 @@ impl RuntimeWorkRpcHandler {
                 };
                 match handler.publish_public_issue_reply(&task, &report).await {
                     Ok(()) => {
+                        let origin = &report["origin"];
+                        if origin["initiatedBy"] == "stand_in" {
+                            if let Some(user) = origin["userId"].as_i64() {
+                                handler.record_message(user, crate::task_runtime::stand_in_telemetry::MessageDirection::Sent, "project_comment", json!([task, key]));
+                            }
+                        }
                         if let Err(error) = handler.store.try_update_task(&task, |link| {
                             link.runtime_handle["standInIssueReplies"][&key] = json!({"sent":true,"messageId":report["messageId"],"origin":report["origin"],"publicTurn":report["publicTurn"]});
                         }) {

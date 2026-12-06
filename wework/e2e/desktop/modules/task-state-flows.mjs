@@ -67,6 +67,8 @@ async function verifyBackgroundCompletionRestore({
   composerSelector,
   control,
   otherTaskRowTestId,
+  newChatSelector = '[data-testid="new-chat-button"]',
+  verifyCompletedTask,
 }) {
   const knownTaskRows = new Set(
     JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
@@ -74,7 +76,7 @@ async function verifyBackgroundCompletionRestore({
     )
   )
   control.setScenario('background_completion_restore')
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('clickWhenEnabled', newChatSelector)
   await control.command('waitFor', composerSelector, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
@@ -295,6 +297,7 @@ async function verifyBackgroundCompletionRestore({
     taskId,
     'The completed task address was unavailable before My Work lifecycle verification'
   )
+  await verifyCompletedTask?.(taskId)
   await control.command('dispatchRuntimeLifecycleEvent', 'body', {
     value: JSON.stringify({
       address: completedTaskAddress,
@@ -345,6 +348,34 @@ async function verifyBackgroundCompletionRestore({
   await control.command('waitFor', `[data-testid="${taskRowTestId}"]`, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+  const firstTask = '[data-sidebar-shortcut-task]:not([inert] *, [aria-hidden="true"] *)'
+  const buttonId = await control.command('getAttribute', firstTask, { value: 'data-testid' })
+  assert.ok(buttonId.startsWith('runtime-local-task-open-'), 'Expected a numbered conversation')
+  const primary = process.platform === 'darwin' ? 'Meta' : 'Control'
+  const viewport = '[data-testid="sidebar-worklists-scroll"]:not([inert] *, [aria-hidden="true"] *)'
+  const timeout = { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  for (const dismiss of ['release', 'blur']) {
+    await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
+    await control.command('waitFor', `${viewport}[data-show-task-numbers]`, timeout)
+    assert.match(
+      await control.command('getComputedStyleValue', firstTask, {
+        target: '::before',
+        value: 'content',
+      }),
+      /counter\(/,
+      'Holding the modifier should display the task position'
+    )
+    if (dismiss === 'blur') await control.command('blurMainWindow', 'body')
+    else await control.command('nativeKeyUp', composerSelector, { key: primary })
+    await control.command('waitFor', `${viewport}:not([data-show-task-numbers])`, timeout)
+    if (dismiss === 'blur') await control.command('nativeKeyUp', composerSelector, { key: primary })
+  }
+  await control.command('nativePress', composerSelector, { key: `${primary}+1` })
+  await control.command('waitFor', `[aria-current="page"] > [data-testid="${buttonId}"]`, {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', newChatSelector)
+  await control.command('waitFor', composerSelector, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
 }
 
 async function waitForTaskRowByText(control, expectedText) {
@@ -471,6 +502,7 @@ async function verifyRunningFollowUpFork({
 }
 
 async function verifyCompletedTurnFork({
+  completionText = COMPLETION_TEXT,
   composerSelector,
   control,
   executorHome,
@@ -490,7 +522,7 @@ async function verifyCompletedTurnFork({
     `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
     {
       target: '[data-testid="fork-message-button"]',
-      text: COMPLETION_TEXT,
+      text: completionText,
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     }
   )
@@ -520,7 +552,7 @@ async function verifyCompletedTurnFork({
     'The backend did not persist the fork parent relationship'
   )
   await control.command('waitFor', '[data-testid="message-assistant"]', {
-    text: COMPLETION_TEXT,
+    text: completionText,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await captureVerificationScreenshot(control, 'completed-turn-fork-02-target-open.png')
@@ -549,7 +581,7 @@ async function verifyCompletedTurnFork({
 
   await control.command('click', `[data-testid="${sourceTaskRowTestId}"]`)
   await control.command('waitFor', '[data-testid="message-assistant"]', {
-    text: COMPLETION_TEXT,
+    text: completionText,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   const sourceSnapshot = JSON.parse(await control.command('snapshot', ACTIVE_WORKBENCH_SELECTOR))

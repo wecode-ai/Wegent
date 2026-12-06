@@ -17,6 +17,7 @@ use crate::{
 pub(super) struct RuntimeReader {
     transport: SocketIoTransport,
     budget: ReadBudget,
+    personal_device_read: bool,
 }
 
 impl RuntimeReader {
@@ -34,8 +35,37 @@ impl RuntimeReader {
             .ok_or_else(|| {
                 AppIpcError::new("cloud_unavailable", "Cloud authorization is required")
             })?;
-        let socket_url = configured_socket_url(&backend, connection)?;
-        let transport = SocketIoTransport::for_namespace("/wework-runtime");
+        Self::connect_with(&backend, token, connection, false, budget).await
+    }
+
+    pub(super) async fn connect_account(
+        connection: &ConnectionConfig,
+        budget: ReadBudget,
+    ) -> Result<Self, AppIpcError> {
+        Self::connect_with(
+            &connection.backend_url,
+            &connection.auth_token,
+            connection,
+            connection.auth_token.starts_with("wg-"),
+            budget,
+        )
+        .await
+    }
+
+    async fn connect_with(
+        backend: &str,
+        token: &str,
+        connection: &ConnectionConfig,
+        device_read: bool,
+        budget: ReadBudget,
+    ) -> Result<Self, AppIpcError> {
+        let socket_url = configured_socket_url(backend, connection)?;
+        let namespace = if device_read {
+            "/wework-runtime-read"
+        } else {
+            "/wework-runtime"
+        };
+        let transport = SocketIoTransport::for_namespace(namespace);
         budget
             .read("devices", "runtime.connect", async {
                 transport
@@ -46,12 +76,29 @@ impl RuntimeReader {
                     })
             })
             .await?;
-        Ok(Self { transport, budget })
+        Ok(Self {
+            transport,
+            budget,
+            personal_device_read: device_read,
+        })
     }
 
-    pub(super) async fn close(&self) {
-        // Cleanup must also finish inside the MCP deadline after reads expire.
-        let _ = tokio::time::timeout(Duration::from_secs(10), self.transport.disconnect()).await;
+    pub(super) fn enforces_transcript_access(&self) -> bool {
+        self.personal_device_read
+    }
+
+    pub(super) fn remaining(&self) -> Duration {
+        self.budget.remaining()
+    }
+
+    pub(super) async fn close(self) {
+        let cleanup_limit = Duration::from_secs(10);
+        let remaining = self.budget.remaining().min(cleanup_limit);
+        // Finish disconnecting even if the caller has no time left to wait.
+        let cleanup = tokio::spawn(async move {
+            let _ = tokio::time::timeout(cleanup_limit, self.transport.disconnect()).await;
+        });
+        let _ = tokio::time::timeout(remaining, cleanup).await;
     }
 
     pub(super) async fn request(
@@ -60,14 +107,7 @@ impl RuntimeReader {
         method: &str,
         params: Value,
     ) -> Result<Value, AppIpcError> {
-        if !matches!(
-            method,
-            "runtime.tasks.list"
-                | "runtime.tasks.get"
-                | "runtime.tasks.transcript"
-                | "runtime.tasks.transcript.search"
-                | "runtime.archived_conversations.list"
-        ) {
+        if !wegent_protocol::is_runtime_read_method(method) {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Only existing Runtime read operations are allowed",
@@ -133,7 +173,12 @@ impl RuntimeReader {
             .await
     }
 
-    async fn relay(&self, device: &str, method: &str, params: Value) -> Result<Value, AppIpcError> {
+    async fn relay(
+        &self,
+        device: &str,
+        method: &str,
+        mut params: Value,
+    ) -> Result<Value, AppIpcError> {
         let id = format!("runtime-relay-{}", uuid::Uuid::new_v4());
         // Match the desktop's operation budgets, bounded by this read's deadline.
         let timeout = Duration::from_secs(match method {
@@ -141,8 +186,19 @@ impl RuntimeReader {
             "runtime.tasks.transcript.search" => 130,
             _ => 75,
         })
-        .min(self.budget.remaining());
-        let relay_seconds = timeout.as_secs().saturating_sub(10).max(1);
+        .min(self.remaining());
+        let role_verification = method == "runtime.stand_in.role_task.verify";
+        let grace_seconds = if !role_verification && timeout.as_secs() > 10 {
+            10
+        } else {
+            1
+        };
+        let relay_seconds = timeout.as_secs().saturating_sub(grace_seconds).max(1);
+        if role_verification {
+            let relay_ms = Duration::from_secs(relay_seconds).min(timeout).as_millis() as u64;
+            let remaining = params["issueGrantTimeoutMs"].as_u64().unwrap_or(relay_ms);
+            params["issueGrantTimeoutMs"] = json!(remaining.min(relay_ms));
+        }
         self.budget
             .read(device, method, async {
                 let ack = self

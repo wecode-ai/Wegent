@@ -4,14 +4,13 @@ import { createPortal, flushSync } from 'react-dom'
 import { useDOMEvent, useElementGeometry } from '@wegent/collaboration/dom-events'
 import {
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   Download,
   ExternalLink,
   FolderOpen,
   ImageIcon,
   Loader2,
   PanelRightOpen,
+  RefreshCw,
   X,
 } from 'lucide-react'
 import type { AttachmentImageLightboxProps } from '@wegent/collaboration'
@@ -22,12 +21,21 @@ import type { Attachment } from '@/types/api'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { fileManagerRevealLabel } from '@/lib/file-manager'
-import { LOCAL_WORKSPACE_OPENERS } from '@/lib/local-workspace-openers'
 import { openLocalFile, revealLocalFile } from '@/lib/local-terminal'
+import { localWorkspaceOpenerLabel } from '@/lib/local-workspace-openers'
 import { useLocalWorkspaceOpeners } from '@/hooks/useLocalWorkspaceOpeners'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
+import {
+  useWorkspaceOpenerDisplayPreferences,
+  visibleWorkspaceOpeners,
+} from '@/lib/workspace-opener-preferences'
+import {
+  workspaceOpenerErrorMessage,
+  workspaceOpenerShortcutErrorMessage,
+} from '@/lib/workspace-opener-errors'
 import { AttachmentPreviewContext } from '../AttachmentPreviewContext'
+import { ImageNavigationButtons } from './ImageNavigationButtons'
 import { ImageEditContext, useScopedImageEditor } from './ImageEditContext'
 import { useImagePreviewEditor } from './ImagePreviewEditor'
 import { publishSavedImageMarkup } from './savedImageMarkupStore'
@@ -107,7 +115,22 @@ function ImagePreviewDialog({
   const imageElement = useRef<HTMLImageElement>(null)
   const [menuContainer, setMenuContainer] = useState<HTMLDivElement | null>(null)
   const [openWith, setOpenWith] = useState(false)
-  const { data: openers } = useLocalWorkspaceOpeners(Boolean(localPath && openWith))
+  const openerSnapshot = useLocalWorkspaceOpeners(Boolean(localPath && openWith))
+  const openers = openerSnapshot.data
+  const openerDisplayPreferences = useWorkspaceOpenerDisplayPreferences()
+  const openerError =
+    openerSnapshot.status === 'error'
+      ? String(openerSnapshot.error)
+      : workspaceOpenerShortcutErrorMessage(
+          openers?.find(opener => opener.shortcutError)?.shortcutError,
+          t
+        )
+  const visibleOpeners = openers
+    ? visibleWorkspaceOpeners(
+        openers.filter(opener => opener.category === 'general' && opener.available),
+        openerDisplayPreferences
+      )
+    : []
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const request = useRef<AbortController | null>(null)
@@ -228,6 +251,14 @@ function ImagePreviewDialog({
     void action().catch(() => setError(t('image_preview.action_failed')))
   }
 
+  function runOpenerAction(openerLabel: string, action: () => Promise<unknown>) {
+    setError(null)
+    void action().catch(cause => {
+      setError(workspaceOpenerErrorMessage(cause, openerLabel, t))
+      void openerSnapshot.refresh()
+    })
+  }
+
   const surface = (
     <div
       role={inline ? 'region' : undefined}
@@ -327,21 +358,31 @@ function ImagePreviewDialog({
                 portalContainer={inline ? null : menuContainer}
                 onOpenChange={setOpenWith}
                 items={[
-                  ...LOCAL_WORKSPACE_OPENERS.filter(
-                    opener =>
-                      opener.category === 'general' &&
-                      openers?.some(item => item.id === opener.id && item.available)
-                  ).map(opener => ({
-                    testId: `attachment-image-open-with-${opener.id}`,
-                    label: opener.label,
-                    onSelect: () =>
-                      runAction(() =>
-                        invokeDesktopHost('workspace.openFile', {
-                          path: localPath,
-                          opener: opener.id,
-                        })
-                      ),
-                  })),
+                  ...(openerError
+                    ? [
+                        {
+                          testId: 'attachment-image-open-with-retry',
+                          label: t('workbench.workspace_openers_refresh'),
+                          description: openerError,
+                          icon: RefreshCw,
+                          onSelect: () => openerSnapshot.refresh(),
+                        },
+                      ]
+                    : []),
+                  ...visibleOpeners.map(opener => {
+                    const label = localWorkspaceOpenerLabel(opener, t)
+                    return {
+                      testId: `attachment-image-open-with-${opener.id}`,
+                      label,
+                      onSelect: () =>
+                        runOpenerAction(label, () =>
+                          invokeDesktopHost('workspace.openFile', {
+                            path: localPath,
+                            opener: opener.id,
+                          })
+                        ),
+                    }
+                  }),
                   {
                     testId: 'attachment-image-reveal',
                     label: fileManagerRevealLabel(t),
@@ -453,26 +494,7 @@ function ImagePreviewDialog({
         )}
       </div>
       {onPrevious && onNext && !editor.mode && !busy && (
-        <>
-          <Button
-            type="button"
-            className={`${buttonClass} absolute left-2 top-1/2`}
-            data-testid="attachment-image-previous"
-            aria-label={t('image_preview.previous')}
-            onClick={onPrevious}
-          >
-            <ChevronLeft className="size-4" />
-          </Button>
-          <Button
-            type="button"
-            className={`${buttonClass} absolute right-2 top-1/2`}
-            data-testid="attachment-image-next"
-            aria-label={t('image_preview.next')}
-            onClick={onNext}
-          >
-            <ChevronRight className="size-4" />
-          </Button>
-        </>
+        <ImageNavigationButtons onPrevious={onPrevious} onNext={onNext} />
       )}
       <div ref={setMenuContainer} />
       {url && editSubmission && editor.toolbar}

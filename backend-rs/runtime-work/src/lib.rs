@@ -24,6 +24,7 @@ mod runtime_rpc;
 mod runtime_rpc_policy;
 mod runtime_transcript_search;
 mod runtime_work;
+mod runtime_work_goal;
 mod runtime_work_im_notification_sessions;
 mod runtime_work_im_notifications;
 mod runtime_work_projection;
@@ -36,7 +37,9 @@ pub use mcp_app_ownership::Ownership;
 pub use runtime_request::{
     RuntimeRequestIdentity, handle as handle_runtime_request, sync_runtime_auth_file,
 };
-pub use runtime_rpc::{CallFailure, RuntimeRpcError, call as call_owned_runtime};
+pub use runtime_rpc::{
+    CallFailure, RuntimeRpcError, call as call_owned_runtime, relay_role_result_ready,
+};
 pub use runtime_rpc_policy::personal_events_allowed;
 pub use runtime_transcript_search::request::SearchRequest;
 pub use runtime_work::{
@@ -80,7 +83,8 @@ pub struct RuntimeRequestServices<'a> {
 pub struct RuntimeWorkState {
     pub devices: Arc<DevicesState>,
     pub issue_http: brz_http::Client,
-    pub jwt_key: String,
+    pub auth: wegent_identity::config::AuthConfig,
+    pub proxy: Arc<dyn RuntimeExecutionProxy>,
 }
 
 brz_http_server::registry!(

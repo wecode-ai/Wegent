@@ -974,7 +974,7 @@ async function sampleRapidMarkdownWindowing(command: DesktopControlCommand): Pro
         bounds.top < viewport.bottom &&
         bounds.right > viewport.left &&
         bounds.left < viewport.right
-      const placeholder = Boolean(chunk.querySelector('[data-markdown-window-placeholder]'))
+      const placeholder = chunk.hasAttribute('data-markdown-window-placeholder')
       if (placeholder) placeholderChunkCount += 1
       const previous = previousLayouts.get(chunk)
       if (previous) {
@@ -3075,7 +3075,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
             document.querySelectorAll<HTMLElement>('[data-markdown-window-chunk]')
           ).map(element => ({
             descendantCount: element.getElementsByTagName('*').length,
-            placeholder: Boolean(element.querySelector('[data-markdown-window-placeholder]')),
+            placeholder: element.hasAttribute('data-markdown-window-placeholder'),
             top: element.getBoundingClientRect().top,
             height: element.getBoundingClientRect().height,
           })),
@@ -3122,6 +3122,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'pressWindowKey':
       await invokeDesktopHost('e2e.pressKey', {
         windowLabel: getDesktopWindowLabel(),
+        browserLabel: command.value,
         key: command.key,
         phase: 'press',
       })
@@ -3694,7 +3695,15 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         { commandId: command.id, selector: command.selector },
         'debug'
       )
-      element.click()
+      if (command.clickModifier) {
+        element.dispatchEvent(
+          new MouseEvent('click', {
+            ...desktopControlEventOptions(element),
+            metaKey: command.clickModifier === 'Meta',
+            ctrlKey: command.clickModifier === 'Control',
+          })
+        )
+      } else element.click()
       logRuntimeTaskCreateStage(
         'desktop-control-click-dispatched',
         { commandId: command.id, elapsedMs: Date.now() - startedAt },
@@ -3747,16 +3756,30 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       })
     }
     case 'chooseWhenEnabled': {
-      return waitForDesktopControlElement(
-        { ...command, enabled: true, visible: true },
+      const target = command.target
+      const result = await waitForDesktopControlElement(
+        { ...command, target: undefined, enabled: true, visible: true },
         element =>
           chooseDesktopControlChoice(
             element,
             command.value ?? '',
-            command.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS
+            command.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS,
+            target
+              ? () => findDesktopControlElements(target).some(desktopControlElementVisible)
+              : undefined
           ),
         desktopControlChoiceEnabled
       )
+      if (target) {
+        await waitForDesktopControlElement({
+          ...command,
+          selector: target,
+          target: undefined,
+          enabled: false,
+          visible: true,
+        })
+      }
+      return result
     }
     case 'setExpanded': {
       const expected = command.value
@@ -3999,10 +4022,13 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'getComposerPluginInventoryDiagnostics': {
       const { getPluginInventoryDiagnostics } =
         await import('@/features/plugins/pluginMarketplaceCache')
+      const { getPluginCatalogRevalidationDiagnostics } =
+        await import('@/features/plugins/pluginRefreshDiagnostics')
       const { peekLocalInstalledPluginInventory } = await import('@/api/local/codexPlugins')
       const installed = peekLocalInstalledPluginInventory()
       return JSON.stringify({
         sharedInventory: getPluginInventoryDiagnostics(),
+        catalogRevalidation: getPluginCatalogRevalidationDiagnostics(),
         installedSourceReads: pluginSourceReadDiagnostics(installed?.sourceReads),
         composerApps: getComposerApps().map(app => ({
           id: app.id,

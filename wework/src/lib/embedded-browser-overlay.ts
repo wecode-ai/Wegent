@@ -49,9 +49,9 @@ function isVisibleOverlay(element: HTMLElement): boolean {
 
 export function hasEmbeddedBrowserOverlayConflict(
   browserHost: HTMLElement,
-  root: ParentNode = document
+  root: ParentNode = document,
+  browserRect = browserHost.getBoundingClientRect()
 ): boolean {
-  const browserRect = browserHost.getBoundingClientRect()
   if (!hasArea(browserRect)) return false
 
   return Array.from(root.querySelectorAll<HTMLElement>(EMBEDDED_BROWSER_OVERLAY_SELECTOR)).some(

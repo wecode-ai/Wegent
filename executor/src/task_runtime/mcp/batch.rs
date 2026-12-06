@@ -160,7 +160,7 @@ pub(super) async fn cloud(
         return Err("Backend connection is unavailable".into());
     };
     let endpoint = crate::agents::runtime_capabilities::api_url(url, "/api/mcp/wework-space/sse")?;
-    let response = reqwest::Client::builder()
+    let mut request = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(45))
         .build()
@@ -168,10 +168,19 @@ pub(super) async fn cloud(
         .post(endpoint)
         .bearer_auth(token)
         .header("Accept", "application/json, text/event-stream")
-        .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}))
-        .send()
-        .await
-        .map_err(|_| "source_unavailable: backend operation response was not received".to_owned())?;
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}));
+    if name == "batch_add_board_item_comments" && arguments["preview"] != true {
+        if let Some((device, task)) =
+            super::comments::cloud_automation_source(context.local_comment_origin.as_ref())
+        {
+            request = request
+                .header("X-Wework-Automation-Device", device)
+                .header("X-Wework-Automation-Task", task);
+        }
+    }
+    let response = request.send().await.map_err(|_| {
+        "source_unavailable: backend operation response was not received".to_owned()
+    })?;
     let status = response.status();
     let body = response
         .text()
@@ -350,6 +359,14 @@ pub(super) async fn call(
             }
         }
         match name {
+            _ if board_tool_category(name) == Some(BoardToolCategory::ProjectMembership) => {
+                let space = &arguments["space"];
+                authorize(runtime, context, space, name).await?;
+                if space["project_store"] != "backend" {
+                    return Err("Local projects do not support shared project members".into());
+                }
+                cloud(context, name, arguments).await
+            }
             "list_spaces" => queries::discover(runtime, context, &arguments).await,
             "describe_space_board" => {
                 queries::describe(runtime, context, &arguments["space"]).await

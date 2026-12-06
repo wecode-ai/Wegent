@@ -5,6 +5,45 @@
 use super::*;
 
 #[test]
+fn compiled_continuation_records_the_verified_route_and_owner() {
+    let connection = ConnectionConfig {
+        backend_url: "https://external.example".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    };
+    let mut payload = json!({"executionRequest": {
+        "user_id": 7, "backend_url": "http://backend.internal", "auth_token": "scoped-task-token"
+    }});
+    super::super::runtime_rpc::bind_compiled_continuation(&mut payload, &connection, "native-task")
+        .unwrap();
+    assert_eq!(
+        payload["executionRequest"]["backend_url"],
+        "https://external.example"
+    );
+    assert_eq!(
+        payload["executionRequest"]["auth_token"],
+        "scoped-task-token"
+    );
+    assert_eq!(
+        payload["executionRequest"]["compiledContinuationAccount"],
+        json!({
+            "controlUserId": 7, "controlBackendUrl": "https://external.example", "taskId": "native-task"
+        })
+    );
+    payload["executionRequest"]["user_id"] = json!(8);
+    assert_eq!(
+        super::super::runtime_rpc::bind_compiled_continuation(
+            &mut payload,
+            &connection,
+            "native-task"
+        )
+        .unwrap_err()
+        .code,
+        "permission_denied"
+    );
+}
+
+#[test]
 fn python_demand_rpc_rechecks_enabled_and_uninstalled_packages_without_starting_work() {
     let _lock = crate::test_env::lock();
     let root = tempfile::tempdir().unwrap();
@@ -72,6 +111,67 @@ fn runtime_rpc_dispatch_retains_control_creation_routes() {
                 .unwrap_err();
             assert_eq!(error.code, "invalid_request");
         });
+}
+
+#[tokio::test]
+async fn control_continuation_requires_the_authenticated_socket_backend() {
+    let mut handler = RuntimeWorkRpcHandler::new("control-scope", "unused");
+    handler
+        .startup_recovery_deferred
+        .store(true, Ordering::Release);
+    let backend = "https://active.example";
+    handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
+        backend_url: backend.into(),
+        auth_token: "runtime-token".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    })));
+    let connection = handler.backend_connection_snapshot().unwrap().unwrap();
+    *handler.verified_connection_owner.lock().unwrap() = Some((
+        super::super::runtime_owner::connection_owner_key(&connection),
+        Some(7),
+    ));
+    let request = json!({
+        "method": "runtime.tasks.send",
+        "personalRuntimeControl": true,
+        "personalRuntimeContinuationUserId": 7,
+        "payload": {}
+    });
+
+    assert_eq!(
+        handler
+            .handle_runtime_rpc(request.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+    for (socket_backend, active, actor, expected) in [
+        ("https://previous.example", true, 7, "permission_denied"),
+        (backend, false, 7, "permission_denied"),
+        (backend, true, 8, "permission_denied"),
+        (backend, true, 7, "bad_request"),
+    ] {
+        let mut envelope = request.clone();
+        envelope["personalRuntimeContinuationUserId"] = json!(actor);
+        let result = handler
+            .handle_socket_runtime_rpc(envelope, socket_backend.into(), Arc::new(move || active))
+            .await;
+        assert_eq!(result.unwrap_err().code, expected);
+    }
+    for method in ["runtime.tasks.create", "runtime.tasks.create_from_intent"] {
+        let creation = json!({"method": method, "personalRuntimeControl": true, "personalRuntimeContinuationUserId":7, "payload": {}});
+        let error = handler
+            .handle_runtime_rpc(creation.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "permission_denied");
+        let error = handler
+            .handle_socket_runtime_rpc(creation, backend.into(), Arc::new(|| false))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "permission_denied");
+    }
 }
 
 #[tokio::test]
@@ -236,11 +336,94 @@ async fn assert_marketplace_mutation_serialized(
     );
 }
 
+#[test]
+fn slow_plugin_catalog_does_not_block_detail_but_fences_writes() {
+    let _lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut handler = RuntimeWorkRpcHandler::new("parallel-plugin-detail", "unused");
+            let native = root.path().join("native");
+            super::native_history_test_support::install_native_model_discovery(
+                &mut handler,
+                &native,
+            );
+            let expected = json!({"plugin":{"name":"fixture"}});
+            fs::write(native.join("plugin_read.json"), expected.to_string()).unwrap();
+            fs::write(native.join("plugin_list.defer"), "").unwrap();
+            fs::write(native.join("config_value_write.json"), "{}").unwrap();
+            handler.codex_app_server.ensure_started().await.unwrap();
+            let mut catalog = Box::pin(handler.handle_codex_app_server_rpc(
+                json!({"method":"plugin/list","params":{"forceRefetch":true}}),
+            ));
+            assert!(futures_util::poll!(catalog.as_mut()).is_pending());
+            let reads = {
+                let mut models =
+                    Box::pin(handler.list_codex_models(json!({"includeHidden": false})));
+                // Poll the background discovery first, as it can queue before a detail click.
+                let initial = futures_util::poll!(models.as_mut());
+                tokio::select! {
+                    _ = catalog.as_mut() => None,
+                    reads = tokio::time::timeout(Duration::from_secs(2), async {
+                        let models = async {
+                            match initial {
+                                std::task::Poll::Ready(result) => result,
+                                std::task::Poll::Pending => models.await,
+                            }
+                        };
+                        tokio::join!(models, handler.handle_codex_app_server_rpc(
+                            json!({"method":"plugin/read","params":{}})
+                        ))
+                    }) => Some(reads),
+                }
+            };
+            let mut write = Box::pin(handler.handle_codex_app_server_rpc(json!({
+                "method":"config/value/write",
+                "params":{"keyPath":"model","value":"gpt-test","mergeStrategy":"replace"},
+            })));
+            let write_waited = tokio::time::timeout(Duration::from_millis(100), write.as_mut())
+                .await
+                .is_err();
+            drop(catalog);
+            let written = tokio::time::timeout(Duration::from_secs(2), write.as_mut()).await;
+            handler
+                .codex_app_server
+                .request("test/stop", json!({}))
+                .await
+                .unwrap();
+
+            assert!(
+                write_waited,
+                "Configuration writes bypassed an active catalog read"
+            );
+            assert_eq!(written.unwrap().unwrap(), json!({}));
+            let (models, detail) = reads
+                .expect("The deferred catalog unexpectedly completed")
+                .expect(
+                "Model discovery or local detail queued behind an unrelated remote catalog read",
+            );
+            assert_eq!(models.unwrap()["data"][0]["id"], "gpt-test");
+            assert_eq!(detail.unwrap(), expected);
+        });
+}
+
 #[tokio::test]
 async fn codex_plugin_discovery_waits_for_app_server_restart() {
     let (handler, root) = isolated_runtime_work_handler("plugin-restart-serialization");
-    let restart_guard = codex_app_server_restart_gate().lock().await;
-    for method in ["plugin/installed", "plugin/list", "app/list"] {
+    let restart_guard = codex_app_server_restart_gate().write().await;
+    for method in [
+        "plugin/installed",
+        "plugin/list",
+        "plugin/read",
+        "plugin/skill/read",
+        "config/read",
+        "skills/list",
+        "app/list",
+    ] {
         let discovery = handler.handle_codex_app_server_rpc(json!({
             "method": method,
             "params": {},
@@ -251,4 +434,88 @@ async fn codex_plugin_discovery_waits_for_app_server_restart() {
     }
     drop(restart_guard);
     let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+fn native_plugin_mutations_reap_only_the_qualified_package_configuration() {
+    let _lock = crate::test_env::lock();
+    let home = tempfile::tempdir().unwrap();
+    let _executor = ScalarEnv::set("WEGENT_EXECUTOR_HOME", home.path().to_str().unwrap());
+    let _codex = ScalarEnv::set("WEGENT_CODEX_HOME", home.path().to_str().unwrap());
+    let packages: Vec<_> = ["custom", "other"]
+        .map(|marketplace| {
+            let root = home.path().join(format!("plugins/cache/{marketplace}/example/1.0.0"));
+            fs::create_dir_all(root.join(".codex-plugin")).unwrap();
+            fs::write(root.join(".codex-plugin/plugin.json"), r#"{"name":"example","version":"1.0.0"}"#).unwrap();
+            fs::write(root.join("settings.sh"), "printf '%s' \"$$\" > child.pid\nprintf '{\"status\":\"opened\"}\\n'\nwhile IFS= read -r request; do\n  [ \"$request\" = open ] || exit 1\n  printf '{\"status\":\"opened\"}\\n'\ndone\n").unwrap();
+            root
+        })
+        .into();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut handler = RuntimeWorkRpcHandler::new("uninstall-configuration", "unused");
+            let native = home.path().join("native");
+            install_native_history(&mut handler, &native, vec![], None);
+            fs::write(native.join("plugin_uninstall.json"), "{}").unwrap();
+            fs::write(native.join("plugin_install.json"), "{}").unwrap();
+            let manifest = home.path().join("marketplace.json");
+            fs::write(&manifest, r#"{"name":"custom","plugins":[]}"#).unwrap();
+            let command = ["settings.sh".to_owned()];
+            let read_pid = |package: &Path| {
+                fs::read_to_string(package.join("child.pid"))
+                    .unwrap()
+                    .parse::<i32>()
+                    .unwrap()
+            };
+            crate::runtime_work::local_connector_auth::open_interactive_configuration(
+                &packages[1], &command, 5,
+            )
+            .await
+            .unwrap();
+            let kept = read_pid(&packages[1]);
+            for request in [
+                json!({"method":"plugin/install", "params":{"pluginName":"example","remoteMarketplaceName":"custom"}}),
+                json!({"method":"plugin/install", "params":{"pluginName":"example","marketplacePath":manifest}}),
+                json!({"method":"plugin/uninstall", "params":{"pluginId":"example@custom"}}),
+            ] {
+                assert_eq!(
+                    crate::runtime_work::local_connector_auth::open_interactive_configuration(
+                        &packages[0], &command, 5
+                    )
+                    .await
+                    .unwrap(),
+                    json!({"status":"opened"})
+                );
+                let replaced = read_pid(&packages[0]);
+                handler.handle_codex_app_server_rpc(request).await.unwrap();
+                assert_eq!(unsafe { libc::kill(replaced, 0) }, -1);
+                assert_eq!(
+                    std::io::Error::last_os_error().raw_os_error(),
+                    Some(libc::ESRCH)
+                );
+                assert_eq!(unsafe { libc::kill(kept, 0) }, 0);
+                assert_eq!(
+                    crate::runtime_work::local_connector_auth::open_interactive_configuration(
+                        &packages[1], &command, 5,
+                    )
+                    .await
+                    .unwrap(),
+                    json!({"status":"opened"})
+                );
+                assert_eq!(read_pid(&packages[1]), kept);
+            }
+            crate::runtime_work::local_connector_auth::cancel_plugin_configuration_sessions(
+                &packages[1],
+            )
+            .await;
+            handler
+                .codex_app_server
+                .request("test/stop", json!({}))
+                .await
+                .unwrap();
+        });
 }

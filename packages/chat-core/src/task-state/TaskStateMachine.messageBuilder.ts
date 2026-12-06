@@ -4,6 +4,7 @@
 
 import type { TaskDetailSubtask } from '../api-types'
 import type { ImageBlock } from '../message-blocks'
+import { mergeMessageBlock } from './TaskStateMachine.blockMerging'
 import type {
   MessageStatus,
   StreamingRecoveryPayload,
@@ -16,6 +17,31 @@ interface BuildMessagesParams {
   subtasks: TaskDetailSubtask[]
   syncOptions: SyncOptions
   streamRecovery?: StreamingRecoveryPayload
+}
+
+export function mergeHistoricalAssistant(
+  historical: UnifiedMessage,
+  live: UnifiedMessage
+): UnifiedMessage {
+  const liveBlocks = new Map(live.result?.blocks?.map(block => [block.id, block]))
+  const blocks = (historical.result?.blocks ?? []).map(block => {
+    const update = liveBlocks.get(block.id)
+    liveBlocks.delete(block.id)
+    return update ? mergeMessageBlock(block, update) : block
+  })
+  blocks.push(...liveBlocks.values())
+  const content = live.content || historical.content
+  return {
+    ...historical,
+    ...live,
+    id: historical.id,
+    content,
+    timestamp: historical.timestamp,
+    messageId: historical.messageId ?? live.messageId,
+    inherited: historical.inherited ?? live.inherited,
+    status: live.messageId === undefined ? historical.status : live.status,
+    result: { ...historical.result, ...live.result, value: content, blocks },
+  }
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -113,7 +139,8 @@ export function buildMessagesFromSubtasks({
     if (msg.subtaskId) {
       existingSubtaskIds.add(msg.subtaskId)
     }
-    if (msg.type === 'user') {
+    // Older pages are outside the recovery snapshot and cannot satisfy it.
+    if (msg.type === 'user' && (!msg.subtaskId || validSubtaskIds.has(msg.subtaskId))) {
       existingUserMessageCount++
     }
   }
@@ -171,6 +198,7 @@ export function buildMessagesFromSubtasks({
         content: bestContent,
         timestamp: existingAiMessage?.timestamp || new Date(subtask.created_at).getTime(),
         subtaskId: subtask.id,
+        inherited: subtask.inherited ?? existingAiMessage?.inherited,
         messageId: subtask.message_id,
         attachments: subtask.attachments,
         contexts: subtask.contexts ?? existingAiMessage?.contexts,
@@ -205,6 +233,7 @@ export function buildMessagesFromSubtasks({
             ? backendContent
             : existingSnapshotMessage.content,
         messageId: subtask.message_id,
+        inherited: subtask.inherited ?? existingSnapshotMessage.inherited,
         subtaskStatus: subtask.status,
         result: subtaskResult,
         error: hasFrontendError ? existingMessage?.error : subtask.error_message || undefined,
@@ -256,6 +285,7 @@ export function buildMessagesFromSubtasks({
       content,
       timestamp: new Date(subtask.created_at).getTime(),
       subtaskId: subtask.id,
+      inherited: subtask.inherited,
       messageId: subtask.message_id,
       attachments: subtask.attachments,
       contexts: subtask.contexts,

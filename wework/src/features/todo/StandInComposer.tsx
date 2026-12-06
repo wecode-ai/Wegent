@@ -15,6 +15,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { runtimeProjectKey, runtimeProjectToProject } from '@/lib/runtime-project'
 import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/api'
 import { StandInSettingsError } from './StandInSettingsLayout'
+import { standInModelOptions } from './useStandInConversationModel'
 import { standInProjectWorkspace } from './useStandInRuntimeWork'
 
 type StandInComposerProps = {
@@ -251,7 +252,7 @@ export function StandInModelFields({
         buttonTestId={buttonTestId}
         getModelOptionId={models.getModelOptionId}
         selectedModel={models.selectedModel}
-        selectedModelOptions={draft.modelOptions ?? {}}
+        selectedModelOptions={standInModelOptions(draft.modelOptions ?? {})}
         disabled={disabled}
         onOpenChange={open => {
           if (open) models.refresh()
@@ -259,20 +260,19 @@ export function StandInModelFields({
         onSelectModel={model => onChange(current => ({ ...current, model: models.resolve(model) }))}
         onSelectModelAndOptions={(model, options) =>
           onChange(current => {
-            const modelOptions = { ...current.modelOptions }
+            const modelOptions = standInModelOptions(current.modelOptions ?? {})
             delete modelOptions.reasoning
-            delete modelOptions.reasoningEffort
             return {
               ...current,
               model: models.resolve(model),
-              modelOptions: { ...modelOptions, ...options },
+              modelOptions: standInModelOptions({ ...modelOptions, ...options }),
             }
           })
         }
         onSelectModelOption={(key, value) =>
           onChange(current => ({
             ...current,
-            modelOptions: { ...current.modelOptions, [key]: value },
+            modelOptions: standInModelOptions({ ...current.modelOptions, [key]: value }),
           }))
         }
       />

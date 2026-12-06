@@ -225,6 +225,25 @@ fn reads_connectors_from_a_manifest_declared_local_source() {
         read_local_plugin_manifest(&marketplace_manifest, "example-plugin", temp.path()).unwrap();
 
     assert_eq!(manifest["connectors"][0]["id"], "example");
+    write_json(
+        &plugin_root.join(crate::plugin_configuration::CONFIGURATION_FILENAME),
+        &json!({"title":"Settings","command":["settings.sh"]}),
+    );
+    let configured =
+        read_local_plugin_manifest(&marketplace_manifest, "example-plugin", temp.path()).unwrap();
+    assert_eq!(configured["configuration"], json!({"title":"Settings"}));
+    fs::write(
+        plugin_root.join(crate::plugin_configuration::CONFIGURATION_FILENAME),
+        "broken JSON",
+    )
+    .unwrap();
+    let damaged =
+        read_local_plugin_manifest(&marketplace_manifest, "example-plugin", temp.path()).unwrap();
+    assert_eq!(damaged["connectors"], manifest["connectors"]);
+    assert_eq!(
+        damaged["configuration"]["errorCode"],
+        "plugin_configuration_invalid"
+    );
     assert!(read_local_plugin_manifest(&marketplace_manifest, "../outside", temp.path()).is_err());
 }
 

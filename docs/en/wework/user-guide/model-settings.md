@@ -4,13 +4,23 @@ sidebar_position: 19
 
 # Model settings
 
-<!-- ui-source: src/components/settings/ModelSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-core-settings/src/ModelSettingsPage.tsx -->
+
+<a id="parallel-models"></a>
+
+## Run multiple models in split view
+
+In a new regular Codex task in Wework desktop with another compatible model available, select the primary model in the composer’s model picker, then choose **Select multiple models** in the same menu and check additional available Codex models. Use **Primary model settings** in the menu to change the primary model or its reasoning effort while keeping the other selections. The picker shows how many models are selected. Sending gives each model the same first message and attachments, opens a separate task per model, and places them side by side. You can select up to four models, including the primary model. With four models, the panes open in a 2×2 grid with the primary model in the upper left. Follow up in any pane. The sidebar shows each grouped task’s model so you can select and archive tasks individually.
+
+Each task uses the selected execution target and workspace mode. Tasks in a shared directory use the same directory. In new-worktree mode, each task gets its own worktree.
 
 <a id="model-controls"></a>
 
 ## Individual model controls
 
 Open **bottom-left account menu → Settings → Personal → Models**. The task composer model selector chooses a model; it is not the provider configuration form.
+
+On a new device, select **Codex subscription → Manage account → Sign in** and complete authorization in your browser.
 
 In an existing conversation, use **Task composer → model selector → choose a model → Switch model**.
 The next message uses that model. Switching between an OpenAI account, custom models and cloud

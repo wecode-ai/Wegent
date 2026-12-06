@@ -202,10 +202,20 @@ impl EventRpc for SharedRpc<'_> {
             if matches!(method, "thread/inject_items" | "thread/goal/set") {
                 // Never replay source input or activation through generic
                 // authentication/process recovery after an uncertain outcome.
-                return self
+                let started = std::time::Instant::now();
+                let result = self
                     .client
                     .request_for_launch_config_once(method, params, self.launch)
                     .await;
+                super::log_executor_event(
+                    "codex shared event goal RPC finished",
+                    &[
+                        ("method", method.to_owned()),
+                        ("elapsed_ms", started.elapsed().as_millis().to_string()),
+                        ("ok", result.is_ok().to_string()),
+                    ],
+                );
+                return result;
             }
             match self.context.as_mut() {
                 Some(context) => {

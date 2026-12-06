@@ -1,7 +1,9 @@
 //! Exercise real share grants, updates and notification transactions on an isolated schema.
 use super::*;
+use crate::auth::AppAuthenticator;
 use brz_mysql::MysqlService;
-use serde_json::json;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const OWNER: i32 = 7101;
 const RECIPIENT: i32 = 7102;
@@ -48,7 +50,7 @@ pub(super) fn team(id: &str, with_reviewer: bool) -> Definition {
 pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     for id in [OWNER, RECIPIENT, STRANGER] {
         mysql.execute(
-            "INSERT INTO users(id,user_name,password_hash,is_active,`role`,auth_source,preferences) VALUES (?,?,'',TRUE,'user','password','{}')",
+            "INSERT INTO users(id,user_name,password_hash,is_active,`role`,auth_source,preferences,git_info,created_at,updated_at) VALUES (?,?,'',TRUE,'user','password','{}','{}',NOW(),NOW())",
             (id,format!("share-fixture-{id}")),
         ).await?;
     }
@@ -56,7 +58,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     for (name, allow_copy) in [("weekly", true), ("release", false)] {
         publish_share(
             &state,
-            user(OWNER),
+            user(OWNER).into(),
             PublishShare {
                 recipient_user_id: RECIPIENT,
                 allow_copy,
@@ -70,7 +72,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     }
 
     assert_eq!(
-        list_shares(&state, user(OWNER))
+        list_shares(&state, user(OWNER).into())
             .await
             .unwrap()
             .publication_revisions,
@@ -95,16 +97,23 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
         StatusCode::NOT_FOUND,
     );
     assert_eq!(
-        get_snapshot(&state, user(RECIPIENT), OWNER, "team", "weekly", "direct")
-            .await
-            .err()
-            .unwrap()
-            .status(),
+        get_snapshot(
+            &state,
+            user(RECIPIENT).into(),
+            OWNER,
+            "team",
+            "weekly",
+            "direct"
+        )
+        .await
+        .err()
+        .unwrap()
+        .status(),
         StatusCode::NOT_FOUND,
     );
     let active = set_direct_use(
         &state,
-        user(RECIPIENT),
+        user(RECIPIENT).into(),
         OWNER,
         "team",
         "weekly",
@@ -114,16 +123,30 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     .unwrap();
     assert!(active.direct_enabled);
     assert_eq!(
-        get_snapshot(&state, user(RECIPIENT), OWNER, "team", "release", "copy")
-            .await
-            .err()
-            .unwrap()
-            .status(),
+        get_snapshot(
+            &state,
+            user(RECIPIENT).into(),
+            OWNER,
+            "team",
+            "release",
+            "copy"
+        )
+        .await
+        .err()
+        .unwrap()
+        .status(),
         StatusCode::NOT_FOUND,
     );
-    let copied = get_snapshot(&state, user(RECIPIENT), OWNER, "team", "weekly", "copy")
-        .await
-        .unwrap();
+    let copied = get_snapshot(
+        &state,
+        user(RECIPIENT).into(),
+        OWNER,
+        "team",
+        "weekly",
+        "copy",
+    )
+    .await
+    .unwrap();
     assert_eq!(
         copied.assistants[0].definition,
         assistant("data", "Original prompt")
@@ -131,7 +154,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     // The Executor outbox sends assistant receipts before team receipts.
     record_copy(
         &state,
-        user(RECIPIENT),
+        user(RECIPIENT).into(),
         OWNER,
         "assistant",
         "data",
@@ -140,16 +163,23 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     .await
     .unwrap();
     assert_eq!(
-        get_snapshot(&state, user(RECIPIENT), OWNER, "assistant", "data", "copy")
-            .await
-            .err()
-            .unwrap()
-            .status(),
+        get_snapshot(
+            &state,
+            user(RECIPIENT).into(),
+            OWNER,
+            "assistant",
+            "data",
+            "copy"
+        )
+        .await
+        .err()
+        .unwrap()
+        .status(),
         StatusCode::NOT_FOUND,
     );
     record_copy(
         &state,
-        user(RECIPIENT),
+        user(RECIPIENT).into(),
         OWNER,
         "team",
         "weekly",
@@ -159,7 +189,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     .unwrap();
     publish_share(
         &state,
-        user(OWNER),
+        user(OWNER).into(),
         PublishShare {
             recipient_user_id: RECIPIENT,
             allow_copy: true,
@@ -172,7 +202,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     .unwrap();
     record_copy(
         &state,
-        user(RECIPIENT),
+        user(RECIPIENT).into(),
         OWNER,
         "team",
         "release",
@@ -181,7 +211,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     .await
     .unwrap();
 
-    let derived = list_shares(&state, user(RECIPIENT)).await.unwrap();
+    let derived = list_shares(&state, user(RECIPIENT).into()).await.unwrap();
     assert_eq!(
         derived
             .received
@@ -193,7 +223,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     assert_eq!(
         get_snapshot(
             &state,
-            user(RECIPIENT),
+            user(RECIPIENT).into(),
             OWNER,
             "assistant",
             "data",
@@ -209,7 +239,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     for (revision, prompt) in [(1, "Second prompt"), (2, "Newest prompt")] {
         sync_definition(
             &state,
-            user(OWNER),
+            user(OWNER).into(),
             SyncDefinition {
                 root: assistant("data", prompt),
                 expected_revision: revision,
@@ -225,7 +255,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     ).await?;
     assert_eq!(notices, 1);
     assert!(
-        owned_share_sources(&state, user(OWNER))
+        owned_share_sources(&state, user(OWNER).into())
             .await
             .unwrap()
             .iter()
@@ -234,15 +264,17 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
                 && entry.revision == 3)
     );
     assert!(
-        owned_share_sources(&state, user(STRANGER))
+        owned_share_sources(&state, user(STRANGER).into())
             .await
             .unwrap()
             .is_empty()
     );
 
+    verify_owner_sync_auth(&state).await?;
+
     let stale = sync_definition(
         &state,
-        user(OWNER),
+        user(OWNER).into(),
         SyncDefinition {
             root: assistant("data", "Stale prompt"),
             expected_revision: 1,
@@ -255,7 +287,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     assert_eq!(stale.status(), StatusCode::CONFLICT);
     let stale_publication = publish_share(
         &state,
-        user(OWNER),
+        user(OWNER).into(),
         PublishShare {
             recipient_user_id: STRANGER,
             allow_copy: true,
@@ -270,7 +302,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     assert_eq!(stale_publication.status(), StatusCode::CONFLICT);
     sync_definition(
         &state,
-        user(OWNER),
+        user(OWNER).into(),
         SyncDefinition {
             root: team("weekly", true),
             expected_revision: 1,
@@ -279,9 +311,16 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
     )
     .await
     .unwrap();
-    let latest = get_snapshot(&state, user(RECIPIENT), OWNER, "team", "weekly", "direct")
-        .await
-        .unwrap();
+    let latest = get_snapshot(
+        &state,
+        user(RECIPIENT).into(),
+        OWNER,
+        "team",
+        "weekly",
+        "direct",
+    )
+    .await
+    .unwrap();
     assert_eq!(latest.root.revision, 2);
     assert_eq!(latest.assistants.len(), 2);
     assert_eq!(
@@ -289,41 +328,178 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
         assistant("data", "Newest prompt")
     );
 
-    revoke_share(&state, user(STRANGER), "team", "weekly", RECIPIENT)
+    revoke_share(&state, user(STRANGER).into(), "team", "weekly", RECIPIENT)
         .await
         .unwrap();
     assert!(
-        get_snapshot(&state, user(RECIPIENT), OWNER, "team", "weekly", "direct")
-            .await
-            .is_ok()
+        get_snapshot(
+            &state,
+            user(RECIPIENT).into(),
+            OWNER,
+            "team",
+            "weekly",
+            "direct"
+        )
+        .await
+        .is_ok()
     );
-    revoke_share(&state, user(OWNER), "team", "weekly", RECIPIENT)
+    revoke_share(&state, user(OWNER).into(), "team", "weekly", RECIPIENT)
         .await
         .unwrap();
     assert_eq!(
-        get_snapshot(&state, user(RECIPIENT), OWNER, "team", "weekly", "direct")
-            .await
-            .err()
-            .unwrap()
-            .status(),
+        get_snapshot(
+            &state,
+            user(RECIPIENT).into(),
+            OWNER,
+            "team",
+            "weekly",
+            "direct"
+        )
+        .await
+        .err()
+        .unwrap()
+        .status(),
         StatusCode::NOT_FOUND,
     );
     assert!(
-        get_snapshot(&state, user(RECIPIENT), OWNER, "assistant", "data", "copy")
-            .await
-            .is_ok()
+        get_snapshot(
+            &state,
+            user(RECIPIENT).into(),
+            OWNER,
+            "assistant",
+            "data",
+            "copy"
+        )
+        .await
+        .is_ok()
     );
-    revoke_share(&state, user(OWNER), "team", "release", RECIPIENT)
+    revoke_share(&state, user(OWNER).into(), "team", "release", RECIPIENT)
         .await
         .unwrap();
     assert_eq!(
-        get_snapshot(&state, user(RECIPIENT), OWNER, "assistant", "data", "copy")
-            .await
-            .err()
-            .unwrap()
-            .status(),
+        get_snapshot(
+            &state,
+            user(RECIPIENT).into(),
+            OWNER,
+            "assistant",
+            "data",
+            "copy"
+        )
+        .await
+        .err()
+        .unwrap()
+        .status(),
         StatusCode::NOT_FOUND,
     );
     super::project_binding::tests::verify(&state).await?;
+    Ok(())
+}
+
+async fn verify_owner_sync_auth(state: &std::sync::Arc<AppState>) -> anyhow::Result<()> {
+    const DEVICE_KEY: &str = "wg-share-owner-fixture";
+    const FOREIGN_KEY: &str = "wg-share-foreign-fixture";
+    const EXPIRED_KEY: &str = "wg-share-expired-fixture";
+    for (id, token, expires) in [
+        (OWNER, DEVICE_KEY, "2999-01-01 00:00:00"),
+        (STRANGER, FOREIGN_KEY, "2999-01-01 00:00:00"),
+        (OWNER, EXPIRED_KEY, "2000-01-01 00:00:00"),
+    ] {
+        let hash = format!("{:x}", Sha256::digest(token.as_bytes()));
+        state.mysql.execute(
+            "INSERT INTO api_keys (user_id,key_hash,key_prefix,name,key_type,description,is_active,expires_at,last_used_at,created_at,updated_at) VALUES (?,?,'fixture','share-sync','personal','',TRUE,?,NOW(),NOW(),NOW())",
+            (id, hash, expires),
+        ).await?;
+    }
+    let auth = AppAuthenticator::new(state.authentication_services());
+    let routes = brz_http_server::handlers!(state = state.clone())?;
+    let server =
+        crate::http_server::Server::bind_with_authenticator("127.0.0.1:0".parse()?, routes, auth)
+            .await?;
+    let url = format!(
+        "http://{}/api/v1/assistant-shares/owner-sync",
+        server.local_addr()?
+    );
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let serving = tokio::spawn(server.serve_until(async {
+        let _ = stopped.await;
+    }));
+    let result =
+        check_owner_sync_credentials(state, &url, DEVICE_KEY, FOREIGN_KEY, EXPIRED_KEY).await;
+    let _ = stop.send(());
+    serving.await??;
+    result
+}
+
+async fn check_owner_sync_credentials(
+    state: &AppState,
+    url: &str,
+    device: &str,
+    foreign: &str,
+    expired: &str,
+) -> anyhow::Result<()> {
+    let header = jsonwebtoken::Header::default();
+    let key = jsonwebtoken::EncodingKey::from_secret(state.auth.jwt_key.as_bytes());
+    let expires = chrono::Utc::now().timestamp() + 300;
+    let session = jsonwebtoken::encode(
+        &header,
+        &json!({
+            "sub":format!("share-fixture-{OWNER}"), "exp":expires
+        }),
+        &key,
+    )?;
+    let task_token = jsonwebtoken::encode(
+        &header,
+        &json!({
+            "type":"task_token", "task_id":1, "subtask_id":1, "user_id":OWNER,
+            "user_name":format!("share-fixture-{OWNER}"), "exp":expires
+        }),
+        &key,
+    )?;
+    let body = json!({"root":assistant("data", "Newest prompt"), "expected_revision":3});
+    let client = brz_http::Client::new();
+    for (label, credential, owns_share) in [
+        ("owner device", device, true),
+        ("owner session", session.as_str(), true),
+        ("other account device", foreign, false),
+    ] {
+        let response = client.get(url)?.bearer_auth(credential).send().await?;
+        let status = response.status();
+        let list = response.json::<Value>().await?;
+        anyhow::ensure!(
+            status.as_u16() == 200,
+            "{label} list failed: {status}, {list}"
+        );
+        anyhow::ensure!(
+            list.as_array().is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|entry| entry["source"] == "data" && entry["revision"] == 3)
+                    == owns_share
+            }),
+            "{label} publication visibility: {list}"
+        );
+        let response = client
+            .put(url)?
+            .bearer_auth(credential)
+            .json(&body)
+            .send()
+            .await?;
+        let status = response.status();
+        let result = response.json::<Value>().await?;
+        anyhow::ensure!(
+            status.as_u16() == 200 && result["synced"] == owns_share,
+            "{label} sync result: {status}, {result}",
+        );
+    }
+    for credential in [expired, task_token.as_str()] {
+        let read = client.get(url)?.bearer_auth(credential).send().await?;
+        let write = client
+            .put(url)?
+            .bearer_auth(credential)
+            .json(&body)
+            .send()
+            .await?;
+        anyhow::ensure!(read.status().as_u16() == 401 && write.status().as_u16() == 401);
+    }
     Ok(())
 }

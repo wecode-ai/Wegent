@@ -1,3 +1,4 @@
+import { BrowserIssueWeworkLink } from './web-adapter/BrowserIssueWeworkLink'
 import { BrowserTaskDrafts } from './issue-detail/BrowserTaskDrafts'
 import type { BoardIssueCreateDefaults } from './project-board/projectBoardViews'
 import { isIssueVersionConflict } from './issue-detail/issueVersionConflict'
@@ -11,6 +12,7 @@ import type { RuntimeExecutionTarget } from './issue-detail/runtimeExecutionTarg
 
 import { collaborationTestIds } from './testIds'
 import { useMemo, useState, type ReactNode } from 'react'
+import { createScopedFlagRef } from './domFlagRefs'
 
 import {
   collaborationMessages,
@@ -41,6 +43,7 @@ import type {
   CollaborationIssue,
   CollaborationMember,
   CollaborationProject,
+  IssueCreateDialogOptions,
 } from './types'
 
 type Messages = (typeof collaborationMessages)['zh-CN'] | (typeof collaborationMessages)['en']
@@ -94,6 +97,7 @@ interface IssueDetailProps {
 
 interface IssueCreateProps {
   defaults?: BoardIssueCreateDefaults
+  dialogOptions?: IssueCreateDialogOptions
   api: IssueDetailProps['api']
   project: CollaborationProject
   allIssues: CollaborationIssue[]
@@ -115,6 +119,10 @@ const browserDueDateExtensions = {
   dueDateToSource: dueDateTimeLocalToSource,
 }
 
+const markIssueCreateOpen = createScopedFlagRef('data-collaboration-issue-create-open', element =>
+  element.closest<HTMLElement>('[data-collaboration-workbench]')
+)
+
 export function saveBrowserIssueAttachment(blob: Blob, filename: string): Promise<void> {
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
@@ -127,6 +135,7 @@ export function saveBrowserIssueAttachment(blob: Blob, filename: string): Promis
 
 export function IssueCreate({
   defaults,
+  dialogOptions,
   api,
   project,
   allIssues,
@@ -145,6 +154,7 @@ export function IssueCreate({
     createCollaborationTranslator(messages === collaborationMessages.en ? 'en' : 'zh-CN')
   return (
     <div
+      ref={markIssueCreateOpen}
       data-collaboration-issue-create-dialog=""
       data-testid={collaborationTestIds.createIssueDialog}
       data-execution-environment-readiness={environmentReadiness}
@@ -152,6 +162,7 @@ export function IssueCreate({
       <SharedIssueDetailEditor
         port={port}
         mode="create"
+        dialogOptions={dialogOptions}
         project={project as SharedEditorProject}
         allItems={allIssues as SharedEditorIssue[]}
         initialParent={defaults?.parent ?? null}
@@ -304,7 +315,18 @@ function BrowserIssueDetail({
             workspacePanelFill
             readFirst
             showPanelControls
-            headerActions={headerActions}
+            headerActions={
+              <>
+                {project && (
+                  <BrowserIssueWeworkLink
+                    project={project}
+                    issueId={issue.id}
+                    label={messages.openInWework}
+                  />
+                )}
+                {headerActions}
+              </>
+            }
             panelExpansion={panelExpansion}
             onOpenChildTask={onOpenRelatedIssue}
             onOpenRelatedIssue={onOpenRelatedIssue}
@@ -322,7 +344,7 @@ function BrowserIssueDetail({
                 if (isIssueVersionConflict(error)) void onConflict()
                 else onError()
               },
-              openAttachment: async (attachmentId, filename) => {
+              openAttachment: ({ id: attachmentId, display_name: filename }) => {
                 setAttachmentPreview({
                   issueId: issue.id,
                   attachmentId,

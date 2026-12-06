@@ -30,12 +30,13 @@ export function DshMenuActions({
   return (
     <div className={cn('contents', className)}>
       {actions.map(action => {
+        const testId = action.testId ?? `wework-menu-action-${action.id}`
         const button = (
           <ControlButton
             variant="unstyled"
             key={action.id}
             type="button"
-            data-testid={`wework-menu-action-${action.id}`}
+            data-testid={testId}
             disabled={disabled || !action.enabled}
             className={cn(
               'flex h-7 min-w-7 shrink-0 items-center justify-center gap-1.5 rounded-lg px-1.5 text-sm text-text-secondary transition-colors hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40',
@@ -58,11 +59,7 @@ export function DshMenuActions({
         )
         if (showLabels) return button
         return (
-          <Tooltip
-            key={action.id}
-            label={action.title}
-            testId={`wework-menu-action-${action.id}-tooltip`}
-          >
+          <Tooltip key={action.id} label={action.title} testId={`${testId}-tooltip`}>
             {button}
           </Tooltip>
         )

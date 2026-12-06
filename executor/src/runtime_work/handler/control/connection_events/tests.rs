@@ -33,6 +33,31 @@ fn seed_claude(handler: &RuntimeWorkRpcHandler, task: &str) -> RuntimeTaskLink {
 }
 
 #[test]
+fn expired_wait_is_projected_while_a_question_blocks_delivery() {
+    let _guard = crate::test_env::lock();
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path().to_str().unwrap());
+        let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        let link = seed(&handler, "caller");
+        handler.store.update_task("caller", |link| link.interaction_status = Some("waitingForUserInput".into()));
+        let wait = json!({"task_id":"caller","subscription_key":"wait","status":"armed","session":session::binding(&link).unwrap(),"intent":{"timeout_seconds":1},"source":{"enabledAfter":"2026-01-01T00:00:00Z"},"observation_id":"docs","match":{}});
+        handler.save_event_subscription("wait", &wait).unwrap();
+        let observation = json!({"sequence":1,"events":[{"sequence":1,"key":"late","event":{"at":"2026-01-01T00:00:01Z"}}]});
+        event_store::transact(&handler.event_subscription_path(), |state| {
+            assert!(!observations::capture_consumers(state, "docs", &observation));
+            Ok(())
+        }).unwrap();
+        handler.poll_conversation_subscription("wait", wait).await.unwrap();
+        let task = handler.get_task(&json!({"taskId":"caller"})).unwrap();
+        let projected = &task["task"]["runtimeHandle"]["connectionEventSubscriptions"][0];
+        assert_eq!(projected["status"], "pending");
+        assert_eq!(projected["wake_reason"], "timeout");
+        assert!(projected["operation_id"].is_null());
+    });
+}
+
+#[test]
 fn event_receipts_validate_host_facts_and_do_not_restart_accepted_execution() {
     use crate::runtime_work::handler::command_journal::{CommandState, RuntimeCommand};
     let _guard = crate::test_env::lock();
@@ -57,6 +82,7 @@ fn event_receipts_validate_host_facts_and_do_not_restart_accepted_execution() {
         request.extra.insert("user_id".into(), json!(user));
         apply_runtime_payload_metadata(&mut request, &payload);
         SpawnTurnRequest {
+            scoped_followup: None,
             platform_command: None,
             task_kind: None,
             local_task_id: "task".into(),
@@ -239,11 +265,11 @@ fn observations_share_collection_and_isolate_provider_accounts() {
         let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
         handler.configure_connection_host(json!({"url":format!("http://{address}/wework/connections/v1/rpc"),"token":"a".repeat(64)})).unwrap();
         let mut source = json!({"providerId":"documents","profile":"account-a","kind":"document","id":"doc","name":"Document","enabledAfter":"2026-11-15T00:00:00Z"});
-        let (first, sequence, _) = handler.attach_event_observation(&mut source).await.unwrap();
+        let (first, sequence, _) = handler.attach_event_observation(&mut source, None).await.unwrap();
         assert_eq!(sequence,0);
         let mut later = source.clone();
         later["enabledAfter"] = json!("2026-11-15T01:00:00Z");
-        let (second, _, _) = handler.attach_event_observation(&mut later).await.unwrap();
+        let (second, _, _) = handler.attach_event_observation(&mut later, None).await.unwrap();
         assert_eq!(first,second);
         let record = json!({"observation_id":first});
         let observed = handler.read_event_observation(&record,"tick-1",false).await.unwrap();
@@ -251,7 +277,7 @@ fn observations_share_collection_and_isolate_provider_accounts() {
         assert_eq!(calls.lock().unwrap().len(),3,"Each consumer activates independently and shares one collection");
         let mut other = source.clone();
         other["profile"] = json!("account-b");
-        assert_ne!(handler.attach_event_observation(&mut other).await.unwrap().0,first);
+        assert_ne!(handler.attach_event_observation(&mut other, None).await.unwrap().0,first);
         let key = observed["events"][0]["key"].as_str().unwrap().to_owned();
         handler.save_event_subscription("first",&json!({"task_id":"first-task","subscription_key":"first","status":"armed","source":source,"observation_id":first})).unwrap();
         handler.validate_resource_event_keys("first-task",std::slice::from_ref(&key)).unwrap();
@@ -412,21 +438,19 @@ fn current_goal_identity_phase_and_read_failures_govern_wait_cancellation() {
             event_store::Scope::TaskProjection("caller"),
             |state| Ok(state["operations"].clone()),
         ).unwrap();
+        let durable = event_store::read(
+            &handler.event_subscription_path(),
+            event_store::Scope::Task("caller"),
+            |state| Ok(state["operations"].clone()),
+        ).unwrap();
         for id in ["guided-reconcile", "guided-sync"] {
-            assert_eq!(projection[id]["status"], "delivered", "{id}");
-            assert_eq!(projection[id]["operation_id"], "event-operation");
+            assert!(projection[id].is_null(), "{id}");
+            assert_eq!(durable[id]["status"], "delivered", "{id}");
+            assert_eq!(durable[id]["operation_id"], "event-operation");
         }
         for id in ["guided-replaced", "guided-previous-session"] {
             assert!(projection[id].is_null(), "{id}");
-            assert_eq!(
-                event_store::read(
-                    &handler.event_subscription_path(),
-                    event_store::Scope::Row("operations", id),
-                    |state| Ok(state["operations"][id]["status"].clone()),
-                ).unwrap(),
-                "cancelled",
-                "{id}"
-            );
+            assert_eq!(durable[id]["status"], "cancelled", "{id}");
         }
         let mut link = handler.store.get_task("caller").unwrap();
         handler.set_claude_goal(&link, &initial);

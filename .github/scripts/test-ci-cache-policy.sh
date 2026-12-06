@@ -121,6 +121,8 @@ assert_warmup_case "Claude CLI lock" "$node_and_wework_target" \
 
 python_only="${warmup_all_false/python=false/python=true}"
 assert_warmup_case "uv lock" "$python_only" "backend/uv.lock"
+assert_warmup_case "knowledge doc converter uv lock" "$python_only" "knowledge_doc_converter/uv.lock"
+assert_warmup_case "knowledge runtime uv lock" "$python_only" "knowledge_runtime/uv.lock"
 
 executor_lock="${warmup_all_false/docker=false/docker=true}"
 executor_lock="${executor_lock/executor_rust=false/executor_rust=true}"
@@ -409,7 +411,8 @@ if [[ "$macos_warmup_section" != *'name: Warm Wework macOS Electron Build Cache'
   [[ "$macos_warmup_section" != *'runs-on: macos-15'* ]] ||
   [[ "$macos_warmup_section" != *"needs.changes.outputs.wework_target == 'true'"* ]] ||
   [[ "$macos_build_source" != *'uses: ./.github/actions/setup-rust-cache'* ]] ||
-  [[ "$macos_build_source" != *'wework-electron-app-v3-'* ]] ||
+  [[ "$macos_build_source" != *'wework-executor-release-target-v1-'* ]] ||
+  [[ "$macos_build_source" != *'wework-backend-dev-target-v1-'* ]] ||
   [[ "$macos_build_source" != *'pnpm-store-v2-'* ]] ||
   [[ "$macos_build_source" != *"'wework/electron/pnpm-lock.yaml'"* ]] ||
   [[ "$macos_build_source" != *'executor/target'* ]] ||
@@ -589,7 +592,8 @@ if ! sed -n '/^  executor-e2e-tests:/,/^  platform-e2e-summary:/p' \
   fail "Executor E2E must run Playwright from the immutable dependency image"
 fi
 
-executor_runtime_download="$(sed -n '/name: Download fork Executor E2E runtime/,/name: Restore fork Executor E2E runtime/p' "$workflow_dir/e2e-tests.yml")"
+executor_runtime_download="$(sed -n '/^  executor-e2e-tests:/,/^  platform-e2e-summary:/p' "$workflow_dir/e2e-tests.yml" |
+  sed -n '/name: Download Backend Rust E2E runtime/,/name: Restore fork Executor E2E runtime/p')"
 # GitHub expressions are matched literally in workflow source.
 # shellcheck disable=SC2016
 if ! grep -Fq '.github/scripts/download-actions-artifact.sh' <<<"$executor_runtime_download" ||
@@ -628,9 +632,13 @@ image = File.read(ARGV[1])
 %w[file xdg-utils pcmanfm openjdk-21-jre-headless gdb].each do |package|
   abort "Desktop image must install #{package}" unless image.lines.any? { |line| line.strip == "#{package} \\" }
 end
-%w[java keytool gdb pcmanfm].each do |binary|
+%w[gdb pcmanfm].each do |binary|
   abort "Core setup must verify #{binary}" unless commands.include?(binary)
 end
+
+cloud_steps = jobs.fetch('wework-desktop-cloud-e2e').fetch('steps')
+mailbox = cloud_steps.find { |step| step.fetch('if', '').include?("'stand-in-email'") && step.fetch('run', '').include?('java -version') }
+abort 'Cloud mailbox checkpoint must verify Java and keytool from the desktop image' unless mailbox && mailbox.fetch('run').include?('keytool -help')
 
 %w[gnome-keyring libsecret-tools xdotool].each do |package|
   abort "Desktop image must install #{package}" unless image.match?(/apt-get install[^\n]+\b#{Regexp.escape(package)}\b/)
@@ -774,7 +782,7 @@ if grep -Fq 'warm-wework-desktop-target:' "$warmup_workflow" ||
   ! grep -Fq 'restore-oci-runtime-binary.sh' "$desktop_build_action" ||
   ! grep -Fq 'ACTIONS_ARTIFACT_WORKFLOW=e2e-tests.yml' "$desktop_build_action" ||
   ! grep -Fq 'ACTIONS_ARTIFACT_HEAD_SHA="$RUNTIME_HEAD_SHA"' "$desktop_build_action" ||
-  ! grep -Fq 'restore_runtime executor executor-e2e-binary' "$desktop_build_action" ||
+  ! grep -Fq 'executor=(executor executor-e2e-binary' "$desktop_build_action" ||
   ! grep -Fq 'executor-e2e-binary wegent-executor' "$desktop_build_action" ||
   ! grep -Fq 'backend-rs-e2e-runtime wegent-backend-rs' "$desktop_build_action" ||
   ! grep -Fq 'WEWORK_E2E_PREBUILT_EXECUTOR_PATH' "$desktop_build_action" ||

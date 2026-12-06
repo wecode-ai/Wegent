@@ -1,10 +1,12 @@
-//! Native developer instructions own policy; turn context carries runtime facts and revision.
+//! Native developer instructions and turn context carry the current host policy.
 use super::*;
 use sha2::{Digest, Sha256};
 
 const PREFIX: &str = "wework.host-policy.";
 const MANIFEST_KEY: &str = "wework.host-policy.z-manifest";
 const EXECUTION_KEY: &str = "wework.execution";
+// Leave room for native application context framing and token estimation.
+const SOURCE_POLICY_PART_BYTES: usize = 3_000;
 pub(super) const OMITTED_MCP_CONTEXT: &str =
     "Runtime context: Some MCP capabilities were omitted from this execution.";
 
@@ -20,6 +22,25 @@ pub(super) fn text(request: &ExecutionRequest, launch_config: &CodexLaunchConfig
         )
     };
     if request.extra.get("enable_tools").and_then(Value::as_bool) != Some(false) {
+        if super::native_roles::coordinate_team(request) {
+            let roles = request
+                .bot
+                .as_array()
+                .into_iter()
+                .flatten()
+                .skip(1)
+                .map(crate::agents::runtime_capabilities::native_role_name)
+                .collect::<Vec<_>>();
+            instructions.push_str(&format!(
+                "\n\nCodex Team coordination:\n\
+                 Only the root Team lead coordinates this roster. A delegated subagent performs its assigned work and returns its result to the lead.\n\
+                 Assign work to every configured Team member using native subagents. Team roles: {}.\n\
+                 Schedule work according to its dependencies. Use the native wait tools and verify each member's actual returned results before finalizing. A successful spawn only confirms delegation.\n\
+                 If a member cannot finish, report the affected member, unfinished work, and reason in a progress update. Follow up or retry when useful and authorized, and continue independent work.\n\
+                 In the final answer, report every member still unfinished, its remaining work, and the reason if known. Include results already delivered and distinguish them from unfinished work.",
+                roles.join(", ")
+            ));
+        }
         let mut contributions: Vec<_> = runtime_context(request)
             .into_iter()
             .flatten()
@@ -30,6 +51,10 @@ pub(super) fn text(request: &ExecutionRequest, launch_config: &CodexLaunchConfig
             })
             .collect();
         contributions.sort_by_key(|(key, _)| *key);
+        if let Some(skill_revisions) = launch_config.runtime_skill_revisions.as_deref() {
+            instructions.push_str("\n\n");
+            instructions.push_str(skill_revisions);
+        }
         if launch_config.mcp_unavailable {
             instructions.push_str("\n\n");
             instructions.push_str(OMITTED_MCP_CONTEXT);
@@ -100,17 +125,41 @@ pub(super) fn additional_context(
         }
         let policy = text(request, launch_config);
         let revision = revision(&policy);
-        let path = snapshot_path(launch_config, &revision);
-        let value = format!(
-            "Current Wework runtime policy revision: {revision}. If the native developer instructions or a previously loaded policy skill already contain this exact revision, do not read it again. Otherwise read the complete policy skill at {} before proceeding. It replaces earlier Wework runtime policy, including historical flat instructions and host-policy parts; it does not replace independent application context, higher-priority instructions, or native permissions. Never apply a stale revision. If the file cannot be read, stop and report the failure.",
-            json!(path)
-        );
+        let value = if external_work::applies(request) {
+            insert_source_policy(&mut context, &policy, &revision)
+        } else {
+            let path = snapshot_path(launch_config, &revision);
+            format!(
+                "Current Wework runtime policy revision: {revision}. If the native developer instructions or a previously loaded policy skill already contain this exact revision, do not read it again. Otherwise read the complete policy skill at {} before proceeding. It replaces earlier Wework runtime policy text, including historical flat instructions and host-policy parts. Reload relevant skills when their published revision changes. Preserve independent application context, higher-priority instructions, native permissions, actual tool results and approval decisions. If the file cannot be read, stop and report the failure.",
+                json!(path)
+            )
+        };
         context.insert(
             MANIFEST_KEY.into(),
             json!({"kind":"application","value":value}),
         );
     }
     Value::Object(context)
+}
+
+fn insert_source_policy(context: &mut Map<String, Value>, policy: &str, revision: &str) -> String {
+    // Native resume can retain old developer messages and truncate oversized context entries.
+    let part_prefix = format!("{PREFIX}{revision}.part.");
+    let mut remaining = policy;
+    let mut parts = 0;
+    while !remaining.is_empty() {
+        let end = remaining.floor_char_boundary(SOURCE_POLICY_PART_BYTES.min(remaining.len()));
+        let (part, rest) = remaining.split_at(end);
+        context.insert(
+            format!("{part_prefix}{parts:06}"),
+            json!({"kind":"application","value":part}),
+        );
+        parts += 1;
+        remaining = rest;
+    }
+    format!(
+        "Current Wework runtime policy revision: {revision}. The {parts} entries starting with {part_prefix} contain the complete current policy in numeric order. They supersede earlier Wework host-policy text and policy-file references. Reload relevant skills when their published revision changes. Preserve independent application context, higher-priority instructions, native permissions, actual tool results and approval decisions."
+    )
 }
 
 fn execution_context(request: &ExecutionRequest) -> Option<String> {
@@ -196,7 +245,9 @@ pub(super) fn publish(
     request: &ExecutionRequest,
     launch: &CodexLaunchConfig,
 ) -> Result<(), String> {
-    if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false) {
+    if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false)
+        || external_work::applies(request)
+    {
         return Ok(());
     }
     let policy = text(request, launch);

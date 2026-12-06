@@ -1,6 +1,6 @@
 ---
 name: wework-project-space
-description: Discover, read or update Wework project spaces and Issues (事项, Issue, 看板事项), attachments, deliveries and members, with or without a bound project or Issue. Personal tasks (个人任务) and conversations (会话) use wework-runtime conversations instead.
+description: Discover, read or update Wework project spaces and Issues (事项), attachments, deliveries and members, with or without a binding. Personal tasks/conversations use wework-runtime conversations.
 ---
 
 # Wework project space
@@ -19,6 +19,12 @@ Project Issues (事项, Issue, 看板事项) are board items, distinct from pers
 7. Do not claim Issue content is unavailable until the matching `wework_space` call returns an error.
 
 Human assignee changes notify the new owner by default. Do not send a duplicate notification. For user-requested alerts or automation conditions, use `send_notification`; omit `recipient_user_id` to notify the authenticated user.
+
+## Project members
+
+Use the project's `space` reference with `list_space_members` for the human roster, direct and inherited roles, project duties, membership mode and version. For “add yingeng to this project”, check the roster, then use `search_space_member_candidates` for active accounts. Use a unique exact username match; clarify ambiguous identities before writing. Call `add_space_member` with the account ID; the default role is Developer. Report an existing membership with its current role.
+
+Use `update_space_member` for an explicitly requested role or duty change. Removing a direct grant with `remove_space_member` can restore an inherited role; report the resulting access. Change inheritance using `update_space` with the current project version and `membership_mode` (`inherit` or `restricted`). Local projects have no shared member administration. Issue assignment uses `get_assignment_candidates`.
 
 ## Batch work and complete review
 

@@ -1,9 +1,11 @@
 ;(() => {
+  __WEWORK_VISIBILITY_HELPER__
   const rawOptions = __WEWORK_INSPECT_OPTIONS__
   const now = Date.now()
   const warnings = []
   const frames = []
   const nodes = []
+  let ancestorCache = createAncestorVisibilityCache()
   const defaults = {
     mode: 'compact',
     interactiveOnly: false,
@@ -22,6 +24,44 @@
   options.maxValueChars = clampNumber(options.maxValueChars, 0, 500, defaults.maxValueChars)
   options.viewportMargin = clampNumber(options.viewportMargin, 0, 3000, defaults.viewportMargin)
 
+  const SKIP_SUBTREE_TAGS = new Set([
+    'script',
+    'style',
+    'template',
+    'noscript',
+    'head',
+    'meta',
+    'link',
+    'title',
+    'defs',
+    'lineargradient',
+    'radialgradient',
+    'clippath',
+    'mask',
+    'filter',
+    'pattern',
+    'metadata',
+    'desc',
+    'symbol',
+  ])
+  const INCLUDED_STRUCTURAL_ROLES = new Set([
+    'heading',
+    'banner',
+    'navigation',
+    'main',
+    'contentinfo',
+    'form',
+    'table',
+    'list',
+    'listitem',
+    'status',
+    'alert',
+    'log',
+    'text',
+    'iframe',
+    'fileUpload',
+  ])
+
   const agent = ensureAgent()
   cleanupRegistries(agent, now)
   const inspectId = `wk-inspect-${now}-${agent.inspectSequence++}`
@@ -36,17 +76,23 @@
     refs: {},
   }
 
-  collectDocument(document, {
-    frameId: 'main',
-    parentFrameId: null,
-    depth: 0,
-    originX: 0,
-    originY: 0,
-    scaleX: 1,
-    scaleY: 1,
-    frameRect: null,
-    frameElement: null,
-  })
+  try {
+    collectDocument(document, {
+      frameId: 'main',
+      parentFrameId: null,
+      depth: 0,
+      originX: 0,
+      originY: 0,
+      scaleX: 1,
+      scaleY: 1,
+      frameRect: null,
+      frameElement: null,
+    })
+  } finally {
+    // The ref resolver outlives this observation. Release traversal caches so
+    // discarded DOM nodes are not retained by its enclosing context.
+    ancestorCache = null
+  }
 
   const sortedNodes = rankNodes(nodes).slice(0, options.maxNodes)
   const truncated = nodes.length > sortedNodes.length
@@ -88,7 +134,10 @@
     )
   }
 
-  const textPreview = redactText(document.body?.innerText || '').slice(0, options.maxTextChars)
+  const textPreview =
+    options.maxTextChars > 0 && options.includeTextPreview !== false
+      ? redactText(document.body?.innerText || '').slice(0, options.maxTextChars)
+      : ''
   const viewport = viewportInfo()
   if (viewport.visualViewport && viewport.visualViewport.scale !== 1) {
     warnings.push(
@@ -169,37 +218,54 @@
 
   function walkElement(element, doc, context) {
     if (nodes.length >= options.maxNodes * 2) return
-    const node = inspectElement(element, doc, context)
-    if (node && shouldIncludeNode(node)) {
-      nodes.push(node)
+    const tagName = domTagName(element)
+    if (!tagName || SKIP_SUBTREE_TAGS.has(tagName)) return
+    if (!options.includeHidden && domHasAttribute(element, 'hidden')) return
+    const cached = options.includeHidden
+      ? null
+      : cachedSubtreeVisibilityBlocker(element, ancestorCache)
+    if (cached) {
+      rememberVisibilityBlocker(element, ancestorCache, cached)
+    } else {
+      const node = inspectElement(element, doc, context, tagName)
+      if (node && shouldIncludeNode(node)) nodes.push(node)
     }
+    if (pruneInvisibleSubtree(element)) return
 
-    if (element.shadowRoot) {
-      for (const child of Array.from(element.shadowRoot.children)) {
+    const shadow = domShadowRoot(element)
+    if (shadow) {
+      for (const child of Array.from(shadow.children)) {
         walkElement(child, doc, context)
+        if (pruneInvisibleSubtree(element)) return
       }
     }
 
-    if (element.tagName?.toLowerCase() === 'iframe') {
-      collectFrame(element, context)
+    if (options.includeHidden || !ancestorCache.blockers.get(element)) {
+      if (tagName === 'iframe' || tagName === 'frame') collectFrame(element, context)
+      if (options.includeTextBlocks && !isFormControl(element)) {
+        collectDirectText(element, doc, context, tagName)
+      }
     }
 
-    if (options.includeTextBlocks && !isFormControl(element)) {
-      collectDirectText(element, doc, context)
-    }
-
-    for (const child of Array.from(element.children || [])) {
+    for (const child of Array.from(domChildren(element))) {
+      if (pruneInvisibleSubtree(element)) return
       walkElement(child, doc, context)
     }
   }
 
+  function pruneInvisibleSubtree(element) {
+    return !options.includeHidden && canPruneVisibilitySubtree(element, ancestorCache)
+  }
+
   function collectFrame(iframe, context) {
     const rect = rectFor(iframe, context)
+    const blocker = elementVisibilityBlocker(iframe, rect, null, ancestorCache)
+    if (!options.includeHidden && blocker) return
     const frameId = `frame-${frames.length}`
     try {
       const childDoc = iframe.contentDocument
       if (!childDoc) throw new Error('frame document unavailable')
-      const localRect = iframe.getBoundingClientRect()
+      const localRect = domRect(iframe)
       const frameMetrics = frameContentMetrics(iframe, localRect)
       if (!isAxisAlignedTransform(iframe)) {
         warnings.push(
@@ -243,13 +309,13 @@
         frameId: context.frameId,
         role: 'iframe',
         name: trimText(
-          iframe.title || iframe.getAttribute('aria-label') || iframe.src || 'iframe',
+          iframe.title || domAttribute(iframe, 'aria-label') || iframe.src || 'iframe',
           options.maxNameChars
         ),
         tagName: 'iframe',
         states: [],
         rect,
-        visible: true,
+        visible: !blocker,
         inViewport: intersectsViewport(rect, 0),
         actionable: false,
         warnings: [warning('cross_origin_frame_unavailable', 'Frame contents are unavailable.')],
@@ -258,22 +324,27 @@
     }
   }
 
-  function inspectElement(element, doc, context) {
-    const tagName = (element.tagName || '').toLowerCase()
-    if (!tagName || tagName === 'script' || tagName === 'style' || tagName === 'template') {
+  function inspectElement(element, doc, context, tagName = domTagName(element)) {
+    if (!tagName || SKIP_SUBTREE_TAGS.has(tagName)) {
       return null
     }
     const role = inferRole(element)
+    const actionableRole = isActionableRole(role, element)
+    if (!actionableRole && (options.interactiveOnly || !INCLUDED_STRUCTURAL_ROLES.has(role))) {
+      return null
+    }
+    const rect = rectFor(element, context)
+    const visibility = visibilityFor(element, rect, doc, actionableRole)
+    if (!options.includeHidden && !visibility.visible) {
+      return null
+    }
     const states = statesFor(element, doc)
     const name = accessibleName(element, role, doc)
-    const rect = rectFor(element, context)
-    const visibility = visibilityFor(element, rect, doc)
     const href = hrefFor(element)
     const value = valueFor(element)
     const inputType =
-      tagName === 'input' ? (element.getAttribute('type') || 'text').toLowerCase() : undefined
+      tagName === 'input' ? (domAttribute(element, 'type') || 'text').toLowerCase() : undefined
     const upload = uploadInfoFor(element, inputType)
-    const actionableRole = isActionableRole(role, element)
     const disabled = states.includes('disabled')
     const readonly = states.includes('readonly')
     const nodeWarnings = [...visibility.warnings]
@@ -296,7 +367,13 @@
       !(readonly && ['textbox', 'combobox'].includes(role))
 
     return {
-      rank: rankFor(role, visibility, actionable, doc.activeElement === element),
+      rank: rankFor(
+        role,
+        visibility,
+        actionable,
+        doc.activeElement === element,
+        disabled || readonly
+      ),
       index: -1,
       inspectId,
       frameId: context.frameId,
@@ -305,7 +382,7 @@
       text: textFor(element, role),
       value,
       placeholder:
-        trimText(element.getAttribute?.('placeholder') || '', options.maxNameChars) || undefined,
+        trimText(domAttribute(element, 'placeholder') || '', options.maxNameChars) || undefined,
       href,
       tagName,
       inputType,
@@ -321,17 +398,18 @@
     }
   }
 
-  function collectDirectText(element, doc, context) {
+  function collectDirectText(element, doc, context, tagName = domTagName(element)) {
     if (nodes.length >= options.maxNodes * 2) return
-    if (['button', 'a', 'label', 'option'].includes(element.tagName?.toLowerCase())) return
-    const text = Array.from(element.childNodes || [])
-      .filter(child => child.nodeType === Node.TEXT_NODE)
-      .map(child => normalizeWhitespace(child.textContent || ''))
-      .filter(Boolean)
-      .join(' ')
+    if (['button', 'a', 'label', 'option'].includes(tagName)) return
+    let text = ''
+    for (const child of Array.from(domChildNodes(element))) {
+      if (domNodeType(child) !== 3) continue
+      const piece = normalizeWhitespace(domTextContent(child) || '')
+      if (piece) text = text ? `${text} ${piece}` : piece
+    }
     if (text.length < 2) return
     const rect = rectFor(element, context)
-    const visibility = visibilityFor(element, rect, doc)
+    const visibility = visibilityFor(element, rect, doc, false)
     if (!visibility.visible || !visibility.inViewport) return
     nodes.push({
       rank: 90,
@@ -341,7 +419,7 @@
       role: 'text',
       name: trimText(text, options.maxNameChars),
       text: trimText(text, options.maxNameChars),
-      tagName: element.tagName.toLowerCase(),
+      tagName,
       states: [],
       rect,
       visible: visibility.visible,
@@ -357,32 +435,18 @@
     if (options.interactiveOnly) return node.actionable
     if (node.actionable) return true
     if (!options.includeHidden && !node.visible) return false
-    return [
-      'heading',
-      'banner',
-      'navigation',
-      'main',
-      'contentinfo',
-      'form',
-      'table',
-      'list',
-      'listitem',
-      'status',
-      'alert',
-      'log',
-      'text',
-      'iframe',
-      'fileUpload',
-    ].includes(node.role)
+    if (node.states?.includes('disabled') || node.states?.includes('readonly')) return true
+    return INCLUDED_STRUCTURAL_ROLES.has(node.role)
   }
 
   function inferRole(element) {
-    const explicit = element.getAttribute?.('role')
+    const explicit = domAttribute(element, 'role')
     if (explicit) return explicit.trim().split(/\s+/)[0]
-    const tag = element.tagName?.toLowerCase()
-    const type = (element.getAttribute?.('type') || '').toLowerCase()
+    const tag = domTagName(element)
+    const type = (domAttribute(element, 'type') || '').toLowerCase()
     if (/^h[1-6]$/.test(tag)) return 'heading'
-    if (tag === 'a' && element.hasAttribute('href')) return 'link'
+    if (tag === 'a' && (domHasAttribute(element, 'href') || domHasAttribute(element, 'xlink:href')))
+      return 'link'
     if (tag === 'button') return 'button'
     if (tag === 'textarea') return 'textbox'
     if (tag === 'select') return 'combobox'
@@ -411,8 +475,8 @@
     return 'generic'
   }
 
-  function accessibleName(element, role, doc = element.ownerDocument) {
-    const labelledBy = element.getAttribute?.('aria-labelledby')
+  function accessibleName(element, role, doc = domOwnerDocument(element)) {
+    const labelledBy = domAttribute(element, 'aria-labelledby')
     if (labelledBy) {
       const label = labelledBy
         .split(/\s+/)
@@ -421,10 +485,10 @@
       if (normalizeWhitespace(label)) return normalizeWhitespace(label)
     }
     for (const attr of ['aria-label', 'alt', 'title']) {
-      const value = element.getAttribute?.(attr)
+      const value = domAttribute(element, attr)
       if (normalizeWhitespace(value)) return normalizeWhitespace(value)
     }
-    const tag = element.tagName?.toLowerCase()
+    const tag = domTagName(element)
     if (tag === 'input' || tag === 'textarea' || tag === 'select') {
       const id = element.id
       if (id) {
@@ -440,20 +504,28 @@
       ) {
         return normalizeWhitespace(wrappingLabel.innerText || wrappingLabel.textContent)
       }
-      if (normalizeWhitespace(element.getAttribute('placeholder'))) {
-        return normalizeWhitespace(element.getAttribute('placeholder'))
+      if (normalizeWhitespace(domAttribute(element, 'placeholder'))) {
+        return normalizeWhitespace(domAttribute(element, 'placeholder'))
       }
     }
     if (['button', 'link', 'heading', 'checkbox', 'radio', 'tab', 'menuitem'].includes(role)) {
-      return normalizeWhitespace(element.innerText || element.textContent || '')
+      return normalizeWhitespace(domInnerText(element) || domTextContent(element) || '')
     }
-    return normalizeWhitespace(element.innerText || element.textContent || '')
+    return normalizeWhitespace(domInnerText(element) || domTextContent(element) || '')
   }
 
-  function statesFor(element, doc = element.ownerDocument) {
+  function statesFor(element, doc = domOwnerDocument(element)) {
     const states = []
-    if (element.disabled || element.closest?.('fieldset[disabled]')) states.push('disabled')
-    if (element.readOnly) states.push('readonly')
+    if (
+      element.disabled ||
+      domAttribute(element, 'aria-disabled') === 'true' ||
+      element.closest?.('fieldset[disabled]')
+    ) {
+      states.push('disabled')
+    }
+    if (element.readOnly || domAttribute(element, 'aria-readonly') === 'true') {
+      states.push('readonly')
+    }
     if (element.checked) states.push('checked')
     if (element.selected) states.push('selected')
     if (element.open) states.push('open')
@@ -463,17 +535,18 @@
       ['aria-selected', 'selected'],
       ['aria-checked', 'checked'],
     ]) {
-      const value = element.getAttribute?.(attr)
+      const value = domAttribute(element, attr)
       if (value === 'true') states.push(state)
       if (value === 'false' && attr === 'aria-expanded') states.push('collapsed')
     }
     if (doc.activeElement === element) states.push('focused')
-    if (element.hidden || element.getAttribute?.('aria-hidden') === 'true') states.push('hidden')
+    if (domHasAttribute(element, 'hidden') || domAttribute(element, 'aria-hidden') === 'true')
+      states.push('hidden')
     return Array.from(new Set(states))
   }
 
   function rectFor(element, context) {
-    const rect = element.getBoundingClientRect()
+    const rect = domRect(element)
     return {
       x: round(context.originX + context.scaleX * rect.x),
       y: round(context.originY + context.scaleY * rect.y),
@@ -483,46 +556,28 @@
   }
 
   function viewportRectFor(element) {
-    const localRect = element.getBoundingClientRect()
+    const localRect = domRect(element)
     let originX = 0
     let originY = 0
     let scaleX = 1
     let scaleY = 1
-    let doc = element.ownerDocument
+    let doc = domOwnerDocument(element)
     for (let depth = 0; depth < 20; depth++) {
       const frame = safeFrameElement(doc.defaultView)
       if (!frame) break
-      const frameRect = frame.getBoundingClientRect()
+      const frameRect = domRect(frame)
       const metrics = frameContentMetrics(frame, frameRect)
       originX += scaleX * (frameRect.x + metrics.left * metrics.scaleX)
       originY += scaleY * (frameRect.y + metrics.top * metrics.scaleY)
       scaleX *= metrics.scaleX
       scaleY *= metrics.scaleY
-      doc = frame.ownerDocument
+      doc = domOwnerDocument(frame)
     }
     return {
       x: round(originX + scaleX * localRect.x),
       y: round(originY + scaleY * localRect.y),
       width: round(localRect.width * scaleX),
       height: round(localRect.height * scaleY),
-    }
-  }
-
-  function frameContentMetrics(frame, rect) {
-    const style = frame.ownerDocument.defaultView.getComputedStyle(frame)
-    const paddingLeft = Number.parseFloat(style.paddingLeft) || 0
-    const paddingRight = Number.parseFloat(style.paddingRight) || 0
-    const paddingTop = Number.parseFloat(style.paddingTop) || 0
-    const paddingBottom = Number.parseFloat(style.paddingBottom) || 0
-    const layoutWidth = Number(frame.offsetWidth) || rect.width
-    const layoutHeight = Number(frame.offsetHeight) || rect.height
-    return {
-      scaleX: layoutWidth > 0 && rect.width > 0 ? rect.width / layoutWidth : 1,
-      scaleY: layoutHeight > 0 && rect.height > 0 ? rect.height / layoutHeight : 1,
-      left: frame.clientLeft + paddingLeft,
-      top: frame.clientTop + paddingTop,
-      width: Math.max(0, frame.clientWidth - paddingLeft - paddingRight),
-      height: Math.max(0, frame.clientHeight - paddingTop - paddingBottom),
     }
   }
 
@@ -535,7 +590,7 @@
   }
 
   function isAxisAlignedTransform(element) {
-    const view = element.ownerDocument?.defaultView
+    const view = domOwnerDocument(element)?.defaultView
     const transform = view?.getComputedStyle(element).transform
     if (!transform || transform === 'none') return true
     const values = transform.match(/matrix(3d)?\(([^)]+)\)/i)
@@ -547,23 +602,52 @@
     })
   }
 
-  function visibilityFor(element, rect, doc) {
-    const style = doc.defaultView.getComputedStyle(element)
+  function visibilityFor(element, rect, doc, requireHitTest = true) {
     const hasBox = rect.width > 0 && rect.height > 0
-    const hidden =
-      style.display === 'none' ||
-      style.visibility === 'hidden' ||
-      style.visibility === 'collapse' ||
-      Number(style.opacity || '1') <= 0.01 ||
-      element.hidden
+    if (!hasBox || domHasAttribute(element, 'hidden')) {
+      // A zero-sized descendant can reveal a display:none ancestor, allowing
+      // the remainder of that genuinely hidden branch to be pruned.
+      if (!hasBox) elementVisibilityBlocker(element, rect, null, ancestorCache)
+      return {
+        visible: false,
+        inViewport: false,
+        clipped: false,
+        occluded: false,
+        receivesPointerEvents: false,
+        rect,
+        visibleRatio: 0,
+        hitTest: { sampleCount: 0, hitCount: 0, centerHit: false },
+        warnings: [],
+      }
+    }
+    const inViewportMargin = intersectsViewport(rect, options.viewportMargin)
+    if (!inViewportMargin && !options.includeHidden) {
+      return {
+        visible: false,
+        inViewport: false,
+        clipped: false,
+        occluded: false,
+        receivesPointerEvents: true,
+        rect,
+        visibleRatio: 0,
+        hitTest: { sampleCount: 0, hitCount: 0, centerHit: false },
+        warnings: [],
+      }
+    }
+    const style = doc.defaultView.getComputedStyle(element)
+    const blocker = elementVisibilityBlocker(element, rect, style, ancestorCache)
     const inViewport = intersectsViewport(rect, 0)
-    const visible = hasBox && !hidden && intersectsViewport(rect, options.viewportMargin)
+    const visible = !blocker && inViewportMargin
     const visibleRatio = visibleAreaRatio(rect)
     const receivesPointerEvents = style.pointerEvents !== 'none'
-    const hitTest = hitTestFor(element, rect, doc, inViewport)
-    const occluded = visible && inViewport && hitTest.sampleCount > 0 && hitTest.hitCount === 0
+    const hitTest =
+      requireHitTest && visible && inViewport && receivesPointerEvents
+        ? hitTestFor(element, rect, doc, inViewport)
+        : { sampleCount: 0, hitCount: 0, centerHit: false }
+    const occluded =
+      requireHitTest && visible && inViewport && hitTest.sampleCount > 0 && hitTest.hitCount === 0
     const visibilityWarnings = []
-    if (visible && inViewport && !hitTest.centerHit && hitTest.hitCount > 0) {
+    if (requireHitTest && visible && inViewport && !hitTest.centerHit && hitTest.hitCount > 0) {
       visibilityWarnings.push(
         warning(
           'center_point_occluded',
@@ -571,7 +655,13 @@
         )
       )
     }
-    if (visible && inViewport && hitTest.sampleCount === 0) {
+    if (
+      requireHitTest &&
+      visible &&
+      inViewport &&
+      receivesPointerEvents &&
+      hitTest.sampleCount === 0
+    ) {
       visibilityWarnings.push(
         warning('hit_test_unavailable', 'DOM hit testing could not sample this element.')
       )
@@ -593,7 +683,7 @@
     if (rect.width <= 0 || rect.height <= 0 || !inViewport) {
       return { sampleCount: 0, hitCount: 0, centerHit: false }
     }
-    const localRect = element.getBoundingClientRect()
+    const localRect = domRect(element)
     const view = doc.defaultView || window
     const padding = Math.min(4, localRect.width / 4, localRect.height / 4)
     const samples = [
@@ -606,16 +696,28 @@
     let hitCount = 0
     let centerHit = false
     let topElementSummary
+    let checked = 0
     for (const [x, y, center] of samples) {
+      checked++
       const hit = deepestElementFromPoint(doc, x, y)
       if (!topElementSummary && hit) topElementSummary = summarizeElement(hit)
       if (isHitAccepted(element, hit) && ancestorFramesAccept(element, x, y)) {
         hitCount++
-        if (center) centerHit = true
+        if (center) {
+          centerHit = true
+          // The center point is reachable, so corner sampling cannot change
+          // occlusion or center-occlusion warnings.
+          return {
+            sampleCount: checked,
+            hitCount,
+            centerHit,
+            topElementSummary,
+          }
+        }
       }
     }
     return {
-      sampleCount: samples.length,
+      sampleCount: checked,
       hitCount,
       centerHit,
       topElementSummary,
@@ -623,17 +725,17 @@
   }
 
   function ancestorFramesAccept(element, localX, localY) {
-    let doc = element.ownerDocument
+    let doc = domOwnerDocument(element)
     let x = localX
     let y = localY
     for (let depth = 0; depth < 20; depth++) {
       const frame = safeFrameElement(doc.defaultView)
       if (!frame) return true
-      const frameRect = frame.getBoundingClientRect()
+      const frameRect = domRect(frame)
       const metrics = frameContentMetrics(frame, frameRect)
       x = frameRect.x + metrics.scaleX * (metrics.left + x)
       y = frameRect.y + metrics.scaleY * (metrics.top + y)
-      const parentDoc = frame.ownerDocument
+      const parentDoc = domOwnerDocument(frame)
       const hit = deepestElementFromPoint(parentDoc, x, y)
       if (!isHitAccepted(frame, hit)) return false
       doc = parentDoc
@@ -643,8 +745,9 @@
 
   function deepestElementFromPoint(doc, x, y) {
     let element = doc.elementFromPoint(x, y)
-    while (element?.shadowRoot) {
-      const nested = element.shadowRoot.elementFromPoint(x, y)
+    let shadow
+    while ((shadow = domShadowRoot(element))) {
+      const nested = shadow.elementFromPoint(x, y)
       if (!nested || nested === element) break
       element = nested
     }
@@ -654,8 +757,8 @@
   function isHitAccepted(element, hit) {
     if (!hit) return false
     if (hit === element || element.contains(hit)) return true
-    if (hit.tagName?.toLowerCase() === 'label' && hit.control === element) return true
-    if (element.tagName?.toLowerCase() === 'label' && element.contains(hit)) return true
+    if (domTagName(hit) === 'label' && hit.control === element) return true
+    if (domTagName(element) === 'label' && element.contains(hit)) return true
     const root = hit.getRootNode?.()
     return Boolean(root?.host && (root.host === element || element.contains(root.host)))
   }
@@ -666,12 +769,19 @@
         'button',
         'link',
         'textbox',
+        'searchbox',
+        'spinbutton',
         'checkbox',
         'radio',
+        'switch',
         'combobox',
         'slider',
         'menuitem',
+        'menuitemcheckbox',
+        'menuitemradio',
+        'option',
         'tab',
+        'treeitem',
       ].includes(role)
     ) {
       return true
@@ -679,9 +789,10 @@
     return Boolean(element.onclick || element.isContentEditable || element.tabIndex >= 0)
   }
 
-  function rankFor(role, visibility, actionable, focused) {
+  function rankFor(role, visibility, actionable, focused, nonInteractiveControl = false) {
     if (focused) return 0
     if (actionable && visibility.inViewport) return 10
+    if (nonInteractiveControl && visibility.inViewport) return 20
     if (['heading', 'main', 'navigation', 'banner', 'contentinfo', 'form'].includes(role)) return 30
     if (['status', 'alert', 'log'].includes(role)) return 50
     if (actionable) return 40
@@ -779,9 +890,9 @@
       return { ok: false, errorCode: 'stale_ref', message: 'Inspect target is detached.' }
     }
     const role = inferRole(element)
-    const doc = element.ownerDocument
+    const doc = domOwnerDocument(element)
     const name = trimText(accessibleName(element, role, doc), options.maxNameChars)
-    const localRect = element.getBoundingClientRect()
+    const localRect = domRect(element)
     const rect = {
       x: round(localRect.x),
       y: round(localRect.y),
@@ -790,11 +901,11 @@
     }
     const fingerprint = fingerprintFor(
       {
-        tagName: element.tagName.toLowerCase(),
+        tagName: domTagName(element),
         role,
         inputType:
-          element.tagName.toLowerCase() === 'input'
-            ? (element.getAttribute('type') || 'text').toLowerCase()
+          domTagName(element) === 'input'
+            ? (domAttribute(element, 'type') || 'text').toLowerCase()
             : undefined,
         name,
         href: hrefFor(element),
@@ -896,15 +1007,17 @@
     if (!['heading', 'text', 'button', 'link', 'listitem', 'status', 'alert', 'log'].includes(role))
       return undefined
     return (
-      trimText(redactText(element.innerText || element.textContent || ''), options.maxNameChars) ||
-      undefined
+      trimText(
+        redactText(domInnerText(element) || domTextContent(element) || ''),
+        options.maxNameChars
+      ) || undefined
     )
   }
 
   function valueFor(element) {
-    const tag = element.tagName?.toLowerCase()
+    const tag = domTagName(element)
     if (!['input', 'textarea', 'select'].includes(tag)) return undefined
-    const type = (element.getAttribute('type') || '').toLowerCase()
+    const type = (domAttribute(element, 'type') || '').toLowerCase()
     if (['password', 'hidden'].includes(type)) return type === 'password' ? '[redacted]' : undefined
     if (type === 'file') {
       const files = Array.from(element.files || [])
@@ -916,13 +1029,13 @@
   }
 
   function uploadInfoFor(element, inputType) {
-    if (element.tagName?.toLowerCase() !== 'input' || inputType !== 'file') return undefined
+    if (domTagName(element) !== 'input' || inputType !== 'file') return undefined
     const files = Array.from(element.files || [])
       .map(file => file.name)
       .filter(Boolean)
       .slice(0, 10)
     return {
-      accept: trimText(element.getAttribute('accept') || '', 120) || undefined,
+      accept: trimText(domAttribute(element, 'accept') || '', 120) || undefined,
       multiple: Boolean(element.multiple),
       fileCount: element.files?.length || 0,
       fileNames: files,
@@ -931,7 +1044,7 @@
   }
 
   function hrefFor(element) {
-    if (element.tagName?.toLowerCase() !== 'a') return undefined
+    if (domTagName(element) !== 'a') return undefined
     return element.href ? safeUrl(element.href) : undefined
   }
 
@@ -948,12 +1061,12 @@
   function safeUrl(value) {
     try {
       const parsed = new URL(value, location.href)
-      const queryKeys = Array.from(parsed.searchParams.keys())
-      parsed.search = queryKeys.length
-        ? `?${queryKeys.map(key => `${encodeURIComponent(key)}=`).join('&')}`
-        : ''
+      const queryPairs = Array.from(parsed.searchParams.entries()).map(([key, paramValue]) =>
+        paramValue ? `${encodeURIComponent(key)}=[redacted]` : `${encodeURIComponent(key)}=`
+      )
+      parsed.search = ''
       parsed.hash = ''
-      return parsed.href
+      return queryPairs.length ? `${parsed.href}?${queryPairs.join('&')}` : parsed.href
     } catch {
       return String(value || '').split('#')[0]
     }
@@ -986,11 +1099,14 @@
 
   function summarizeElement(element) {
     return {
-      tagName: element.tagName?.toLowerCase() || '',
-      role: element.getAttribute?.('role') || undefined,
+      tagName: domTagName(element) || '',
+      role: domAttribute(element, 'role') || undefined,
       name:
         trimText(
-          element.getAttribute?.('aria-label') || element.innerText || element.textContent || '',
+          domAttribute(element, 'aria-label') ||
+            domInnerText(element) ||
+            domTextContent(element) ||
+            '',
           60
         ) || undefined,
       className: trimText(String(element.className || ''), 80) || undefined,
@@ -1000,17 +1116,17 @@
   function domPathHint(element) {
     const parts = []
     let current = element
-    for (let depth = 0; current && current.nodeType === Node.ELEMENT_NODE && depth < 5; depth++) {
-      const tag = current.tagName.toLowerCase()
-      const id = current.id ? `#${current.id}` : ''
-      const siblings = current.parentElement
-        ? Array.from(current.parentElement.children).filter(
-            child => child.tagName === current.tagName
-          )
+    for (let depth = 0; current && domNodeType(current) === 1 && depth < 5; depth++) {
+      const tag = domTagName(current)
+      const elementId = domAttribute(current, 'id')
+      const id = elementId ? `#${elementId}` : ''
+      const parent = domParentElement(current)
+      const siblings = parent
+        ? Array.from(domChildren(parent)).filter(child => domTagName(child) === tag)
         : []
       const nth = siblings.length > 1 ? `:nth-of-type(${siblings.indexOf(current) + 1})` : ''
       parts.unshift(`${tag}${id}${nth}`)
-      current = current.parentElement
+      current = parent
     }
     return parts.join('>')
   }
@@ -1058,7 +1174,7 @@
   }
 
   function isFormControl(element) {
-    return ['input', 'textarea', 'select', 'button'].includes(element.tagName?.toLowerCase())
+    return ['input', 'textarea', 'select', 'button'].includes(domTagName(element))
   }
 
   function cssEscape(value) {

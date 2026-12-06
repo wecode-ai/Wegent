@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use brz_socket_io::{ClientError, Reply};
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 
 use crate::socketio::project_chat_events;
 use crate::socketio::runtime::SocketRuntime;
@@ -18,11 +18,15 @@ use crate::state::AppState;
 /// executor.
 #[brz_socket_io::event("runtime:request", namespace = "/wework-runtime")]
 async fn request(
-    #[payload] data: Value,
+    #[payload] data: (Box<RawValue>,),
     #[auth] user: &super::AuthenticatedUser,
     #[session] session: &wegent_runtime_work::Ownership,
     #[inject(app)] app: &Arc<AppState>,
 ) -> Result<Reply<Value>, ClientError> {
+    // The Socket.IO parser borrows map keys when decoding Value directly.
+    // Decode the raw JSON argument so escaped workspace binding keys are preserved.
+    let data = serde_json::from_str(data.0.get())
+        .map_err(|_| ClientError::new("INVALID_PAYLOAD", "Invalid event payload"))?;
     let ack = runtime_request::handle(
         app,
         user.identity(),
@@ -34,14 +38,66 @@ async fn request(
     Ok(Reply::payload(ack))
 }
 
+/// A device key can relay owned-device reads without admitting a user session.
+#[brz_socket_io::event("runtime:request", namespace = "/wework-runtime-read")]
+async fn device_read(
+    #[payload] data: (Box<RawValue>,),
+    #[auth] user: &super::AuthenticatedUser,
+    #[session] ownership: &wegent_runtime_work::Ownership,
+    #[inject(app)] app: &Arc<AppState>,
+) -> Result<Reply<Value>, ClientError> {
+    let data: Value = serde_json::from_str(data.0.get())
+        .map_err(|_| ClientError::new("INVALID_PAYLOAD", "Invalid event payload"))?;
+    if !is_device_read(user.identity().auth_type, &data) {
+        return Err(ClientError::new(
+            "PERMISSION_DENIED",
+            "A personal device key can only relay Runtime reads",
+        ));
+    }
+    let ack = runtime_request::handle(app, user.identity(), None, ownership, data).await?;
+    Ok(Reply::payload(ack))
+}
+
+fn is_device_read(auth_type: &str, data: &Value) -> bool {
+    auth_type == "api_key"
+        && data["method"]
+            .as_str()
+            .is_some_and(wegent_protocol::is_runtime_read_method)
+}
+
+#[cfg(test)]
+#[test]
+fn device_key_relay_refuses_mutations_and_non_device_identities() {
+    use serde_json::json;
+
+    assert!(is_device_read(
+        "api_key",
+        &json!({"method":"runtime.tasks.list"})
+    ));
+    assert!(!is_device_read(
+        "api_key",
+        &json!({"method":"runtime.tasks.send"})
+    ));
+    assert!(!is_device_read(
+        "api_key",
+        &json!({"method":"device.execute_command"})
+    ));
+    assert!(!is_device_read(
+        "jwt",
+        &json!({"method":"runtime.tasks.list"})
+    ));
+}
+
 /// `on_project_chat_subscribe`.
 #[brz_socket_io::event("wework:project_chat:subscribe", namespace = "/wework-runtime")]
 async fn subscribe(
+    #[context] context: &brz_socket_io::ConnectionContext,
+    #[inject(runtime)] runtime: &Arc<SocketRuntime>,
     #[payload] data: Value,
     #[auth] user: &super::AuthenticatedUser,
     #[inject(app)] app: &Arc<AppState>,
 ) -> Result<Reply<Value>, ClientError> {
-    project_chat_events::subscribe(app, user.identity().user_id, data).await
+    project_chat_events::subscribe(app, runtime, context.id(), user.identity().user_id, data).await
 }
 
 /// `on_project_chat_unsubscribe`.

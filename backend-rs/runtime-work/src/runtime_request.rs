@@ -77,6 +77,7 @@ pub struct RuntimeRequestIdentity<'a> {
     pub user_name: &'a str,
     pub email: Option<&'a str>,
     pub credential_expires_at: Option<i64>,
+    pub personal_device_read: bool,
 }
 
 /// One failed command relay.
@@ -190,7 +191,7 @@ pub async fn handle(
         } else {
             None
         };
-        let result = runtime_rpc::call(
+        let result = runtime_rpc::call_with_device_read(
             app,
             rpc_user_id,
             &device_id,
@@ -201,6 +202,10 @@ pub async fn handle(
             identity
                 .credential_expires_at
                 .map(|expires_at| (identity.user_name.trim(), expires_at)),
+            identity
+                .personal_device_read
+                .then_some(user_id)
+                .filter(|_| !project_transcript),
         )
         .await;
         if let Some((retain, instance)) = owned_app {
@@ -227,7 +232,10 @@ pub async fn handle(
 
     // ``device.execute_command`` uses ``success`` for the command exit status,
     // so a non-zero exit remains a valid pass-through result.
-    if method != EXECUTE_COMMAND_METHOD && result.get("success") == Some(&Value::Bool(false)) {
+    if method != EXECUTE_COMMAND_METHOD
+        && result.get("success") == Some(&Value::Bool(false))
+        && !is_cancelled_send_receipt(&method, &result)
+    {
         let error = runtime_rpc_failure(&result, &method);
         return Ok(ipc_rpc_error(&request_id, &error));
     }
@@ -405,6 +413,15 @@ fn ipc_rpc_error(request_id: &str, error: &RuntimeRpcError) -> Value {
         error.retryable,
         error.details.as_ref(),
     )
+}
+
+fn is_cancelled_send_receipt(method: &str, result: &Value) -> bool {
+    // A send cancelled before dispatch still has a task-scoped command outcome.
+    method == "runtime.tasks.send"
+        && result["success"] == false
+        && result["accepted"] == false
+        && result["code"] == "cancelled"
+        && result["taskId"].as_str().is_some_and(|id| !id.is_empty())
 }
 
 /// `runtime_rpc_failure`: translate an executor failure envelope without

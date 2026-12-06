@@ -7,6 +7,14 @@ import {
   normalizeLocalProxyUrl,
 } from './shared/local-proxy-config.js'
 import { readNativeDialogCopy } from './host/native-dialog-copy.js'
+import {
+  approveTemporaryConnectionPackage,
+  listTemporaryConnectionApprovals,
+  prepareConnectionPluginPackage,
+  restoreTemporaryConnectionPackage,
+  revokeTemporaryConnectionApproval,
+  saveTemporaryConnectionApproval,
+} from './host/connection-plugin-package.js'
 import { confirmCoreDshPluginInstall } from './host/core-dsh-plugin-approval.js'
 import './host/process-output-bootstrap.js'
 import { MCP_APP_SCHEME } from './host/mcp-app-documents.js'
@@ -30,6 +38,7 @@ import { desktopE2EStartupTiming, StartupProgressReporter } from './host/startup
 import { recordReleaseDiagnostic } from './runtime/release-diagnostics.js'
 import { rendererConsoleDiagnostic } from './host/renderer-console-diagnostic.js'
 import { traceShutdownStep } from './runtime/shutdown-diagnostics.js'
+import { startE2EFilesystemTrace } from './host/e2e-filesystem-trace.js'
 import { installE2ERendererCpuProfiling } from './host/e2e-renderer-cpu-profile.js'
 import { VerificationDevtools } from './host/verification-devtools.js'
 
@@ -58,6 +67,7 @@ import {
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { release } from 'node:os'
@@ -165,7 +175,21 @@ import {
   type ApplicationMenuCapabilityState,
 } from './host/application-menu.js'
 import { AppUpdateService } from './host/app-update-service.js'
-import { ReleaseStore } from './runtime/release-store.js'
+import { atomicReleaseWrite, ReleaseStore } from './runtime/release-store.js'
+import { LocalJsonReadError } from './runtime/local-json.js'
+import {
+  acknowledgeWindowsInstallation,
+  pendingWindowsInstallation,
+  prepareWindowsInstallationProfile,
+  windowsInstallationId,
+} from './runtime/windows-release-installation.js'
+import { settleReleaseBeforeStartup } from './runtime/release-startup-recovery.js'
+import {
+  confirmStartupDataRestore,
+  showStartupRollback,
+  showUnreadablePreferences,
+} from './host/startup-notices.js'
+import { ApplicationShutdownCoordinator } from './host/application-shutdown.js'
 import { AppUpdateLogger } from './host/app-update-logger.js'
 import { CloudCredentialError, CloudCredentialService } from './host/cloud-credential-service.js'
 import { PluginNativeAuthorization } from './host/plugin-native-authorization.js'
@@ -177,6 +201,7 @@ import { SystemResumeBridge } from './host/system-resume-bridge.js'
 import {
   prepareDesktopComponents,
   bundledComponentDirectory,
+  bundledPluginsCacheDirectory,
   type DesktopComponentUpdateController,
   type PreparedDesktopComponents,
 } from './runtime/desktop-components.js'
@@ -329,6 +354,12 @@ function commandLineValue(argv: string[], name: string): string | null {
 }
 
 const configuredUserDataPath = process.env.WEWORK_USER_DATA_DIR?.trim()
+const realModelProfile =
+  process.env.VITE_WEWORK_E2E === 'true' &&
+  process.env.WEWORK_E2E_CONTROL_URL &&
+  configuredUserDataPath
+    ? process.env.WEWORK_E2E_REAL_MODEL_PROFILE?.trim()
+    : undefined
 const userDataPath = packagedApplication
   ? resolveWorkbenchUserData({
       environment: process.env,
@@ -417,7 +448,26 @@ let computerUseStartupScheduled = false
 let electronNodeRuntimePromise: Promise<ElectronNodeRuntime> | null = null
 let pythonRuntimeManagerPromise: Promise<PythonRuntimeManager> | null = null
 let quitting = false
-let shutdownPromise: Promise<void> | null = null
+const applicationShutdown = new ApplicationShutdownCoordinator({
+  cancelStartupPresentation: () => {
+    rendererStartupReady.cancel()
+    presentStartupWindow.cancel()
+  },
+  stopServices: () => traceShutdownStep('application', shutdown),
+  closeStartupSplash: async () => {
+    // Native quit must close the startup splash explicitly so its close guard
+    // cannot block app.quit() after recovery kept the splash open.
+    await traceShutdownStep('startup-splash', () => startupSplash?.close())
+  },
+  closeLocalStores,
+  awaitReleaseConfirmation: () => releaseConfirmation,
+  onError: error =>
+    console.error('[shutdown] failed to stop desktop services or flush stores', error),
+  onStateChange: state => {
+    quitting = state.isShuttingDown
+  },
+})
+const isShuttingDown = (): boolean => applicationShutdown.isShuttingDown
 let dockVisible = true
 let e2eForegroundActivationAllowed = false
 let preferences: PreferencesStore | null = null
@@ -471,7 +521,7 @@ const pluginDevelopmentChildRuntime =
         },
         requestStop: () => requestApplicationShutdown(() => app.quit()),
         getCoreDshPid: () => desktopRuntime?.diagnostics().coreDshPid ?? null,
-        isShuttingDown: () => quitting || !desktopRuntime,
+        isShuttingDown: () => isShuttingDown() || !desktopRuntime,
       })
     : null
 let trayManager: ElectronTrayManager<Electron.Menu | null, Tray> | null = null
@@ -480,16 +530,20 @@ let pendingTrayState:
   | null = null
 let trayNativeStatus: TrayNativeStatusController | null = null
 const desktopHostEvents = new DesktopHostEventBroker()
+const releaseStore = new ReleaseStore(join(app.getPath('userData'), 'releases'))
+let windowsInstallation: string | null = null
+let recoveryTrial: string | null = null
+let startupDataFailure: LocalJsonReadError | null = null
+let releaseConfirmation: Promise<void> | undefined
 const startupTelemetry = new StartupTelemetryLifecycle({
   id: randomUUID(),
   now: () => performance.now(),
   publish: (type, payload) => {
     desktopHostEvents.publish(type, payload)
-    if (type === 'startup.succeeded' && process.env.WEWORK_ACTIVE_RELEASE_ID) {
-      const releases = new ReleaseStore(join(app.getPath('userData'), 'releases'))
-      void releases
-        .confirm(process.env.WEWORK_ACTIVE_RELEASE_ID)
-        .catch(error => console.error('[release] failed to confirm startup', error))
+    if (type === 'startup.succeeded') {
+      releaseConfirmation = confirmRunningRelease().catch(error =>
+        console.error('[release] failed to confirm startup', error)
+      )
     }
   },
 })
@@ -629,9 +683,17 @@ app.on('web-contents-created', (_event, contents) => {
       process.env.VITE_WEWORK_E2E === 'true' &&
       (message.startsWith('[interaction-focus-state]') ||
         message.startsWith('[wework-scheme]') ||
-        message.startsWith('[desktop-e2e-drag-start] '))
+        message.startsWith('[desktop-e2e-drag-start] ') ||
+        message.startsWith('[wework-board-refresh] ') ||
+        message.startsWith('[wework-board-read] '))
     )
       console.info(redactLog(message).slice(0, 4096))
+    if (process.env.VITE_WEWORK_E2E === 'true' && message.startsWith('[wework-e2e-tray] ')) {
+      console.info('[wework-e2e-tray-renderer]', {
+        webContentsId: contents.id,
+        message: redactLog(message).slice(0, 1024),
+      })
+    }
     const diagnostic = rendererConsoleDiagnostic({
       e2e: process.env.VITE_WEWORK_E2E === 'true',
       level,
@@ -700,12 +762,13 @@ const runtimeLogDirectories = [
     ? [dirname(configuredExecutorLogFile)]
     : []),
 ].filter((directory, index, directories) => directories.indexOf(directory) === index)
+let cleanTemporaryImages: () => Promise<void> = cleanupStaleTemporaryImages
 const logRetention = new LogRetentionService({
   directories: runtimeLogDirectories,
   onResult: reportLogCleanup,
 })
 const appUpdates = new AppUpdateService({
-  store: new ReleaseStore(join(app.getPath('userData'), 'releases')),
+  store: releaseStore,
   dataDirectory: app.getPath('userData'),
   executorHome,
   currentVersion: app.getVersion(),
@@ -725,13 +788,15 @@ const appUpdates = new AppUpdateService({
   log: event => appUpdateLogger.info(event),
   shutdown: async () => {
     await prepareApplicationShutdown()
-    await Promise.all([preferences?.close(), rendererStorage?.close()])
+    await closeLocalStores()
     await appUpdateLogger
       .flush()
       .catch(error =>
         console.error('[app-update] failed to flush updater log before installation', error)
       )
   },
+  preferencesUnreadable: () => Boolean(preferences?.readFailure),
+  installerTakeoverPending: () => windowsInstallation !== null,
   restart: () => {
     app.relaunch()
     app.exit(0)
@@ -980,7 +1045,18 @@ function embeddedBrowserRoutePartition(partition: string | null): string | null 
 
 function registerDshWindowLabel(contents: WebContents, label: string): void {
   dshWindowLabels.set(contents.id, label)
-  contents.once('destroyed', () => dshWindowLabels.delete(contents.id))
+  const clearWindowBrowserState = () => {
+    embeddedBrowser?.clearViewportObserversForWindow(label)
+    embeddedBrowser?.clearRightPanelShortcutForWindow(label)
+  }
+  contents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) clearWindowBrowserState()
+  })
+  contents.on('render-process-gone', clearWindowBrowserState)
+  contents.once('destroyed', () => {
+    clearWindowBrowserState()
+    dshWindowLabels.delete(contents.id)
+  })
 }
 
 function installDshWindowLabelHeaders(): void {
@@ -1061,7 +1137,7 @@ const loadPrimaryDshView = createSingleFlight(async (): Promise<void> => {
   contents.on('responsive', () => rendererHealth.responsive())
   contents.once('render-process-gone', (_event, details) => {
     primaryDshLoaded = false
-    if (quitting) return
+    if (isShuttingDown()) return
     if (!rendererHealth.crashed(details.reason)) {
       runtimeError = 'DSH renderer repeatedly crashed'
       return
@@ -1122,9 +1198,13 @@ const loadPrimaryDshView = createSingleFlight(async (): Promise<void> => {
         contents,
         plugins.filter(plugin => plugin.enabled && plugin.canToggle).map(plugin => plugin.name)
       )
-      if (!pluginName || quitting || contents.isDestroyed()) return
+      if (!pluginName || isShuttingDown() || contents.isDestroyed()) return
       console.warn('[core-dsh] plugin failed to load', { pluginName })
       logStartupStep('core-dsh-plugin-load', 'failed', { plugin: pluginName })
+      await runtimeStartPromise
+      if (!isShuttingDown() && (await desktopRuntime?.isolateFailedStartupPlugin(pluginName))) {
+        await restartPrimaryCoreDsh()
+      }
     })
   } catch (error) {
     primaryDshLoaded = false
@@ -1467,7 +1547,10 @@ async function openProcessExplorerWindow(): Promise<void> {
     await window.loadURL(target.toString(), {
       extraHeaders: 'X-Wework-Window-Label: process-explorer',
     })
-    await waitForRendererSelector(window.webContents, '[data-testid="process-explorer-window"]')
+    await waitForRendererSelector(
+      window.webContents,
+      '[data-testid="process-explorer-window"], [data-testid="standalone-route-unavailable"]'
+    )
     window.show()
     window.focus()
   } catch (error) {
@@ -1680,7 +1763,7 @@ async function createWindow(
     // readiness, so a user closing it through the native close button means
     // quitting the application instead of dismissing the window.
     onCloseRequest: () => {
-      if (quitting) return
+      if (applicationShutdown.isExiting) return
       requestApplicationShutdown(() => app.quit())
     },
   })
@@ -1696,7 +1779,7 @@ async function createWindow(
   })
   mainWindow.on('resize', layoutPrimaryView)
   mainWindow.on('close', event => {
-    if (quitting) return
+    if (applicationShutdown.isExiting) return
     if (pluginDevelopmentInstance) {
       requestApplicationShutdown(() => app.quit())
       return
@@ -1895,10 +1978,53 @@ const presentStartupWindow = createStartupReadyHandler(async (source: string) =>
 
 const rendererStartupReady = createStartupReadyHandler(async (source: string) => {
   logStartupStep('renderer-startup-ready', 'completed', { source })
+  if (process.platform === 'win32') startupTelemetrySuccess.markRendererReady()
   await presentStartupWindow(source)
-  startupTelemetrySuccess.markRendererReady()
+  if (process.platform !== 'win32') startupTelemetrySuccess.markRendererReady()
+  void reportStartupNotices().catch(error => console.warn('[startup] notice failed', error))
   scheduleComputerUseStartup()
 })
+
+async function confirmRunningRelease(): Promise<void> {
+  if (windowsInstallation) {
+    const token = windowsInstallation
+    const id = windowsInstallationId(app.getVersion(), token)
+    await appUpdates.registerInstalledRelease(id)
+    process.env.WEWORK_ACTIVE_RELEASE_ID = id
+    await acknowledgeWindowsInstallation(releaseStore, token)
+    windowsInstallation = null
+  } else if (process.env.WEWORK_ACTIVE_RELEASE_ID) {
+    await releaseStore.confirm(process.env.WEWORK_ACTIVE_RELEASE_ID)
+  }
+}
+
+async function reportStartupNotices(): Promise<void> {
+  if (isShuttingDown()) return
+  const parent = mainWindow ?? undefined
+  const id = process.env.WEWORK_ACTIVE_RELEASE_ID
+  if (id) {
+    try {
+      const rollback = await releaseStore.startupRollbackNotice(id)
+      if (rollback && !isShuttingDown()) {
+        await showStartupRollback(rollback, parent)
+        await releaseStore.acknowledgeStartupRollback()
+      }
+    } catch (error) {
+      console.warn('[startup] rollback notice failed', error)
+    }
+  }
+  if (
+    preferences?.readFailure &&
+    !isShuttingDown() &&
+    process.env.WEWORK_E2E_SUPPRESS_STARTUP_NOTICES !== '1'
+  ) {
+    try {
+      await showUnreadablePreferences(preferences.readFailure, mainWindow ?? undefined)
+    } catch (error) {
+      console.warn('[startup] unreadable preferences notice failed', error)
+    }
+  }
+}
 
 async function reactivateMainWindow(): Promise<void> {
   await reactivateWorkbenchWindow(null)
@@ -1907,7 +2033,7 @@ async function reactivateMainWindow(): Promise<void> {
 async function reactivateWorkbenchWindow(preferredWindow: BrowserWindow | null): Promise<void> {
   if (focusStartupRecoveryIfActive()) return
   if (focusStartupSplashIfActive()) return
-  if (quitting) return
+  if (isShuttingDown()) return
   if (keepE2EWindowInBackground) {
     e2eForegroundActivationAllowed = true
     app.setActivationPolicy('regular')
@@ -1926,7 +2052,7 @@ function dispatchTrayAction(action: TrayAction): void {
     return
   }
   void activateTrayAction(action, reactivateMainWindow, readyAction => {
-    if (!quitting) desktopHostEvents.publish('tray.action', readyAction)
+    if (!isShuttingDown()) desktopHostEvents.publish('tray.action', readyAction)
   }).catch(error => {
     console.error('[window] failed to handle tray action', error)
   })
@@ -2015,6 +2141,7 @@ function installApplicationMenu(): void {
     openDevTools: window => openWindowDevTools(window),
     openLogDirectory: openApplicationLogDirectory,
     openProcessExplorer: openProcessExplorerWindow,
+    cleanupComponentCache: cleanupComponentCacheFromMenu,
     showMain: reactivateMainWindow,
     quit: () => requestApplicationShutdown(() => app.quit()),
     openExternal: url => shell.openExternal(url),
@@ -2025,6 +2152,122 @@ function installApplicationMenu(): void {
   // follows the in-app language instead of the system locale.
   applicationMenu.setLanguage(app.getLocale())
   syncApplicationMenuCapabilities()
+}
+
+/**
+ * Offers to reclaim the managed-component blobs that the committed component
+ * state no longer references. Every failure surfaces as a native dialog, so the
+ * entry never becomes a click that silently does nothing; the menu stays
+ * available and the user can retry.
+ */
+async function cleanupComponentCacheFromMenu(): Promise<void> {
+  const window = applicationMenuWindow()
+  if (!window || window.isDestroyed()) return
+  // The locale bundle is read here rather than outside the boundary: a broken
+  // install must still be able to say that the cleanup failed.
+  let copy: Record<string, string> = {}
+  try {
+    copy = await readNativeDialogCopy(nativeDialogLanguage)
+    await offerComponentCacheCleanup(window, copy)
+  } catch (error) {
+    console.error('[component-cache] cleanup failed', error)
+    const fallback = fallbackDialogCopy(nativeDialogLanguage)
+    await dialog.showMessageBox(window, {
+      type: 'error',
+      message: copy.component_cache_failed ?? fallback.failed,
+      buttons: [copy.component_cache_dismiss ?? fallback.dismiss],
+      defaultId: 0,
+      cancelId: 0,
+    })
+  }
+}
+
+async function offerComponentCacheCleanup(
+  window: BrowserWindow,
+  copy: Record<string, string>
+): Promise<void> {
+  const controller = componentUpdates
+  if (!controller) throw new Error('The desktop components are not prepared yet')
+  const usage = await controller.componentCacheUsage()
+  if (usage.deferred) {
+    await dialog.showMessageBox(window, {
+      type: 'info',
+      message: copy.component_cache_busy,
+      buttons: [copy.component_cache_dismiss],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    return
+  }
+  if (usage.directories === 0) {
+    await dialog.showMessageBox(window, {
+      type: 'info',
+      message: copy.component_cache_empty,
+      buttons: [copy.component_cache_dismiss],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    return
+  }
+  const { response } = await dialog.showMessageBox(window, {
+    type: 'question',
+    message: copy.component_cache_title,
+    detail: nativeDialogTemplate(copy.component_cache_description, {
+      count: String(usage.directories),
+      size: formatComponentCacheSize(usage.bytes),
+    }),
+    buttons: [copy.component_cache_dismiss, copy.component_cache_confirm],
+    defaultId: 1,
+    cancelId: 0,
+  })
+  if (response !== 1) return
+  const reclaimed = await controller.pruneCache()
+  // A stage can start while the confirmation is open, which leaves the sweep
+  // unfinished. Report that rather than a completed cleanup of zero bytes.
+  if (reclaimed.deferred) {
+    await dialog.showMessageBox(window, {
+      type: 'info',
+      message: reclaimed.directories
+        ? nativeDialogTemplate(copy.component_cache_partial, {
+            size: formatComponentCacheSize(reclaimed.bytes),
+          })
+        : copy.component_cache_busy,
+      buttons: [copy.component_cache_dismiss],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    return
+  }
+  await dialog.showMessageBox(window, {
+    type: 'info',
+    message: nativeDialogTemplate(copy.component_cache_done, {
+      size: formatComponentCacheSize(reclaimed.bytes),
+    }),
+    buttons: [copy.component_cache_dismiss],
+    defaultId: 0,
+    cancelId: 0,
+  })
+}
+
+/** Used only when the locale bundle cannot be read, so the dialog still speaks. */
+function fallbackDialogCopy(language: string | undefined): { failed: string; dismiss: string } {
+  return (language ?? app.getLocale()).toLowerCase().startsWith('en')
+    ? { failed: 'The component cache could not be cleaned up.', dismiss: 'Close' }
+    : { failed: '组件缓存清理失败。', dismiss: '关闭' }
+}
+
+function nativeDialogTemplate(template: string, values: Record<string, string>): string {
+  return Object.entries(values).reduce(
+    (text, [key, value]) => text.replaceAll(`{{${key}}}`, value),
+    template
+  )
+}
+
+function formatComponentCacheSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
 function openWindowDevTools(window: BrowserWindow): void {
@@ -2093,6 +2336,23 @@ async function startupDiagnosticsText(): Promise<string> {
 }
 
 function installIpc(): void {
+  ipcMain.handle('clipboard:write-text', (event, text: unknown) => {
+    if (!dshWindowLabels.has(event.sender.id) || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('Clipboard write requires a Wework main frame')
+    }
+    if (typeof text !== 'string') throw new Error('Clipboard text must be a string')
+    const startedAt = performance.now()
+    try {
+      clipboard.writeText(text)
+      return Math.round(performance.now() - startedAt)
+    } catch (error) {
+      console.warn('[clipboard-write] Native write failed', {
+        elapsedMs: Math.round(performance.now() - startedAt),
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      })
+      throw error
+    }
+  })
   ipcMain.handle('window:get-workbench-activity', event => {
     if (!dshWindowLabels.has(event.sender.id) || event.senderFrame !== event.sender.mainFrame)
       throw new Error('Workbench activity requires a Wework main frame')
@@ -2122,7 +2382,7 @@ function installIpc(): void {
   ipcMain.handle('startup-recovery:recover-workbench', event => {
     assertStartupRecoverySender(event.sender.id, startupSplashWindow?.webContents.id ?? null)
     logStartupStep('startup-recovery-workbench', 'started')
-    return requiredStartupRecovery().run('workbench')
+    return requiredStartupRecovery().repairStartup(startupDataFailure)
   })
   ipcMain.handle('startup-recovery:reset-app-state', event => {
     assertStartupRecoverySender(event.sender.id, startupSplashWindow?.webContents.id ?? null)
@@ -2359,11 +2619,6 @@ async function shutdown(): Promise<void> {
   }
   workspaceWindows.clear()
   disposeSystemDragWindow()
-  // The startup splash refuses native close requests until the workbench is
-  // ready. When the app quits within that window, an open splash cancels
-  // app.quit() and strands the app on the splash, so close it through the
-  // controlled-close path as part of every shutdown.
-  await traceShutdownStep('startup-splash', () => startupSplash?.close())
   popoutWindow?.destroy()
   popoutWindow = null
   popoutWindowCreationPromise = null
@@ -2371,26 +2626,35 @@ async function shutdown(): Promise<void> {
   popoutWindowMode = 'composer'
   popoutShortcut?.dispose()
   popoutShortcut = null
-  const appshotsService = appshots
-  appshots = null
-  const browserManagerStop = traceShutdownStep('browser-manager', () => embeddedBrowser?.stop())
   browserAnnotations = null
-  const browserBridge = embeddedBrowserBridge
-  embeddedBrowserBridge = null
-  const controlBridge = desktopControlBridge
-  desktopControlBridge = null
-  const computerUseService = computerUse
-  computerUse = null
-  const development = pluginDevelopment
-  pluginDevelopment = null
   const stoppedServices = await Promise.allSettled([
-    browserManagerStop,
+    traceShutdownStep('browser-manager', () => embeddedBrowser?.stop()),
     traceShutdownStep('model-diagnostics', () => modelDiagnosticsServer?.stop()),
-    traceShutdownStep('browser-bridge', () => browserBridge?.stop()),
-    traceShutdownStep('control-bridge', () => controlBridge?.stop()),
-    traceShutdownStep('computer-use', () => computerUseService?.stop()),
-    traceShutdownStep('appshots', () => appshotsService?.stop()),
-    traceShutdownStep('plugin-development', () => development?.stop()),
+    traceShutdownStep('browser-bridge', async () => {
+      const target = embeddedBrowserBridge
+      await target?.stop()
+      if (embeddedBrowserBridge === target) embeddedBrowserBridge = null
+    }),
+    traceShutdownStep('control-bridge', async () => {
+      const target = desktopControlBridge
+      await target?.stop()
+      if (desktopControlBridge === target) desktopControlBridge = null
+    }),
+    traceShutdownStep('computer-use', async () => {
+      const target = computerUse
+      await target?.stop()
+      if (computerUse === target) computerUse = null
+    }),
+    traceShutdownStep('appshots', async () => {
+      const target = appshots
+      await target?.stop()
+      if (appshots === target) appshots = null
+    }),
+    traceShutdownStep('plugin-development', async () => {
+      const target = pluginDevelopment
+      await target?.stop()
+      if (pluginDevelopment === target) pluginDevelopment = null
+    }),
     traceShutdownStep('desktop-runtime', () => desktopRuntime?.stop()),
   ])
   await traceShutdownStep('workspace-catalog-log', () => localWorkspaceCatalogLog.flush()).catch(
@@ -2411,16 +2675,17 @@ async function shutdown(): Promise<void> {
 }
 
 function requestApplicationShutdown(exit: () => void): void {
-  void prepareApplicationShutdown().finally(exit)
+  void applicationShutdown.requestExit(exit)
 }
 
-function prepareApplicationShutdown(): Promise<void> {
-  if (shutdownPromise) return shutdownPromise
-  quitting = true
-  rendererStartupReady.cancel()
-  presentStartupWindow.cancel()
-  shutdownPromise = traceShutdownStep('application', shutdown)
-  return shutdownPromise
+async function closeLocalStores(): Promise<void> {
+  const results = await Promise.allSettled([preferences?.close(), rendererStorage?.close()])
+  const failed = results.find(result => result.status === 'rejected')
+  if (failed) throw failed.reason
+}
+
+function prepareApplicationShutdown(keepStartupSplash = false): Promise<void> {
+  return applicationShutdown.prepare(keepStartupSplash)
 }
 
 function smartAppRuntimeHost(): SmartAppRuntimeHost | null {
@@ -2445,8 +2710,18 @@ function downloadsDirectory(): string {
   )
 }
 
+async function requireTemporaryConnectionAccount(expected: string): Promise<void> {
+  const current = await desktopRuntime?.requestExecutor<{ accountKey: string }>(
+    'runtime.connections.packages',
+    { accountOnly: true }
+  )
+  if (current?.accountKey !== expected)
+    throw new Error('Temporary connection approval account changed')
+}
+
 async function configureDesktopRuntime(): Promise<void> {
   if (desktopRuntime) return
+  await rendererStorage?.validate()
   logStartupStep('runtime-configure', 'started')
   logStartupStep('desktop-environment', 'started')
   const environment = await desktopEnvironment()
@@ -2504,10 +2779,12 @@ async function configureDesktopRuntime(): Promise<void> {
     feedbackUrl: environment.VITE_WEWORK_FEEDBACK_URL,
   })
   const secureStorage = new SecureValueStore(app.getPath('userData'))
+  const modelDataDirectory = realModelProfile || app.getPath('userData')
   const modelConfiguration = new ModelConfigurationStore(
-    join(protectedCredentialDirectory(app.getPath('userData')), 'model-connections'),
-    secureStorage,
-    join(app.getPath('userData'), 'model-connections')
+    join(protectedCredentialDirectory(modelDataDirectory), 'model-connections'),
+    realModelProfile ? new SecureValueStore(realModelProfile, undefined, true) : secureStorage,
+    realModelProfile ? undefined : join(modelDataDirectory, 'model-connections'),
+    Boolean(realModelProfile)
   )
   cloudModelRuntime = new CloudModelRuntime(
     () => readCloudConnection(rendererStorage!),
@@ -2542,7 +2819,8 @@ async function configureDesktopRuntime(): Promise<void> {
       desktopHostEvents.publish('browser.event', { ...event })
     },
     openSchemeInMainWindow,
-    desktopDownloadPolicy
+    desktopDownloadPolicy,
+    contentsId => dshWindowLabels.get(contentsId) ?? null
   )
   browserAnnotations = new BrowserAnnotationController({
     browser: embeddedBrowser,
@@ -2594,7 +2872,7 @@ async function configureDesktopRuntime(): Promise<void> {
         const { response } = await dialog.showMessageBox(window, {
           type: 'question',
           message: copy.feedback_submit_native_confirmation,
-          detail: `${feedback.feedbackHost} · ${projectId}\n\n${title}\n\n${description}`,
+          detail: `${feedback.feedbackHost} · ${projectId}\n\n${copy.feedback_submit_native_bundle_notice}\n\n${title}\n\n${description}`,
           buttons: [copy.cancel, copy.feedback_submit],
           defaultId: 0,
           cancelId: 0,
@@ -2637,6 +2915,16 @@ async function configureDesktopRuntime(): Promise<void> {
     projectRoot: process.env.WEWORK_PLUGIN_DEVELOPMENT_ROOT?.trim() || null,
     registryDirectory: desktopControlRegistryDirectory(),
     window: () => mainWindow,
+    installPlugin: async projectRoot => {
+      if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+      const { target, ...identity } = await prepareConnectionPluginPackage(
+        projectRoot,
+        join(app.getPath('userData'), 'connection-packages')
+      )
+      await desktopRuntime.installCoreDshPlugin(target, identity)
+      scheduleCoreDshRestart()
+      return identity
+    },
     smartApps: () => smartApps,
     ensurePython: pythonRuntimeEnabled
       ? async () => (await managedPythonRuntime()).ensure()
@@ -2755,6 +3043,11 @@ async function configureDesktopRuntime(): Promise<void> {
       systemSleep.handleExecutorEvent(event, payload)
       trayNativeStatus?.handleExecutorEvent(event)
     },
+    onExecutorRestarted: () => {
+      desktopHostEvents.publish('executor.restarted', {
+        pid: desktopRuntime?.diagnostics().executorPid ?? null,
+      })
+    },
     hostPipe: new HostPipeServer(
       createElectronCapabilityRouter(
         () => mainWindow,
@@ -2770,6 +3063,55 @@ async function configureDesktopRuntime(): Promise<void> {
             environment.WEGENT_EXECUTOR_HOME?.trim() || join(app.getPath('home'), '.wework'),
           processExplorer: processExplorerService,
           appshots: appshots ?? undefined,
+          confirmRemoteTemporaryConnection: spec =>
+            confirmCoreDshPluginInstall(
+              { action: 'temporary', spec },
+              mainWindow,
+              nativeDialogLanguage
+            ),
+          approveTemporaryConnection: async (source, scope, account) => {
+            await requireTemporaryConnectionAccount(account)
+            const cache = join(app.getPath('userData'), 'connection-packages')
+            const approved = await approveTemporaryConnectionPackage(source, cache, identity =>
+              confirmCoreDshPluginInstall(
+                {
+                  action: 'temporary',
+                  spec: `${identity.name}@${identity.version} SHA-256 ${identity.sha256} (${scope})`,
+                },
+                mainWindow,
+                nativeDialogLanguage
+              )
+            )
+            try {
+              await requireTemporaryConnectionAccount(account)
+              const newReceipt = await saveTemporaryConnectionApproval(
+                cache,
+                account,
+                scope,
+                approved
+              )
+              return { ...approved, newReceipt }
+            } catch (error) {
+              await rm(approved.home, { recursive: true, force: true })
+              throw error
+            }
+          },
+          temporaryConnectionApproval: async (action, scope, account, digest) => {
+            await requireTemporaryConnectionAccount(account)
+            const cache = join(app.getPath('userData'), 'connection-packages')
+            if (action === 'list') return listTemporaryConnectionApprovals(cache, account, scope)
+            if (digest === undefined) throw new Error('Missing temporary connection SHA-256')
+            if (action === 'revoke')
+              return revokeTemporaryConnectionApproval(cache, account, scope, digest)
+            const restored = await restoreTemporaryConnectionPackage(cache, account, scope, digest)
+            try {
+              await requireTemporaryConnectionAccount(account)
+              return restored
+            } catch (error) {
+              await rm(restored.home, { recursive: true, force: true })
+              throw error
+            }
+          },
           coreDshPlugins: () => desktopRuntime,
           pluginDevelopment: () =>
             pluginDevelopment
@@ -2797,7 +3139,7 @@ async function configureDesktopRuntime(): Promise<void> {
               : null,
           appUpdates,
           browserAnnotations,
-          cleanupStaleTemporaryImages,
+          cleanupStaleTemporaryImages: cleanTemporaryImages,
           events: desktopHostEvents,
           feedback,
           applicationMenu: () => applicationMenu,
@@ -3095,14 +3437,14 @@ function currentElectronLaunch(): { command: string; args: string[] } {
 }
 
 function scheduleComputerUseStartup(): void {
-  if (computerUseStartupScheduled || quitting) return
+  if (computerUseStartupScheduled || isShuttingDown()) return
   const service = computerUse
   const store = preferences
   if (!service || !store) return
   computerUseStartupScheduled = true
   setImmediate(() => {
     void restoreComputerUseAfterStartup({
-      isShuttingDown: () => quitting || computerUse !== service,
+      isShuttingDown: () => isShuttingDown() || computerUse !== service,
       readPreferences: () => store.read(),
       setEnabled: enabled => service.restoreEnabled(enabled),
     }).catch(error => {
@@ -3121,11 +3463,41 @@ function startDesktopRuntime(): Promise<void> {
   runtimePhase = 'initializing'
   runtimeError = null
   lastStartupFailure = null
+  startupDataFailure = null
   startStartupMaintenance('development status', () =>
     pluginDevelopmentChildRuntime?.writeState('starting')
   )
   notifyRuntimeChanged()
   runtimeStartPromise = (async () => {
+    if (packagedApplication && !process.env.WEWORK_ACTIVE_RELEASE_ID) {
+      windowsInstallation = await pendingWindowsInstallation(
+        releaseStore,
+        process.execPath,
+        app.getVersion()
+      )
+      if (windowsInstallation) {
+        const dataDirectory = app.getPath('userData')
+        const proceed = await settleReleaseBeforeStartup(
+          releaseStore,
+          dataDirectory,
+          confirmStartupDataRestore,
+          true,
+          executorHome
+        )
+        if (!proceed) {
+          throw new Error(
+            app.getLocale().startsWith('zh')
+              ? '更新数据等待恢复确认，原始数据已保留。'
+              : 'Update recovery needs confirmation. Original data is preserved.'
+          )
+        }
+        await prepareWindowsInstallationProfile(
+          releaseStore,
+          dataDirectory,
+          windowsInstallationId(app.getVersion(), windowsInstallation)
+        )
+      }
+    }
     await configureDesktopRuntime()
     logStartupStep('core-dsh-start', 'started')
     startupProgress.report('core-dsh')
@@ -3159,8 +3531,9 @@ function startDesktopRuntime(): Promise<void> {
   })()
     .catch(async error => {
       const failurePublished = startupTelemetry.fail('desktop_runtime')
+      startupDataFailure = error instanceof LocalJsonReadError ? error : null
       try {
-        if (await componentUpdates?.rollbackStartup()) {
+        if (!startupDataFailure && (await componentUpdates?.rollbackStartup())) {
           console.error(
             '[components] startup failed after activation; rolling back and relaunching'
           )
@@ -3190,11 +3563,31 @@ function startDesktopRuntime(): Promise<void> {
         errorType: error instanceof Error ? error.name : typeof error,
       })
       console.error('[runtime] startup failed', error)
-      void startupSplash?.showError().catch(async splashError => {
-        console.error('[startup-splash] failed to show runtime failure', splashError)
-        if (!keepE2EWindowInBackground) mainWindow?.show()
-        await startupSplash?.close()
-      })
+      const activeReleaseId = process.env.WEWORK_ACTIVE_RELEASE_ID
+      if (startupDataFailure && process.platform === 'win32' && activeReleaseId) {
+        await releaseStore
+          .activation()
+          .then(async activation => {
+            if (activation?.to !== activeReleaseId) return
+            await atomicReleaseWrite(join(releaseStore.root, 'recovery-required'), activation.token)
+            recoveryTrial = activation.token
+          })
+          .catch(error => console.error('[release] failed to hold startup for recovery', error))
+      }
+      const canRepairData = rendererStorage?.canRepairStartup(startupDataFailure) ?? false
+      void startupSplash
+        ?.showError(null, startupDataFailure?.path, canRepairData)
+        .catch(async splashError => {
+          console.error('[startup-splash] failed to show runtime failure', splashError)
+          if (recoveryTrial) {
+            recoveryTrial = null
+            await rm(join(releaseStore.root, 'recovery-required'), { force: true }).catch(error =>
+              console.error('[release] failed to release the startup recovery hold', error)
+            )
+          }
+          if (!keepE2EWindowInBackground) mainWindow?.show()
+          await startupSplash?.close()
+        })
     })
     .finally(() => {
       runtimeStartPromise = null
@@ -3212,6 +3605,7 @@ if (hasSingleInstanceLock) {
         syncDockBadge(app.dock, 0, developmentDockIdentity.badge)
         console.info('[development] Dock identity configured', developmentDockIdentity)
       }
+      cleanTemporaryImages = await startE2EFilesystemTrace()
       logStartupStep('log-retention-start', 'started')
       startStartupMaintenance('log retention', () => logRetention.start())
       if (keepE2EWindowInBackground) {
@@ -3220,6 +3614,20 @@ if (hasSingleInstanceLock) {
         dockVisible = false
       }
       preferences = new PreferencesStore(app.getPath('userData'))
+      if (realModelProfile) {
+        const saved = new PreferencesStore(realModelProfile)
+        const { cloudConnection, localCodexSubscriptionEnabled } = await saved.read()
+        await saved.close()
+        const profile = cloudConnection as Record<string, unknown> | undefined
+        await preferences.update({
+          ...(profile?.credentialMode === 'desktop_refresh'
+            ? { cloudConnection: { ...profile, token: undefined, tokenExpiresAt: undefined } }
+            : {}),
+          ...(typeof localCodexSubscriptionEnabled === 'boolean'
+            ? { localCodexSubscriptionEnabled }
+            : {}),
+        })
+      }
       const preferenceStore = preferences
       mainWindowState = new MainWindowStateController(preferences, error =>
         console.error('[window-state] Failed to save main window geometry', error)
@@ -3234,21 +3642,21 @@ if (hasSingleInstanceLock) {
         },
       })
       desktopPreferences = new DesktopPreferencesController(preferences, {
-        isShuttingDown: () => quitting,
+        isShuttingDown,
         configurePopoutShortcut: shortcut => popoutShortcut?.configure(shortcut),
         configureAppshotsShortcut: shortcut => {
           if (!appshots) throw new Error('Appshots are unavailable')
           appshots.configure(shortcut)
         },
         setPerformanceRecordingEnabled: async enabled => {
-          if (quitting && enabled) throw new Error('The application is shutting down')
+          if (isShuttingDown() && enabled) throw new Error('The application is shutting down')
           if (!performanceRecorder) throw new Error('Performance recorder is unavailable')
           await performanceRecorder.setEnabled(enabled)
         },
       })
       rendererStorage = createDesktopRendererStorage(app.getPath('userData'), {
         enabled: pythonRuntimeEnabled,
-        isShuttingDown: () => quitting,
+        isShuttingDown,
         python: () => pythonRuntimeManagerPromise,
         development: () => pluginDevelopment,
       })
@@ -3258,14 +3666,19 @@ if (hasSingleInstanceLock) {
           console.error('[popout-window] global shortcut failed', error)
         )
       }
-      cloudCredentials = new CloudCredentialService(app.getPath('userData'))
+      cloudCredentials = new CloudCredentialService(
+        realModelProfile || app.getPath('userData'),
+        undefined,
+        undefined,
+        Boolean(realModelProfile)
+      )
       startupRecovery = new StartupRecoveryService({
         rendererStorage,
         preferences,
         cloudCredentials,
         prepareCleanup: async () => {
           await runtimeStartPromise
-          await prepareApplicationShutdown()
+          await prepareApplicationShutdown(true)
           disposeCoreDshViews()
           if (mainWindow && !mainWindow.isDestroyed()) {
             await mainWindow.webContents.loadURL('about:blank')
@@ -3302,7 +3715,11 @@ if (hasSingleInstanceLock) {
           await desktopRuntime.setCoreDshPluginEnabled(name, false)
         },
         log: logStartupStep,
-        relaunch: () => app.relaunch(),
+        relaunch: async () => {
+          if (recoveryTrial)
+            await atomicReleaseWrite(join(releaseStore.root, 'retry-after-repair'), recoveryTrial)
+          else app.relaunch()
+        },
         shutdown: () => requestApplicationShutdown(() => app.exit(0)),
       })
       logStartupStep('startup-recovery-install', 'completed')
@@ -3338,7 +3755,7 @@ if (hasSingleInstanceLock) {
       const initialBounds = initialSplash?.getBounds()
       startStartupMaintenance('desktop preferences', async () => {
         const settings = await preferenceStore.read()
-        if (quitting) return
+        if (isShuttingDown()) return
         desktopAppearance.update(settings)
         void desktopDownloadPolicy.update(settings)
         nativeTheme.on('updated', () => desktopAppearance.update())
@@ -3424,6 +3841,7 @@ function runningDesktopComponents(): Promise<PreparedDesktopComponents> {
     managerOptions: {
       bundledComponentDirectory: bundledComponentDirectory(process.env, app.getPath('userData')),
       deferBundledExecutorValidation: true,
+      bundledPluginsCache: bundledPluginsCacheDirectory(app.getPath('userData')),
       validateExecutor: path =>
         assertExecutorWorkbenchCompatibility({ ...process.env, WEWORK_EXECUTOR_PATH: path }),
       log: event => appUpdateLogger.info(event),
@@ -3695,7 +4113,7 @@ function managedPythonRuntime(): Promise<PythonRuntimeManager> {
       environment: nodeRuntime.environment,
       resolveDownloads: pythonRuntimeDownloads,
       hasPluginDemand: async () => {
-        if (!desktopRuntime || quitting) return false
+        if (!desktopRuntime || isShuttingDown()) return false
         const result = await desktopRuntime.requestExecutor<{ demanded: boolean }>(
           'runtime.python.has_demand'
         )
@@ -3796,7 +4214,7 @@ registerApplicationActivation(app, {
 })
 
 app.on('before-quit', event => {
-  if (quitting) return
+  if (applicationShutdown.isExiting) return
   event.preventDefault()
   requestApplicationShutdown(() => app.quit())
 })

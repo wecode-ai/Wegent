@@ -1,5 +1,6 @@
 use crate::local::app_ipc::AppIpcError;
 use serde_json::{json, Value};
+use std::sync::OnceLock;
 
 fn text() -> Value {
     json!({"type":"string","minLength":1})
@@ -33,32 +34,44 @@ fn operation(
 }
 
 fn query_properties(search: bool) -> Value {
-    let mut properties = json!({"limit":integer(1,100),"after":text(),"include_archived":{"type":"boolean","description":"Include archived standalone tasks/conversations. Set true when finding a missing, archived or accidentally deleted task."},"workspace_path":text(),"project_key":text(),
-        "device_id":{"type":"string","minLength":1,"description":"Query only this owned device; resolve its ID from conversation creation options. Omit to query all sources."},
+    let mut properties = json!({"count":integer(1,100),"cursor":text(),"include_archived":{"type":"boolean","description":"Include archived standalone tasks/conversations. Set true when finding a missing, archived or accidentally deleted task."},"archived":boolean(),"workspace_path":text(),"project_id":text(),"belongs_to_project":boolean(),"execution_status":text(),
+        "device_id":{"type":"string","minLength":1,"description":"Query only this owned device; resolve its ID from list_devices. Omit to query all sources."},
         "scope":{"type":"string","enum":["all","current_device"],"description":"Defaults to all: current device, cloud history and other owned devices."},
         "updated_after":{"type":"string","format":"date-time"},"updated_before":{"type":"string","format":"date-time"}});
     if search {
         properties["query"] = text();
+        properties["match_by"] =
+            json!({"enum":["name","content"],"description":"Select exactly one search field."});
     }
     properties
 }
 
-pub(crate) fn capabilities() -> Vec<Value> {
+pub(crate) fn capabilities() -> &'static [Value] {
+    static CACHE: OnceLock<Vec<Value>> = OnceLock::new();
+    CACHE.get_or_init(build_capabilities)
+}
+
+fn build_capabilities() -> Vec<Value> {
     let id = || json!({"conversation_id":text()});
     let mut ops = vec![
-        operation("get_current_context", "Get the calling conversation, owning device and available control scope.", json!({}), &[], true),
+        operation("get_control_context", "Get the calling conversation, owning device and available control scope.", json!({}), &[], true),
+        operation("list_devices", "List the current user's personal execution devices. Returns identity, status, type and runtime capability. Defaults to online devices. Pass status explicitly to select other states, for example [\"online\",\"busy\"] for reachable devices.", json!({"status":{"type":"array","minItems":1,"items":text(),"default":["online"]},"device_type":text(),"name":text()}), &[], true),
+        operation("list_projects", "List code project IDs, names and paths on one device. Use wework_space list_spaces for collaboration project spaces.", json!({"device_id":text(),"count":integer(1,100),"cursor":text()}), &[], true),
+        operation("search_projects", "Search the code project catalog on one device by name or path. Use device_id from list_devices when the user names a remote device. Returns project IDs, names and paths.", json!({"query":text(),"match_by":{"enum":["name","path"]},"device_id":text(),"count":integer(1,100),"cursor":text()}), &["query","match_by"], true),
+        operation("resolve_model", "Resolve one model by name on a specific device. Returns the exact modelSelection needed by create_conversation, or explicit missing and ambiguous candidates.", json!({"device_id":text(),"name":text(),"runtime":{"type":"string","enum":["codex","claude_code"]}}), &["name"], true),
+        operation("start_temporary_connection", "Request native approval to run a DSH connector from this task's workspace. Supply a relative directory containing package.json. If approval_required is returned, direct the owner to the connector confirmation in this conversation. After approval, discover the provider with list_connection_event_providers; do not submit the package again.", json!({"package_path":text()}), &["package_path"], false),
+        operation("validate_connection_manifest", "Check the wework.connections declaration from a candidate DSH package.json using this device's connection protocol. Returns declared provider IDs. Does not run, install, or bind the plugin.", json!({"manifest":{"type":"object"}}), &["manifest"], true),
         operation("list_connection_event_providers", "List installed event providers with their IDs, names, resource kinds and availability. Pass provider_id to read one provider's query schema, event types and assistance before choosing match fields for a subscription.", json!({"provider_id":text()}), &[], true),
         operation("list_connection_event_resources", "Discover resources using an installed provider's resourceQuerySchema. Use the returned resource as source when subscribing.", json!({"provider_id":text(),"kind":text(),"query":{"type":"string"},"cursor":text()}), &["provider_id","kind","query"], true),
-        operation("subscribe_connection_events", "Arm a durable one-shot wait for THIS conversation. Discover providers/resources and read current state first; handle existing blockers immediately. For a PR/MR, discover that exact PR/MR and set git_wait:merge. One wait covers CI failures, final check results, merge conflicts even while CI is pending, and PR/MR closure or merge. The wait follows head changes and reuses any active wait for the same PR/MR. After wake, use a fresh wait if follow-up still requires waiting. Use git_wait:checks for terminal checks only, or git_wait:run for completion of a particular CI run. On GitHub a run wait can also wake on a conflict in the single PR associated with that exact run head. Checks and run waits require exact head_sha. Use the returned subscription_key to cancel or refresh. Omit match with git_wait. For other conditions, custom match maps RFC6901 event pointers to exact values; common fields are AND, optional $any contains OR alternatives of AND maps. Maximum 32 comparisons, no nesting. continuation describes work after wake; it does not filter. A wake requires inspecting current checks, reviews and protection rules; it never proves merge readiness or grants permission. wait_for_event=true blocks an active Goal. After arming, confirm current state once to close the activation gap; if satisfied handle it and cancel only the corresponding wait if still armed, otherwise finish the turn. Do not poll. Owning device must remain running. Reuse subscription_key for idempotency; use a new key after delivery.", json!({"subscription_key":text(),"source":{"type":"object"},"git_wait":{"type":"string","enum":["merge","checks","run"]},"head_sha":{"type":"string","pattern":"^[a-fA-F0-9]{40}$"},"match":{"type":"object","maxProperties":32},"continuation":text(),"wait_for_event":boolean()}), &["subscription_key","source","continuation"], false),
+        operation("subscribe_connection_events", "Arm a durable one-shot wait for THIS conversation. Discover providers/resources and read current state first; handle existing blockers immediately. For a PR/MR, discover that exact PR/MR and set git_wait:merge. One wait covers CI failures, final check results, merge conflicts even while CI is pending, and PR/MR closure or merge. Merge waits also wake on new review feedback. Once CI success is confirmed, pass settled_ci_sha to wait for further review feedback without repeating that success. The wait follows head changes and reuses any active wait for the same PR/MR. After wake, use a fresh wait if follow-up still requires waiting. Use git_wait:checks for terminal checks only, or git_wait:run for completion of a particular CI run. On GitHub a run wait can also wake on a conflict in the single PR associated with that exact run head. Checks and run waits require exact head_sha. Use the returned subscription_key to cancel or refresh. Omit match with git_wait. For other conditions, custom match maps RFC6901 event pointers to exact values; common fields are AND, optional $any contains OR alternatives of AND maps; a branch may contain $not with one exact comparison to exclude. Maximum 32 comparisons. continuation describes work after wake; it does not filter. A wake requires inspecting current checks, reviews and protection rules; it never proves merge readiness or grants permission. On connection.wait_timeout inspect current state and, if still pending, resubscribe with a new subscription_key. timeout_seconds overrides the default 30 minutes per wait. wait_for_event=true blocks an active Goal. After arming, confirm current state once to close the activation gap; if satisfied handle it and cancel only the corresponding wait if still armed, otherwise finish the turn. Do not poll. Owning device must remain running. Reuse subscription_key for idempotency; use a new key after delivery.", json!({"subscription_key":text(),"source":{"type":"object"},"git_wait":{"type":"string","enum":["merge","checks","run"]},"head_sha":{"type":"string","pattern":"^[a-fA-F0-9]{40}$"},"settled_ci_sha":{"type":"string","pattern":"^[a-fA-F0-9]{40}$"},"match":{"type":"object","maxProperties":32},"continuation":text(),"timeout_seconds":integer(1,u32::MAX.into()),"wait_for_event":boolean()}), &["subscription_key","source","continuation"], false),
         operation("list_connection_event_subscriptions", "Read this conversation's event subscriptions, delivery state and collection failures. Do not poll this tool while waiting; the host wakes the session.", json!({}), &[], true),
         operation("cancel_connection_event_subscription", "Cancel this conversation's event subscription. Does not resume a Goal or override a user pause.", json!({"subscription_key":text()}), &["subscription_key"], false),
         operation("list_conversations", "List standalone Wework personal tasks (个人任务, conversations/会话) across this device, cloud history and other devices. For project Issues (事项, Issue, 看板事项), use wework_space list_board_items instead; a linked execution conversation is not the Issue itself. Set include_archived:true to find archived or missing tasks, even when no title or deletion time is known. Follow next_cursor until has_more is false and inspect coverage for unavailable sources. Time filters apply to conversation update times.", query_properties(false), &[], true),
-        operation("search_conversations", "Search standalone Wework personal tasks (个人任务, conversations/会话) by titles, workspaces and complete native/cloud message histories across all devices. For project Issues (事项, Issue, 看板事项), use wework_space search_board_items instead; a linked execution conversation is not the Issue itself. Set include_archived:true for archived or missing tasks. Paginate every page and inspect coverage before claiming a conversation is absent.", query_properties(true), &["query"], true),
+        operation("search_conversations", "Search standalone Wework personal tasks (个人任务, conversations/会话) by name or message content. match_by selects one mode. Results contain conversation summaries and optional message locators. Specify device_id when known. For project Issues (事项, Issue, 看板事项), use wework_space search_board_items instead; a linked execution conversation is not the Issue itself. Set include_archived:true for archived or missing tasks. Paginate every page and inspect coverage before claiming a conversation is absent.", query_properties(true), &["query","match_by"], true),
         operation("get_conversation", "Read conversation metadata, original workspace, model, origin, PR bindings, queue and execution state.", id(), &["conversation_id"], true),
-        operation("read_conversation", "Read native or cloud conversation history with cursor pagination. Use either before_cursor or after_cursor, and follow every page needed for the requested time period.", json!({"conversation_id":text(),"limit":integer(1,200),"before_cursor":text(),"after_cursor":text()}), &["conversation_id"], true),
+        operation("read_conversation", "Read conversation history using a current-turn reference or a native or cloud conversation ID. Read the latest page first, then pass next_cursor with the same ID to read older messages.", json!({"conversation_id":text(),"count":integer(1,200),"cursor":text()}), &["conversation_id"], true),
         operation("continue_conversation", "Send a message to the original native conversation and workspace, including other owned devices permitted by existing device policy. Queues when busy. Supply a stable request_key to prevent duplicate delivery, including repeated CI failures.", json!({"conversation_id":text(),"message":text(),"request_key":text(),"queue_if_busy":boolean()}), &["conversation_id","message","request_key"], false),
-        operation("get_conversation_creation_options", "Discover creation parameter schemas, this device's projects, models, skills and plugins, plus authorized remote execution environments. Use wework_space to select an Issue binding.", json!({"workspace_path":text(),"include_remote":boolean()}), &[], true),
-        operation("create_conversation", "Create a conversation with Wework composer options: device, runtime, model and reasoning, permissions, project/workspace/worktree, skills/plugins, attachments, context, goal and supervisor. Omitted local settings inherit the caller. Returns the actual target conversation address.", super::creation_schema::creation_properties(), &["message"], false),
+        operation("create_conversation", "Use for scenario 2, a user-owned independent Wework task. Create a conversation with composer options for an explicit target device, runtime, model, workspace and optional project/Issue binding. The user can open and continue this task directly. For assistant-owned delegated work whose result must return to this conversation, use wework_stand_in.create_task when that tool is available. Returns the actual target conversation address.", super::creation_schema::creation_properties(), &["message"], false),
         operation("bind_change_request", "Persist an explicit PR/MR URL binding to a conversation. Use only a confirmed relationship.", json!({"conversation_id":text(),"url":text(),"remove":boolean()}), &["conversation_id","url"], false),
         operation("find_conversations_by_change_request", "Find confirmed conversation bindings by canonical PR/MR URL. Returns unique, missing or ambiguous; never guesses from a branch.", json!({"url":text()}), &["url"], true),
         operation("get_operation", "Read a message operation receipt and current target execution state. Accepted delivery is distinct from execution completion.", json!({"operation_id":text()}), &["operation_id"], true),
@@ -70,7 +83,7 @@ pub(crate) fn capabilities() -> Vec<Value> {
         operation("present_interaction", "Optionally render dynamically generated, self-contained HTML in this conversation. Respect the user's presentation preference; use when clickable results, forms or navigation help. Direct tool calls remain available. No business-specific template is required. HTML is a fragment with scoped CSS and inline JavaScript. Default to high information density. Simple records use one compact list or table, with name, key status/time and a small action in each row on desktop. No per-item cards, split panels, duplicate headings or oversized gaps. Keep internal IDs and secondary details collapsed. Follow the visualize skill for readable type, compact desktop controls and mobile touch targets. window.wework.callTool(name,args) executes a declared real capability and returns decoded business data matching its outputSchema, without the MCP wrapper. Use one render(state) function for immediate success and state restoration; show meaningful result fields, never raw JSON. navigate(pathOrWeworkUrl) opens an existing destination; navigationTargets lists registered destinations; state and async setState(object) restore/save this card's state. Declare only needed tools. Restore state on load; never repeat mutations automatically. Fill only known values and let users complete missing fields in the generated form. Disable duplicate submissions. After tool success, a later render or state-save failure must not re-enable the write or report it as failed. The host handles resizing and theme tokens. Opening the interaction does not execute its business operations.", json!({"title":text(),"html":{"type":"string","minLength":1,"maxLength":1048576},"tools":{"type":"array","maxItems":64,"items":text(),"description":"Exact capability names this interaction may call. Use [] for navigation-only interactions."}}), &["title","html","tools"], true),
         operation("list_automations", "List saved schedules without exposing execution payloads or credentials.", json!({}), &[], true),
         operation("get_automation", "Read one schedule, including its current version and public execution settings.", json!({"automation_id":text()}), &["automation_id"], true),
-        operation("create_automation", "Create a fully specified schedule from the current execution configuration. The owning device must be running for schedules to execute.", json!({"name":text(),"prompt":text(),"schedule":schedule(),"timezone":text(),"conversation_mode":{"type":"string","enum":["independent","continue_thread"]},"conversation_id":text(),"enabled":boolean()}), &["name","prompt","schedule","timezone"], false),
+        operation("create_automation", "Use when the user explicitly requests a generic Wework automation, including while wework_stand_in.schedule_task is available, or when schedule_task is unavailable. Personal-assistant future or recurring work normally uses schedule_task so role inheritance, source reads and result routing are preserved. The owning device must be running for schedules to execute.", json!({"name":text(),"prompt":text(),"schedule":schedule(),"timezone":text(),"conversation_mode":{"type":"string","enum":["independent","continue_thread"]},"conversation_id":text(),"enabled":boolean()}), &["name","prompt","schedule","timezone"], false),
         operation("update_automation", "Update a schedule using its version for optimistic concurrency. Execution credentials remain private.", json!({"automation_id":text(),"version":integer(1,u64::MAX),"name":text(),"prompt":text(),"schedule":schedule(),"timezone":text(),"enabled":boolean()}), &["automation_id","version"], false),
         operation("toggle_automation", "Enable or disable a schedule.", json!({"automation_id":text(),"enabled":boolean()}), &["automation_id","enabled"], false),
         operation("delete_automation", "Delete a saved schedule.", json!({"automation_id":text()}), &["automation_id"], false),
@@ -105,18 +118,26 @@ pub(crate) fn capabilities() -> Vec<Value> {
 
 pub(crate) fn validate_arguments(name: &str, arguments: &Value) -> Result<(), AppIpcError> {
     let definition = capabilities()
-        .into_iter()
+        .iter()
         .find(|op| op["name"] == name)
         .ok_or_else(|| AppIpcError::new("not_found", "Unknown Wework capability"))?;
     validate_schema(&definition["inputSchema"], arguments)
 }
 
 pub(super) fn validate_tool_arguments(name: &str, arguments: &Value) -> Result<(), AppIpcError> {
-    let definition = super::tools()
-        .into_iter()
-        .find(|tool| tool["name"] == name)
-        .ok_or_else(|| AppIpcError::new("not_found", "Unknown Wework tool"))?;
-    validate_schema(&definition["inputSchema"], arguments)
+    let schema = match name {
+        "list_capabilities" => {
+            json!({"type":"object","properties":{},"additionalProperties":false})
+        }
+        "describe_capability" => {
+            json!({"type":"object","properties":{"name":text()},"required":["name"],"additionalProperties":false})
+        }
+        "invoke_capability" => {
+            json!({"type":"object","properties":{"name":text(),"arguments":{"type":"object"}},"required":["name","arguments"],"additionalProperties":false})
+        }
+        _ => return validate_arguments(name, arguments),
+    };
+    validate_schema(&schema, arguments)
 }
 
 fn validate_schema(schema: &Value, arguments: &Value) -> Result<(), AppIpcError> {

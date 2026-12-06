@@ -23,10 +23,14 @@ export function StandInTaskPermissionSettings({
       <PermissionModeSelector
         value={value?.permissionMode ?? 'read-only'}
         commandApproval={value?.commandApproval ?? 'manual'}
+        defaultFullAccessCommandApproval="automatic"
         disabled={disabled}
         showChevron
         onChange={(permissionMode, commandApproval) => {
-          const approval = commandApproval ?? value?.commandApproval
+          const approval =
+            permissionMode === 'full-access'
+              ? (commandApproval ?? value?.commandApproval)
+              : undefined
           onChange({ permissionMode, ...(approval ? { commandApproval: approval } : {}) })
         }}
         onCommandApprovalChange={commandApproval =>

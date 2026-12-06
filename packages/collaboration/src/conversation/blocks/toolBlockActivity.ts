@@ -315,9 +315,18 @@ function getActivityStats(blocks: ToolBlock[]): ActivityStats {
   );
 }
 
-export function getToolActivityKind(
-  block: Pick<ToolBlock, "toolName" | "toolInput">,
-): ToolActivityKind {
+type ToolActivityInput = Pick<ToolBlock, "toolName" | "toolInput">;
+const activityKinds = new WeakMap<ToolActivityInput, ToolActivityKind>();
+
+export function getToolActivityKind(block: ToolActivityInput): ToolActivityKind {
+  const cached = activityKinds.get(block);
+  if (cached) return cached;
+  const kind = classifyToolActivity(block);
+  activityKinds.set(block, kind);
+  return kind;
+}
+
+function classifyToolActivity(block: ToolActivityInput): ToolActivityKind {
   const name = block.toolName.toLowerCase();
   if (isFileReadToolName(name)) return "file";
   if (isFileCreateToolName(name)) return "create";
@@ -853,6 +862,13 @@ function isHiddenToolActivityBlock(block: ProcessingBlock): boolean {
     (HIDDEN_ACTIVITY_TOOLS.has(block.toolName.toLowerCase()) ||
       (block.toolName === RECONNECTING_TOOL_NAME &&
         isCompletedToolBlock(block)))
+  );
+}
+
+export function hasProcessingDisplayRows(blocks: ProcessingBlock[]): boolean {
+  // A redundant patch only disappears when a file-change row is present.
+  return blocks.some(
+    (block) => isContextCompactionToolBlock(block) || !isHiddenToolActivityBlock(block),
   );
 }
 

@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 13853,
+      "max": 20780
+    },
+    "mysqlRowsExamined": {
+      "expected": 9873,
+      "max": 14810
+    },
+    "redisCommands": {
+      "expected": 96304,
+      "max": 144456
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 181000,
   "scenario": "./scenarios/conversation-mention.scenario.mjs",
   "ci": {
@@ -14,12 +30,20 @@
     }
   },
   "paths": [
+    "wework/e2e/desktop/modules/late-bound-issue-flow.mjs",
+    "wework/e2e/desktop/modules/conversation-reference-model.mjs",
+    "wework/e2e/desktop/scenarios/conversation-mention.scenario.mjs",
+    "wework/e2e/desktop/scenarios/follow-up-message-visibility.scenario.mjs",
+    "wework/src/lib/conversation-mentions.ts",
     "patches/@pierre__diffs@1.6.4.patch",
     "packages/collaboration/src/conversation/parseUnifiedDiff.ts",
     "wework/e2e/desktop/modules/workspace-review-refresh-flow.mjs",
+    "wework/e2e/desktop/scenarios/mcp-resume-recovery.scenario.mjs",
+    "wework/e2e/desktop/scenarios/platform-task-continuation.scenario.mjs",
     "wework/src/components/chat/FileChangesReviewPanel.tsx",
     "wework/src/components/chat/FileChangesPatchDiff.tsx",
     "wework/src/components/chat/fileChangesPatchCache*",
-    "wework/src/components/chat/fileChangesReview*"
+    "wework/src/components/chat/fileChangesReview*",
+    "wework/e2e/desktop/modules/task-project-move.mjs"
   ]
 }

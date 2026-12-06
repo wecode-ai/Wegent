@@ -181,6 +181,7 @@ pub struct SocketRuntime {
     /// the source's task is still running.
     auth_sync_inflight: Arc<Mutex<std::collections::HashSet<super::device_auth_sync::InflightKey>>>,
     rate_limiter: ConnectionRateLimiter,
+    runtime_read_rate_limiter: ConnectionRateLimiter,
     registrations: RegistrationDebounce,
     callback_ids: Arc<CallbackIds>,
     event_order: super::runtime_event_order::RuntimeEventOrder,
@@ -279,6 +280,7 @@ impl SocketRuntime {
                 auth_sync_jobs,
                 auth_sync_inflight: Arc::new(Mutex::new(std::collections::HashSet::new())),
                 rate_limiter: ConnectionRateLimiter::default(),
+                runtime_read_rate_limiter: ConnectionRateLimiter::default(),
                 registrations: RegistrationDebounce::default(),
                 callback_ids: Arc::new(CallbackIds::default()),
                 event_order: super::runtime_event_order::RuntimeEventOrder::default(),
@@ -449,7 +451,7 @@ impl SocketRuntime {
                 );
                 let ordered = in_flight
                     .as_ref()
-                    .filter(|_| call.event != RuntimeCallEvent::SyncCapabilities);
+                    .filter(|_| call.requires_ordered_callback());
                 if let Some(registry) = ordered {
                     registry.register(
                         &identity.0,
@@ -509,6 +511,11 @@ impl SocketRuntime {
     pub fn allow_connection(&self, peer: Option<&str>) -> bool {
         let key = format!("ip:{}", peer.unwrap_or("unknown"));
         self.rate_limiter.allow(&key, Instant::now())
+    }
+
+    pub fn allow_runtime_read_connection(&self, peer: Option<&str>) -> bool {
+        self.runtime_read_rate_limiter
+            .allow(peer.unwrap_or("unknown"), Instant::now())
     }
 
     /// `_get_recent_registration_display_name`.

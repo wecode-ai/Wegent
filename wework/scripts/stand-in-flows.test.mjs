@@ -62,7 +62,7 @@ test('project entry waits for the board to mount before clicking', async () => {
     ['click', '[data-testid="workspace-tab-select-fixed-board"]'],
     ['getElementCount', entry],
     ['clickWhenEnabled', entry],
-    ['waitFor', '[data-testid="stand-in-project-select"]'],
+    ['waitFor', '[data-testid="stand-in-project-setup"]'],
   ])
   assert.equal(clicked, true)
   assert.deepEqual(

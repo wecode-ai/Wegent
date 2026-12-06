@@ -22,7 +22,7 @@ On versions that support local execution, when the capability is enabled for you
 
 An installed plugin can still require account authorization. Open its details and connect the required apps before using their protected capabilities. Refreshing does not authorize apps or switch accounts. After an interruption, reopen the plugin page and refresh to recover unfinished local work.
 
-<!-- ui-source: src/components/settings/PluginSettingsPage.tsx -->
+<!-- ui-source: dsh/ui-plugin-center/src/PluginSettingsPage.tsx -->
 
 ### Individual plugin operations
 
@@ -31,6 +31,7 @@ An installed plugin can still require account authorization. Open its details an
 | Find and install           | Left sidebar → Plugins → search/filter source → details → Install              | Review trust confirmation for unofficial plugins; cancel leaves them uninstalled                                 |
 | Try a task                 | Details → example task / start conversation → review composer → send           | Filling the composer is not sending or authorizing                                                               |
 | Authorize an app           | Details → App authorizations → matching app → native login → return and verify | Authorization is app-, account- and execution-device-specific                                                    |
+| Configure a plugin         | Details → Plugin configuration → Default configuration                         | Available for installed plugins that declare this entry; each click opens the plugin's own settings              |
 | Enable, disable, uninstall | Plugin management list → plugin action                                         | Disable retains installation; uninstall is not deletion of created content                                       |
 | Import ZIP                 | Plugins → Create → Import plugin → choose ZIP → review → confirm               | Standard format and trust rules apply                                                                            |
 | Share, edit or delete      | Personal plugin details → Share or … menu                                      | Depends on ownership, publication state and version support; preserve implementation-status qualifications below |
@@ -40,7 +41,57 @@ For inconsistent installation state, use management's refresh/repair entry and i
 
 Open **left sidebar → Plugins** to inspect installed plugins and manage their capabilities. Review a plugin's tools and permissions before enabling it for a workspace.
 
-When installing an unofficial plugin from Enterprise, Personal, or an external marketplace, including public community submissions, the confirmation dialog warns that it may execute code, access local files, or send data to external services. Public visibility does not establish official provenance. Only continue if you trust its source. Focus starts on **Cancel**, and Escape closes the dialog. Trying an uninstalled unofficial plugin also requires confirmation before installation and placing the example in a new conversation. OpenAI official and Wework official plugins retain their existing installation flow. Personal ZIP imports show the same source warning in the preview dialog.
+Plugins shipped with Wework, such as Wework Docs, Smart App Builder, Image generation, and Web search, show **Built-in Plugins** as both their source and category. Use the source filter to view them separately. Built-in plugins do not offer Delete plugin; they can still be disabled or uninstalled, and their bundled source files are protected. Plugins you create or import into the personal marketplace remain **Personal**. Same-named plugins in other marketplaces can be managed independently.
+
+Marketplace source tabs appear in this order: **All → OpenAI official → Wework official → Enterprise internal → Personal creations → Built-in Plugins**, followed by user-added third-party marketplace tabs. The **Manage plugins → Codex plugins** list uses the same source order, with third-party marketplace plugins after built-in plugins. Entries within each source retain their existing order.
+
+When installing an unofficial plugin from Enterprise, Personal, or an external marketplace, including public community submissions, the confirmation dialog warns that it may execute code, access local files, or send data to external services. Public visibility does not establish official provenance. Only continue if you trust its source. Focus starts on **Cancel**, and Escape closes the dialog. Trying an uninstalled unofficial plugin also requires confirmation before installation and placing the example in a new conversation. Plugins bundled with Wework do not show the unofficial-source warning; personal and third-party plugins with the same name still require source confirmation. OpenAI official and Wework official plugins retain their existing installation flow. Personal ZIP imports show the same source warning in the preview dialog.
+
+<a id="plugin-configuration"></a>
+
+### Plugin configuration and image generation
+
+Open **Left sidebar → Plugins → plugin details → Plugin configuration → Default configuration** to use a plugin's own settings. Only plugins declaring this entry show the section, and installation is required before opening it. The section appears after App authorizations and before Included capabilities, with the plugin's title and description. A regular configuration command disables the button while running. An interactive page releases the button after startup, so another click reopens the same managed session. Errors appear in that plugin's details while other plugins remain usable.
+
+Plugin configuration and app authorization are independent: configuration manages providers and defaults, while authorization connects external accounts. A configuration-only plugin may have no App authorizations section.
+
+The bundled **Image generation** plugin (`wework-image-generation-builtin`) is installed by default. The agent defaults to the native image tool actually exposed in the current task and uses the plugin only when that tool is absent. An explicit user choice of the plugin or a configured plugin provider takes precedence. Installation, enablement, or automatic Skill activation is not an explicit choice; model names and configuration switches do not establish tool availability. The native path does not check plugin configuration. This is an agent tool-selection rule, not host-enforced routing. Failures, timeouts, quota limits, partial results, and unknown outcomes do not trigger automatic resubmission through another channel or provider; another generation requires explicit user authorization.
+
+Before using the plugin path, open Default configuration to set the image service, endpoint, default model, API key, and image parameters on a local page. After saving, ordinary requests can describe an image or an edit without selecting a model. It supports OpenAI Images, Seedream, and configured synchronous JSON gateways. Provider accounts determine model access and billing; a configuration check does not call or verify a real model.
+
+Parameters explicitly requested for this call go in `options` and override the selected provider's `defaults`; unspecified parameters retain their defaults without changing persistent configuration. For background removal or transparency, explicitly set `background: "transparent"` and `output_format: "png"` when supported, or use user-requested `webp` when the provider supports it. A prompt alone cannot guarantee transparency, and JSON gateways must map these parameters rather than imply support. Verify actual alpha pixels and foreground preservation before claiming success: PNG/RGBA or a checkerboard preview is insufficient. This guidance does not establish verified internal-gateway support.
+
+Only when the effective `background` is `"transparent"`, the plugin checks saved images and returns per-image `transparency.status`: `present` means actual pixels have alpha below 255, `absent` means confirmed opaque, and `unverified` means a reliable check is unavailable. The bounded check supports common non-interlaced 8-bit PNGs. Other bit depths, interlacing, animation, WebP/GIF, or malformed data produce `unverified`; JPEG and confirmed opaque RGB images produce `absent`. Without other download or save errors, a non-`present` result reports `partial`, `generation_state: "completed"`, and `transparency_not_confirmed`; mixed failures retain the original error code. Saved images and their per-image metadata remain available, without automatic resubmission. `present` does not establish complete background removal or foreground preservation. Calls not requesting transparency are unaffected.
+
+If CLI execution returns `session_id` without `exit_code`, keep reading the same process and accumulate stdout until it exits, then parse the final JSON. Empty intermediate output is not completion. Do not resubmit, substitute a directory listing for the result, or replace background removal with unrequested Python color-key processing.
+
+Advanced settings use the same `{{...}}` placeholder syntax. For a gateway requiring the current task username, use `"headers": { "X-Task-User": "{{user.name}}" }`; `X-Task-User` is only an example header name, and `user.name` is the only supported identity reference in headers. Advanced environment bindings can still use `"header_env": { "X-Task-User": "WEGENT_SKILL_USER_NAME" }`. Legacy username aliases are normalized to `{{user.name}}` when existing configuration is read or saved; use the canonical form for new configuration. Request bodies retain business parameter templates such as `{{model}}` and `{{prompt}}`, without identity context or expression evaluation. Standard API key providers do not require task identity.
+
+Saved non-sensitive `headers` and environment variable name bindings in `header_env` are shown for editing. A header group containing credentials remains hidden and is retained when unchanged; entered JSON replaces the group, and `{}` clears it. API keys and resolved environment values are never shown.
+
+Settings can save an identity binding without task context and never persist the resolved username. When the plugin path is selected, the Skill invokes the plugin CLI in the current task shell. Generation and editing strictly validate required identity before sending a request; missing context is rejected without asking for a username in chat or substituting an OS username, a manually entered value, or a global environment variable. Standard MCP clients do not automatically inherit Wework task context, and a failed CLI operation is not automatically resubmitted through MCP.
+
+Save errors identify the field and reason, expand its section, and focus the invalid input while preserving the unsaved key and other drafts. JSON syntax, service URLs, credentials, environment bindings, and local file permissions have separate messages. Errors never display secrets, header contents, or raw JSON. If Finish setup rejects the default provider, the page identifies its service ID and reason and focuses the Default provider selector. Correct and save that service, or select a configured default provider, then finish again. Reopen configuration from the plugin details when the window expires.
+
+Configuration and credentials stay on the device and should not be entered in chat. Settings changes do not require reinstalling the plugin. For edits, provide local originals; results are saved as new files and each image is displayed once in the reply. Maintainers supply private company endpoints and authentication through private configuration; the public bundled package contains public-service examples only.
+
+After generation, plugin images and native generation share one image gallery, with each image shown once. Click a gallery image to open the same [image preview](./tasks.md#image-preview) used by native generation, with zoom, download and side-panel actions. Editing tools follow the current task permissions. Hover over or keyboard-focus the image to see its prompt: a provider-revised prompt when returned, otherwise the submitted prompt. The task summary at the top right also lists the image under **Outputs**, with one entry per path. Both Git and non-Git workspaces show available outputs and sources, while Git workspaces retain their available Git actions. Older replies without prompt metadata retain their description; prompts are not invented. Missing files and unavailable execution devices show a read error.
+
+<a id="web-search"></a>
+
+### Configure and use web search
+
+The bundled **Web search** plugin (`wework-web-search-builtin`) is installed by default and can be disabled or uninstalled. Open **Left sidebar → Plugins → Web search → Plugin configuration → Default configuration** to set a SearXNG or JSON search service's full endpoint, authentication, default result count and timeout. Examples do not provide a working public search instance. Deploy SearXNG or obtain an instance from your administrator, and enable JSON output. Enter credentials only in local setup. Configuration belongs to the execution device and does not automatically synchronize to cloud devices; changes do not require reinstalling.
+
+Web search setup has no fixed expiry. Continue using Wework after the page opens, or click its configuration entry again to reopen the same managed session. **Finish setup**, **Cancel setup**, or exiting the application ends the session. Closing a browser tab still allows reopening from Wework. The configured request timeout limits an individual search, not time spent editing settings.
+
+Switching services retains each service's unsaved draft. **Discard current changes** is available when the current service has changes and restores its saved values; other service drafts remain available. Save or discard pending drafts before finishing setup. Refreshing retains the setup session and reloads saved configuration, while unsaved inputs do not survive a refresh. After completion or cancellation, reopen configuration from Wework.
+
+When a JSON service's request or response mapping contains private fields, its saved values are not displayed and changing other settings retains them. To rebuild a group, select **Replace request mapping** or **Replace response mapping**, then complete every setting in that group. Selecting replacement reveals a default template; saving replaces the original group. The two groups can be replaced independently. Switching services retains replacement choices and drafts, while discarding current changes restores the saved configuration. Each **Test search** uses the current query and clears the previous results; failed or timed-out tests leave no links from an earlier query.
+
+The agent prefers a native web search tool actually available in the current task, using the plugin when none is available. An explicit choice of the plugin or a configured provider takes precedence. Installation, enablement and automatic Skill activation are not explicit choices. Model brands do not establish tool availability, and the native path does not inspect plugin configuration. This is an agent tool-selection rule, not host-enforced routing.
+
+`get_search_configuration` checks local settings only; `web_search` returns titles, links, snippets and optional service-supplied content and publication dates. The configured result count is both the default and per-call ceiling (at most 100); calls can request fewer results, without automatic pagination. Select the plugin in the conversation picker or explicitly ask to use the Web search plugin. Snippets do not establish that a full page was read, and retrieval time is not publication time. Failures, timeouts, cancellation and unknown outcomes do not trigger automatic resubmission or switching services. Keep private company endpoints and authentication in external local configuration; the public bundle contains neither.
 
 ## Conversation picker and app authorization
 
@@ -270,7 +321,9 @@ The AI uses those controlled tools to open, inspect, and operate the Wework buil
 without launching an external browser. Restored sessions reuse the plugin set recorded when they
 were created, so restarting Wework does not remove their plugin capabilities.
 
-Type `/` in the composer to choose a Skill, or name the Skill in your request. Wework supplies its instructions to AI for that task.
+Type `$` or `/` in the composer to choose a Skill, or name the Skill in your request. Wework supplies its instructions to AI for that task.
+
+After installing a Skill in a Codex conversation, type `$` again to open the refreshed Skill list in the same conversation.
 
 The collaboration home uses the same slash picker when creating an Issue task. Skills become selectable once their catalog is available, without waiting for plugin icons to load.
 
@@ -283,6 +336,12 @@ Open **left sidebar → Plugins → plugin details → included capabilities** a
 ### Mini-program experience links and QR codes
 
 In **Applications → Mini Programs**, a row offers **View QR code** and copy-link actions only when experience access is supported and an experience URL exists. Open the code for scanning or copy the URL and inspect success feedback before sharing. Missing URLs/capabilities show an empty value; do not look in site-publishing menus for this code. Close a failed QR dialog and inspect the link; confirm audience and the mini-program's access restrictions before sharing.
+
+### Run a connector generated by a task or assistant
+
+If an event source is missing, ask a task or assistant to build a connector. It can run without installation in the scope of that task or assistant. Desktop execution opens the native confirmation directly. For a cloud device, select **Review connector** in the original conversation and check the version, SHA-256, and scope in the native dialog. The execution device verifies and starts the frozen package after approval. Later workspace edits leave the approved package intact.
+
+To reuse a connector across devices or conversations on the same account, publish and install it through the plugin marketplace. Confirm the release version and SHA-256 during installation. Each device verifies the package against that confirmation before activating it. Confirm again when switching to a new release.
 
 ### Add a custom plugin marketplace
 

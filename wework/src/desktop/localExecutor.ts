@@ -120,7 +120,9 @@ const bundledPluginUpdates = new Map<string, BundledPluginUpdateState>()
 const bundledPluginUpdateTasks = new Map<string, Promise<void>>()
 const pausedBundledPluginUpdates = new Set<string>()
 const bundledPluginUpdateListeners = new Set<() => void>()
-let bundledPluginRetryListener: UnlistenFn | null = null
+const bundledPluginInitialRetryMs = 2_000
+const bundledPluginMaxRetryMs = 30_000
+let bundledPluginRetryMs = bundledPluginInitialRetryMs
 let bundledPluginRetryTimer: ReturnType<typeof setTimeout> | null = null
 let bundledPluginUpdateEpoch = 0
 export const BUNDLED_PLUGIN_UPDATED_EVENT = 'wework:local-plugin-skills-changed'
@@ -200,16 +202,15 @@ async function synchronizeBundledPlugin(
     })
     .finally(() => {
       if (bundledPluginUpdateTasks.get(name) === task) bundledPluginUpdateTasks.delete(name)
+      if (
+        !bundledPluginUpdateTasks.size &&
+        ![...bundledPluginUpdates.values()].some(state => state.status === 'deferred')
+      ) {
+        bundledPluginRetryMs = bundledPluginInitialRetryMs
+      }
     })
   bundledPluginUpdateTasks.set(name, task)
   return task
-}
-
-function watchDeferredBundledPlugins(): void {
-  if (bundledPluginRetryListener) return
-  bundledPluginRetryListener = subscribeDshExecutorEvents(event => {
-    if (event.event === 'runtime.work.changed') scheduleDeferredBundledPlugins()
-  })
 }
 
 function scheduleDeferredBundledPlugins(): void {
@@ -222,6 +223,7 @@ function scheduleDeferredBundledPlugins(): void {
     bundledPluginRetryTimer = null
     const marketplace = initializedBundledPluginMarketplace
     if (!marketplace) return
+    bundledPluginRetryMs = Math.min(bundledPluginRetryMs * 2, bundledPluginMaxRetryMs)
     for (const [name, state] of bundledPluginUpdates) {
       if (state.status === 'deferred') {
         void synchronizeBundledPlugin(name, marketplace).catch(error =>
@@ -229,7 +231,7 @@ function scheduleDeferredBundledPlugins(): void {
         )
       }
     }
-  }, 2_000)
+  }, bundledPluginRetryMs)
 }
 let nextLocalExecutorRequestFailure: {
   method: string
@@ -364,7 +366,6 @@ async function installBundledMarketplaceDefaults(
 ): Promise<void> {
   const defaultPluginNames = marketplace.defaultPluginNames ?? []
   if (defaultPluginNames.length === 0) return
-  watchDeferredBundledPlugins()
   const results = await Promise.allSettled(
     defaultPluginNames.map(name => synchronizeBundledPlugin(name, marketplace))
   )
@@ -450,7 +451,7 @@ export async function ensureBundledPluginInstalled(pluginName: string): Promise<
     )
   }
   const current = bundledPluginUpdates.get(normalizedPluginName)?.status
-  if (current !== 'ready' && current !== 'deferred') {
+  if (current !== 'ready') {
     await synchronizeBundledPlugin(normalizedPluginName, marketplace)
   }
   if (pausedBundledPluginUpdates.has(normalizedPluginName)) {
@@ -611,6 +612,14 @@ function ensureLocalExecutorConfigured(traceId?: string): Promise<LocalExecutorS
   return ensureLocalExecutorConfiguredPromise
 }
 
+/** Re-push runtime configuration after the Executor restarts in place with the same identity. */
+export function reconfigureLocalExecutor(): Promise<LocalExecutorStatus> {
+  ensureLocalExecutorConfiguredPromise = null
+  initializedLocalExecutorStatus = null
+  ensureLocalExecutorStartedPromise = null
+  return ensureLocalExecutorConfigured()
+}
+
 export function ensureLocalExecutorStarted(): Promise<LocalExecutorStatus> {
   if (initializedLocalExecutorStatus && isExecutorHealthy(initializedLocalExecutorStatus)) {
     return Promise.resolve(initializedLocalExecutorStatus)
@@ -654,8 +663,7 @@ export function resetLocalExecutorStateForTests(): void {
   backendConnectionWrite = Promise.resolve()
   localExecutorIdentityEpoch += 1
   bundledPluginUpdateEpoch += 1
-  bundledPluginRetryListener?.()
-  bundledPluginRetryListener = null
+  bundledPluginRetryMs = bundledPluginInitialRetryMs
   if (bundledPluginRetryTimer) clearTimeout(bundledPluginRetryTimer)
   bundledPluginRetryTimer = null
   bundledPluginUpdates.clear()

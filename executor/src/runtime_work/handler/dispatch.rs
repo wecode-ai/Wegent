@@ -7,12 +7,10 @@ use super::*;
 // Build the selected future outside the dispatcher: debug builds otherwise reserve
 // stack temporaries for every branch even though only one route executes.
 #[inline(never)]
-pub(super) fn boxed_rpc<'a, T, F, Fut>(
-    operation: F,
-) -> Pin<Box<dyn Future<Output = Result<T, AppIpcError>> + Send + 'a>>
+pub(super) fn boxed_rpc<'a, T, F, Fut>(operation: F) -> Pin<Box<dyn Future<Output = T> + Send + 'a>>
 where
     F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<T, AppIpcError>> + Send + 'a,
+    Fut: Future<Output = T> + Send + 'a,
 {
     Box::pin(operation())
 }
@@ -140,7 +138,7 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.stand_in_proposal(payload, false).await })
             }
             "runtime.stand_in.learning.run" => {
-                boxed_rpc(move || async move { self.run_stand_in_learning(payload) })
+                boxed_rpc(move || async move { self.run_stand_in_learning(payload).await })
             }
             "runtime.stand_in.proposal.resolve" => {
                 boxed_rpc(move || async move { self.stand_in_proposal(payload, true).await })
@@ -185,7 +183,7 @@ impl RuntimeWorkRpcHandler {
                 self.connection_observer_operation("stop", payload).await
             }),
             "runtime.connections.git.read" => {
-                boxed_rpc(move || async move { super::super::git_connections::read(payload).await })
+                boxed_rpc(move || async move { self.read_connected_git(payload).await })
             }
             "runtime.connections.observations.collect" => boxed_rpc(move || async move {
                 self.collect_cloud_connection_observation(payload).await
@@ -197,12 +195,16 @@ impl RuntimeWorkRpcHandler {
                 super::super::local_connector_auth::gitlab_cli::target(&payload)
             }),
             "runtime.connections.dependencies.inventory" => boxed_rpc(move || async move {
-                {
-                    self.handle_codex_app_server_rpc(
-                        json!({"method":"plugin/installed","params":{"cwds":[]}}),
+                if payload["localOnly"] == true {
+                    return super::super::connection_dependencies::local_inventory(
+                        &payload["sources"],
                     )
-                    .await
+                    .await;
                 }
+                self.handle_codex_app_server_rpc(
+                    json!({"method":"plugin/installed","params":{"cwds":[]}}),
+                )
+                .await
             }),
             "runtime.connections.resources" => boxed_rpc(move || async move {
                 {
@@ -244,7 +246,6 @@ impl RuntimeWorkRpcHandler {
                         payload["dependencyAlias"].as_str(),
                     )?;
                     super::super::connection_cli::request(
-                        &self.codex_app_server,
                         payload,
                         declaration["cliReadTools"].clone(),
                     )
@@ -428,6 +429,13 @@ impl RuntimeWorkRpcHandler {
             "runtime.automation_runs.list" => {
                 boxed_rpc(move || async move { self.list_automation_runs(payload).await })
             }
+            "runtime.tasks.sequence.get"
+            | "runtime.tasks.sequence.append"
+            | "runtime.tasks.sequence.change" => {
+                boxed_rpc(
+                    move || async move { self.control_message_sequence(method, payload).await },
+                )
+            }
             "runtime.tasks.goal.get" => {
                 boxed_rpc(move || async move { self.get_task_goal(payload).await })
             }
@@ -491,9 +499,12 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.reveal_hook(payload).await })
             }
             "runtime.hooks.test" => boxed_rpc(move || async move { self.test_hook(payload).await }),
-            "runtime.runner.catalog" => {
-                boxed_rpc(move || async move { self.runner_catalog().await })
-            }
+            "runtime.runner.catalog" => boxed_rpc(move || async move {
+                if let Some(projects) = payload.get("codeProjects") {
+                    return self.control_list_projects(projects, true);
+                }
+                self.runner_catalog().await
+            }),
             "runtime.models.sync_creation_profiles" => {
                 boxed_rpc(move || async move { self.sync_creation_model_profiles(payload) })
             }

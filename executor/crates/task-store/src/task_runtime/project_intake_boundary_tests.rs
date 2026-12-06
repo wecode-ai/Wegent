@@ -171,3 +171,76 @@ fn enabling_a_previous_trigger_keeps_its_boundary_separate_from_the_existing_tri
     assert!(boundaries["participatingTrigger"].is_null());
     assert_eq!(boundary(&changed, "existing", "local"), OLD);
 }
+
+#[test]
+fn comment_modes_keep_distinct_activation_boundaries_and_do_not_replay_on_expansion() {
+    let previous = role();
+    let mut following = previous.clone();
+    following["collaboration"]["projectCommentMode"] = json!("following");
+    following["issueCommentBoundaries"]["projectCommentMode"]["following"] = json!(OLD);
+    stamp_project_enabled(&mut following, &previous);
+    assert!(
+        issue_comment_mode_enabled_after(&following, "projectCommentMode", "following").is_some()
+    );
+    assert_ne!(
+        issue_comment_mode_enabled_after(&following, "projectCommentMode", "following"),
+        Some(OLD)
+    );
+    assert!(issue_comment_mode_enabled_after(&following, "projectCommentMode", "all").is_none());
+    following["issueCommentBoundaries"]["projectCommentMode"]["following"] = json!(OLD);
+
+    let mut all = following.clone();
+    all["collaboration"]["projectCommentMode"] = json!("all");
+    all["collaboration"]["participatingCommentMode"] = json!("all");
+    stamp_project_enabled(&mut all, &following);
+    assert_eq!(
+        issue_comment_mode_enabled_after(&all, "projectCommentMode", "following"),
+        Some(OLD)
+    );
+    assert!(
+        issue_comment_mode_enabled_after(&all, "projectCommentMode", "all")
+            .is_some_and(|cutoff| cutoff > OLD)
+    );
+    assert!(issue_comment_mode_enabled_after(&all, "participatingCommentMode", "all").is_none());
+
+    let mut narrowed = all.clone();
+    narrowed["collaboration"]["projectCommentMode"] = json!("following");
+    stamp_project_enabled(&mut narrowed, &all);
+    assert_eq!(
+        issue_comment_mode_enabled_after(&narrowed, "projectCommentMode", "following"),
+        Some(OLD)
+    );
+    assert!(issue_comment_mode_enabled_after(&narrowed, "projectCommentMode", "all").is_none());
+
+    let mut disabled = all.clone();
+    disabled["enabled"] = json!(false);
+    stamp_project_enabled(&mut disabled, &all);
+    assert!(disabled.get("issueCommentBoundaries").is_none());
+    stamp_project_enabled(&mut following, &disabled);
+    assert!(
+        issue_comment_mode_enabled_after(&following, "projectCommentMode", "following")
+            .is_some_and(|cutoff| cutoff > OLD)
+    );
+}
+
+#[test]
+fn independent_comments_and_mentions_are_opted_in_separately_from_assignments() {
+    let mut previous = role();
+    previous["collaboration"]["includeIndependentIssues"] = json!(true);
+    previous["independentIssuesEnabledAfter"] = json!(OLD);
+    assert!(IssueIntakeTrigger::Assignment.matches(&previous, "independentTrigger"));
+    assert!(!IssueIntakeTrigger::Mention.matches(&previous, "independentTrigger"));
+    assert!(issue_comment_mode_enabled_after(&previous, "independentCommentMode", "all").is_none());
+
+    let mut next = previous.clone();
+    next["collaboration"]["independentTrigger"] = json!("both");
+    next["collaboration"]["independentCommentMode"] = json!("all");
+    assert!(valid_collaboration(&next["collaboration"]));
+    stamp_project_enabled(&mut next, &previous);
+    assert_eq!(next["independentIssuesEnabledAfter"], OLD);
+    assert!(IssueIntakeTrigger::Mention.matches(&next, "independentTrigger"));
+    assert!(next["issueTriggerBoundaries"]["independentTrigger"]["mention"].is_string());
+    assert!(issue_comment_mode_enabled_after(&next, "independentCommentMode", "all").is_some());
+    next["collaboration"]["independentCommentMode"] = json!("unknown");
+    assert!(!valid_collaboration(&next["collaboration"]));
+}

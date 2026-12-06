@@ -37,6 +37,10 @@ from knowledge_engine.retrieval.search_hints import resolve_search_queries
 from knowledge_engine.storage.base import BaseStorageBackend
 from knowledge_engine.storage.capabilities import STORAGE_BACKEND_SPECS
 from knowledge_engine.storage.chunk_metadata import ChunkMetadata
+from knowledge_engine.storage.index_writes import (
+    check_index_write,
+    index_write_guarded,
+)
 from knowledge_engine.storage.qdrant_vector_store import (
     ReadyQdrantVectorStore as QdrantVectorStore,
 )
@@ -169,6 +173,7 @@ class QdrantBackend(BaseStorageBackend):
             storage_context=storage_context,
             embed_model=embed_model,
             show_progress=True,
+            **({"insert_batch_size": 64} if index_write_guarded() else {}),
         )
 
         return {
@@ -386,6 +391,7 @@ class QdrantBackend(BaseStorageBackend):
         deleted_count = len(nodes)
 
         # Delete nodes using LlamaIndex API
+        check_index_write()
         vector_store.delete_nodes(filters=filters)
         self.delete_parent_nodes(knowledge_id, doc_ref, **kwargs)
 
@@ -455,6 +461,7 @@ class QdrantBackend(BaseStorageBackend):
                 ),
             ]
         )
+        check_index_write()
         self.client.delete(
             collection_name=collection_name,
             points_selector=qdrant_models.FilterSelector(filter=scroll_filter),
@@ -494,6 +501,7 @@ class QdrantBackend(BaseStorageBackend):
             if offset is None or len(results) == 0:
                 break
 
+        check_index_write()
         self.client.delete(
             collection_name=collection_name,
             points_selector=qdrant_models.FilterSelector(filter=scroll_filter),
@@ -795,6 +803,7 @@ class QdrantBackend(BaseStorageBackend):
 
         collection_name = self.get_parent_store_name(knowledge_id, **kwargs)
         if not self.client.collection_exists(collection_name):
+            check_index_write()
             self.client.create_collection(
                 collection_name=collection_name,
                 vectors_config=qdrant_models.VectorParams(
@@ -802,7 +811,7 @@ class QdrantBackend(BaseStorageBackend):
                     distance=qdrant_models.Distance.COSINE,
                 ),
             )
-        else:
+        elif not index_write_guarded():
             doc_ref = parent_nodes[0].metadata.get("doc_ref")
             if doc_ref:
                 self.delete_parent_nodes(
@@ -827,7 +836,14 @@ class QdrantBackend(BaseStorageBackend):
             )
             for node in parent_nodes
         ]
-        self.client.upsert(collection_name=collection_name, points=points, wait=True)
+        batch_size = 64 if index_write_guarded() else len(points)
+        for start in range(0, len(points), batch_size):
+            check_index_write()
+            self.client.upsert(
+                collection_name=collection_name,
+                points=points[start : start + batch_size],
+                wait=True,
+            )
         return {"stored_count": len(parent_nodes)}
 
     def get_parent_nodes(

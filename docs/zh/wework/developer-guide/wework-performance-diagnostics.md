@@ -6,6 +6,20 @@ sidebar_position: 33
 
 Wework 内置一个默认关闭的前端性能诊断开关，用于定位 release 包中“运行一段时间后变卡”的问题。诊断代码只在显式开启后运行；关闭时不会安装 React Profiler，也不会采集定时样本。
 
+## 桌面 E2E 数据库预算
+
+每个可执行 checkpoint 在 `e2e/desktop/catalog/` 声明 `resourceBudget`。分组读取成员的预算。纯本地用例填写 `"local"`，MySQL 语句数、扫描行数和 Redis 命令数的预算均为零。云端用例给 `mysqlStatements`、`mysqlRowsExamined`、`redisCommands` 分别填写整数 `expected` 和 `max`，并在 `reason` 说明预计操作和数据规模。
+
+runner 从桌面控制器就绪后测到 checkpoint 结束。窗口内的后台操作和测试辅助操作也会计入。结果目录的 `resource-budget-<checkpoint>.json` 包含预算、实测、差值、SQL digest、归一化 SQL 模板和 Redis 命令。托管子用例有独立报告，其消耗也计入宿主。采集错误会使通过功能断言的用例失败。
+
+初始预算使用 `"observe"` 报告超限。用稳定的 CI 数据校准后设为 `"enforce"`，超过 `max` 会让现有 E2E job 失败。提高上限时在 PR 附实测结果和新增工作量。对集合处理，用固定的分页或批次上限验证更大的候选集合。
+
+## 本地 SQLite 操作预算
+
+Executor 本地任务库和 DSH 会话同步队列的 CI 测试在真实 SQLite 上执行相同操作，分别断言读语句和写语句的次数上限。夹具初始化和事务控制语句在预算之外。每条批量更新计一次写入，受影响的行数和磁盘字节数需要单独分析。
+
+`board_operations_have_bounded_sqlite_io` 覆盖看板列表、重排和归档分页。`dsh/transcript-sync/outbox.test.mjs` 覆盖已有会话的离线追加和分叉。两组用例均使用 2 条和 64 条记录。为新的热点设置预算时，在已有测试中用实际业务入口测量，并同时验证返回结果和持久化状态。
+
 ## 多实例调试
 
 使用 `pnpm --filter wework dev:mac` 启动日常 debug 应用时，各 worktree 共享 `~/.wegent/development/workbench` 下的开发历史，与正式版数据隔离；窗口状态、日志、设备身份和 IPC 按 worktree 分开。`--executor-isolation` 是保留的参数，开发数据隔离始终启用。
@@ -46,6 +60,10 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 
 同一任务 ID 的待执行请求会合并，所有闲时任务串行启动。用户重新操作时，尚未开始的任务会延后；压力探测失败时也不会执行任务。调度器只决定何时开始，不允许任务在 renderer 主线程执行同步重活：文件扫描和复制必须进入 Executor 的 blocking 线程池，目录清理使用 Electron 主进程异步 I/O，网络同步保持异步。
 
+系统压力采样与维护任务共用一次执行资格，采样期间的新请求只入队。临时图片清理一次只处理一个目录，日志保留扫描在读取元数据前按文件名筛选。
+
+桌面 E2E 的 `idle-filesystem-io` 检查点用真实 Electron 的文件系统 trace 统计请求次数和峰值并发。在隔离目录中，图片清理必须只扫描一次临时目录，每个受管理目录只做一次年龄检查，并串行删除过期图片。日志保留必须保留新日志且不读取无关文件的元数据。CI 保留计数摘要 `idle-filesystem-io.json`。这些计数反映 Electron 发出的文件系统请求，物理磁盘吞吐和系统级 I/O 压力需单独采样。
+
 内置插件市场在首屏后计算确定性的内容 SHA-256。目标目录中的 `.wework-content-sha256` 与当前内容一致时不再复制；内容变化时才通过 staging 目录替换，并把 hash 纳入 Codex 本地市场注册键。这样 Wework 升级后仍会及时刷新内置插件，而相同版本启动不会重复复制整个市场。
 
 ## 本地 RPC 排队
@@ -53,6 +71,20 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 当 `/wework/executor/v1/rpc` 和 `/wework/electron-host/v1/invoke` 同时变慢时，先查看 DevTools Network 的 Timing。如果耗时集中在请求发出前的 `Blocked`，按 RPC 请求体的 `method` 统计同一时间段的请求，再用 `x-request-id` 对齐 Core DSH 的 `RPC HTTP response` 日志。日志中的 `elapsed_ms` 从 DSH 处理请求开始计时，可用于区分浏览器排队和运行时处理。
 
 混合工作台的并发任务读取在设备路由未命中时共享一次进行中的本地设备发现。发现结束后，下一次路由未命中仍可读取实时状态。`idle-executor-requests` 桌面 E2E 检查 30 个并发读取只发出一次 `runtime.worktrees.capabilities`，并验证各任务仍返回自己的查询结果。
+
+### macOS Renderer 和 Executor CPU 门禁
+
+`node wework/scripts/profile-renderer.mjs --check` 记录空闲、单任务和十任务并发场景的进程 CPU。Renderer 上限分别为 3%、15%、20%，同场景 Executor 上限分别为 1.5%、5%、10%。
+
+绑定 Issue 刷新的状态投影最多执行 2 条 SQLite 语句。门禁按 RPC 请求 ID 测量整次刷新，覆盖存储就绪检查、状态投影和看板查询。本地基线使用含 2,633 条 Issue 的数据库，被测看板有 480 条 Issue。刷新检查 10 个运行任务和 2 个已完成任务的绑定状态，原实现执行 30 条语句和 52,844 条 SQLite 虚拟机指令。真实性能门禁显式将 10 个并发任务绑定到被测看板。此前完成的预热任务和单任务场景由 Executor 自动绑定到默认事项看板，也参与状态检查。门禁上限分别为 6 条语句和 10,568 条指令。SQLite 通过完成语句的虚拟机计数报告实际执行的指令，事务控制语句和 Codex 子进程的数据库不计入。
+
+`node wework/scripts/profile-renderer.mjs --check --executor-only` 使用已构建的桌面应用和 Executor 运行隔离的性能场景。可用 `WEWORK_E2E_APP_BIN`、`WEWORK_E2E_EXECUTOR_BIN` 和 `WEWORK_E2E_CODEX_BIN` 指定二进制，在同一台机器上对比两个 Executor 版本。
+
+场景保留 156 个有历史记录的会话，并在真实 Codex 回合运行期间发出 48 次内置插件同步请求。每次都必须返回 `deferred`，这批请求的 Executor 进程 CPU 时间必须低于 125 毫秒。随后发出 12 次任务列表请求，并验证初始响应超过 1 MiB，覆盖本地 IPC 的 gzip 路径。12 次请求的 Executor 进程 CPU 时间必须低于 195 毫秒。结果分别写入 `executor-plugin-sync-performance.json` 和 `executor-task-list-performance.json`，同时记录 CPU 时间、耗时和每批请求的本地 Issue SQLite 语句数及虚拟机指令数。两个 SQLite 指标在这两条路径上均须为零。macOS CI 用同一构建产物分别运行 `--check` 和 `--check --executor-only`，因此 Renderer 门禁继续使用原有的轻量任务列表。
+
+任务列表每次重新计算可见任务、排序和当前状态。订阅事件历史不变时，本地 IPC 可复用压缩后的 JSON 响应。并发的终态历史读取仅在设备、会话、事项授权范围与执行终态一致时共享。
+
+桌面 Renderer 的本地 Executor 事件流可将一次上游读取中已经完整到达的事件装入同一个 SSE 消息。事件按原顺序交付，仍逐条更新重连游标。当同一工具完成事件同时携带块快照和补丁时，对话会按顺序应用两者，并在同一轮发布合并后的状态。
 
 ## Runtime 任务创建诊断
 

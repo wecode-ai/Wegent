@@ -1,3 +1,4 @@
+import { workbenchCloudProjectPendingBindings } from '@/components/layout/workbenchCloudProjectPendingBindings'
 import { getWorkbenchPaneKey } from '@/components/layout/workbenchPaneIdentity'
 import { isPopoutWindowRuntime } from '@/appWindowIdentity'
 import type { ExecutorClient } from '@/api/executorAccess'
@@ -37,6 +38,7 @@ import type { ActionDispatch, RefObject } from 'react'
 import { useCallback } from 'react'
 import { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
 import type { WorkbenchAction } from './workbenchReducer'
+import type { WorkbenchServices } from './workbenchServices'
 import {
   findSelectableProject,
   getDefaultProjectDeviceWorkspaceId,
@@ -50,17 +52,25 @@ import {
 export function useMarkRuntimeTasksArchived({
   sharedLifecycleStore,
   markRuntimeTasksArchivedInView,
+  userId,
+  services,
 }: {
   sharedLifecycleStore: RuntimeTaskLifecycleStore
+  userId: number
+  services: WorkbenchServices
   markRuntimeTasksArchivedInView: (addresses: RuntimeTaskAddress[]) => void
 }) {
   return useCallback(
     (addresses: RuntimeTaskAddress[]) => {
       // Successful explicit archival is authoritative even when another pane owns snapshot writes.
-      addresses.forEach(address => sharedLifecycleStore.remove(address))
+      const pendingBindings = workbenchCloudProjectPendingBindings(userId, services)
+      addresses.forEach(address => {
+        sharedLifecycleStore.remove(address)
+        pendingBindings.discardDeferredAutoJoin(address)
+      })
       markRuntimeTasksArchivedInView(addresses)
     },
-    [markRuntimeTasksArchivedInView, sharedLifecycleStore]
+    [markRuntimeTasksArchivedInView, services, sharedLifecycleStore, userId]
   )
 }
 
@@ -485,9 +495,10 @@ export function useStartNewChat({
           initialInput
         )
       }
-      const project = state.currentProject
-        ? findFirstSelectableProject(state.projects, state.runtimeWork, [state.currentProject.id])
-        : null
+      const project =
+        !options?.localDeviceId && state.currentProject
+          ? findFirstSelectableProject(state.projects, state.runtimeWork, [state.currentProject.id])
+          : null
       if (project) {
         writeLastProjectId(ownershipKey, project.id)
         dispatch({
@@ -503,11 +514,9 @@ export function useStartNewChat({
       writeLastProjectId(ownershipKey, null)
       dispatch({
         type: 'project_cleared',
-        standaloneDeviceId: getRememberedStandaloneDeviceId(
-          user,
-          state.devices,
-          state.standaloneDeviceId
-        ),
+        standaloneDeviceId:
+          options?.localDeviceId ??
+          getRememberedStandaloneDeviceId(user, state.devices, state.standaloneDeviceId),
         standaloneWorkspacePath: null,
         ...(initialInput ? { startFreshChat: true } : {}),
       })

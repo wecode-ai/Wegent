@@ -53,16 +53,18 @@ impl RuntimeWorkRpcHandler {
         let Some(user) = payload["recipientUserId"].as_i64() else {
             return Ok(());
         };
+        let account = self.cloud_assistant_account().await?;
         let project_configs = self
-            .cloud_issue_intake_configs(
+            .cloud_issue_intake_configs_with_account(
                 &personal,
                 user,
                 project,
                 issue_id,
                 IssueIntakeTrigger::Assignment,
+                account.as_ref(),
             )
             .await?;
-        let configs: Vec<Value> = project_configs
+        let mut configs: Vec<Value> = project_configs
             .iter()
             .filter(|config| {
                 config["enabled"] == true
@@ -72,6 +74,18 @@ impl RuntimeWorkRpcHandler {
             .cloned()
             .collect();
         if configs.is_empty() {
+            if account
+                .as_ref()
+                .is_some_and(|account| !self.cloud_account_has_any_role_here(account))
+            {
+                self.log_stand_in_decision(
+                    &context,
+                    &event_issue,
+                    "device_not_authorized_by_account",
+                    json!({}),
+                );
+                return Ok(());
+            }
             self.record_assignment_policy_block(
                 &context,
                 issue_id,
@@ -122,6 +136,13 @@ impl RuntimeWorkRpcHandler {
         {
             self.log_stand_in_decision(&context, &issue, "assignment_already_handled", json!({}));
             return Ok(());
+        }
+
+        let project_name = self
+            .stand_in_cloud_project_name(project, &payload["projectName"])
+            .await;
+        for config in &mut configs {
+            config["projectName"] = project_name.clone();
         }
 
         // Explicit assignments use the existing native dispatch lifecycle, including

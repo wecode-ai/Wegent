@@ -32,6 +32,11 @@ impl RuntimeWorkRpcHandler {
             .or_else(|| request.extra.get("clientUserMessageId"))
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let inquiry = request.extra.get("dingtalkInquiryFeedback").cloned();
+        let issue_feedback = request
+            .extra
+            .contains_key("issueFeedbackId")
+            .then(|| request.clone());
         Some(Box::new(move || {
             let _guard = handler
                 .stand_in_lifecycle_gate
@@ -41,6 +46,28 @@ impl RuntimeWorkRpcHandler {
                 .store
                 .get_task_summary(&task)
                 .ok_or("Automatic input conversation is unavailable")?;
+            if let Some(marker) = &inquiry {
+                handler
+                    .validate_dingtalk_feedback_admission(&link, marker, operation.as_deref())
+                    .map_err(|error| {
+                        if error.code == "subscription_cancelled" {
+                            CODEX_APP_SERVER_TURN_CANCELLED.to_owned()
+                        } else {
+                            error.message
+                        }
+                    })?;
+            }
+            if let Some(request) = &issue_feedback {
+                handler
+                    .validate_issue_feedback_binding(request)
+                    .map_err(|error| {
+                        if error.code == "subscription_cancelled" {
+                            CODEX_APP_SERVER_TURN_CANCELLED.to_owned()
+                        } else {
+                            error.message
+                        }
+                    })?;
+            }
             if source_input {
                 handler
                     .validate_event_input_session(&task, operation.as_deref(), &link)
@@ -105,7 +132,10 @@ impl RuntimeWorkRpcHandler {
         let gate = self.task_send_gate(&format!("stand-in-processing:{}", user.unwrap_or(-1)));
         let _guard = gate.lock().await;
         if let Err(error) = self.validate_automatic_turn(&turn).await {
-            self.retain_failed_runtime_task(&turn.local_task_id, &error);
+            let _ =
+                self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
+                    self.retain_failed_runtime_task(&turn.local_task_id, &error);
+                });
             self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
                 .await;
             return;
@@ -113,7 +143,10 @@ impl RuntimeWorkRpcHandler {
         if let Err(error) =
             self.refresh_stand_in_confirmation(&turn.local_task_id, &mut turn.request)
         {
-            self.retain_failed_runtime_task(&turn.local_task_id, &error);
+            let _ =
+                self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
+                    self.retain_failed_runtime_task(&turn.local_task_id, &error);
+                });
             self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
                 .await;
             return;
@@ -139,6 +172,36 @@ impl RuntimeWorkRpcHandler {
             })?;
         if self.backend_connection_snapshot()?.is_some() {
             self.verify_runtime_user(&json!({"userId":user})).await?;
+        }
+        if turn.request.extra.get("issueFeedbackId").is_some()
+            || turn.request.extra.get("dingtalkInquiryFeedback").is_some()
+        {
+            let link = self.local_task_link(&turn.local_task_id).ok_or_else(|| {
+                AppIpcError::new("not_found", "Feedback conversation is unavailable")
+            })?;
+            if link.runtime_handle["executionRequest"]["user_id"] != user
+                && link.runtime_handle["origin"]["userId"] != user
+            {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "Feedback belongs to another user",
+                ));
+            }
+            if let Some(marker) = turn.request.extra.get("dingtalkInquiryFeedback") {
+                let operation = turn
+                    .request
+                    .extra
+                    .get("client_user_message_id")
+                    .or_else(|| turn.request.extra.get("clientUserMessageId"))
+                    .and_then(Value::as_str);
+                self.validate_dingtalk_feedback_current(&link, marker, operation)
+                    .await?;
+            }
+            if turn.request.extra.get("issueFeedbackId").is_some() {
+                self.validate_issue_feedback_admission(&turn.request)
+                    .await?;
+            }
+            return Ok(());
         }
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
@@ -211,11 +274,11 @@ impl RuntimeWorkRpcHandler {
                 })
     }
 
-    pub(super) async fn park_waiting_automatic_turn(&self, turn: SpawnTurnRequest) {
+    pub(super) async fn park_waiting_prepared_turn(&self, turn: SpawnTurnRequest) {
         let task = turn.local_task_id.clone();
         if let Err(error) = self.park_automatic_turn(turn, None).await {
             log_executor_event(
-                "Automatic input queue persistence failed",
+                "Prepared turn queue persistence failed",
                 &[("task_id", task), ("code", error.code)],
             );
         }
@@ -226,7 +289,22 @@ impl RuntimeWorkRpcHandler {
         turn: SpawnTurnRequest,
         execution: Option<u64>,
     ) -> Result<bool, AppIpcError> {
+        let issue_send =
+            if execution.is_none() && self.issue_grant_preparation_cancelled(&turn).is_some() {
+                Some(self.task_send_gate(&turn.local_task_id).lock_owned().await)
+            } else {
+                None
+            };
         let operation = self.turn_queue_operation.clone().lock_owned().await;
+        if self
+            .turn_scheduler
+            .lock()
+            .expect("turn scheduler poisoned")
+            .reservation_owner(&turn.local_task_id)
+            != turn.reservation_owner()
+        {
+            return Ok(false);
+        }
         if execution.is_some_and(|id| {
             !self.is_local_task_execution_accepting_notifications(&turn.local_task_id, id)
         }) {
@@ -244,6 +322,13 @@ impl RuntimeWorkRpcHandler {
                     CODEX_APP_SERVER_TURN_CANCELLED,
                 ));
             }
+            if issue_send.is_some() {
+                self.cancel_preparing_turn(&turn.local_task_id);
+                drop(operation);
+                drop(issue_send);
+                self.finish_cancelled_issue_grant(&turn).await;
+                return Ok(true);
+            }
             self.preparing_turns
                 .lock()
                 .expect("preparation map poisoned")
@@ -260,11 +345,24 @@ impl RuntimeWorkRpcHandler {
                 .await;
             return Ok(true);
         }
+        let issue_preparation = if issue_send.is_some() {
+            match self.claim_issue_grant_parking(&turn) {
+                Ok(preparation) => preparation,
+                Err(()) => {
+                    drop(operation);
+                    drop(issue_send);
+                    self.finish_cancelled_issue_grant(&turn).await;
+                    return Ok(true);
+                }
+            }
+        } else {
+            None
+        };
         let (previous, ready, queued) = {
             let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
             let previous = scheduler.clone();
-            scheduler.active_task_ids.remove(&turn.local_task_id);
-            scheduler.queued_turns.push_front(turn.clone());
+            scheduler.release_session(&turn.local_task_id);
+            scheduler.enqueue_queued_first(turn.clone());
             scheduler.refresh_automatic_waits(&self.store, None);
             let ready = scheduler.take_available();
             (previous, ready, scheduler.queued_turns.clone())
@@ -274,6 +372,12 @@ impl RuntimeWorkRpcHandler {
             .await
         {
             *self.turn_scheduler.lock().expect("turn scheduler poisoned") = previous;
+            if issue_preparation.is_some() {
+                // This preparation has no worker once parking fails.
+                drop(operation);
+                self.finish_prepared_command(&turn, command_journal::CommandState::Failed)
+                    .await;
+            }
             return Err(error);
         }
         if let Some(execution) = execution {
@@ -316,6 +420,7 @@ mod tests {
         request.extra.insert("user_id".into(), json!(7));
         apply_runtime_payload_metadata(&mut request, &payload);
         SpawnTurnRequest {
+            scoped_followup: None,
             platform_command: None,
             task_kind: None,
             local_task_id: "waiting-work".into(),
@@ -371,6 +476,7 @@ mod tests {
             "waiting-work".into(),
             execution,
             Some("automatic-followup".into()),
+            turn.reservation_owner(),
         );
         handler.register_thread_event_route(
             "original-thread",
@@ -481,6 +587,7 @@ mod tests {
             "waiting-work".into(),
             execution,
             Some("automatic-followup".into()),
+            turn.reservation_owner(),
         );
         handler.set_interaction_status("waiting-work", Some("awaitingUserReply"));
         let admit = handler
@@ -609,7 +716,7 @@ mod tests {
             .lock()
             .unwrap()
             .active_task_ids
-            .insert("waiting-work".into(), RuntimeTaskKind::Personal);
+            .insert("waiting-work".into(), RuntimeTaskKind::Personal.into());
         handler.queue_turn(automatic_turn()).await.unwrap();
         handler.set_interaction_status("waiting-work", Some("waitingForUserInput"));
         handler.finish_scheduled_turn("waiting-work").await;

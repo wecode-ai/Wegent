@@ -28,6 +28,17 @@ pub(super) fn is_backend_task(request: &ExecutionRequest) -> bool {
     request.task_id.trim().parse::<i64>().is_ok_and(|id| id > 0)
 }
 
+pub(super) fn effective_local_task_id(request: &ExecutionRequest) -> &str {
+    request
+        .extra
+        .get("runtimeLocalTaskId")
+        .or_else(|| request.extra.get("runtime_local_task_id"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| request.task_id.trim())
+}
+
 pub(super) fn task_identity_env(request: &ExecutionRequest) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     if request.project_group_execution() {
@@ -41,13 +52,7 @@ pub(super) fn task_identity_env(request: &ExecutionRequest) -> BTreeMap<String, 
             request.task_id.trim().to_owned(),
         );
     }
-    let task_id = request
-        .extra
-        .get("runtimeLocalTaskId")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| request.task_id.trim());
+    let task_id = effective_local_task_id(request);
 
     if let Ok(executable) = std::env::current_exe() {
         env.insert(

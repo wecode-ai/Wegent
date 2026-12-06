@@ -75,7 +75,7 @@ path = "/api/users/me/git-accounts/sync-summary"
 methods = ["GET"]
 path = "/api/v1/wework-notifications"
 [[routes]]
-methods = ["GET"]
+methods = ["GET", "POST"]
 path = "/api/v1/stand-in-issue-events"
 [[routes]]
 methods = ["GET", "POST", "PATCH"]
@@ -318,6 +318,9 @@ path = "/api/internal/chat/guidance/:task_id/:subtask_id/consume"
 [[routes]]
 methods = ["POST"]
 path = "/api/internal/chat/guidance/:task_id/:subtask_id/expire"
+[[routes]]
+methods = ["POST"]
+path = "/api/internal/chat/guidance/:task_id/:subtask_id/close-if-empty"
 #[[routes]]
 #methods = ["GET"]
 #path = "/api/knowledge-bases/all-grouped"
@@ -436,9 +439,9 @@ path = "/api/plugins/installed/auto-update-batch"
 #path = "/api/plugins/installed/report-device"
 # Literal POST sibling of `/api/plugins/installed`; kept adjacent so the
 # plugins-installed cutover inventory stays explicit.
-#[[routes]]
-#methods = ["POST"]
-#path = "/api/plugins/installed/sync-device"
+[[routes]]
+methods = ["POST"]
+path = "/api/plugins/installed/sync-device"
 [[routes]]
 methods = ["GET"]
 path = "/api/tasks/:task_id/skills"
@@ -487,6 +490,14 @@ path = "/api/work-queues/messages/unread-count"
 [[routes]]
 methods = ["GET"]
 path = "/api/apps/installed"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/users/me/mcps/providers/:provider_id/services/:service_id/authorization"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/connector-apps/:slug/authorization-target"
 #[[routes]]
 #methods = ["GET"]
 #path = "/api/knowledge/documents/:document_id/content"
@@ -1172,6 +1183,22 @@ path = "/api/v1/cloud-projects/:project_id/coordinator-bindings/:group_id/comman
 [[routes]]
 methods = ["POST"]
 path = "/api/runtime-work/transcript/search"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/runtime-work/goal/get"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/runtime-work/goal/set"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/runtime-work/goal/clear"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/runtime-work/sequence"
 
 # Additional recorded METHOD/path cutovers with a registered Rust handler and passing replay.
 [[routes]]

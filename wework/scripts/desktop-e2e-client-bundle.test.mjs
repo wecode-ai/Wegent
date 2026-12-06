@@ -18,6 +18,7 @@ const inventory = { entries: { account: { deviceId: 'test-device', installedPlug
 const compressed = `lz:${compressToUTF16(JSON.stringify(inventory))}`
 let root
 let bundle
+let sharedConsumer
 
 beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), 'wework-client-bundle-'))
@@ -25,6 +26,11 @@ beforeAll(async () => {
   await run(process.execPath, [join(wework, 'scripts/build-desktop-e2e-client.mjs'), bundle], {
     cwd: wework,
   })
+}, 30_000)
+
+beforeAll(async () => {
+  // Import-only checks need separate Node processes, but can read the same built files.
+  sharedConsumer = await isolatedConsumer('clean')
 }, 30_000)
 
 afterAll(async () => {
@@ -80,7 +86,7 @@ async function isolatedConsumer(name) {
 }
 
 test('the shared build loads plugin scenarios and decodes inventory without node_modules', async () => {
-  const fixture = await isolatedConsumer('clean')
+  const fixture = sharedConsumer
   await assert.rejects(access(join(fixture.consumer, 'node_modules')))
   await assert.rejects(access(join(fixture.consumer, 'wework/node_modules')))
   const script = `
@@ -112,7 +118,7 @@ test('the shared build loads plugin scenarios and decodes inventory without node
 }, 30_000)
 
 test('the shared build loads renderer storage and performance recording without node_modules', async () => {
-  const fixture = await isolatedConsumer('renderer-storage')
+  const fixture = sharedConsumer
   await assert.rejects(access(join(fixture.consumer, 'node_modules')))
   await assert.rejects(access(join(fixture.consumer, 'wework/node_modules')))
   const script = `
@@ -139,7 +145,7 @@ test('the shared build loads renderer storage and performance recording without 
 }, 30_000)
 
 test('the shared build counts complete model requests without node_modules', async () => {
-  const fixture = await isolatedConsumer('model-tokens')
+  const fixture = sharedConsumer
   const body = { input: [{ role: 'user', content: 'hi' }], tools: [] }
   const expected = require('tiktoken').get_encoding('o200k_base')
   const tokens = expected.encode(JSON.stringify(body), [], []).length
@@ -171,7 +177,7 @@ test('the shared build counts complete model requests without node_modules', asy
 }, 30_000)
 
 test('the shared build imports the mobile scenario and executes production payload builders without node_modules', async () => {
-  const fixture = await isolatedConsumer('mobile-local-payload')
+  const fixture = sharedConsumer
   const script = `
     import assert from 'node:assert/strict'
     import { createRequire } from 'node:module'

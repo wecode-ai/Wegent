@@ -50,15 +50,17 @@ import {
   clearRuntimeConversationCacheStore,
   evictRuntimeConversationKey,
   goalSnapshotVersionsByConversation,
+  hasStartedTurnForMessage,
   hydrationByConversation,
   interruptedGuidanceIdsByConversation,
   markRuntimeConversationArchived,
   metadataByConversation,
   MAX_RUNTIME_SUBAGENT_STATUSES,
   notifyRuntimeConversation,
-  pendingStreamingNotifications,
+  scheduleStreamingConversationNotification,
   projectedMessagesByConversation,
   queuedMessagesByConversation,
+  queuesWithSequenceFollowers,
   queuedMessagesPausedByConversation,
   runtimeConversationKey,
   turnsByConversation,
@@ -263,13 +265,7 @@ export function runtimeConversationMessageHasStartedTurn(
   messageId: string
 ): boolean {
   const key = runtimeConversationKey(address)
-  return (touchEntry(turnsByConversation, key) ?? []).some(
-    turn =>
-      turn.id !== null &&
-      turn.status !== 'pending' &&
-      (turn.clientUserMessageId === messageId ||
-        turn.items.some(item => item.type === 'user_message' && item.id === messageId))
-  )
+  return hasStartedTurnForMessage(touchEntry(turnsByConversation, key) ?? [], messageId)
 }
 
 export function beginRuntimeConversationHydration(address: RuntimeTaskAddress): symbol {
@@ -435,6 +431,10 @@ export function applyRuntimeConversationAction(
     }
   }
   const superseded = supersededTurnIdsByConversation.get(key)
+  const measureStart =
+    import.meta.env.VITE_WEWORK_E2E === 'true' &&
+    (action.type === 'assistant_started' || action.type === 'assistant_bound')
+  const reduceStartedAt = measureStart ? performance.now() : 0
   const reduced = reduceRuntimeConversationTurns(currentTurns, action)
   const nextTurns = superseded?.size
     ? reduced.filter(turn => !turn.id || !superseded.has(turn.id))
@@ -452,8 +452,23 @@ export function applyRuntimeConversationAction(
         false,
     })
   }
+  const cacheStartedAt = measureStart ? performance.now() : 0
   cacheRuntimeConversationTurns(key, nextTurns)
+  const publishStartedAt = measureStart ? performance.now() : 0
   publishRuntimeConversationAction(key, action, nextTurns)
+  if (measureStart) {
+    const finishedAt = performance.now()
+    if (finishedAt - reduceStartedAt >= 16) {
+      logRuntimeTaskCreateStage('slow-assistant-start-projection', {
+        action: action.type,
+        reduceStartedAt,
+        reduceMs: cacheStartedAt - reduceStartedAt,
+        cacheMs: publishStartedAt - cacheStartedAt,
+        notifyMs: finishedAt - publishStartedAt,
+        turnCount: nextTurns.length,
+      })
+    }
+  }
 }
 
 export function appendAcceptedRuntimeConversationMessage(
@@ -542,6 +557,16 @@ export function getRuntimeConversationQueuedMessages(
   address: RuntimeTaskAddress
 ): RuntimePaneQueuedMessage[] {
   return getRuntimeConversationQueuedMessagesByKey(runtimeConversationKey(address))
+}
+
+export function hasWaitingSequenceFollowers(address: RuntimeTaskAddress): boolean {
+  const key = runtimeConversationKey(address)
+  const messages = queuedMessagesByConversation.get(key)
+  return Boolean(
+    messages &&
+    !queuedMessagesPausedByConversation.get(key) &&
+    queuesWithSequenceFollowers.has(messages)
+  )
 }
 
 export function getRuntimeConversationQueuedMessagesByKey(key: string): RuntimePaneQueuedMessage[] {
@@ -1044,19 +1069,6 @@ function publishRuntimeConversationAction(
   notifyRuntimeConversation(key, action)
 }
 
-function scheduleStreamingConversationNotification(key: string): void {
-  if (pendingStreamingNotifications.has(key)) return
-
-  const flush = () => {
-    pendingStreamingNotifications.delete(key)
-    notifyRuntimeConversation(key, undefined, true)
-  }
-  // Leave time for queued native events before another expensive transcript layout.
-  // Completion and interactive actions cancel this timer and publish immediately.
-  const timer = globalThis.setTimeout(flush, 100)
-  pendingStreamingNotifications.set(key, () => globalThis.clearTimeout(timer))
-}
-
 function isStreamingTextBlock(block: ProcessingBlock): boolean {
   return block.type === 'text' || block.type === 'thinking'
 }
@@ -1067,7 +1079,7 @@ function isStreamingConversationAction(
 ): boolean {
   if (action.type === 'assistant_chunk') return action.blocks?.every(isStreamingTextBlock) ?? true
   if (action.type === 'block_created') return isStreamingTextBlock(action.block)
-  if (action.type !== 'block_updated') return false
+  if (action.type !== 'block_updated' || action.snapshotBlock) return false
 
   const { toolOutputDelta, status, ...metadata } = action.updates
   if (

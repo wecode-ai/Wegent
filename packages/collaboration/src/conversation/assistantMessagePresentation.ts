@@ -19,7 +19,7 @@ import {
   isGuidanceToolName,
 } from "./blocks/toolBlockKinds";
 import {
-  buildProcessingDisplayRows,
+  hasProcessingDisplayRows,
   isWebSearchToolName,
 } from "./blocks/toolBlockActivity";
 
@@ -94,22 +94,26 @@ export function getStoppedElapsedDuration(
   return durationMs >= 1000 ? formatCompactDuration(durationMs) : null;
 }
 
+const processingStartTimes = new WeakMap<ProcessingBlock[], number>();
+
 export function getProcessingSummaryStartMs(
   message: WorkbenchMessage,
   blocks: ProcessingBlock[],
   isStreaming: boolean,
 ): number | undefined {
-  const turnStartedAt = getTurnStartMs(message.createdAt);
-  const blockStartTimes = blocks
-    .map((block) => block.createdAt)
-    .filter((createdAt): createdAt is number => Number.isFinite(createdAt));
-  const earliestBlockStart =
-    blockStartTimes.length > 0 ? Math.min(...blockStartTimes) : undefined;
-
-  if (blocks.length > 0) return earliestBlockStart ?? turnStartedAt;
-  if (!isStreaming) return turnStartedAt;
-
-  return undefined;
+  let earliestBlockStart = processingStartTimes.get(blocks);
+  if (earliestBlockStart === undefined) {
+    earliestBlockStart = Infinity;
+    for (const block of blocks) {
+      if (Number.isFinite(block.createdAt))
+        earliestBlockStart = Math.min(earliestBlockStart, block.createdAt);
+    }
+    if (blocks.length) processingStartTimes.set(blocks, earliestBlockStart);
+  }
+  if (earliestBlockStart !== Infinity) return earliestBlockStart;
+  return blocks.length > 0 || !isStreaming
+    ? getTurnStartMs(message.createdAt)
+    : undefined;
 }
 
 export function isCancelledAssistantMessage(
@@ -159,29 +163,38 @@ export function getAssistantContentPresentation(message: WorkbenchMessage): {
   };
 }
 
+function visibleProcessingBlocks(
+  blocks: ProcessingBlock[] = [],
+  finalContent = "",
+): ProcessingBlock[] {
+  const finalText = finalContent.trim();
+  return blocks.filter((block) => {
+    if (block.type === "thinking") return false;
+    if (block.type !== "text") return true;
+    const text = block.content.trim();
+    return Boolean(text) && text !== finalText;
+  });
+}
+
+function projectProcessingBlocks(blocks: ProcessingBlock[], cancelled: boolean) {
+  if (!blocks.length) return blocks;
+  return nestWorkbenchProcessingBlocks(
+    projectWorkbenchSubagentActivity(
+      cancelled
+        ? blocks.map((block) => settleWorkbenchProcessingBlock(block))
+        : blocks,
+    ),
+  );
+}
+
 export function getDisplayProcessingBlocks(
   blocks: ProcessingBlock[] | undefined,
   settleForCancelledTurn = false,
   finalContent = "",
 ): ProcessingBlock[] {
-  if (!blocks?.length) return [];
-
-  return nestWorkbenchProcessingBlocks(
-    projectWorkbenchSubagentActivity(
-      blocks
-        .map((block) =>
-          settleForCancelledTurn
-            ? settleWorkbenchProcessingBlock(block)
-            : block,
-        )
-        .filter((block) => {
-          if (block.type === "thinking") return false;
-          if (block.type !== "text") return true;
-
-          const content = block.content.trim();
-          return Boolean(content) && content !== finalContent.trim();
-        }),
-    ),
+  return projectProcessingBlocks(
+    visibleProcessingBlocks(blocks, finalContent),
+    settleForCancelledTurn,
   );
 }
 
@@ -234,6 +247,7 @@ export function hasSameAssistantRenderInputs(
       previous.runtimeDisplayItems.length === nextItems.length &&
       previous.runtimeDisplayItems.every((item, index) => {
         const candidate = nextItems[index];
+        if (item === candidate) return true;
         return (
           item.id === candidate.id &&
           (item.type === "assistant_text"
@@ -250,16 +264,42 @@ export function hasSameAssistantRenderInputs(
 export function getAssistantRenderProjection(
   message: WorkbenchMessage,
   includeSearchSources = false,
+  previous?: {
+    processingInput: ProcessingBlock[];
+    cancelled: boolean;
+    blocks: ProcessingBlock[];
+  },
 ) {
   const presentation = getAssistantContentPresentation(message);
-  const blocks = getDisplayProcessingBlocks(
+  const processingInput = visibleProcessingBlocks(
     message.blocks,
-    isCancelledAssistantMessage(message),
     presentation.content,
   );
+  const cancelled = isCancelledAssistantMessage(message);
+  // Streaming prose can change without invalidating the immutable tool history.
+  const blocks =
+    previous &&
+    previous.cancelled === cancelled &&
+    previous.processingInput.length === processingInput.length &&
+    processingInput.every(
+      (block, index) => block === previous.processingInput[index],
+    )
+      ? previous.blocks
+      : projectProcessingBlocks(processingInput, cancelled);
   const hasContent = Boolean(presentation.content.trim());
+  const items = message.runtimeDisplayItems;
+  const firstTextIndex =
+    items?.findIndex((item) => item.type === "assistant_text") ?? -1;
+  const firstItem = items?.[firstTextIndex];
+  // Tool history followed by prose already has the default presentation order.
   const ordered =
-    (hasContent && blocks.length) || includeSearchSources
+    (hasContent &&
+      blocks.length &&
+      firstTextIndex >= 0 &&
+      items?.some(
+        (item, index) => index > firstTextIndex && item.type === "block",
+      )) ||
+    includeSearchSources
       ? getOrderedRuntimeDisplaySegments(
           message.runtimeDisplayItems,
           blocks,
@@ -282,9 +322,6 @@ export function getAssistantRenderProjection(
       (segment, index) =>
         index > firstProseIndex && segment.kind === "processing",
     );
-  const firstItem = message.runtimeDisplayItems?.find(
-    (item) => item.type === "assistant_text",
-  );
   const finalRegion: AssistantProseRegion = {
     id: firstItem?.id ?? message.id,
     content: presentation.content,
@@ -321,6 +358,8 @@ export function getAssistantRenderProjection(
       ];
   return {
     ...presentation,
+    processingInput,
+    cancelled,
     blocks,
     segments,
     interleaved,
@@ -355,6 +394,17 @@ export function getAssistantSearchRegions(message: WorkbenchMessage) {
             : [],
         ),
   );
+}
+
+export function getLastAssistantTextItemId(
+  items: WorkbenchMessage["runtimeDisplayItems"],
+): string | undefined {
+  if (!items) return undefined;
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item.type === "assistant_text") return item.id;
+  }
+  return undefined;
 }
 
 export function getMessageDisplayStateKey(
@@ -499,6 +549,8 @@ export function shouldShowAssistantThinkingIndicator({
   blocks: ProcessingBlock[];
   hasVisibleContent: boolean;
 }): boolean {
+  if (!isStreaming || hasVisibleContent) return false;
+
   // Completed guidance has no live indicator of its own.
   const pendingBlocks = blocks.filter(
     (block) =>
@@ -510,10 +562,5 @@ export function shouldShowAssistantThinkingIndicator({
   const hasTrailingCompletedText =
     lastBlock?.type === "text" &&
     (lastBlock.status === "done" || lastBlock.status === "error");
-  return (
-    isStreaming &&
-    !hasVisibleContent &&
-    (buildProcessingDisplayRows(pendingBlocks).length === 0 ||
-      hasTrailingCompletedText)
-  );
+  return hasTrailingCompletedText || !hasProcessingDisplayRows(pendingBlocks);
 }

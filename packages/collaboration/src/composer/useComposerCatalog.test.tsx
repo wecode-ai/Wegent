@@ -132,15 +132,12 @@ describe('shared composer catalog lifecycle', () => {
     expect(apps).toHaveBeenCalledTimes(1)
   })
 
-  it('exposes failed catalogs and retries only when explicitly requested', async () => {
+  it('retries failed skills on menu reopen and failed apps on explicit retry', async () => {
     const apps = vi
       .fn()
       .mockRejectedValueOnce(new Error('Offline'))
       .mockResolvedValueOnce([{ id: 'plugin', name: 'Plugin' }])
-    const skills = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('Offline'))
-      .mockResolvedValueOnce(['skill'])
+    const skills = vi.fn().mockRejectedValueOnce(new Error('Offline')).mockResolvedValue(['skill'])
     await mount(apps, skills)
     await act(async () => current.loadLocalMentions())
     expect(current).toMatchObject({
@@ -151,7 +148,8 @@ describe('shared composer catalog lifecycle', () => {
     })
     await act(async () => current.loadLocalMentions())
     expect(apps).toHaveBeenCalledTimes(1)
-    expect(skills).toHaveBeenCalledTimes(1)
+    expect(skills).toHaveBeenCalledTimes(2)
+    expect(current).toMatchObject({ loadError: false, appsLoadError: true, skills: ['skill'] })
     await act(async () => current.loadLocalMentions({ force: true }))
     expect(current).toMatchObject({
       loadError: false,

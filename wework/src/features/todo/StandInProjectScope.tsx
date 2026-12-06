@@ -1,20 +1,21 @@
-import type { StandInProjectRef, StandInProjectTrigger } from '@/api/personalStandIn'
+import type {
+  StandInIssueCommentMode,
+  StandInProjectRef,
+  StandInProjectTrigger,
+} from '@/api/personalStandIn'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { CollaborationProject } from '@wegent/collaboration'
 import { Checkbox } from '@wegent/collaboration/controls/Checkbox'
 import { TextField } from '@wegent/collaboration/controls/TextField'
 import { useState } from 'react'
-import {
-  ConnectionChoice,
-  ConnectionFixedTrigger,
-  type ConnectionScopeRule,
-} from './ConnectionScopeFields'
+import { ConnectionChoice, type ConnectionScopeRule } from './ConnectionScopeFields'
 import { ConnectionScopeList, ConnectionScopeRow, PendingScopeRemoval } from './ConnectionScopeList'
 import { useConnectionScopeList, useConnectionScopeTitle } from './connectionScopeNavigation'
 import { hasAllCollaborationSources, projectRefKey, type ProjectSource } from './standInProjects'
 
 const issueKeys = ['includeParticipatingIssues', 'includeIndependentIssues'] as const
 const triggerModes = ['both', 'assignment', 'mention'] as const
+const commentModes = ['off', 'following', 'all'] as const
 const projectRules = ['include', 'all', 'exclude', 'off'] as const
 export type ProjectScopeEditor = 'choose' | 'all' | 'projects' | (typeof issueKeys)[number] | null
 
@@ -75,8 +76,6 @@ export function StandInProjectScope({
       ? source.excludedProjects
       : source.projects.filter(ref => !excludedKeys.has(projectRefKey(ref)))
   const selectedKeys = new Set(selected.map(projectRefKey))
-  const onlyLocalProjects =
-    !source.allProjects && selected.length > 0 && selected.every(ref => ref.store === 'local')
   const catalog = new Map<string, { ref: StandInProjectRef; name: string }>()
   if (editor === 'projects' && isList) {
     for (const project of projects) {
@@ -117,23 +116,46 @@ export function StandInProjectScope({
   const hasProjects = source.allProjects || source.projects.length > 0
   const savedProjects = Boolean(savedSource?.allProjects || savedSource?.projects.length)
   const removedProjects = savedProjects && !hasProjects
-  const removedIssues = issueKeys.filter(key => savedSource?.[key] && !source[key])
+  const hasRemovedIssues = issueKeys.some(key => savedSource?.[key] && !source[key])
   const triggerLabel = t('standIn.workspace.connection_trigger')
   const issueLabels = {
     includeParticipatingIssues: t('standIn.workspace.receive_participating_issues'),
     includeIndependentIssues: t('standIn.workspace.receive_independent_issues'),
   }
-  const triggerPicker = (field: 'projectTrigger' | 'participatingTrigger', label: string) => (
+  const triggerPicker = (
+    field: 'projectTrigger' | 'participatingTrigger' | 'independentTrigger',
+    label: string
+  ) => (
     <ConnectionChoice<StandInProjectTrigger>
       label={label}
-      value={source[field] ?? 'both'}
+      value={source[field] ?? (field === 'independentTrigger' ? 'assignment' : 'both')}
       options={triggerModes.map(value => ({
         value,
         label: t(`standIn.workspace.project_trigger_${value}`),
       }))}
       disabled={disabled}
       testId={`stand-in-project-${field}`}
-      onChange={value => onChange({ [field]: value === 'both' ? undefined : value })}
+      onChange={value =>
+        onChange({
+          [field]:
+            value === (field === 'independentTrigger' ? 'assignment' : 'both') ? undefined : value,
+        })
+      }
+    />
+  )
+  const commentPicker = (
+    field: 'projectCommentMode' | 'participatingCommentMode' | 'independentCommentMode'
+  ) => (
+    <ConnectionChoice<StandInIssueCommentMode>
+      label={t('standIn.workspace.issue_comments')}
+      value={source[field] ?? 'off'}
+      options={commentModes.map(value => ({
+        value,
+        label: t(`standIn.workspace.issue_comments_${value}`),
+      }))}
+      disabled={disabled}
+      testId={`stand-in-project-${field}`}
+      onChange={value => onChange({ [field]: value === 'off' ? undefined : value })}
     />
   )
   return (
@@ -142,7 +164,7 @@ export function StandInProjectScope({
         <ConnectionScopeList
           disabled={disabled}
           empty={
-            source.enabled || removedProjects || removedIssues.length
+            source.enabled || removedProjects || hasRemovedIssues
               ? undefined
               : t('standIn.workspace.connection_not_configured')
           }
@@ -194,28 +216,32 @@ export function StandInProjectScope({
               onRestore={() => onRestore('projects')}
             />
           )}
-          {issueKeys
-            .filter(key => source[key])
-            .map(key => (
-              <ConnectionScopeRow
+          {issueKeys.map(key => {
+            const name = issueLabels[key]
+            const testId = `stand-in-project-open-scope-${key}`
+            if (source[key]) {
+              return (
+                <ConnectionScopeRow
+                  key={key}
+                  name={name}
+                  testId={testId}
+                  pending={!savedSource?.[key]}
+                  onClick={() => setEditor(key)}
+                  onRemove={() => onChange({ [key]: false })}
+                  disabled={disabled}
+                />
+              )
+            }
+            return savedSource?.[key] ? (
+              <PendingScopeRemoval
                 key={key}
-                name={issueLabels[key]}
-                testId={`stand-in-project-open-scope-${key}`}
-                pending={!savedSource?.[key]}
-                onClick={() => setEditor(key)}
-                onRemove={() => onChange({ [key]: false })}
+                name={name}
+                testId={testId}
                 disabled={disabled}
+                onRestore={() => onRestore(key)}
               />
-            ))}
-          {removedIssues.map(key => (
-            <PendingScopeRemoval
-              key={key}
-              name={issueLabels[key]}
-              testId={`stand-in-project-open-scope-${key}`}
-              disabled={disabled}
-              onRestore={() => onRestore(key)}
-            />
-          ))}
+            ) : null
+          })}
         </ConnectionScopeList>
       )}
       {editor === 'choose' && (
@@ -235,6 +261,7 @@ export function StandInProjectScope({
                   includeParticipatingIssues: true,
                   projectTrigger: undefined,
                   participatingTrigger: undefined,
+                  independentTrigger: 'both',
                 })
                 setEditor('all')
               }}
@@ -268,10 +295,10 @@ export function StandInProjectScope({
         </p>
       )}
       {editor === 'includeIndependentIssues' && (
-        <ConnectionFixedTrigger
-          label={triggerLabel}
-          value={t('standIn.workspace.project_trigger_assigned')}
-        />
+        <>
+          {triggerPicker('independentTrigger', triggerLabel)}
+          {commentPicker('independentCommentMode')}
+        </>
       )}
       {editor === 'projects' && (
         <div className="min-w-0 space-y-3">
@@ -365,34 +392,20 @@ export function StandInProjectScope({
               </div>
             </div>
           )}
-          {(source.allProjects || source.projects.length > 0) && (
+          {hasProjects && (
             <>
-              {onlyLocalProjects && source.projectTrigger !== 'mention' ? (
-                <ConnectionFixedTrigger
-                  label={t('standIn.workspace.project_intake_when')}
-                  value={t('standIn.workspace.project_trigger_assigned')}
-                />
-              ) : (
-                triggerPicker('projectTrigger', t('standIn.workspace.project_intake_when'))
-              )}
-              {onlyLocalProjects && source.projectTrigger === 'mention' && (
-                <p className="text-xs text-text-secondary">
-                  {t('standIn.workspace.project_trigger_local_mention_only')}
-                </p>
-              )}
-              {!onlyLocalProjects &&
-                allowLocalProjects &&
-                (source.allProjects || source.projects.some(ref => ref.store === 'local')) && (
-                  <p className="text-xs text-text-secondary">
-                    {t('standIn.workspace.project_trigger_local_help')}
-                  </p>
-                )}
+              {triggerPicker('projectTrigger', t('standIn.workspace.project_intake_when'))}
+              {commentPicker('projectCommentMode')}
             </>
           )}
         </div>
       )}
-      {editor === 'includeParticipatingIssues' &&
-        triggerPicker('participatingTrigger', triggerLabel)}
+      {editor === 'includeParticipatingIssues' && (
+        <>
+          {triggerPicker('participatingTrigger', triggerLabel)}
+          {commentPicker('participatingCommentMode')}
+        </>
+      )}
     </div>
   )
 }

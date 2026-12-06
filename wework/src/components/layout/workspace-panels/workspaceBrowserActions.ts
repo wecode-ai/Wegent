@@ -2,10 +2,14 @@ import type { KeyboardEvent, PointerEvent } from 'react'
 import {
   clearEmbeddedBrowserData,
   evalEmbeddedBrowserJson,
-  resolveEmbeddedBrowserAgentApproval,
   setEmbeddedBrowserAgentControlPaused,
   type EmbeddedBrowserDataKind,
 } from '@/lib/embedded-browser'
+import {
+  formatBrowserAgentActionLabel,
+  formatBrowserAgentApprovalReason,
+} from '@/lib/browser-agent-approval'
+import { browserAgentApprovalSource } from '@/features/notifications/browserAgentApprovalSource'
 import { BROWSER_ZOOM_DEFAULT_PERCENT } from '@/lib/browser-zoom'
 import {
   clampDeviceDimension,
@@ -63,39 +67,14 @@ export function createBrowserActions(model: BrowserSessionModel) {
     })
   }
   const resolveAgentApproval = (approvalId: string, approved: boolean): void => {
-    void resolveEmbeddedBrowserAgentApproval(approvalId, approved, model.options.label).catch(
-      error => {
+    void browserAgentApprovalSource
+      .resolveApproval(model.options.label, approvalId, approved)
+      .catch(error => {
         console.error('Failed to resolve embedded browser agent approval:', error)
-      }
-    )
+      })
   }
-  const agentActionLabel = (action: string | null): string => {
-    switch (action) {
-      case 'open':
-      case 'navigate':
-        return model.options.t('workbench.browser_agent_action_open')
-      case 'inspect':
-        return model.options.t('workbench.browser_agent_action_inspect')
-      case 'waitFor':
-        return model.options.t('workbench.browser_agent_action_wait')
-      case 'click':
-        return model.options.t('workbench.browser_agent_action_click')
-      case 'typeText':
-      case 'fill':
-        return model.options.t('workbench.browser_agent_action_fill')
-      case 'hover':
-        return model.options.t('workbench.browser_agent_action_hover')
-      case 'press':
-        return model.options.t('workbench.browser_agent_action_press')
-      case 'scroll':
-      case 'scrollIntoView':
-        return model.options.t('workbench.browser_agent_action_scroll')
-      case 'screenshot':
-        return model.options.t('workbench.browser_agent_action_screenshot')
-      default:
-        return model.options.t('workbench.browser_agent_action_generic')
-    }
-  }
+  const agentActionLabel = (action: string | null): string =>
+    formatBrowserAgentActionLabel(model.options.t, action)
   const agentStatusText = (state: BrowserAgentState): string => {
     if (state.status === 'error') {
       return model.options.t('workbench.browser_agent_error')
@@ -136,14 +115,8 @@ export function createBrowserActions(model: BrowserSessionModel) {
     }
     return model.options.t('workbench.browser_agent_ready')
   }
-  const agentApprovalReason = (state: BrowserAgentState): string | null => {
-    if (!state.approval) return null
-    return (
-      state.approval.reason ||
-      state.message ||
-      model.options.t('workbench.browser_agent_approval_reason')
-    )
-  }
+  const agentApprovalReason = (state: BrowserAgentState): string | null =>
+    formatBrowserAgentApprovalReason(model.options.t, state.approval, state.message)
   const clearLocalFilePreviewToast = (): void => model.set('localFilePreviewToast', null)
   const clearClearDataNotice = (): void => model.set('clearDataNotice', null)
   const runFindSearch = (query: string): void => {
@@ -204,6 +177,7 @@ export function createBrowserActions(model: BrowserSessionModel) {
     model.actions.scheduleEmbeddedBrowserBoundsSync(model.options.active)
   }
   const updateDeviceToolbar = (patch: Partial<BrowserDeviceToolbarState>): void => {
+    model.runtime.browserBoundsSyncGeneration += 1
     model.set('deviceToolbar', current => {
       const next = { ...current, ...patch }
       return next
@@ -219,10 +193,15 @@ export function createBrowserActions(model: BrowserSessionModel) {
     model.set('zoomPercent', BROWSER_ZOOM_DEFAULT_PERCENT)
     model.actions.updateDeviceToolbar({ presetId, width: preset.width, height: preset.height })
   }
-  const handleDeviceDimensionsChange = (width: number, height: number): void => {
+  const handleDeviceDimensionsChange = (
+    width: number,
+    height: number,
+    isEnabled = model.state.deviceToolbar.isEnabled
+  ): void => {
     const nextWidth = clampDeviceDimension(width, BROWSER_DEVICE_MIN_WIDTH)
     const nextHeight = clampDeviceDimension(height, BROWSER_DEVICE_MIN_HEIGHT)
     model.actions.updateDeviceToolbar({
+      isEnabled,
       width: nextWidth,
       height: nextHeight,
       presetId: matchDevicePresetId(nextWidth, nextHeight),

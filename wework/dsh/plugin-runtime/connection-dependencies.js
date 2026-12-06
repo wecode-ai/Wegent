@@ -1,13 +1,28 @@
-import { ConnectionError, dependencyPlan } from './connections.js'
+import { ConnectionError, dependencyPlan, dependencySources } from './connections.js'
 
 export class ConnectionDependencies {
   constructor(request, satisfies) {
     this.request = request
     this.satisfies = satisfies
+    this.inventoryReads = new Map()
   }
 
-  async inventory() {
-    const response = await this.request('plugin/installed', { cwds: [] })
+  inventory({ localOnly = false, sources } = {}) {
+    const key = JSON.stringify([localOnly, sources])
+    const pending = this.inventoryReads.get(key)
+    if (pending) return pending
+    const read = this.readInventory(localOnly, sources).finally(() =>
+      this.inventoryReads.delete(key)
+    )
+    this.inventoryReads.set(key, read)
+    return read
+  }
+
+  async readInventory(localOnly, sources) {
+    const response = await this.request(
+      'plugin/installed',
+      localOnly ? { cwds: [], localOnly: true, sources } : { cwds: [] }
+    )
     if (!Array.isArray(response.marketplaces) || response.marketplaceLoadErrors?.length) {
       throw new ConnectionError(
         'dependency_catalog_failed',
@@ -26,12 +41,16 @@ export class ConnectionDependencies {
         version: plugin.localVersion ?? plugin.version ?? null,
         marketplacePath: marketplace.path ?? null,
         availability: plugin.availability,
+        ...(plugin.unavailable === true && { unavailable: true }),
       }))
     })
   }
 
   async plan(definition, catalog) {
-    const installed = await this.inventory()
+    const installed = await this.inventory({
+      localOnly: true,
+      sources: Object.values(definition.dependencies).flatMap(dependencySources),
+    })
     if (catalog === undefined) return dependencyPlan(definition, installed, this.satisfies)
     const response = catalog
     if (!Array.isArray(response.marketplaces) || response.marketplaceLoadErrors?.length) {

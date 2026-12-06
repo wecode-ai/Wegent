@@ -20,8 +20,14 @@ Uses unified ResponsesAPIEmitter from shared module for event emission.
 
 import asyncio
 import logging
+import re
 from abc import ABC, abstractmethod
+from collections.abc import Collection
+from string import punctuation
 from typing import Any, AsyncIterator
+from urllib.parse import quote
+
+from markdown_it import MarkdownIt
 
 from chat_shell.compression.context_metrics import (
     PHASE_BUILD_MESSAGES,
@@ -29,7 +35,7 @@ from chat_shell.compression.context_metrics import (
     ContextMetricsTracker,
 )
 from chat_shell.core.config import settings
-from chat_shell.services.context import ChatContext
+from chat_shell.services.context import ChatContext, ChatContextResult
 from chat_shell.services.guidance import GuidanceConsumer, create_guidance_queue_client
 from chat_shell.services.storage.session import session_manager
 from chat_shell.services.streaming.core import (
@@ -45,6 +51,114 @@ from shared.models.execution import EventType, ExecutionEvent, ExecutionRequest
 from shared.telemetry.decorators import add_span_event, trace_async
 
 logger = logging.getLogger(__name__)
+_AUTHORIZATION_MARKDOWN = MarkdownIt("commonmark")
+_MARKDOWN_LABEL_ESCAPES = str.maketrans(
+    {character: f"\\{character}" for character in punctuation}
+)
+
+
+def _authorization_markdown_context(answer: str) -> tuple[set[str], str]:
+    """Find real links and a Markdown delimiter needed before authorization."""
+    probe = "wegent-connector-authorization-probe"
+    source = f"{answer}\n\n{probe}".replace("\r\n", "\n").replace("\r", "\n")
+    tokens = _AUTHORIZATION_MARKDOWN.parse(source)
+    destinations = set()
+    for token in tokens:
+        href = None
+        for child in token.children or ():
+            if child.type == "link_open":
+                href = child.attrGet("href")
+            elif child.type == "link_close":
+                href = None
+            elif href and (
+                child.type == "image"
+                or (child.type in {"text", "code_inline"} and child.content.strip())
+            ):
+                destinations.add(href)
+    total_lines = source.count("\n") + 1
+    for token in reversed(tokens):
+        if not (
+            token.map
+            and token.map[1] == total_lines
+            and token.content.removesuffix("\n").rsplit("\n", 1)[-1] == probe
+        ):
+            continue
+        if token.type == "fence":
+            return destinations, token.markup
+        if token.type == "html_block" and token.content.lstrip().startswith("<!--"):
+            return destinations, "-->"
+    return destinations, ""
+
+
+def _connector_authorization_message(
+    request: ExecutionRequest,
+    context: ChatContextResult,
+    *,
+    loaded_skills: Collection[str] | None = None,
+    existing_answer: str = "",
+) -> str:
+    if not request.connector_authorization:
+        return ""
+    prompt = request.prompt
+    text = (
+        prompt
+        if isinstance(prompt, str)
+        else " ".join(
+            item.get("text", "")
+            for item in prompt
+            if item.get("type") in {"text", "input_text"}
+        )
+    )
+    chinese = re.search(r"[\u4e00-\u9fff]", text) is not None
+    links, markers = [], []
+    selected_skills = set(loaded_skills or ())
+    background_skills = (
+        context.loaded_skill_names() if loaded_skills is not None else set()
+    )
+    for action in request.connector_authorization:
+        if not isinstance(action, dict):
+            continue
+        if loaded_skills is None:
+            if action.get("preflight") is not True:
+                continue
+        else:
+            provider_skills = action.get("provider_skills", ())
+            if selected_skills.isdisjoint(provider_skills) and (
+                action.get("requested") is not True
+                or background_skills.isdisjoint(provider_skills)
+            ):
+                continue
+        slug, name = action.get("slug"), action.get("name")
+        if not isinstance(name, str) or not isinstance(slug, str):
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]+", slug) or any(
+            context.has_personal_mcp_tools(skill)
+            for skill in action.get("personal_skills", [])
+        ):
+            continue
+        name = " ".join(name.split()).translate(_MARKDOWN_LABEL_ESCAPES)
+        label = f"授权{name}" if chinese else f"Authorize {name}"
+        href = f"wegent://modal/connector-oauth?slug={quote(slug)}"
+        links.append((label, href))
+        markers.append(f"connector_auth_required connectorSlug={slug}")
+    if not markers:
+        return ""
+    destinations, delimiter = set(), ""
+    if existing_answer:
+        destinations, delimiter = _authorization_markdown_context(existing_answer)
+    new_links = [
+        f"- [{label}]({href})" for label, href in links if href not in destinations
+    ]
+    sections = [delimiter] if delimiter else []
+    if new_links:
+        introduction = (
+            "本次请求需要先授权以下连接器。"
+            if chinese
+            else "This request needs authorization for the following connectors."
+        )
+        sections.extend((introduction, "\n".join(new_links)))
+    sections.append("\n".join(markers))
+    return "\n\n".join(sections)
 
 
 def _resolve_final_context_metric_messages(
@@ -261,6 +375,13 @@ class ChatService(ChatInterface):
         on_tool_event = None
 
         try:
+            guidance_consumer = GuidanceConsumer(
+                task_id=request.task_id,
+                subtask_id=request.subtask_id,
+                queue=create_guidance_queue_client(),
+                emitter=emitter,
+                is_cancelled=core.is_cancelled,
+            )
             logger.debug(
                 "[CHAT_SERVICE] Processing chat: task_id=%d, subtask_id=%d",
                 request.task_id,
@@ -286,6 +407,15 @@ class ChatService(ChatInterface):
                 "[CHAT_SERVICE_PERF] context.prepare: %.2fms",
                 (time.perf_counter() - t0) * 1000,
             )
+            authorization_message = _connector_authorization_message(
+                request, ctx_result
+            )
+            if authorization_message:
+                state.termination_reason = "connector_auth_required"
+                if await core.process_token(authorization_message):
+                    await guidance_consumer.expire_pending()
+                    await core.finalize()
+                return
 
             # Create chat agent
             add_span_event("creating_chat_agent")
@@ -314,14 +444,6 @@ class ChatService(ChatInterface):
                     "[CHAT_SERVICE] Extra tools: %s",
                     [t.name for t in ctx_result.extra_tools],
                 )
-
-            guidance_consumer = GuidanceConsumer(
-                task_id=request.task_id,
-                subtask_id=request.subtask_id,
-                queue=create_guidance_queue_client(),
-                emitter=emitter,
-                is_cancelled=core.is_cancelled,
-            )
 
             # Build the unified context guard that runs as the LangGraph
             # pre_model_hook. It owns budget enforcement at every model call —
@@ -413,6 +535,7 @@ class ChatService(ChatInterface):
                 enable_deep_thinking=request.enable_deep_thinking,
                 skills=request.skills,
                 pre_model_hook=chained_pre_model_hook,
+                should_continue=guidance_consumer.should_continue,
             )
 
             # Build messages for the agent
@@ -565,6 +688,21 @@ class ChatService(ChatInterface):
             await guidance_consumer.expire_pending()
             await on_tool_event.wait_pending()
             if not core.is_cancelled():
+                authorization_message = _connector_authorization_message(
+                    request,
+                    ctx_result,
+                    loaded_skills=state.loaded_skills,
+                    existing_answer=state.full_response,
+                )
+                if authorization_message and not state.is_silent_exit:
+                    if not await core.process_token(f"\n\n{authorization_message}"):
+                        return
+                    # Continuing resends the prompt, so avoid repeating tool work.
+                    if (
+                        state.termination_reason == "normal_completion"
+                        and not on_tool_event.started_non_skill_tool
+                    ):
+                        state.termination_reason = "connector_auth_required"
                 if context_metrics_tracker is not None:
                     final_messages = _resolve_final_context_metric_messages(
                         initial_messages=messages,

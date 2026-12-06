@@ -119,6 +119,93 @@ fn paused_issue_fixture(root: &Path) -> (RuntimeWorkRpcHandler, LocalTaskStore, 
 }
 
 #[tokio::test]
+async fn issue_delegation_rechecks_current_source_and_lists_enabled_roles() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, mut origin, mut settings) = paused_issue_fixture(root.path());
+    settings["roles"][0]["enabled"] = json!(true);
+    settings["roles"][0]["collaboration"]["policy"]["automatic"] = json!(true);
+    let mut specialist = crate::test_env::stand_in_role("mac");
+    specialist["id"] = json!("specialist");
+    specialist["name"] = json!("Dev Assistant");
+    specialist["prompt"] = json!("Fix code and run tests");
+    specialist["enabled"] = json!(true);
+    specialist["taskPermissions"] =
+        json!({"permissionMode": "full-access", "commandApproval": "ai"});
+    let mut paused = crate::test_env::stand_in_role("mac");
+    paused["id"] = json!("paused-specialist");
+    paused["enabled"] = json!(false);
+    settings["roles"].as_array_mut().unwrap().push(specialist);
+    settings["roles"].as_array_mut().unwrap().push(paused);
+    let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    origin["deviceId"] = json!("mac");
+    origin["askBeforeAct"] = json!(true);
+    origin["trigger"] = json!("assignment");
+    handler.store.update_task("issue-chat", |link| {
+        link.runtime_handle = json!({"origin":origin,"executionRequest":{"user_id":7,"runtime_command_id":"turn"}});
+    });
+    let actor = handler.local_task_link("issue-chat").unwrap();
+    // Unbound or superseded Issue conversations cannot delegate specialist tasks.
+    assert!(handler
+        .validate_issue_delegation_context(&store, &actor, &settings, 7)
+        .await
+        .is_err());
+    let issue_identity = super::stand_in::stand_in_issue_identity(
+        &json!({
+            "userId": 7,
+            "id": origin["standInId"],
+            "projectStore": origin["projectStore"],
+            "projectId": origin["cloudProjectId"],
+        }),
+        &json!({"id": origin["loopItemId"]}),
+    );
+    handler
+        .store
+        .bind_issue_conversation(&issue_identity, "issue-chat")
+        .unwrap();
+    let request: ExecutionRequest =
+        serde_json::from_value(json!({"task_id":"issue-chat","origin":origin})).unwrap();
+    let identity = crate::task_runtime::mcp::stand_in_identity(&request).unwrap();
+    let listed = handler
+        .role_delegation_operation(&identity, "list_delegate_roles", &json!({}), Some("turn"))
+        .await
+        .unwrap();
+    assert_eq!(listed["roles"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["roles"][0]["id"], "specialist");
+    assert_eq!(
+        listed["roles"][0]["responsibilities"],
+        "Fix code and run tests"
+    );
+    assert!(handler
+        .read_stand_in_conversations(&identity, "read_task", &json!({"taskId":"issue-chat"}))
+        .await
+        .is_err());
+    // Disabled roles cannot be delegated.
+    assert!(handler
+        .role_delegation_operation(
+            &identity,
+            "delegate_role_task",
+            &json!({"roleId":"paused-specialist","requestId":"bad","title":"Fix","message":"Work"}),
+            Some("turn"),
+        )
+        .await
+        .is_err());
+    let issue = handler
+        .validate_issue_delegation_context(&store, &actor, &settings, 7)
+        .await
+        .unwrap();
+    assert_eq!(issue["title"], "Review");
+    let mut disabled_source = settings.clone();
+    disabled_source["roles"][0]["enabled"] = json!(false);
+    let disabled_source = store
+        .save_personal_stand_in(7, "mac", disabled_source)
+        .unwrap();
+    assert!(handler
+        .validate_issue_delegation_context(&store, &actor, &disabled_source, 7)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
 async fn issue_review_recovers_the_published_reply_and_stops_after_tag_revocation() {
     use crate::task_runtime::personal_stand_in::training_memory_scope;
     let root = tempfile::tempdir().unwrap();

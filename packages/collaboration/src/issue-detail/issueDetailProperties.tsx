@@ -347,6 +347,8 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       includeUnset={selectedStatus === ''}
     />
   )
+  const priorityLabels = issuePriorityLabels(t)
+  const priorityLabel = priorityLabels[priority]
   const prioritySelect = (
     <IssueDetailPrioritySelect
       testId={
@@ -360,8 +362,15 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       }
       onChange={setPriority}
       disabled={!editable}
-      className={overlayControlClass}
-      labels={issuePriorityLabels(t)}
+      appearance={workspacePanel ? 'property' : undefined}
+      density={workspacePanel ? 'compact' : undefined}
+      className={
+        workspacePanel
+          ? 'disabled:cursor-default disabled:opacity-100 disabled:[&_svg]:hidden'
+          : overlayControlClass
+      }
+      triggerContent={workspacePanel ? <span className="truncate">{priorityLabel}</span> : undefined}
+      labels={priorityLabels}
     />
   )
   const assigneeValue = (
@@ -390,8 +399,8 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         <SearchableSelect<IssueAssigneeTarget | IssueAssignmentShortcut['value']>
           testId={isCreate ? 'cloud-todo-create-assignee' : 'cloud-todo-detail-assignee'}
           accessibleLabel={t('todo.assignee', '负责人')}
-          appearance={isCreate ? 'outline' : 'property'}
-          density={isCreate ? 'default' : 'dense'}
+          appearance={twoColumn ? 'property' : 'outline'}
+          density="dense"
           value={assigneeTarget}
           onSearchChange={setAssigneeQuery}
           searchStatus={
@@ -425,7 +434,9 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
           disabled={!canAssign || assignmentInFlight}
           className={cn(
             'relative inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-inherit disabled:cursor-default',
-            workspacePanel && 'min-w-0 max-w-full'
+            workspacePanel && 'min-w-0 max-w-full',
+            !twoColumn && propChipClass,
+            !twoColumn && !assigneeName && 'text-text-secondary'
           )}
           triggerContent={assigneeValue}
           searchPlaceholder={t('todo.search_assignee', '搜索负责人')}
@@ -580,7 +591,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         priorityBadgeClasses[priority]
       )}
     >
-      {t(`todo.priority_${priority}`, priority)}
+      {priorityLabel}
     </span>
   )
   const collaboratorPreview = collaborators.slice(0, 2)
@@ -622,6 +633,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     <TagEditor
       key={item ? `issue:${item.id}` : 'create'}
       testIdPrefix={isCreate ? 'cloud-todo-create-tag' : 'cloud-todo-detail-tag'}
+      compact={isCreate && !createProps?.draftForm?.propertiesDisclosure}
       tags={tags}
       onChange={setTags}
       disabled={!editable}
@@ -655,23 +667,17 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       {statusChip}
       {statusHistoryTrigger}
       {priorityChip}
-      {showAssignee ? (
-        <span className={cn(propChipClass, !assigneeName && 'text-text-secondary')}>
-          {assigneeSelect}
-        </span>
-      ) : null}
-      {item && (
+      {showAssignee ? assigneeSelect : null}
+      {item && !twoColumn ? (
         <span
           data-testid="cloud-todo-detail-creator"
           className={cn(propChipClass, 'text-text-secondary')}
         >
           <CircleUserRound className="h-3.5 w-3.5 text-text-muted" />
           <span className="text-text-secondary">{t('todo.creator', '创建人')}</span>
-          <span className="text-text-primary">
-            {creator ?? (item.created_by_user_id > 0 ? `#${item.created_by_user_id}` : '—')}
-          </span>
+          <span className="text-text-primary">{creator}</span>
         </span>
-      )}
+      ) : null}
       {!twoColumn && (!createProps?.draftForm || project) ? parentChip : null}
       {scheduleRangeControl(cn(propChipClass, !startDate && !dueDate && 'text-text-secondary'))}
     </>
@@ -710,6 +716,11 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
   }
   const railProps = (
     <>
+      {item ? (
+        <RailProp label={t('todo.creator', '创建人')} testId="cloud-todo-detail-creator" wrapValue>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{creator}</span>
+        </RailProp>
+      ) : null}
       <RailProp
         label={t('todo.collaborators', '参与者')}
         clickable={false}
@@ -783,7 +794,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
   )
   const completedChildCount = childItems.filter(child => child.status === 'completed').length
   const workspaceProperties =
-    workspacePanel && item ? (
+    workspacePanel && item && (item.cloud_project_id || commentActions?.boardName) ? (
       <section
         className="task-detail-workspace-properties"
         data-testid="cloud-todo-current-assignment"
@@ -793,11 +804,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
             <RailProp label={t('todo.parent_issue', '父任务')} control={parentSelect}>
               <span className="task-detail-workspace-tag">{parentLabel}</span>
             </RailProp>
-          ) : (
-            <RailProp label={t('todo.creator', '创建人')} clickable={false}>
-              {creator ?? `#${item.created_by_user_id}`}
-            </RailProp>
-          )}
+          ) : null}
           {commentActions?.boardName ? (
             <RailProp label={t('todo.comment_board_position')} clickable={false} wrapValue>
               <span
@@ -811,12 +818,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
               </span>
             </RailProp>
           ) : null}
-          <RailProp label={t('todo.issue_priority', '优先级')} control={prioritySelect}>
-            <span className="task-detail-workspace-tag">
-              {t(`todo.priority_${priority}`, priority)}
-              {editable ? <ChevronDown className="h-3 w-3" /> : null}
-            </span>
-          </RailProp>
           {showAssignee && item.cloud_project_id ? (
             item.assignment_history?.length ? (
               <IssueAssignmentHistoryDisclosure
@@ -857,6 +858,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         api={editorPort.milestones}
         compact={!isCreate}
         appearance="property"
+        triggerClassName={isCreate ? propChipClass : undefined}
         projectId={project?.id ?? item?.cloud_project_id ?? ''}
         value={isCreate ? createMilestoneId : (item?.milestone_id ?? null)}
         onMissingValue={isCreate ? () => setCreateMilestoneId(null) : undefined}
@@ -892,7 +894,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     scheduleRangeControl,
     statusValue,
     issueSecurityLabel,
-    priorityValue,
     collaboratorPreview,
     statusChip,
     statusHistoryTrigger,

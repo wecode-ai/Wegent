@@ -23,7 +23,7 @@ import { useBrowserBoardRuntimeWork } from './useBrowserBoardRuntimeWork'
 
 import { findRuntimeTask } from '@wegent/chat-core/runtime-task-lookup'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
-import { issueNeedsUser } from '../issueParticipation'
+import { issueAwaitsUser } from '../issueParticipation'
 
 import { IssueBoardCard, createIssueBoardCardLabels } from '../issue-card'
 import { canEditCollaborationIssue } from '../permissions'
@@ -271,7 +271,7 @@ export function ProjectBoardAdapter({
                   taskId: binding.taskId,
                 })?.running
             )
-        return issueNeedsUser(
+        return issueAwaitsUser(
           running ? { ...issue, execution_state: 'running' } : issue,
           handlingUserId
         )
@@ -652,17 +652,13 @@ export function ProjectBoardAdapter({
           const editableCompletedItems = columnItems.filter(issue =>
             canEditCollaborationIssue(issue)
           )
-          const selectedIds = new Set(editableCompletedItems.map(issue => issue.id))
-          const archiveRoots = editableCompletedItems.filter(
-            issue => !issue.parent_id || !selectedIds.has(issue.parent_id)
-          )
-          return archiveRoots.length > 0 ? (
+          return editableCompletedItems.length > 0 ? (
             <ControlButton
               variant="unstyled"
               type="button"
               className="flex h-6 items-center rounded-md px-2 text-xs text-text-muted opacity-0 transition hover:bg-background hover:text-text-primary focus-visible:opacity-100 group-hover:opacity-100"
               data-testid={collaborationTestIds.issueArchiveCompleted}
-              onClick={() => onArchiveCompleted(archiveRoots)}
+              onClick={() => onArchiveCompleted(editableCompletedItems)}
             >
               {translate('todo.archive_completed_tasks', '归档已完成任务')}
             </ControlButton>

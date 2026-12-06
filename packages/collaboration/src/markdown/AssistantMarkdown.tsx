@@ -6,7 +6,15 @@ import { MarkdownLinkScope } from './markdownLinkScope'
 import { Fragment, createContext, memo, useContext, useMemo, useState } from 'react'
 import type { HTMLAttributes, OlHTMLAttributes, ReactNode } from 'react'
 import { Folder, Link2 } from 'lucide-react'
-import { Streamdown, defaultRemarkPlugins, type ExtraProps, type StreamdownProps } from 'streamdown'
+import {
+  Block,
+  Streamdown,
+  type BlockProps,
+  defaultRehypePlugins,
+  defaultRemarkPlugins,
+  type ExtraProps,
+  type StreamdownProps,
+} from 'streamdown'
 import remarkBreaks from 'remark-breaks'
 import 'streamdown/styles.css'
 import { Tooltip } from "../controls/Tooltip"
@@ -43,6 +51,7 @@ import { getRecognizedLink } from './link-preview'
 import { createTableMarkdownRehypePlugins } from './markdownTableSource'
 import { preprocessCjkEmphasis } from './preprocessCjkEmphasis'
 import { normalizeMathDelimiters, remarkMathDelimiters } from './remarkMathDelimiters'
+import { isPlainMarkdownProse, remarkPlainProse } from './remarkPlainProse'
 import { useBufferedStreamingText } from './useBufferedStreamingText'
 
 const ASSISTANT_MARKDOWN_LINK_CLASS = [
@@ -57,6 +66,8 @@ const tableMarkdownRehypePlugins = [
   ...createTableMarkdownRehypePlugins()!,
   rehypeAssistantAnnotations,
 ]
+// Only source containing an opening angle bracket can produce raw HTML nodes.
+const htmlMarkdownRehypePlugins = [defaultRehypePlugins.raw, ...tableMarkdownRehypePlugins]
 const STREAMING_DIAGRAM_LANGUAGES = new Map([
   ['weworkstreamingmermaid', 'mermaid'],
   ['weworkstreamingmmd', 'mmd'],
@@ -64,8 +75,24 @@ const STREAMING_DIAGRAM_LANGUAGES = new Map([
   ['weworkstreamingpuml', 'puml'],
 ])
 const MarkdownStreamingContext = createContext(false)
+const MarkdownSourceLinesContext = createContext(false)
 const completeMarkdownSource = (content: string) => [content]
 const markdownPlugins = { math }
+const plainRemarkPlugins = [remarkPlainProse]
+const plainRehypePlugins: NonNullable<StreamdownProps['rehypePlugins']> = []
+
+const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock(props: BlockProps) {
+  // The plain AST has only text, paragraphs, and unordered list elements.
+  // Use the same Block and element components so streaming preserves row identity.
+  const sourceLineAnchors = useContext(MarkdownSourceLinesContext)
+  return !sourceLineAnchors && isPlainMarkdownProse(props.content) ? (
+    <Block {...props} remarkPlugins={plainRemarkPlugins} rehypePlugins={plainRehypePlugins} />
+  ) : (
+    <Block {...props} />
+  )
+})
+// Math nodes can originate in delimiters, raw HTML or a language-math fence.
+const mathSyntax = /[$<\\]|```|~~~/
 
 type MarkdownPositionedNode = { position?: { start?: { line?: number } } }
 
@@ -190,8 +217,9 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
     if (variant !== 'user')
       plugins.push([remarkAssistantAnnotations, { isStreaming: annotationsStreaming }])
     if (preserveLineBreaks) plugins.push(remarkBreaks)
+    if (streamdownMode === 'static' && !sourceLineAnchors) plugins.push(remarkPlainProse)
     return plugins
-  }, [variant, annotationsStreaming, preserveLineBreaks])
+  }, [variant, annotationsStreaming, preserveLineBreaks, sourceLineAnchors, streamdownMode])
   const windowMarkdown = Boolean(services.windowMarkdown) && variant === 'default'
   const [hasStreamed, setHasStreamed] = useState(isStreaming)
   if (isStreaming && !hasStreamed) setHasStreamed(true)
@@ -390,18 +418,30 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
         }
         return <AssistantMarkdownLink href={href}>{children}</AssistantMarkdownLink>
       },
-      img: ({ src, alt, node }: { src?: string | Blob; alt?: string } & ExtraProps) => (
+      img: ({
+        src,
+        alt,
+        title,
+        node,
+      }: { src?: string | Blob; alt?: string; title?: string } & ExtraProps) => (
         <AssistantMarkdownImage
           src={typeof src === 'string' ? src.trim() : undefined}
           alt={alt}
+          title={title}
           sourceLine={sourceLineAnchors ? node?.position?.start?.line : undefined}
         />
       ),
     }),
     [headingClasses, variant, sourceLineAnchors]
   )
+  // Streamdown's memo comparator skips the plugin and component props. Refresh
+  // its context when those inputs change, and retain it across text deltas.
+  const linkSafety = useMemo(
+    () => ({ enabled: false }),
+    [components, remarkPlugins, isStreaming]
+  )
 
-  return (
+  const markdownContent = (
     <MarkdownCustomLinkContext.Provider value={renderLink}>
       <MarkdownFileOpenContext.Provider value={onOpenFile}>
         <div
@@ -418,18 +458,25 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
               <MarkdownStreamingContext.Provider key={key} value={partStreaming}>
                 <Streamdown
                   mode={streamdownMode}
+                  BlockComponent={AssistantMarkdownBlock}
                   parseIncompleteMarkdown={variant === 'default' || isStreaming}
-                  plugins={markdownPlugins}
+                  plugins={mathSyntax.test(part.content) ? markdownPlugins : undefined}
                   parseMarkdownIntoBlocksFn={
-                    part.wholeSource || parseWindowInOnePass ? completeMarkdownSource : undefined
+                    streamdownMode === 'static' || part.wholeSource || parseWindowInOnePass
+                      ? completeMarkdownSource
+                      : undefined
                   }
                   isAnimating={false}
                   controls={false}
-                  linkSafety={{ enabled: false }}
+                  linkSafety={linkSafety}
                   lineNumbers={false}
                   urlTransform={transformMarkdownUrl}
                   components={components}
-                  rehypePlugins={tableMarkdownRehypePlugins}
+                  rehypePlugins={
+                    part.content.includes('<')
+                      ? htmlMarkdownRehypePlugins
+                      : tableMarkdownRehypePlugins
+                  }
                   remarkPlugins={remarkPlugins}
                 >
                   {variant === 'user'
@@ -452,6 +499,11 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
         </div>
       </MarkdownFileOpenContext.Provider>
     </MarkdownCustomLinkContext.Provider>
+  )
+  return (
+    <MarkdownSourceLinesContext.Provider value={sourceLineAnchors}>
+      {markdownContent}
+    </MarkdownSourceLinesContext.Provider>
   )
 }, areAssistantMarkdownPropsEqual)
 
@@ -556,11 +608,12 @@ function areAssistantMarkdownPropsEqual(
 }
 
 function prepareAssistantMarkdownContent(content: string, isStreaming = false): string {
-  const normalizedContent = content.replace(CODEX_PLAN_TAG_PATTERN, '')
+  const normalizedContent = content.includes('<') ? content.replace(CODEX_PLAN_TAG_PATTERN, '') : content
   return isStreaming ? markUnclosedDiagramFence(normalizedContent) : normalizedContent
 }
 
 function markUnclosedDiagramFence(content: string): string {
+  if (!content.includes('```') && !content.includes('~~~')) return content
   const lines = content.split('\n')
   let openingFence: {
     character: '`' | '~'

@@ -52,6 +52,7 @@ export interface StandInProjectPolicy extends StandInProjectRef {
 }
 
 export type StandInProjectTrigger = 'both' | 'assignment' | 'mention'
+export type StandInIssueCommentMode = 'off' | 'following' | 'all'
 export type StandInProjectScopeKind = 'projects' | 'participating' | 'independent'
 
 export interface StandInProjectTagFilter extends StandInProjectRef {
@@ -64,11 +65,12 @@ export interface StandInTaskPermissions {
 }
 
 export interface StandInIdentity extends Partial<
-  Pick<WorkspaceStandInSettings, 'model' | 'modelOptions' | 'workspace'>
+  Pick<WorkspaceStandInSettings, 'goalMode' | 'model' | 'modelOptions' | 'workspace'>
 > {
   enabled: boolean
   teamRef?: string | null
   selfLearningEnabled?: boolean
+  selfLearningModel?: Pick<WorkspaceStandInSettings, 'model' | 'modelOptions'>
   reviewModel?: Pick<WorkspaceStandInSettings, 'model' | 'modelOptions'>
   prompt: string
   preferences: string
@@ -94,6 +96,9 @@ export interface StandInRole extends WorkspaceStandInSettings {
   teamRef?: string | null
   id: string
   selfLearningEnabled?: boolean
+  selfLearningModel?: Pick<WorkspaceStandInSettings, 'model' | 'modelOptions'>
+  reviewModel?: StandInIdentity['reviewModel']
+  preferences?: string
   name: string
   taskPermissions?: StandInTaskPermissions
   migrationSource?: string
@@ -107,6 +112,10 @@ export interface StandInRole extends WorkspaceStandInSettings {
     includeParticipatingIssues?: boolean
     projectTrigger?: StandInProjectTrigger
     participatingTrigger?: StandInProjectTrigger
+    independentTrigger?: StandInProjectTrigger
+    projectCommentMode?: StandInIssueCommentMode
+    participatingCommentMode?: StandInIssueCommentMode
+    independentCommentMode?: StandInIssueCommentMode
     projects: StandInProjectRef[]
     excludedProjects: StandInProjectRef[]
     tags: string[]

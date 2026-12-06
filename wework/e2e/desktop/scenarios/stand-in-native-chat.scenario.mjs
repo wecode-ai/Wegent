@@ -51,7 +51,10 @@ async function assertBorderlessAssistantText(control, selector) {
 
 /** Extend the CI-owned session checkpoint without another app or Backend lifecycle. */
 export function createDesktopScenario(options) {
-  const sessions = createSessions(options)
+  return createNativeChatStory(options, createSessions(options))
+}
+
+export function createNativeChatStory(options, sessions) {
   let active = false
   let spawned = false
   let followedUp = false
@@ -157,6 +160,38 @@ export function createDesktopScenario(options) {
         reply(response, events)
       }
       return true
+    },
+    async verifyConcurrentReply(control, chat, send, verifyTurn) {
+      active = true
+      try {
+        await send(FIRST)
+        await storyUntil(
+          () => Promise.resolve(Boolean(childResponse)),
+          Boolean,
+          options.modelResponseTimeoutMs,
+          'The remote native child must reach the model'
+        )
+        await control.command('waitFor', chat, {
+          text: ACKNOWLEDGEMENT,
+          timeoutMs: options.modelResponseTimeoutMs,
+        })
+        await send(NEXT)
+        await control.command('waitFor', chat, {
+          text: '第二句话已收到',
+          timeoutMs: options.modelResponseTimeoutMs,
+        })
+        assert.ok(followedUp && !released && !childResponse.destroyed)
+        releaseChild()
+        await control.command('waitFor', chat, {
+          text: RESULT,
+          timeoutMs: options.modelResponseTimeoutMs,
+        })
+        assert.ok(childResultObserved && nativeWaitObserved)
+        await verifyTurn(FIRST, RESULT)
+      } finally {
+        releaseChild()
+        active = false
+      }
     },
     async verify(control) {
       await sessions.verify(control)
@@ -327,7 +362,8 @@ export function createDesktopScenario(options) {
           true,
           'The assistant turn is running with the model held'
         )
-        const userMessage = `${CHAT} [data-testid="user-message-content"]`
+        const content = '[data-testid="user-message-content"]'
+        const userMessage = `${CHAT} ${content}`
         const thinking = `${WAITING} [data-testid="thinking-indicator"][role="status"]`
         const dots = `${thinking} > [aria-hidden="true"]`
         await control.command('waitFor', userMessage, {
@@ -407,7 +443,7 @@ export function createDesktopScenario(options) {
         assert.notEqual(
           await control.command(
             'getComputedStyleValue',
-            `${userMessage}[data-search-region-id=${JSON.stringify(userMessageId)}]`,
+            `${CHAT} div:has(> ${content}[data-search-region-id=${JSON.stringify(userMessageId)}])`,
             { value: 'background-color' }
           ),
           TRANSPARENT_BACKGROUND,

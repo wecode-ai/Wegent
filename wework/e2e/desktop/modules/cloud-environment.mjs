@@ -1,3 +1,6 @@
+import { captureOwnedProcessSnapshot, readNativeProcessIdentity } from '../process-identity.mjs'
+import { crashOwnedProcessTree } from '../process-lifecycle.mjs'
+import { parseRedisUsage } from '../resource-usage.mjs'
 import { writeCodexConfig, setMatrixUpstreamProtocol } from './desktop-build-flows.mjs'
 import { remoteDeviceE2EExtension } from '../remote-device-extension.mjs'
 import { createPreparationObserver } from './preparation-progress.mjs'
@@ -56,9 +59,11 @@ const CLOUD_DEVICE_LIFECYCLE_SIBLING_VERSION = '998.0.2'
 export const MANAGED_CLOUD_SANDBOX_ID = 'wework-e2e-managed-cloud-sandbox'
 const MYSQL_READY_TIMEOUT_MS = 60_000
 const MYSQL_HELPER = join(repoDir, 'wework', 'e2e', 'desktop', 'support', 'mysql-helper.py')
+const backendUvRunArgs =
+  process.env.WEWORK_E2E_BACKEND_DEPENDENCIES_READY === 'true' ? ['run', '--no-sync'] : ['run']
 
 async function mysqlRequest(request) {
-  const output = await commandOutputAsync('uv', ['run', 'python', MYSQL_HELPER], {
+  const output = await commandOutputAsync('uv', [...backendUvRunArgs, 'python', MYSQL_HELPER], {
     cwd: join(repoDir, 'backend'),
     env: {
       ...process.env,
@@ -125,6 +130,10 @@ async function startMysqlServer(logPath) {
     '--bind-address=127.0.0.1',
     `--port=${port}`,
     '--mysqlx=0',
+    '--performance-schema=ON',
+    // Keep clause data for wide ORM queries in the resource-budget archive.
+    '--max-digest-length=4096',
+    '--performance-schema-max-digest-length=4096',
     '--skip-log-bin',
     '--max-connections=64',
     '--innodb-buffer-pool-size=64M',
@@ -366,6 +375,7 @@ class RealCloudEnvironment {
     backendEnv = {},
     claudeBinary,
     codexBinary,
+    executorTraceEnvironment = {},
     initialExecutorLatestVersion,
     managedCloudIdentity = false,
     modelServerUrl,
@@ -377,6 +387,7 @@ class RealCloudEnvironment {
     this.scenarioBackendEnv = backendEnv
     this.claudeBinary = claudeBinary
     this.codexBinary = codexBinary
+    this.executorTraceEnvironment = executorTraceEnvironment
     this.initialExecutorLatestVersion = initialExecutorLatestVersion
     this.managedCloudIdentity = managedCloudIdentity
     this.cloudLifecycle = SELECTED_DESKTOP_SEGMENT === 'cloud-device-lifecycle'
@@ -498,7 +509,7 @@ class RealCloudEnvironment {
       this.setExecutorLatestVersion('1.0.0')
     )
     await this.observePreparation('database-migrate', () =>
-      runChecked('uv', ['run', 'alembic', 'upgrade', 'head'], {
+      runChecked('uv', [...backendUvRunArgs, 'alembic', 'upgrade', 'head'], {
         cwd: backendDirectory,
         env: backendEnv,
       })
@@ -562,7 +573,7 @@ class RealCloudEnvironment {
     this.pythonBackend = spawn(
       'uv',
       [
-        'run',
+        ...backendUvRunArgs,
         'python',
         '-u',
         '-m',
@@ -652,6 +663,60 @@ class RealCloudEnvironment {
     this.pythonBackend = null
   }
 
+  resourceSamples = 0
+
+  async snapshotResourceUsage() {
+    const [rows, info] = await Promise.all([
+      mysqlRequest({
+        ...this.mysqlConnectionOptions,
+        operation: 'query',
+        // MySQL bug 35239372 exposes discarded digest slots through this index.
+        sql: `SELECT DIGEST AS digest, DIGEST_TEXT AS statementPattern, COUNT_STAR AS statements,
+                     SUM_ROWS_EXAMINED AS rowsExamined, SUM_SELECT_SCAN AS firstTableFullScans,
+                     FIRST_SEEN AS firstSeen, LAST_SEEN AS lastSeen
+              FROM performance_schema.events_statements_summary_by_digest IGNORE INDEX (SCHEMA_NAME)
+              WHERE SCHEMA_NAME = %s AND DIGEST IS NOT NULL
+              UNION ALL
+              SELECT NULL, NULL, VARIABLE_VALUE, 0, 0, NULL, NULL
+              FROM performance_schema.global_status
+              WHERE VARIABLE_NAME = 'Performance_schema_digest_lost'
+                AND EXISTS (SELECT 1 FROM performance_schema.setup_consumers
+                            WHERE NAME = 'statements_digest' AND ENABLED = 'YES')`,
+        params: [this.databaseName],
+      }),
+      commandOutputAsync(redisCliBinary(), [
+        '-h',
+        '127.0.0.1',
+        '-p',
+        String(this.redisPort),
+        'INFO',
+        'all',
+      ]),
+    ])
+    const status = rows.find(row => row.digest === null)
+    if (!status || this.mysql.exitCode !== null || this.mysql.signalCode !== null) {
+      throw new Error('MySQL statement digest instrumentation is unavailable')
+    }
+    return {
+      mysql: {
+        processId: this.mysql.pid,
+        lost: Number(status.statements),
+        digests: rows
+          .filter(row => row.digest !== null)
+          .map(row => ({
+            digest: row.digest,
+            statementPattern: row.statementPattern,
+            firstSeen: row.firstSeen,
+            lastSeen: row.lastSeen,
+            statements: Number(row.statements),
+            rowsExamined: Number(row.rowsExamined),
+            firstTableFullScans: Number(row.firstTableFullScans),
+          })),
+      },
+      redis: parseRedisUsage(info, ++this.resourceSamples),
+    }
+  }
+
   async queryDatabase(sql, params = []) {
     return mysqlRequest({
       ...this.mysqlConnectionOptions,
@@ -725,10 +790,14 @@ class RealCloudEnvironment {
 
   async publishOfficialSmartApp(sourcePath) {
     assert.ok(this.backendEnv, 'Cloud backend environment is not initialized')
-    await runChecked('uv', ['run', 'python', 'scripts/publish_official_smart_app.py', sourcePath], {
-      cwd: join(repoDir, 'backend'),
-      env: this.backendEnv,
-    })
+    await runChecked(
+      'uv',
+      [...backendUvRunArgs, 'python', 'scripts/publish_official_smart_app.py', sourcePath],
+      {
+        cwd: join(repoDir, 'backend'),
+        env: this.backendEnv,
+      }
+    )
   }
 
   async seedPluginAutoUpdateFixtures(count = 6) {
@@ -760,7 +829,14 @@ class RealCloudEnvironment {
     }
   }
 
-  async publishPluginRelease({ slug, version, packageRoot: providedRoot, prebuilt, skills = {} }) {
+  async publishPluginRelease({
+    slug,
+    version,
+    packageRoot: providedRoot,
+    prebuilt,
+    skills = {},
+    visibility = 'workspace',
+  }) {
     const packageRoot =
       providedRoot ?? join(resultDir, 'plugin-auto-update-fixtures', `${slug}-${version}`)
     if (!providedRoot && !prebuilt) {
@@ -793,7 +869,7 @@ class RealCloudEnvironment {
     const output = await commandOutputAsync(
       'uv',
       [
-        'run',
+        ...backendUvRunArgs,
         'python',
         'scripts/publish_official_plugin.py',
         prebuilt?.path ?? packageRoot,
@@ -801,7 +877,7 @@ class RealCloudEnvironment {
         '--slug',
         slug,
         '--visibility',
-        'workspace',
+        visibility,
         '--created-by-user-id',
         '1',
         '--publisher',
@@ -879,6 +955,7 @@ class RealCloudEnvironment {
   }) {
     const environment = {
       ...process.env,
+      ...this.executorTraceEnvironment,
       ...(this.claudeBinary ? { CLAUDE_BINARY_PATH: this.claudeBinary } : {}),
       CODEX_BIN: this.codexBinary,
       CODEX_HOME: codexHome,
@@ -926,7 +1003,7 @@ class RealCloudEnvironment {
     return environment
   }
 
-  async startRemoteExecutor(executorBinary) {
+  async startRemoteExecutor(executorBinary, prepareEnvironment) {
     this.executorBinary = executorBinary
     const remoteHome = join(resultDir, 'cloud-executor-home')
     const remoteDockerHome = join(resultDir, 'remote-docker-executor-home')
@@ -981,6 +1058,12 @@ class RealCloudEnvironment {
       this.remoteDockerExecutorEnv.WEGENT_EXECUTOR_VERSION = CLOUD_DEVICE_LIFECYCLE_SIBLING_VERSION
       await this.provisionLifecycleSandbox()
     }
+    await prepareEnvironment?.({
+      modelServerUrl: this.modelServerUrl,
+      codexHome: this.remoteCodexHome,
+      appEnvironment: this.remoteExecutorEnv,
+      dockerEnvironment: this.remoteDockerExecutorEnv,
+    })
     this.remoteExecutor = await this.spawnExecutor(
       this.remoteExecutorEnv,
       this.remoteExecutorLogPath
@@ -1210,26 +1293,6 @@ class RealCloudEnvironment {
     )
   }
 
-  async sendPluginWorkspaceResult(address, marker) {
-    const result = await fetchJson(`${this.backendUrl}/api/runtime-work/send`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.authToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        address,
-        message: marker,
-        modelSelection: {
-          modelName: CLOUD_PUBLIC_MODEL_NAME,
-          modelType: 'public',
-          options: CLOUD_PUBLIC_MODEL_OPTIONS,
-        },
-      }),
-    })
-    assert.equal(result.accepted, true, `Cloud Plugin Creator result was rejected: ${result.error}`)
-  }
-
   async spawnExecutor(env, logPath) {
     const executor = spawn(this.executorBinary, [], {
       cwd: weworkDir,
@@ -1310,7 +1373,7 @@ class RealCloudEnvironment {
       matching = (await this.devices()).filter(
         device =>
           device.device_type === 'app' &&
-          device.device_id === appDevice.device_id &&
+          device.app_device_id === appDevice.app_device_id &&
           device.status === 'online'
       )
       if (matching.length === 2) break
@@ -1327,7 +1390,11 @@ class RealCloudEnvironment {
       'The real app Executors did not receive independent record-scoped routes'
     )
     assert.equal(new Set(matching.map(device => device.runtime_instance_id)).size, 2)
-    assert.ok(matching.every(device => device.app_device_id === appDevice.app_device_id))
+    assert.ok(matching.some(device => device.device_id === appDevice.device_id))
+    assert.ok(
+      matching.some(device => device.device_id.startsWith(`${appDevice.device_id}-`)),
+      'The second installation must receive a derived Kind name'
+    )
     return appDevice
   }
 
@@ -1429,7 +1496,7 @@ class RealCloudEnvironment {
       .find(task => task.taskId === taskId)
   }
 
-  async updateRuntimeSettings(maxConcurrentTasks, deviceId = CLOUD_DEVICE_ID) {
+  async updateRuntimeSettings(settings, deviceId = CLOUD_DEVICE_ID) {
     return fetchJson(
       `${this.backendUrl}/api/devices/${encodeURIComponent(deviceId)}/runtime-settings`,
       {
@@ -1438,7 +1505,7 @@ class RealCloudEnvironment {
           Authorization: `Bearer ${this.authToken}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ max_concurrent_tasks: maxConcurrentTasks }),
+        body: JSON.stringify(settings),
       }
     )
   }
@@ -1507,12 +1574,30 @@ class RealCloudEnvironment {
     )
   }
 
-  async restartCloudExecutor({ beforeSpawn, version } = {}) {
+  async restartCloudExecutor({ beforeSpawn, version, shutdown } = {}) {
     assert.ok(this.remoteExecutorEnv, 'The cloud Executor environment is not initialized')
     const previousDevice = await this.device(CLOUD_DEVICE_ID)
-    const previousInstanceId = previousDevice?.runtime_instance_id
+    assert.ok(previousDevice, 'The cloud Executor is not registered')
+    const previousInstanceId = previousDevice.runtime_instance_id
     const previousLog = await readFile(this.remoteExecutorLogPath, 'utf8').catch(() => '')
-    await stopProcessGroup(this.remoteExecutor)
+    if (shutdown === 'forced') {
+      // Codex owns a separate process group. Freeze its stdin reader before
+      // killing the Executor so it cannot settle the turn while the pipe closes.
+      const identity = readNativeProcessIdentity(this.remoteExecutor.pid)
+      assert.ok(identity, 'The cloud Executor exited before the injected crash')
+      const snapshot = captureOwnedProcessSnapshot(identity)
+      await crashOwnedProcessTree(this.remoteExecutor, snapshot)
+    } else {
+      if (shutdown === 'graceful') {
+        await stopProcess(this.remoteExecutor, { gracefulOnly: true })
+        assert.equal(
+          this.remoteExecutor.exitCode,
+          0,
+          'The cloud Executor did not shut down cleanly'
+        )
+      }
+      await stopProcessGroup(this.remoteExecutor)
+    }
     await this.waitForDeviceStatus(CLOUD_DEVICE_ID, 'offline', this.remoteExecutorLogPath)
     await beforeSpawn?.()
     this.remoteExecutor = await this.spawnExecutor(
@@ -1888,23 +1973,33 @@ class RealCloudEnvironment {
   }
 
   async waitForDeviceStatus(deviceId, expectedStatus, logPath) {
-    const startedAt = Date.now()
-    while (Date.now() - startedAt < WORKBENCH_READY_TIMEOUT_MS) {
+    const deadline = Date.now() + WORKBENCH_READY_TIMEOUT_MS
+    let interval = 250
+    let lastStatus
+    while (Date.now() < deadline) {
       try {
         const response = await fetch(`${this.backendUrl}/api/devices`, {
           headers: { Authorization: `Bearer ${this.authToken}` },
+          signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
         })
         if (response.ok) {
           const devices = await response.json()
           const device = devices.items?.find(item => item.device_id === deviceId)
-          if (device?.status === expectedStatus) return device
+          lastStatus = device?.status
+          if (lastStatus === expectedStatus) return device
         }
       } catch {
         // The backend may briefly reset a readiness connection while executors register.
       }
-      await new Promise(resolvePromise => setTimeout(resolvePromise, 250))
+      const remaining = deadline - Date.now()
+      if (remaining > 0) {
+        await new Promise(resolve => setTimeout(resolve, Math.min(interval, remaining)))
+        interval = Math.min(interval * 2, 2000)
+      }
     }
-    throw new Error(`Real ${deviceId} executor did not reach ${expectedStatus}; see ${logPath}`)
+    throw new Error(
+      `Real ${deviceId} executor did not reach ${expectedStatus} (last status: ${lastStatus ?? 'unavailable'}); see ${logPath}`
+    )
   }
 
   async stopRemoteDockerExecutorAndWaitOffline() {

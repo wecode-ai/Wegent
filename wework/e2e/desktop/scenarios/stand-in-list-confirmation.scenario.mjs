@@ -38,57 +38,102 @@ export function createDesktopScenario(options) {
   let failedShellRequest = null
   let cloud
   let userId
+  const roleId = options.cloudRole?.id ?? ROLE
   async function createWork(control, taskId) {
-    const settings = await requestExecutor(
-      control,
-      'runtime.stand_in.personal.get',
-      { userId },
-      uiTimeoutMs
-    )
-    assert.ok(settings.roles.some(role => role.id === ROLE))
-    const catalog = await requestExecutor(control, 'runtime.runner.catalog', {}, uiTimeoutMs)
+    const rpc =
+      options.cloudRole?.rpc ??
+      ((method, params) => requestExecutor(control, method, params, uiTimeoutMs))
+    const settings = await rpc('runtime.stand_in.personal.get', { userId })
+    assert.ok(settings.roles.some(role => role.id === roleId))
+    if (options.cloudRole) assert.equal(settings.executionDeviceId, options.cloudRole.deviceId)
+    const catalog = await rpc('runtime.runner.catalog', {})
     const model = catalog.models.find(model => model.runtime === 'codex' && model.is_default)
     assert.ok(model)
     const origin = {
       type: 'stand_in_verification',
       initiatedBy: 'stand_in',
       userId,
-      standInId: ROLE,
+      standInId: roleId,
       deviceId: settings.executionDeviceId,
       askBeforeAct: true,
     }
+    await rpc('runtime.tasks.create', {
+      taskId,
+      title: '操作前确认验证',
+      runtime: 'codex',
+      workspacePath,
+      message: DISPLAY_MESSAGE,
+      clientUserMessageId: 'stand-in-confirmation-initial',
+      restoreUserMessageContent: true,
+      origin,
+      executionRequest: {
+        task_id: taskId,
+        subtask_id: `${taskId}-initial`,
+        user_id: userId,
+        prompt: taskId === 'stand-in-composer-decline' ? `${PROMPT} DECLINE_EXPECTED` : PROMPT,
+        new_session: true,
+        bot: [{ shell_type: 'Codex', name: 'Confirmation verification' }],
+        model_config: { model_id: model.local_model_id, model_provider: model.provider },
+        origin,
+      },
+      modelSelection: {
+        modelName: model.local_model_id,
+        modelType: 'runtime',
+        options: { runnerModelProvider: model.provider },
+      },
+    })
+  }
+  async function prepareLocal(control) {
+    await ensureExperimentalFeaturesEnabled(control)
+    await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+    await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+    await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+    await control.command('waitFor', ROOT)
+    // Local file approvals must belong to the active account on the local device.
+    const user = await fetchJson(`${cloud.backendUrl}/api/users/me`, {
+      headers: { Authorization: `Bearer ${cloud.authToken}` },
+    })
+    userId = user.id
+    const local = JSON.parse(await control.command('getLocalExecutorStatus', 'body'))
+    await finishStandInOnboarding(control)
+    await assertStandInAccountDevice(userId, local.deviceId, uiTimeoutMs, cloud)
+    const settings = await requestExecutor(
+      control,
+      'runtime.stand_in.personal.get',
+      { userId },
+      uiTimeoutMs
+    )
+    assert.equal(settings.executionDeviceId, local.deviceId)
     await requestExecutor(
       control,
-      'runtime.tasks.create',
+      'runtime.stand_in.personal.save',
       {
-        taskId,
-        title: '操作前确认验证',
-        runtime: 'codex',
-        workspacePath,
-        message: DISPLAY_MESSAGE,
-        clientUserMessageId: 'stand-in-confirmation-initial',
-        restoreUserMessageContent: true,
-        origin,
-        executionRequest: {
-          task_id: taskId,
-          subtask_id: `${taskId}-initial`,
-          user_id: userId,
-          prompt: taskId === 'stand-in-composer-decline' ? `${PROMPT} DECLINE_EXPECTED` : PROMPT,
-          new_session: true,
-          bot: [{ shell_type: 'Codex', name: 'Confirmation verification' }],
-          model_config: { model_id: model.local_model_id, model_provider: model.provider },
-          origin,
-        },
-        modelSelection: {
-          modelName: model.local_model_id,
-          modelType: 'runtime',
-          options: { runnerModelProvider: model.provider },
+        userId,
+        settings: {
+          ...settings,
+          roles: [
+            ...settings.roles,
+            {
+              id: ROLE,
+              name: '操作确认验证',
+              enabled: false,
+              prompt: '',
+              version: 0,
+              executionDeviceId: local.deviceId,
+              collaboration: {
+                enabled: false,
+                allProjects: false,
+                projects: [],
+                excludedProjects: [],
+                tags: [],
+              },
+            },
+          ],
         },
       },
       uiTimeoutMs
     )
-
-    return ROLE
+    await reloadMainWindow(control)
   }
   async function openList(control, roleId, taskId) {
     await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
@@ -158,58 +203,12 @@ export function createDesktopScenario(options) {
       return true
     },
     async verify(control) {
-      await ensureExperimentalFeaturesEnabled(control)
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
-      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
-      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
-      await control.command('waitFor', ROOT)
-      // Local file approvals must belong to the active account on the local device.
-      const user = await fetchJson(`${cloud.backendUrl}/api/users/me`, {
-        headers: { Authorization: `Bearer ${cloud.authToken}` },
-      })
-      userId = user.id
-      const local = JSON.parse(await control.command('getLocalExecutorStatus', 'body'))
-      await finishStandInOnboarding(control)
-      await assertStandInAccountDevice(userId, local.deviceId, uiTimeoutMs, cloud)
-      const settings = await requestExecutor(
-        control,
-        'runtime.stand_in.personal.get',
-        { userId },
-        uiTimeoutMs
-      )
-      assert.equal(settings.executionDeviceId, local.deviceId)
-      await requestExecutor(
-        control,
-        'runtime.stand_in.personal.save',
-        {
-          userId,
-          settings: {
-            ...settings,
-            roles: [
-              ...settings.roles,
-              {
-                id: ROLE,
-                name: '操作确认验证',
-                enabled: false,
-                prompt: '',
-                version: 0,
-                executionDeviceId: local.deviceId,
-                collaboration: {
-                  enabled: false,
-                  allProjects: false,
-                  projects: [],
-                  excludedProjects: [],
-                  tags: [],
-                },
-              },
-            ],
-          },
-        },
-        uiTimeoutMs
-      )
-      await reloadMainWindow(control)
+      if (options.cloudRole) {
+        userId = options.cloudRole.userId
+        await assertStandInAccountDevice(userId, options.cloudRole.deviceId, uiTimeoutMs, cloud)
+      } else await prepareLocal(control)
       const taskId = 'stand-in-list-approve'
-      const roleId = await createWork(control, taskId)
+      await createWork(control, taskId)
       await openList(control, roleId, taskId)
       await assert.rejects(access(file), { code: 'ENOENT' })
       await captureScreenshot(control, '01-list-awaiting-confirmation.png', LIST)
@@ -249,6 +248,11 @@ export function createDesktopScenario(options) {
         text: '已按你的单次确认完成操作',
         timeoutMs: modelResponseTimeoutMs,
       })
+      if (options.cloudRole) {
+        const { task } = await options.cloudRole.rpc('runtime.tasks.get', { taskId })
+        assert.equal(task.taskId, taskId)
+        assert.equal(task.workspacePath, workspacePath)
+      }
       await access(file)
       assert.equal(Number(await control.command('getElementCount', CARD, { visible: true })), 0)
       await captureScreenshot(control, '03-native-approved-operation-completed.png')

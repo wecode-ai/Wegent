@@ -154,9 +154,6 @@ impl RuntimeWorkRpcHandler {
         thread_id: &str,
         archive_error: String,
     ) -> Value {
-        if let Err(error) = self.mark_archived_link_deleted(link) {
-            return task_action_failure(link, error.to_string());
-        }
         let started_at = Instant::now();
         let delete_result = self
             .call_codex_thread_method_without_list_invalidation(
@@ -184,14 +181,26 @@ impl RuntimeWorkRpcHandler {
             ),
         }
 
+        if let Err(error) = delete_result {
+            if !codex_thread_is_already_deleted(&error, thread_id) {
+                return task_action_failure(link, error);
+            }
+        }
+        if let Err(error) = self
+            .delete_archived_message_sequence(&link.local_task_id)
+            .await
+        {
+            return task_action_failure(link, error.message);
+        }
+        if let Err(error) = self.mark_archived_link_deleted(link) {
+            return task_action_failure(link, error.to_string());
+        }
         self.store.delete_task(&link.local_task_id);
+        self.history_maintenance_wakeup.notify_one();
         let mut response = task_action_success(link);
         response["cleaned"] = json!(true);
         response["cleanupReason"] = json!("missing_rollout");
         response["archiveError"] = json!(archive_error);
-        if let Err(error) = delete_result {
-            response["deleteError"] = json!(error);
-        }
         response
     }
 
@@ -374,6 +383,8 @@ impl RuntimeWorkRpcHandler {
         let link = self.task_link_from_payload(&payload, false).await?;
         let gate = self.task_send_gate(&format!("goal-status:{}", link.local_task_id));
         let _guard = gate.lock().await;
+        let sequence_gate = self.task_send_gate(&link.local_task_id);
+        let _sequence_guard = sequence_gate.lock().await;
         let _mutation = self.begin_goal_status_mutation(&link.local_task_id);
         let link = self
             .store
@@ -409,12 +420,6 @@ impl RuntimeWorkRpcHandler {
             return Ok(task_goal_missing_session(&link));
         };
 
-        if let Err(error) = self
-            .prepare_goal_model_route(&link, &thread_id, &payload)
-            .await
-        {
-            return Ok(task_action_failure(&link, error.message));
-        }
         let mut params = Map::new();
         params.insert("threadId".to_owned(), Value::String(thread_id.clone()));
         if let Some(objective) = payload.get("objective").cloned() {
@@ -431,10 +436,18 @@ impl RuntimeWorkRpcHandler {
             params.insert("tokenBudget".to_owned(), token_budget);
         }
 
-        match self
-            .call_codex_thread_method("thread/goal/set", Value::Object(params))
-            .await
-        {
+        // Keep the resumed route live until the native Goal mutation completes.
+        let result = self
+            .codex_app_server
+            .run_thread_action(&thread_id, async {
+                self.prepare_goal_model_route(&link, &thread_id, &payload)
+                    .await
+                    .map_err(|error| error.message)?;
+                self.call_codex_thread_method("thread/goal/set", Value::Object(params))
+                    .await
+            })
+            .await;
+        match result {
             Ok(result) => {
                 log_executor_event(
                     "runtime Goal mutation result",
@@ -467,13 +480,13 @@ impl RuntimeWorkRpcHandler {
                     Some(&goal),
                 );
                 if string_field(&goal, "status").as_deref() == Some("active") {
-                    self.journal_active_goal_turn(
+                    self.ensure_active_goal_turn(
                         &link.local_task_id,
                         self.active_codex_turn(&link.local_task_id).as_ref(),
                     );
                     // A successful activation must survive shutdown even when
                     // no local send still owns the native continuation.
-                    self.persist_current_turn_state().await?;
+                    self.persist_goal(&link.local_task_id).await?;
                     // Route preparation loaded the session before activation; native Goal owns continuation.
                 }
                 let mut response = task_action_success(&link);
@@ -488,12 +501,44 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn clear_task_goal(&self, payload: Value) -> Result<Value, AppIpcError> {
+        self.clear_task_goal_with_sequence_gate(payload, false)
+            .await
+    }
+
+    pub(super) async fn clear_completed_sequence_goal(
+        &self,
+        task: &str,
+    ) -> Result<Value, AppIpcError> {
+        self.clear_task_goal_with_sequence_gate(json!({"taskId":task}), true)
+            .await
+    }
+
+    async fn clear_task_goal_with_sequence_gate(
+        &self,
+        payload: Value,
+        completed_sequence_goal: bool,
+    ) -> Result<Value, AppIpcError> {
         let link = self.task_link_from_payload(&payload, false).await?;
-        let gate = self.task_send_gate(&format!("goal-status:{}", link.local_task_id));
-        let _guard = gate.lock().await;
+        // The sequence driver already holds both gates in this order.
+        let goal_gate = (!completed_sequence_goal)
+            .then(|| self.task_send_gate(&format!("goal-status:{}", link.local_task_id)));
+        let _goal_guard = match goal_gate.as_ref() {
+            Some(gate) => Some(gate.lock().await),
+            None => None,
+        };
+        let sequence_gate =
+            (!completed_sequence_goal).then(|| self.task_send_gate(&link.local_task_id));
+        let _sequence_guard = match sequence_gate.as_ref() {
+            Some(gate) => Some(gate.lock().await),
+            None => None,
+        };
         let _mutation = self.begin_goal_status_mutation(&link.local_task_id);
         if is_claude_runtime(&link.runtime) {
             let cleared = self.clear_claude_goal(&link);
+            if cleared {
+                self.pause_message_sequence_for_cleared_goal(&link.local_task_id)
+                    .await?;
+            }
             self.sync_runtime_task_goal_status(&link.local_task_id, None, None);
             let mut response = task_action_success(&link);
             response["cleared"] = Value::Bool(cleared);
@@ -503,11 +548,28 @@ impl RuntimeWorkRpcHandler {
             return Ok(task_goal_missing_session(&link));
         };
 
+        if completed_sequence_goal {
+            let current = self
+                .call_codex_thread_method("thread/goal/get", json!({"threadId": thread_id}))
+                .await
+                .map_err(|error| AppIpcError::new("goal_read_failed", error))?;
+            if !current["goal"].is_null() && current["goal"]["status"] != "complete" {
+                return Err(AppIpcError::new(
+                    "goal_changed",
+                    "The previous Goal is still active",
+                ));
+            }
+        }
+
         match self
             .call_codex_thread_method("thread/goal/clear", json!({"threadId": thread_id}))
             .await
         {
             Ok(result) => {
+                if result["cleared"] == true && !completed_sequence_goal {
+                    self.pause_message_sequence_for_cleared_goal(&link.local_task_id)
+                        .await?;
+                }
                 self.sync_runtime_task_goal_status(&link.local_task_id, None, None);
                 let mut response = task_action_success(&link);
                 response["cleared"] = result.get("cleared").cloned().unwrap_or(Value::Bool(false));
@@ -771,7 +833,16 @@ impl RuntimeWorkRpcHandler {
             }
         }
         if errors.is_empty() {
+            if let Err(error) = self
+                .delete_archived_message_sequence(&link.local_task_id)
+                .await
+            {
+                errors.push(error.message);
+            }
+        }
+        if errors.is_empty() {
             self.store.delete_task(&link.local_task_id);
+            self.history_maintenance_wakeup.notify_one();
         } else {
             log_executor_event(
                 "runtime archived conversation background cleanup failed",
@@ -892,9 +963,10 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
-fn codex_thread_is_already_deleted(error: &str, thread_id: &str) -> bool {
-    codex_error_is_missing_rollout(error, thread_id)
-        || error.contains(&format!("thread not found: {thread_id}"))
+pub(super) fn codex_thread_is_already_deleted(error: &str, thread_id: &str) -> bool {
+    error.contains(&format!("thread not found: {thread_id}"))
+        || (codex_error_is_missing_rollout(error, thread_id)
+            && super::orphan_archives::index_is_absent(thread_id).unwrap_or(false))
 }
 
 fn codex_thread_has_fork_history_reference(error: &str) -> bool {

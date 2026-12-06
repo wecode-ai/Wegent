@@ -12,6 +12,8 @@ import { projectRuntimeConversationTurns } from '@wegent/chat-core/runtime-conve
 import { createCollaborationTranslator } from '../i18n'
 import { ConversationTranslationProvider } from './ConversationTranslation'
 import { UserMessage } from './UserMessage'
+import { MarkdownServicesProvider, browserMarkdownServices } from '../markdown/MarkdownServices'
+import { ToolInteractionServicesProvider } from './ToolInteractionServices'
 import { AssistantMessage } from './AssistantMessage'
 
 let container: HTMLDivElement
@@ -25,6 +27,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
+  vi.unstubAllGlobals()
 })
 const images = {
   identity: (image: { id?: number }) => String(image.id),
@@ -241,9 +244,7 @@ it('opens the correction editor and enables submission for attachment-only guida
     ],
   } satisfies WorkbenchMessage
 
-  render(
-    <UserMessage message={guidance} services={{ images }} editing onSubmitEdit={vi.fn()} />
-  )
+  render(<UserMessage message={guidance} services={{ images }} editing onSubmitEdit={vi.fn()} />)
 
   expect(container.querySelector('[data-testid="edit-user-message-form"]')).not.toBeNull()
   expect(
@@ -251,4 +252,53 @@ it('opens the correction editor and enables submission for attachment-only guida
       .querySelector('[data-testid="submit-edit-user-message-button"]')
       ?.hasAttribute('disabled')
   ).toBe(false)
+})
+
+it('attributes successful Markdown copies only to assistant output', async () => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  )
+  const content = [
+    '```ts',
+    'const x = 1',
+    '```',
+    '',
+    '| A | B |',
+    '| --- | --- |',
+    '| a | b |',
+  ].join('\n')
+  const copyText = vi.fn().mockResolvedValue(undefined)
+  const onOutputAction = vi.fn()
+  const body = { ...message(), content }
+  render(
+    <MarkdownServicesProvider value={{ ...browserMarkdownServices, copyText }}>
+      <ToolInteractionServicesProvider value={{ onOutputAction }}>
+        <UserMessage message={body} services={{ images }} />
+        <AssistantMessage
+          message={{ ...body, role: 'assistant' }}
+          devices={[]}
+          imageServices={images}
+        />
+      </ToolInteractionServicesProvider>
+    </MarkdownServicesProvider>
+  )
+  const buttons = (kind: string) =>
+    container.querySelectorAll<HTMLButtonElement>(`[data-testid="markdown-${kind}-copy-button"]`)
+  await act(async () => buttons('code')[0].click())
+  expect(copyText).toHaveBeenCalledOnce()
+  expect(onOutputAction).not.toHaveBeenCalled()
+  await act(async () => buttons('code')[1].click())
+  copyText.mockRejectedValueOnce(new Error('Clipboard unavailable'))
+  await act(async () => buttons('table')[1].click())
+  expect(onOutputAction.mock.calls).toEqual([['copy', 'code_block']])
+  await act(async () => buttons('table')[1].click())
+  expect(onOutputAction.mock.calls).toEqual([
+    ['copy', 'code_block'],
+    ['copy', 'table'],
+  ])
 })

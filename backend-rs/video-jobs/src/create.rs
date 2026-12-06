@@ -118,6 +118,9 @@ async fn video(
         request_id: Some(request.request_id.clone()),
         scheduled_token: None,
     };
+    if !persist(state, &poll, "creating").await? {
+        return Ok(());
+    }
     emit(
         state,
         request,
@@ -125,9 +128,6 @@ async fn video(
         json!({"type":"start","shell_type":"Chat"}),
     )
     .await?;
-    if !persist(state, &poll, "creating").await? {
-        return Ok(());
-    }
     emit_placeholder(state, request, &poll).await?;
     let (mut prompt, mut images) = media::prompt_and_images(request);
     let uploaded = media::uploaded(state, request, user).await?;
@@ -235,10 +235,15 @@ async fn persist(state: &VideoJobs, poll: &Poll, status: &str) -> Result<bool> {
     Ok(mysql.with_transaction(async|tx|{
         let row:Option<Row>=tx.fetch_optional(format!("SELECT s.status,s.result FROM {} s JOIN {} t ON t.id=s.task_id WHERE s.id=? AND s.task_id=? AND t.user_id=? AND t.is_active=1 AND s.role='ASSISTANT' FOR UPDATE",tables.subtasks,tables.tasks),(poll.subtask_id,poll.task_id,poll.user_id)).await?;
         let Some(row)=row else{return Ok(false)};if row.status!="RUNNING"{return Ok(false)}
+        let current = row.result.map(|value| value.0).unwrap_or(json!({}));
+        if status == "creating" && current["video_job"]["status"] == "polling" {
+            return Ok(false);
+        }
         let mut tracking=store::tracking(poll,status,poll.last_progress);
         tracking["model_name"]=poll.model_config["model_name"].clone();tracking["model_namespace"]=poll.model_config["model_namespace"].clone();
+        tracking["model_owner_id"]=poll.model_config["model_owner_id"].clone();
         if status=="polling"{tracking["started_at"]=json!(chrono::Utc::now().to_rfc3339());}
-        let result=store::merge(row.result.map(|v|v.0).unwrap_or(json!({})),&tracking,None);
+        let result=store::merge(current,&tracking,None);
         tx.execute(format!("UPDATE {} SET result=?,updated_at=NOW() WHERE id=?",tables.subtasks),(Json(result),poll.subtask_id)).await?;Ok(true)
     }).await?)
 }

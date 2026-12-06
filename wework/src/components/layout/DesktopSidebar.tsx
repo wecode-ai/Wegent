@@ -1,5 +1,6 @@
 import { BetaBadge } from '@/components/common/BetaBadge'
-import { memo } from 'react'
+import { memo, useMemo } from 'react'
+import type { UnifiedModel } from '@/types/api'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Archive, FolderPlus, MessageSquarePlus, Plus, Search, UserRound } from 'lucide-react'
 import {
@@ -34,6 +35,7 @@ import { cn } from '@/lib/utils'
 import { SidebarWorklistsScroll } from './SidebarWorklistsScroll'
 
 import { DesktopSidebarAccount } from './DesktopSidebarAccount'
+import { DesktopSidebarFrame } from './DesktopSidebarFrame'
 import {
   DesktopSidebarHeader,
   DesktopSidebarNavItem,
@@ -61,11 +63,18 @@ import { LocalHarnessSessionRow, SidebarReleaseNotesCard } from './DesktopSideba
 import { useDesktopSidebarModel } from './useDesktopSidebarModel'
 export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebarProps) {
   const model = useDesktopSidebarModel(props)
+  const taskModelsByName = useMemo(() => {
+    const index = new Map<string, UnifiedModel[]>()
+    for (const model of props.models ?? []) {
+      const matches = index.get(model.name)
+      if (matches) matches.push(model)
+      else index.set(model.name, [model])
+    }
+    return index
+  }, [props.models])
   const {
     nowMs,
     containerTestId,
-    isWindowsDesktop,
-    background,
     collapsed,
     onPointerEnter,
     onPointerLeave,
@@ -178,24 +187,14 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
     handleResizeStart,
   } = model
   return (
-    <aside
-      data-testid={containerTestId}
-      data-sidebar-translucent={
-        isWindowsDesktop && !(background.imagePath && background.inSidebar) ? 'false' : undefined
-      }
-      aria-hidden={collapsed}
-      inert={collapsed}
+    <DesktopSidebarFrame
+      containerTestId={containerTestId}
+      width={sidebarWidth}
+      collapsed={collapsed}
+      resizing={resizing}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
-      className={cn(
-        'group/sidebar relative h-full shrink-0 overflow-visible transition-[width,background-color] duration-[300ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none will-change-[width] max-md:max-w-[calc(100dvw-3rem)]',
-        background.imagePath && background.inSidebar
-          ? 'bg-background/25'
-          : 'bg-[rgb(var(--color-sidebar))]',
-        resizing && 'transition-none',
-        collapsed && 'pointer-events-none'
-      )}
-      style={{ width: collapsed ? 0 : sidebarWidth }}
+      onResizeStart={hideResizeHandle ? undefined : handleResizeStart}
     >
       <div className="h-full overflow-hidden">
         <div
@@ -414,6 +413,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                 onArchivePriority={openPriorityArchiveDialog}
                 renderTaskItem={item => (
                   <RuntimeTaskRow
+                    modelsByName={taskModelsByName}
                     nowMs={nowMs}
                     workspace={item.workspace}
                     devices={devices}
@@ -503,6 +503,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                         }}
                         renderItem={({ workspace, task, projectWork }) => (
                           <RuntimeTaskRow
+                            modelsByName={taskModelsByName}
                             nowMs={nowMs}
                             workspace={workspace}
                             devices={devices}
@@ -583,6 +584,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                             runtimeProjectWork={runtimeProjectWork}
                             currentRuntimeTask={currentRuntimeTask}
                             splitGroupMemberships={splitGroupMemberships}
+                            modelsByName={taskModelsByName}
                             unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
                             collapsedReadTaskKeys={collapsedReadTaskKeys}
                             imNotificationSettings={imNotificationSettings}
@@ -724,6 +726,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                               runtimeProjectWork={runtimeProjectWork}
                               currentRuntimeTask={currentRuntimeTask}
                               splitGroupMemberships={splitGroupMemberships}
+                              modelsByName={taskModelsByName}
                               unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
                               collapsedReadTaskKeys={collapsedReadTaskKeys}
                               imNotificationSettings={imNotificationSettings}
@@ -869,6 +872,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                           }}
                           renderItem={({ workspace, task }) => (
                             <RuntimeTaskRow
+                              modelsByName={taskModelsByName}
                               nowMs={nowMs}
                               workspace={workspace}
                               devices={devices}
@@ -946,17 +950,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
           <DesktopSidebarProjectEditDialogs {...model.projectEditDialogs} />
         </div>
       </div>
-
-      {!collapsed && !hideResizeHandle && (
-        <ControlButton
-          variant="unstyled"
-          type="button"
-          data-testid="sidebar-resize-handle"
-          onPointerDown={handleResizeStart}
-          className="absolute right-[-14px] top-0 z-[80] h-full w-[18px] cursor-col-resize touch-none bg-transparent after:absolute after:left-1 after:top-0 after:h-full after:w-px after:bg-transparent after:transition-colors after:duration-150 hover:after:bg-primary/35"
-          aria-label={t('workbench.resize_sidebar', '调整侧边栏宽度')}
-        />
-      )}
-    </aside>
+    </DesktopSidebarFrame>
   )
 })

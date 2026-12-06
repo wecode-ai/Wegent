@@ -1,3 +1,4 @@
+import { reportInvitedIssueViewed } from '@/telemetry/businessEvents'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -65,6 +66,7 @@ import { resolveDeviceResourceSettingsOptions } from './deviceResourceSettings'
 import { normalizeClipboardImageFiles } from '@/lib/clipboard-images'
 
 import { DesktopSidebarAccount } from '@/components/layout/DesktopSidebarAccount'
+import { DesktopCollaborationShell } from './DesktopCollaborationShell'
 import { createWeworkProjectAgentConfigurationHost } from '@/features/collaboration/WeworkProjectAgentConfigurationHost'
 import { generateCollaborationGroupDraft } from '@/features/collaboration/collaborationGroupDraftGeneration'
 
@@ -576,8 +578,12 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
           locale={locale}
           onReady={handleReady}
           normalizePastedFiles={normalizeClipboardImageFiles}
+          renderShell={shell => (
+            <DesktopCollaborationShell {...shell} active={props.workspaceActive !== false} />
+          )}
           host={{
             settingsPages: DesktopProjectSettingsPages,
+            onInvitedIssueViewed: reportInvitedIssueViewed,
             convertLocalProjectToCloud: project => {
               migration.select(project)
               if (!cloudConnection.isConnected) setCloudLoginIntent('general')
@@ -914,7 +920,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
                 onOpenStandInSettings={(roleId, deviceId) => {
                   const query = new URLSearchParams({
                     profileId: roleId,
-                    deviceId,
+                    ...(roleId !== '@primary' && deviceId ? { deviceId } : {}),
                     settingsRequest: crypto.randomUUID(),
                   })
                   navigateTo(`/stand-in?${query}`)

@@ -305,6 +305,163 @@ describe('TaskSidebar scroll structure', () => {
     }
   )
 
+  it('restores the embedded sidebar preference after a narrow window', () => {
+    const initialViewport = window.innerWidth
+    try {
+      document.documentElement.dataset.weworkEmbedded = 'true'
+      window.innerWidth = 1024
+      localStorage.setItem('wework.desktop.sidebar.width', '520')
+      localStorage.setItem('task-sidebar-width', '244')
+      render(
+        <ResizableSidebar>
+          <div>Navigation</div>
+        </ResizableSidebar>
+      )
+      const separator = screen.getByRole('separator')
+      expect(separator).toHaveAttribute('aria-valuenow', '496')
+      expect(localStorage.getItem('wework.desktop.sidebar.width')).toBe('520')
+      window.innerWidth = 1280
+      fireEvent(window, new Event('resize'))
+      expect(separator).toHaveAttribute('aria-valuenow', '520')
+      fireEvent.keyDown(separator, { key: 'ArrowLeft' })
+      expect(separator).toHaveAttribute('aria-valuenow', '504')
+      expect(localStorage.getItem('wework.desktop.sidebar.width')).toBe('504')
+      expect(localStorage.getItem('task-sidebar-width')).toBe('244')
+    } finally {
+      window.innerWidth = initialViewport
+      delete document.documentElement.dataset.weworkEmbedded
+      localStorage.removeItem('wework.desktop.sidebar.width')
+      localStorage.removeItem('task-sidebar-width')
+    }
+  })
+
+  it.each([
+    ['Macintosh', { metaKey: true }, { ctrlKey: true }],
+    ['Windows', { ctrlKey: true }, { metaKey: true }],
+  ] as const)(
+    'protects editable controls and platform shortcuts on %s',
+    (agent, modifier, wrongModifier) => {
+      const viewport = window.innerWidth
+      const platform = jest.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent)
+      const toggle = jest.fn()
+      try {
+        document.documentElement.dataset.weworkEmbedded = 'true'
+        window.innerWidth = 1280
+        render(
+          <ResizableSidebar onToggleCollapsed={toggle}>
+            <input aria-label="Text" />
+            <textarea aria-label="Description" />
+            <select aria-label="Choice">
+              <option>One</option>
+            </select>
+            <div contentEditable data-testid="editable-empty" />
+            <div
+              contentEditable="plaintext-only"
+              suppressContentEditableWarning
+              data-testid="editable-plain"
+            >
+              <span data-testid="editable-child" />
+            </div>
+          </ResizableSidebar>
+        )
+        const emptyEditor = screen.getByTestId('editable-empty')
+        emptyEditor.setAttribute('contenteditable', '')
+        const editableChild = screen.getByTestId('editable-child')
+        // JSDOM does not implement the inherited HTML editing state.
+        for (const target of [emptyEditor, editableChild]) {
+          Object.defineProperty(target, 'isContentEditable', { value: true })
+        }
+        for (const target of [
+          screen.getByLabelText('Text'),
+          screen.getByLabelText('Description'),
+          screen.getByLabelText('Choice'),
+          emptyEditor,
+          editableChild,
+        ]) {
+          expect(fireEvent.keyDown(target, { key: 'b', ...modifier })).toBe(true)
+        }
+        fireEvent.keyDown(document, { key: 'b', ...wrongModifier })
+        fireEvent.keyDown(document, { key: 'b', metaKey: true, ctrlKey: true })
+        fireEvent.keyDown(document, { key: 'b', ...modifier, isComposing: true })
+        expect(toggle).not.toHaveBeenCalled()
+        expect(fireEvent.keyDown(document, { key: 'b', ...modifier })).toBe(false)
+        expect(toggle).toHaveBeenCalledTimes(1)
+      } finally {
+        platform.mockRestore()
+        window.innerWidth = viewport
+        delete document.documentElement.dataset.weworkEmbedded
+      }
+    }
+  )
+
+  it.each(['blur', 'pointercancel', 'lostpointercapture'])(
+    'finishes an interrupted embedded resize on %s',
+    interruption => {
+      const viewport = window.innerWidth
+      const storageKey = 'wework.desktop.sidebar.width'
+      const previousWidth = localStorage.getItem(storageKey)
+      const previousCursor = document.body.style.cursor
+      const previousSelection = document.body.style.userSelect
+      try {
+        document.documentElement.dataset.weworkEmbedded = 'true'
+        window.innerWidth = 1280
+        localStorage.setItem(storageKey, '300.6')
+        const { container } = render(<ResizableSidebar>Navigation</ResizableSidebar>)
+        const sidebar = container.querySelector<HTMLDivElement>('.web-workbench-sidebar')!
+        const handle = screen.getByRole('separator')
+        expect(handle).toHaveAttribute('aria-valuenow', '301')
+        let captured: number | null = null
+        Object.assign(sidebar, {
+          setPointerCapture: (id: number) => {
+            captured = id
+          },
+          hasPointerCapture: (id: number) => captured === id,
+          releasePointerCapture: () => {
+            captured = null
+          },
+        })
+        jest.spyOn(sidebar, 'getBoundingClientRect').mockReturnValue({
+          ...sidebar.getBoundingClientRect(),
+          left: 0.4,
+        })
+        const pointer = (target: Element, type: string, id: number, x: number, buttons = 1) => {
+          const event = new MouseEvent(type, { bubbles: true, button: 0, buttons, clientX: x })
+          Object.defineProperties(event, {
+            pointerId: { value: id },
+            pointerType: { value: 'mouse' },
+          })
+          fireEvent(target, event)
+        }
+        pointer(handle, 'pointerdown', 1, 300)
+        expect(captured).toBe(1)
+        expect(document.body.style.cursor).toBe('col-resize')
+        pointer(sidebar, 'pointermove', 1, 340)
+        expect(handle).toHaveAttribute('aria-valuenow', '340')
+        if (interruption === 'blur') {
+          fireEvent(window, new Event('blur'))
+        } else {
+          if (interruption === 'lostpointercapture') captured = null
+          pointer(sidebar, interruption, 1, 340, 0)
+        }
+        expect(captured).toBeNull()
+        expect(localStorage.getItem(storageKey)).toBe('340')
+        expect(document.body.style.cursor).toBe(previousCursor)
+        expect(document.body.style.userSelect).toBe(previousSelection)
+        pointer(sidebar, 'pointermove', 1, 380)
+        expect(handle).toHaveAttribute('aria-valuenow', '340')
+        pointer(handle, 'pointerdown', 2, 340)
+        expect(captured).toBe(2)
+        pointer(sidebar, 'pointerup', 2, 340, 0)
+        expect(captured).toBeNull()
+      } finally {
+        window.innerWidth = viewport
+        delete document.documentElement.dataset.weworkEmbedded
+        if (previousWidth === null) localStorage.removeItem(storageKey)
+        else localStorage.setItem(storageKey, previousWidth)
+      }
+    }
+  )
+
   it('keeps search shortcuts available after collapsing the resizable sidebar', async () => {
     const sidebarProps = {
       isMobileSidebarOpen: false,

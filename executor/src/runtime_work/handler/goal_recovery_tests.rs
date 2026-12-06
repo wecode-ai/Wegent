@@ -28,7 +28,44 @@ fn block_goal_admission(handler: &RuntimeWorkRpcHandler) {
     scheduler.settings.max_concurrent_tasks = 1;
     scheduler
         .active_task_ids
-        .insert("another-task".into(), RuntimeTaskKind::Personal);
+        .insert("another-task".into(), RuntimeTaskKind::Personal.into());
+}
+
+#[test]
+fn restart_marks_active_goal_without_a_recovered_turn_as_needing_attention() {
+    run_goal_test(async {
+        let store = RuntimeWorkStore::from_env();
+        let mut link =
+            RuntimeTaskLink::new_pending("orphan".into(), "/project".into(), "Goal".into());
+        link.goal_status = Some("active".into());
+        link.goal_execution_status = Some("running".into());
+        store.upsert_task(link);
+
+        let handler = RuntimeWorkRpcHandler::new("device", "codex");
+        let task = handler.get_task(&json!({"taskId":"orphan"})).unwrap();
+        assert_eq!(task["task"]["goalStatus"], "active");
+        assert_eq!(task["task"]["goalExecutionStatus"], "needsAttention");
+        assert_eq!(task["task"]["running"], false);
+    });
+}
+
+#[test]
+fn repeated_goal_notifications_reuse_the_recorded_request() {
+    run_goal_test(async {
+        let (handler, _root, request) = setup("unchanged-goal-notification");
+        handler.store.update_task("task-1", |link| {
+            store_runtime_execution_request(&mut link.runtime_handle, &request);
+        });
+        assert!(handler.ensure_active_goal_turn("task-1", None));
+        handler.persist_goal("task-1").await.unwrap();
+        let before = fs::read(&*handler.turn_queue_path).unwrap();
+        let reads = handler.store.full_task_read_count();
+        handler.journal_active_goal_turn("task-1", None);
+        tokio::task::yield_now().await;
+        let _operation = handler.turn_queue_operation.lock().await;
+        assert_eq!(handler.store.full_task_read_count(), reads);
+        assert_eq!(fs::read(&*handler.turn_queue_path).unwrap(), before);
+    });
 }
 
 #[test]
@@ -58,7 +95,7 @@ fn activating_an_owned_goal_does_not_admit_another_continuation() {
                 handler.finish_local_task_execution("task-1", execution);
             }
             handler.sync_runtime_task_goal_status("task-1", None, None);
-            handler.persist_current_turn_state().await.unwrap();
+            handler.persist_goal("task-1").await.unwrap();
             let _ = fs::remove_dir_all(root);
         }
     });
@@ -93,7 +130,7 @@ fn concurrent_goal_activations_admit_only_one_owned_resume() {
                 true
             );
         }
-        handler.persist_current_turn_state().await.unwrap();
+        handler.persist_goal("task-1").await.unwrap();
         let _ = fs::remove_dir_all(root);
     });
 }
@@ -106,7 +143,7 @@ fn failed_goal_readmission_preserves_its_previous_recovery_intent() {
             store_runtime_execution_request(&mut link.runtime_handle, &request);
         });
         handler.journal_active_goal_turn("task-1", None);
-        handler.persist_current_turn_state().await.unwrap();
+        handler.persist_goal("task-1").await.unwrap();
         block_goal_admission(&handler);
         let blocked = root.join("blocked-queue-parent");
         fs::write(&blocked, "not a directory").unwrap();
@@ -241,7 +278,7 @@ fn passive_goal_metadata_cannot_invent_an_execution_profile() {
         handler.route_codex_notification(json!({"method":"thread/goal/updated", "params": {
             "threadId":"thread-1", "goal":{"status":"active", "tokensUsed":10}
         }}));
-        handler.persist_current_turn_state().await.unwrap();
+        handler.persist_goal("task-1").await.unwrap();
         assert!(turns::read_runtime_turn_state(&handler.turn_queue_path)
             .unwrap()
             .active_goal_turns
@@ -272,7 +309,7 @@ fn reactivated_native_goal_recovers_without_a_live_local_execution() {
         handler.route_codex_notification(json!({"method":"thread/goal/updated", "params": {
             "threadId":"thread-1", "goal":{"status":"active", "tokensUsed":10}
         }}));
-        handler.persist_current_turn_state().await.unwrap();
+        handler.persist_goal("task-1").await.unwrap();
         let restored = turns::read_runtime_turn_state(&handler.turn_queue_path).unwrap();
         let turn = restored.active_goal_turns.get("task-1").expect(
         "Reactivating a native Goal must restore durable recovery ownership without a user send",
@@ -285,7 +322,7 @@ fn reactivated_native_goal_recovers_without_a_live_local_execution() {
         assert!(restored.queued_turns.is_empty());
         assert!(!handler.is_active_local_task("task-1"));
         handler.sync_runtime_task_goal_status("task-1", Some("paused".into()), None);
-        handler.persist_current_turn_state().await.unwrap();
+        handler.persist_goal("task-1").await.unwrap();
         assert!(turns::read_runtime_turn_state(&handler.turn_queue_path)
             .unwrap()
             .active_goal_turns
@@ -433,7 +470,7 @@ fn timed_out_goal_resume_or_activation_retains_its_route_until_native_state_conf
             assert!(handler.thread_event_routing.lock().unwrap().routes[thread]
                 .goal_model_route
                 .is_none());
-            handler.persist_current_turn_state().await.unwrap();
+            handler.persist_goal("task-1").await.unwrap();
             handler.codex_app_server.restart().await;
             let _ = fs::remove_dir_all(root);
         }

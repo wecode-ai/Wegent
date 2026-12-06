@@ -1,3 +1,4 @@
+import { openCloudPluginProject, verifyCloudPluginTask } from '../modules/cloud-plugin-command.mjs'
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -82,13 +83,14 @@ export async function createDesktopScenario({
     const duplicate = (await cloud.devices()).find(
       device =>
         device.device_type === 'app' &&
-        device.device_id === original.device_id &&
+        device.app_device_id === before.status.deviceId &&
         device.id !== original.id
     )
     assert.ok(duplicate, 'Missing the second real Runtime sharing the historical device ID')
     assert.notEqual(duplicate.runtime_instance_id, original.runtime_instance_id)
     assert.notEqual(duplicate.execution_target_id, original.execution_target_id)
     assert.equal(duplicate.app_device_id, before.status.deviceId)
+    assert.ok(duplicate.device_id.startsWith(original.device_id + '-'))
 
     // Model a restored historical registration without changing the real
     // Executor home, Runtime identity, renderer process or its initialized cache.
@@ -524,6 +526,16 @@ export async function createDesktopScenario({
           routeId: current.execution_target_id,
           stableDeviceId,
         })
+        const pluginPath = await openCloudPluginProject(
+          control,
+          cloud,
+          fixture,
+          '1.0.0',
+          workspacePath,
+          workbenchReadyTimeoutMs
+        )
+        await composerMessaging.verifyCloudSelection(control, fixture, pluginPath)
+        await verifyCloudPluginTask(control, cloud, workspacePath)
         await pendingProfileMustNotReuseRoute(control, current, stableDeviceId, fixture)
         await captureScreenshot(control, 'plugin-runtime-route-refresh.png', 'body')
       } finally {

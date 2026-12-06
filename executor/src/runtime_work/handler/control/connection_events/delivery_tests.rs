@@ -82,8 +82,8 @@ fn received_event_enters_the_message_queue_while_the_conversation_is_busy() {
         let mut link = seed(&handler,"caller");
         link.runtime_handle["executionRequest"]["user_id"] = json!(7);
         handler.store.upsert_task(link.clone());
-        handler.preparing_turns.lock().unwrap().insert("caller".into(), PreparingTurn { owner_request:None,cancellation_requested:false });
-        handler.turn_scheduler.lock().unwrap().active_task_ids.insert("caller".into(), RuntimeTaskKind::Personal);
+        handler.preparing_turns.lock().unwrap().insert("caller".into(), PreparingTurn { client_user_message_id:None,owner_request:None,quota_recheck:None,issue_grant_owner:None,cancellation_requested:false });
+        handler.turn_scheduler.lock().unwrap().active_task_ids.insert("caller".into(), RuntimeTaskKind::Personal.into());
         let key = "a".repeat(64);
         let subscription_key = "busy-event";
         let id = &handler.subscription_id("caller", subscription_key);
@@ -416,6 +416,20 @@ fn merge_subscription_replaces_legacy_heads_and_reuses_the_pr_wait() {
             ).await.unwrap();
             assert_eq!(reused, first);
 
+            // Repeated SHA changes using the original key must replace the active wait.
+            request["subscription_key"] = json!("legacy-a");
+            let mut last = first.clone();
+            for sha in ["a".repeat(40), "b".repeat(40)] {
+                request["settled_ci_sha"] = json!(sha);
+                let next = handler.control_operation(&context("caller"), "subscribe_connection_events", request.clone()).await.unwrap();
+                assert_eq!(next["subscription"]["status"], "armed");
+                assert_ne!(next["subscription"]["subscription_key"], last["subscription"]["subscription_key"]);
+                let retry = handler.control_operation(&context("caller"), "subscribe_connection_events", request.clone()).await.unwrap();
+                assert_eq!(retry, next);
+                last = next;
+            }
+            request["subscription_key"] = json!("another-key");
+            request.as_object_mut().unwrap().remove("settled_ci_sha");
             request["continuation"] = json!("Report results without merging");
             let updated = handler.control_operation(
                 &context("caller"), "subscribe_connection_events", request
@@ -427,7 +441,7 @@ fn merge_subscription_replaces_legacy_heads_and_reuses_the_pr_wait() {
                 &handler.event_subscription_path(), event_store::Scope::Task("caller"),
                 |state| Ok(state["operations"].clone()),
             ).unwrap();
-            assert_eq!(states.as_object().unwrap().len(), 5);
+            assert_eq!(states.as_object().unwrap().len(), 7);
             let first_key = first["subscription"]["subscription_key"].as_str().unwrap();
             assert_eq!(states[&handler.subscription_id("caller", first_key)]["status"], "cancelled");
             for key in ["legacy-a", "legacy-b"] {

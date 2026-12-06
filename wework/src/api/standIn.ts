@@ -59,7 +59,7 @@ export interface ConnectionProviderDescriptor {
       allResourceLabel?: string
     }
   >
-  authTarget?: { pluginKey: string; connectorSlug: string }
+  authTarget?: { pluginKey: string; connectorSlug: string; marketplaceId?: string }
   availability: {
     status: string
     code?: string
@@ -139,6 +139,18 @@ export interface StandInProcessingStatus {
   taskId?: string
   pendingCount: number
   running: boolean
+  feedbackAttention?: {
+    dingTalkAmbiguousCount?: number
+    dingTalkDeletedCount?: number
+    issueDeletedByRole?: Record<string, number>
+    issueRetentionGapsByRole?: Record<string, number>
+    errors?: {
+      owner?: string
+      issueDeleted?: string
+      issueRetentionGaps?: string
+      dingTalk?: string
+    }
+  }
   nextCheckAt?: string
   lastCheckAt?: string
   error?: { code: string; message: string; taskId?: string; commandId?: string } | null
@@ -154,11 +166,13 @@ import {
   publishPersonalStandIn,
   type PersonalStandInSettings,
   type StandInDelegationRoute,
+  type StandInHandlingPolicy,
   type StandInSourceConnection,
   type StandInTaskPermissions,
 } from './personalStandIn'
 
 export interface StandInProposal {
+  createdAt?: string
   id: string
   summary: string
   training?: {
@@ -195,6 +209,7 @@ export interface StandInLearningDimension {
 }
 
 export interface StandInLearningReport {
+  independentCases?: number
   iterations: number
   latest: {
     status: 'pending' | 'accepted' | 'rejected' | 'reverted' | 'obsolete' | 'unchanged'
@@ -336,6 +351,7 @@ export type StandInProjectSettings = WorkspaceStandInSettings & {
   projectId: string
   projectStore: ProjectStore
   userId: number
+  handlingPolicy?: StandInHandlingPolicy
 }
 export type StandInTelemetryFact = {
   [Name in keyof StandInGeneratedEventMap]: {
@@ -449,7 +465,14 @@ export interface StandInExecutorApi {
   ): Promise<void>
   telemetryFacts(userId: number, deviceId: string): Promise<{ items: StandInTelemetryFact[] }>
   acknowledgeTelemetry(userId: number, deviceId: string, ids: string[]): Promise<void>
-  connectionProviders(deviceId: string): Promise<{ items: ConnectionProviderDescriptor[] }>
+  connectionProviders(
+    deviceId: string,
+    options?: {
+      checkAccounts?: boolean
+      providerId?: string
+      catalogSource?: 'device' | 'account' | 'temporary'
+    }
+  ): Promise<{ items: ConnectionProviderDescriptor[] }>
   connectionReadiness(
     deviceId: string,
     providerId: string,
@@ -615,6 +638,13 @@ export interface StandInExecutorApi {
       roleId: string
       copyTeam?: boolean
       copyTeamPrompt?: boolean
+      permissionEdit?: {
+        revision: string | undefined
+        before?: StandInTaskPermissions
+        only?: boolean
+      }
+      settingsChanged?: boolean
+      executionDeviceOnly?: boolean
     },
     portableTeam?: PersonalStandInSettings['portableTeam']
   ): Promise<PersonalStandInSettings>
@@ -769,7 +799,8 @@ export function createStandInExecutorApi(
     acknowledgeTelemetry: async (userId, deviceId, ids) => {
       await request('runtime.stand_in.telemetry.ack', { userId, ids }, deviceId)
     },
-    connectionProviders: deviceId => request('runtime.connections.catalog', {}, deviceId),
+    connectionProviders: (deviceId, options) =>
+      request('runtime.connections.catalog', options ?? {}, deviceId),
     connectionReadiness: (deviceId, providerId, profile, sources) =>
       request(
         'runtime.connections.readiness',
@@ -782,7 +813,12 @@ export function createStandInExecutorApi(
         providerId,
         aliases,
         plugins: dependencyPlugins,
-        catalog: () => request('runtime.connections.catalog', {}, deviceId),
+        catalog: () =>
+          request(
+            'runtime.connections.catalog',
+            { providerId, catalogSource: 'device', checkAccounts: false },
+            deviceId
+          ),
         installNative: selected =>
           request(
             'runtime.connections.dependencies.install',
@@ -1057,6 +1093,7 @@ export function createStandInExecutorApi(
         {
           userId,
           settings: configuration,
+          ...(change?.kind === 'delete' ? { deleteRoleId: change.roleId } : {}),
           ...(change?.copyTeamPrompt !== undefined
             ? { copyTeamPrompt: change.copyTeamPrompt }
             : {}),

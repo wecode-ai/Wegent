@@ -126,14 +126,8 @@ where
             .call(REGISTER_EVENT, self.registration_payload(), timeout)
             .await?;
         if !ack_success(&response) {
-            // Other registration failures can contain raw database diagnostics.
-            match ack_payload(&response).and_then(|payload| payload.get("error")).and_then(Value::as_str) {
-                Some(message @ (
-                    "Registration failed: App device identity changed; reconnect using the original installation identity"
-                    | "Registration failed: Device name is already registered; configure a unique persistent device ID for this installation"
-                )) => return Err(message.to_owned()),
-                _ => return Ok(None),
-            }
+            // Registration failures can contain raw database diagnostics.
+            return Ok(None);
         }
         let route_id = ack_payload(&response)
             .and_then(|payload| payload.get("device_route_id"))
@@ -315,7 +309,17 @@ where
         unreachable!("the final delivery attempt returns")
     }
 
-    pub async fn emit_raw_event(&self, event: &str, payload: Value) -> Result<(), String> {
+    pub async fn emit_raw_event(&self, event: &str, mut payload: Value) -> Result<(), String> {
+        if event == super::RUNTIME_EVENT_EVENT
+            && payload["event"] == "runtime.stand_in.role_task.result_ready"
+        {
+            let backend = payload
+                .as_object_mut()
+                .and_then(|data| data.remove("sourceBackendUrl"));
+            if backend.as_ref().and_then(Value::as_str) != Some(self.config.backend_url.as_str()) {
+                return Ok(());
+            }
+        }
         self.transport.emit(event, payload).await
     }
 
@@ -424,7 +428,8 @@ where
             "runtime_instance_id": self.config.runtime_instance_id,
             "running_task_ids": running_task_ids,
             "executor_version": self.config.executor_version,
-            "capabilities": self.capability_reporter.build_report(),
+            "capabilities": crate::services::capability_activation::try_begin_execution()
+                .map(|_publication| self.capability_reporter.build_report()),
             "runtime_features": self.runtime_features(),
             "runtime_auth_files": build_runtime_auth_file_report(
                 &crate::agents::wework_codex_home()
@@ -485,7 +490,7 @@ fn ack_success(response: &Value) -> bool {
         .unwrap_or(false)
 }
 
-fn ack_payload(response: &Value) -> Option<&Value> {
+pub(super) fn ack_payload(response: &Value) -> Option<&Value> {
     if response.is_object() {
         return Some(response);
     }

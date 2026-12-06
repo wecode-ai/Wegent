@@ -36,6 +36,7 @@ export type ApplicationMenuAction =
 
 export const APPLICATION_MENU_CAPABILITIES = {
   canCloseTab: 'canCloseTab',
+  feedback: 'feedback',
   taskSurface: 'taskSurface',
 } as const
 
@@ -87,6 +88,7 @@ export interface ApplicationMenuDependencies {
   openDevTools: (window: BrowserWindow) => void
   openLogDirectory: () => Promise<void>
   openProcessExplorer: () => Promise<void>
+  cleanupComponentCache: () => Promise<void>
   showMain: () => Promise<void>
   quit: () => void
   openExternal: (url: string) => Promise<void>
@@ -97,6 +99,7 @@ const EN_LABELS = {
   application: 'Application',
   about: 'About',
   settings: 'Settings…',
+  cleanupComponentCache: 'Clean up component cache…',
   quit: 'Quit',
   edit: 'Edit',
   undo: 'Undo',
@@ -146,6 +149,7 @@ const ZH_LABELS: typeof EN_LABELS = {
   application: '应用',
   about: '关于',
   settings: '设置…',
+  cleanupComponentCache: '清理组件缓存…',
   quit: '退出',
   edit: '编辑',
   undo: '撤销',
@@ -197,6 +201,7 @@ const ZH_LABELS: typeof EN_LABELS = {
  */
 const CAPABILITY_ITEM_IDS: ReadonlyArray<[string, ApplicationMenuCapability]> = [
   ['file.closeTab', APPLICATION_MENU_CAPABILITIES.canCloseTab],
+  ['help.issues', APPLICATION_MENU_CAPABILITIES.feedback],
   ['view.search', APPLICATION_MENU_CAPABILITIES.taskSurface],
   ['view.sidebar', APPLICATION_MENU_CAPABILITIES.taskSurface],
   ['view.sidePanel', APPLICATION_MENU_CAPABILITIES.taskSurface],
@@ -300,6 +305,11 @@ export class ApplicationMenu {
       },
       separator,
       { id: 'application.settings', label: labels.settings, click: this.dispatch('open-settings') },
+      {
+        id: 'application.cleanupComponentCache',
+        label: labels.cleanupComponentCache,
+        click: this.run(this.dependencies.cleanupComponentCache),
+      },
       ...(mac
         ? [
             separator,

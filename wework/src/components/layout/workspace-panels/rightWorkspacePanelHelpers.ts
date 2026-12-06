@@ -20,7 +20,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 
 import { getPlatform } from '@/lib/platform'
 
-import { isWorkspaceFileTab, type WorkspaceFileTabId } from './workspaceFileTabs'
+import { isWorkspaceFileTab } from './workspaceFileTabs'
 
 import type { BackgroundTerminal } from '../backgroundTerminals'
 
@@ -88,14 +88,6 @@ export function getRightWorkspaceHarnessSessionId(tab: RightWorkspaceHarnessTab)
 
 export function getRightWorkspaceChatTabSuffix(tab: RightWorkspaceChatTab) {
   return tab.slice('chat:'.length)
-}
-
-export function requestIdForWorkspaceFileTab(tab: WorkspaceFileTabId): number {
-  let hash = 0
-  for (const character of tab) {
-    hash = (hash * 31 + character.charCodeAt(0)) | 0
-  }
-  return hash >>> 0
 }
 
 export function getRightWorkspaceBrowserTabSuffix(tab: RightWorkspaceBrowserTab) {

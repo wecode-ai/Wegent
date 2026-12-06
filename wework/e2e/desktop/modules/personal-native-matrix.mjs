@@ -172,9 +172,11 @@ export function personalNativeMatrix({
       ['claude_code', 'ClaudeCode'],
     ]) {
       assert.ok(catalog.runtimes.includes(runtime), 'Missing installed harness: ' + runtime)
-      for (const variant of ['solo', 'pipeline', 'coordinate', 'coordinate-denied']) {
+      const unequal = runtime === 'codex' ? 'coordinate-shared' : 'coordinate-denied'
+      for (const variant of ['solo', 'pipeline', 'coordinate', unequal]) {
         const denied = variant === 'coordinate-denied'
-        const mode = denied ? 'coordinate' : variant
+        const shared = variant === 'coordinate-shared'
+        const mode = variant === unequal ? 'coordinate' : variant
         const id = 'personal-' + runtime.replace('_', '-') + '-' + variant
         const definition = {
           id,
@@ -190,6 +192,7 @@ export function personalNativeMatrix({
           modelCalls: 0,
           capabilities,
           denied,
+          shared,
           probe,
           observed: {},
         }
@@ -220,7 +223,7 @@ export function personalNativeMatrix({
             description: 'Check the delivery',
           })
         const source =
-          runtime === 'codex' && !denied && mode !== 'solo'
+          runtime === 'codex' && !shared && mode !== 'solo'
             ? await adoption.createSource(id, mode, bots)
             : { name: id, bot: bots, collaboration_model: mode }
         const team = {
@@ -265,7 +268,13 @@ export function personalNativeMatrix({
             roleId: id,
             botGrants: team.bot.map((bot, index) => ({
               id: bot.id,
-              ...capabilities[mode === 'pipeline' || denied ? index : 0].grants,
+              ...capabilities[mode === 'pipeline' || variant === unequal ? index : 0].grants,
+              ...(shared &&
+                index === 1 && {
+                  mcp_servers: {
+                    personalprobe_review: capabilities[1].grants.mcp_servers.personalprobe,
+                  },
+                }),
             })),
           },
         })
@@ -273,12 +282,14 @@ export function personalNativeMatrix({
         cells.push({ ...definition, teamRef, boundBots })
       }
     }
-    const settings = await rpc('runtime.stand_in.personal.get', { userId })
-    await rpc('runtime.stand_in.personal.save', {
-      userId,
-      settings: { ...settings, teams: [...(settings.teams ?? []), adoption.root] },
+    const adopted = await adoption.adopt(cells, async team => {
+      const settings = await rpc('runtime.stand_in.personal.get', { userId })
+      const others = (settings.teams ?? []).filter(row => row.id !== team.id)
+      await rpc('runtime.stand_in.personal.save', {
+        userId,
+        settings: { ...settings, teams: [...others, team] },
+      })
     })
-    const adopted = await adoption.adopt(cells)
     await control.command('navigate', 'body', {
       value: '/stand-in?view=messages',
     })
@@ -291,12 +302,14 @@ export function personalNativeMatrix({
     for (const configured of cells) {
       cell = configured
       const { id, runtime, mode, teamRef } = configured
-      await control.command('clickWhenEnabled', '[data-testid="stand-in-overview-role-' + id + '"]')
+      const role = `[data-testid="stand-in-overview-role-${id}"]`
+      await control.command('clickWhenEnabled', role)
       const chat =
         '[data-workspace-tab-content][aria-hidden="false"] [data-testid="stand-in-conversation"]'
-      await control.command('fill', chat + ' [data-testid="chat-message-input"]', {
-        value: cell.prompt,
-      })
+      const input = `${chat} [data-testid="chat-message-input"]`
+      await control.command('waitFor', `${role}[aria-current="page"]`, { timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', input, { timeoutMs: uiTimeoutMs })
+      await control.command('fill', input, { value: cell.prompt })
       await captureScreenshot(control, id + '-entry.png', chat)
       const initialReceipts = probe.receipts.length
       await control.command('clickWhenEnabled', chat + ' [data-testid="send-message-button"]')

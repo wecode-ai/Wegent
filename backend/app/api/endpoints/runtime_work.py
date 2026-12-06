@@ -4,11 +4,18 @@
 
 """Runtime-native local work endpoints for Wework."""
 
-from fastapi import APIRouter, Body, Depends, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.core.security import get_current_user, get_model_inference_user
+from app.core.security import (
+    RuntimeAccount,
+    get_current_user,
+    get_model_inference_user,
+    get_runtime_account,
+    get_runtime_control_account,
+    get_runtime_control_user,
+)
 from app.models.user import User
 from app.schemas.runtime_transcript_transport import RuntimeTranscriptChunkResponse
 from app.schemas.runtime_work import (
@@ -341,14 +348,16 @@ async def search_runtime_workspace_endpoint(
 async def get_runtime_transcript_endpoint(
     address: RuntimeTranscriptRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    account: RuntimeAccount = Depends(get_runtime_control_account),
 ):
     """Read a native runtime transcript from the owning online local executor."""
 
+    current_user = get_runtime_control_user(account)
     return await runtime_work_service.get_runtime_transcript(
         db=db,
         user_id=current_user.id,
         address=address,
+        **({"identity_only": True} if account.via_control_task else {}),
     )
 
 
@@ -379,14 +388,24 @@ async def revert_runtime_file_changes_endpoint(
 async def send_runtime_message_endpoint(
     request: RuntimeSendRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    account: RuntimeAccount = Depends(get_runtime_control_account),
 ):
     """Continue a native runtime LocalTask through the owning local executor."""
+    if (
+        account.via_device_key
+        and not account.via_control_task
+        and request.im_question_answer is None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Device keys require an IM question answer",
+        )
 
     return await runtime_work_service.send_runtime_message(
         db=db,
-        user_id=current_user.id,
+        user_id=account.user.id,
         request=request,
+        via_control_task=account.via_control_task,
     )
 
 
@@ -417,7 +436,7 @@ async def interrupt_and_send_runtime_message_endpoint(
 async def send_runtime_guidance_endpoint(
     request: RuntimeGuidanceRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_runtime_control_user),
 ):
     """Steer an active native runtime turn through the owning local executor."""
 
@@ -508,7 +527,7 @@ async def unsubscribe_runtime_task_im_notification_endpoint(
 async def archive_runtime_task_endpoint(
     address: RuntimeTaskArchiveRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_runtime_control_user),
 ):
     """Archive a native runtime LocalTask through the owning local executor."""
 
@@ -538,7 +557,7 @@ async def archive_runtime_task_endpoint(
 async def cancel_runtime_task_endpoint(
     address: RuntimeTaskAddress,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_runtime_control_user),
 ):
     """Cancel a native runtime LocalTask through the owning local executor."""
 
@@ -595,7 +614,7 @@ async def reorder_runtime_task_queue_endpoint(
 async def rename_runtime_task_endpoint(
     request: RuntimeTaskRenameRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_runtime_control_user),
 ):
     """Rename one device-local runtime conversation."""
 
@@ -688,7 +707,7 @@ async def archive_all_conversations_endpoint(
 async def unarchive_conversation_endpoint(
     address: RuntimeTaskAddress,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_runtime_control_user),
 ):
     """Unarchive one device-local conversation."""
 
@@ -746,7 +765,7 @@ async def delete_archived_conversations_bulk_endpoint(
 async def create_runtime_task_endpoint(
     request: RuntimeTaskCreateRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_runtime_control_user),
 ):
     """Create a native runtime LocalTask through the owning local executor."""
 
@@ -767,13 +786,13 @@ async def create_runtime_task_endpoint(
 async def materialize_runtime_task_endpoint(
     request: RuntimeTaskMaterializeRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    account: RuntimeAccount = Depends(get_runtime_account),
 ):
     """Compile an authorized task for direct dispatch by a local runtime."""
 
     compiled = runtime_work_service.materialize_runtime_task_create(
         db=db,
-        user_id=current_user.id,
+        user_id=account.user.id,
         request=request,
     )
     return RuntimeTaskMaterializeResponse(

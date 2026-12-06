@@ -1,4 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, useSyncExternalStore } from 'react'
+import {
+  createAsyncResource,
+  getIdleResourceSnapshot,
+  subscribeIdleResource,
+} from '@wegent/chat-core/async-resource'
 import type { WeworkWorkspaceRuntimePort } from '@wegent/collaboration'
 import type { CloudLoopItem, LoopItemTaskBinding } from '@/api/deliveries'
 import { getRuntimeTaskActivityTime } from '@/components/layout/runtimeTaskSidebarHelpers'
@@ -10,21 +15,23 @@ import { IssueExistingTaskPicker, type ExistingIssueTask } from './IssueExisting
 
 export interface ExistingIssueTaskSource {
   work?: RuntimeWorkListResponse | null
+  loadCloudWork?: (options: { signal: AbortSignal }) => Promise<RuntimeWorkListResponse>
   port: Pick<WeworkWorkspaceRuntimePort, 'bindTask' | 'unbindTask'>
   onLinked?: () => void
 }
 
 function collectExistingIssueTasks(
-  work: ExistingIssueTaskSource['work'],
+  work: readonly ExistingIssueTaskSource['work'][],
   bindings: readonly Pick<LoopItemTaskBinding, 'device_id' | 'task_id'>[] | undefined,
   linked: ReadonlySet<string>
 ): ExistingIssueTask[] {
   const existing = new Set(bindings?.map(binding => `${binding.device_id}:${binding.task_id}`))
   const tasks = new Map<string, ExistingIssueTask & { activityTime: number }>()
-  for (const workspace of [
-    ...(work?.projects ?? []).flatMap(entry => entry.deviceWorkspaces),
-    ...(work?.chats ?? []),
-  ]) {
+  const workspaces = work.flatMap(snapshot => [
+    ...(snapshot?.projects ?? []).flatMap(entry => entry.deviceWorkspaces),
+    ...(snapshot?.chats ?? []),
+  ])
+  for (const workspace of workspaces) {
     for (const task of workspace.tasks) {
       if (isStandInMemoryReviewTask(task)) continue
       const key = `${workspace.deviceId}:${task.taskId}`
@@ -63,14 +70,33 @@ export function IssueExistingTaskAction({
   onLinked: () => void
 }) {
   const [linked, setLinked] = useState<Set<string>>(new Set())
-  const { work } = source
+  const { work, loadCloudWork } = source
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const cloudWork = useMemo(
+    () =>
+      loadCloudWork
+        ? createAsyncResource(issue.id, signal => loadCloudWork({ signal }), {
+            refreshOnSubscribe: true,
+          })
+        : null,
+    [issue.id, loadCloudWork]
+  )
+  const cloudSnapshot = useSyncExternalStore(
+    (pickerOpen && cloudWork?.subscribe) || subscribeIdleResource,
+    cloudWork?.getSnapshot ?? getIdleResourceSnapshot,
+    getIdleResourceSnapshot
+  )
   const tasks = useMemo(
-    () => collectExistingIssueTasks(work, bindings, linked),
-    [work, bindings, linked]
+    () => collectExistingIssueTasks([work, cloudSnapshot.data], bindings, linked),
+    [work, cloudSnapshot.data, bindings, linked]
   )
   return (
     <IssueExistingTaskPicker
       tasks={tasks}
+      open={pickerOpen}
+      onOpenChange={setPickerOpen}
+      loadingTasks={cloudSnapshot.status === 'loading'}
+      taskLoadError={cloudSnapshot.status === 'error'}
       deviceNamesById={deviceNamesById}
       onSelect={async task => {
         await source.port.bindTask(

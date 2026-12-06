@@ -164,7 +164,7 @@ def test_prepare_document_index_enqueue_recovers_stale_queued_generation(
     assert document.index_generation == 4
 
 
-def test_prepare_document_index_enqueue_recovers_stale_indexing_generation(
+def test_prepare_document_index_enqueue_does_not_expire_indexing_by_updated_at(
     test_db: Session, test_user: User
 ):
     knowledge_base = _create_knowledge_base(test_db, test_user)
@@ -190,12 +190,12 @@ def test_prepare_document_index_enqueue_recovers_stale_indexing_generation(
     decision = prepare_document_index_enqueue(test_db, document.id)
 
     test_db.refresh(document)
-    assert decision.should_enqueue is True
-    assert decision.reason == "scheduled_after_stale_recovery"
+    assert decision.should_enqueue is False
+    assert decision.reason == "already_in_progress"
     assert decision.previous_status == DocumentIndexStatus.INDEXING
-    assert decision.generation == 7
-    assert document.index_status == DocumentIndexStatus.QUEUED
-    assert document.index_generation == 7
+    assert decision.generation == 6
+    assert document.index_status == DocumentIndexStatus.INDEXING
+    assert document.index_generation == 6
 
 
 def test_prepare_document_index_enqueue_skips_success_without_override(
@@ -976,7 +976,63 @@ def test_successful_external_refresh_reaps_previous_body_after_finalization(
     )
 
 
-def test_external_refresh_enqueue_recovers_abandoned_snapshot_before_retry(
+@pytest.mark.parametrize("via_scanner", [False, True])
+def test_runtime_replacement_failure_keeps_new_body_after_deletion_started(
+    test_db, test_user, monkeypatch, via_scanner
+):
+    from app.api.endpoints.internal.index_callback import index_callback
+    from shared.models.knowledge_runtime_protocol import RemoteIndexUpdate
+
+    document = _create_synced_refresh_document(
+        test_db, test_user, index_status=DocumentIndexStatus.SUCCESS
+    )
+    cleanup = MagicMock()
+    monkeypatch.setattr(
+        "app.services.knowledge.attachment_cleanup.delete_attachment_best_effort",
+        cleanup,
+    )
+    prepared = prepare_external_refresh_enqueue(test_db, document.id)
+    attempt = begin_external_import_attempt(test_db, document.id, prepared.generation)
+    document.attachment_id = 222
+    document.index_status = DocumentIndexStatus.INDEXING
+    test_db.commit()
+    generation = attempt.generation
+
+    index_callback(
+        document.id, RemoteIndexUpdate(event="replace", generation=generation), test_db
+    )
+    assert document.is_active is False
+    if via_scanner:
+        from contextlib import nullcontext
+
+        from app.tasks.knowledge_tasks import scan_stale_index_tasks
+
+        monkeypatch.setattr(
+            "app.tasks.knowledge_tasks.SessionLocal", lambda: nullcontext(test_db)
+        )
+        monkeypatch.setattr(
+            "app.services.knowledge.index_lease.missing_index_leases",
+            lambda attempts: set(attempts),
+        )
+        assert scan_stale_index_tasks.run()["marked_count"] == 1
+    else:
+        index_callback(
+            document.id,
+            RemoteIndexUpdate(event="failure", generation=generation),
+            test_db,
+        )
+
+    test_db.refresh(document)
+    assert document.index_status == DocumentIndexStatus.FAILED
+    assert document.is_active is False
+    assert document.attachment_id == 222
+    assert "_pending_external_refresh" not in document.source_config
+    cleanup.assert_called_once_with(
+        test_db, test_user.id, 111, retry_orphan_cleanup=True
+    )
+
+
+def test_external_refresh_recovers_abandoned_snapshot_before_retry(
     test_db: Session,
     test_user: User,
     monkeypatch: pytest.MonkeyPatch,
@@ -1011,23 +1067,24 @@ def test_external_refresh_enqueue_recovers_abandoned_snapshot_before_retry(
     document.attachment_id = 222
     document.index_status = DocumentIndexStatus.INDEXING
     test_db.commit()
-    test_db.query(KnowledgeDocument).filter(KnowledgeDocument.id == document.id).update(
-        {
-            KnowledgeDocument.updated_at: datetime.now(timezone.utc).replace(
-                tzinfo=None
-            )
-            - timedelta(seconds=settings.KNOWLEDGE_INDEX_STALE_INDEXING_SECONDS + 5)
-        },
-        synchronize_session=False,
+    from contextlib import nullcontext
+
+    from app.tasks.knowledge_tasks import scan_stale_index_tasks
+
+    monkeypatch.setattr(
+        "app.tasks.knowledge_tasks.SessionLocal", lambda: nullcontext(test_db)
     )
-    test_db.commit()
-    test_db.expire_all()
+    monkeypatch.setattr(
+        "app.services.knowledge.index_lease.missing_index_leases",
+        lambda attempts: set(attempts),
+    )
+    assert scan_stale_index_tasks.run()["marked_count"] == 1
 
     retried = prepare_external_refresh_enqueue(test_db, document.id)
 
     test_db.refresh(document)
     assert retried.should_enqueue is True
-    assert retried.reason == "scheduled_after_stale_recovery"
+    assert retried.reason == "scheduled"
     assert retried.generation == attempt.generation + 1
     assert document.attachment_id == 111
     assert document.index_status == DocumentIndexStatus.QUEUED
@@ -1170,7 +1227,8 @@ def test_scanner_does_not_fail_worker_that_started_after_snapshot(
         if not moved:
             moved = True
             assert mark_document_index_started(test_db, doc.id, 1).should_execute
-        return expired_now
+            return expired_now
+        return doc.updated_at + timedelta(seconds=1)
 
     monkeypatch.setattr(index_state_machine, "database_datetime_now", clock)
     monkeypatch.setattr(
@@ -1182,3 +1240,194 @@ def test_scanner_does_not_fail_worker_that_started_after_snapshot(
     test_db.refresh(doc)
     assert doc.index_status == DocumentIndexStatus.INDEXING
     assert doc.index_generation == 1
+
+
+@pytest.mark.parametrize("redis_state", ["live", "missing", "unavailable"])
+def test_scanner_uses_index_lease_even_when_business_timestamp_changes(
+    test_db,
+    test_user,
+    monkeypatch,
+    redis_state,
+):
+    from contextlib import nullcontext
+
+    from redis.exceptions import RedisError
+
+    from app.tasks.knowledge_tasks import scan_stale_index_tasks
+
+    kb = _create_knowledge_base(test_db, test_user)
+    doc = _create_document(
+        test_db,
+        test_user,
+        kb,
+        index_status=DocumentIndexStatus.INDEXING,
+        index_generation=3,
+    )
+    if redis_state != "missing":
+        doc.updated_at = datetime(2025, 10, 1)
+    test_db.commit()
+    client = MagicMock()
+    if redis_state == "unavailable":
+        client.mget.side_effect = RedisError("connection lost")
+    else:
+        client.mget.return_value = ["lease" if redis_state == "live" else None]
+    monkeypatch.setattr("app.services.knowledge.index_lease._client", lambda: client)
+    monkeypatch.setattr(
+        "app.tasks.knowledge_tasks.SessionLocal", lambda: nullcontext(test_db)
+    )
+
+    assert scan_stale_index_tasks.run()["marked_count"] == int(redis_state == "missing")
+    test_db.refresh(doc)
+    assert doc.index_status == (
+        DocumentIndexStatus.FAILED
+        if redis_state == "missing"
+        else DocumentIndexStatus.INDEXING
+    )
+    client.mget.assert_called_once_with([f"wegent:knowledge:index-lease:{doc.id}:3"])
+
+
+def test_scanner_cannot_apply_an_expired_lease_to_a_requeued_submission(
+    test_db, test_user, monkeypatch
+):
+    from contextlib import nullcontext
+
+    from app.services.knowledge import index_state_machine as states
+    from app.tasks.knowledge_tasks import scan_stale_index_tasks
+
+    kb = _create_knowledge_base(test_db, test_user)
+    doc = _create_document(
+        test_db,
+        test_user,
+        kb,
+        index_status=DocumentIndexStatus.QUEUED,
+        index_generation=3,
+    )
+    doc_id = doc.id
+    assert states.mark_document_index_started(
+        test_db, doc_id, 3, submission_id="original"
+    ).should_execute
+
+    def expired_lease(attempts):
+        assert attempts == [(doc_id, 3, "original")]
+        assert states.requeue_unaccepted_index(test_db, doc_id, 3)
+        assert states.mark_document_index_started(
+            test_db, doc_id, 3, submission_id="replacement"
+        ).should_execute
+        return set(attempts)
+
+    monkeypatch.setattr(
+        "app.services.knowledge.index_lease.missing_index_leases", expired_lease
+    )
+    monkeypatch.setattr(
+        "app.tasks.knowledge_tasks.SessionLocal", lambda: nullcontext(test_db)
+    )
+    assert scan_stale_index_tasks.run()["marked_count"] == 0
+    test_db.refresh(doc)
+    assert doc.index_status == DocumentIndexStatus.INDEXING
+
+
+@pytest.mark.parametrize("renewed", [False, True])
+def test_index_heartbeat_preserves_business_updated_at(
+    test_db,
+    test_user,
+    monkeypatch,
+    renewed,
+):
+    from fastapi import HTTPException
+
+    from app.api.endpoints.internal.index_callback import index_callback
+    from app.models.knowledge import INDEX_SUBMISSION_KEY
+    from shared.models.knowledge_runtime_protocol import RemoteIndexUpdate
+
+    kb = _create_knowledge_base(test_db, test_user)
+    doc = _create_document(
+        test_db,
+        test_user,
+        kb,
+        index_status=DocumentIndexStatus.INDEXING,
+        index_generation=3,
+    )
+    doc.updated_at = datetime(2025, 10, 1)
+    doc.source_config = {INDEX_SUBMISSION_KEY: "live-submission"}
+    test_db.commit()
+    client = MagicMock()
+    client.expire.return_value = renewed
+    monkeypatch.setattr("app.services.knowledge.index_lease._client", lambda: client)
+
+    update = RemoteIndexUpdate(event="heartbeat", generation=3)
+    if renewed:
+        assert index_callback(doc.id, update, test_db).status_code == 204
+    else:
+        with pytest.raises(HTTPException) as rejected:
+            index_callback(doc.id, update, test_db)
+        assert (rejected.value.status_code, rejected.value.detail) == (
+            409,
+            "inactive_attempt",
+        )
+    client.expire.assert_called_once_with(
+        f"wegent:knowledge:index-lease:{doc.id}:3:live-submission",
+        settings.KNOWLEDGE_INDEX_STALE_INDEXING_SECONDS,
+    )
+    client.set.assert_not_called()
+    test_db.refresh(doc)
+    assert doc.updated_at == datetime(2025, 10, 1)
+
+
+def test_runtime_success_reuses_document_read_and_enqueues_summary_as_owner(
+    test_db, test_user, monkeypatch
+):
+    from sqlalchemy import event
+
+    from app.api.endpoints.internal.index_callback import index_callback
+    from shared.models.knowledge_runtime_protocol import RemoteIndexUpdate
+
+    kb = _create_knowledge_base(test_db, test_user)
+    kb.json = {**kb.json, "spec": {**kb.json["spec"], "summaryEnabled": True}}
+    doc = _create_document(
+        test_db,
+        test_user,
+        kb,
+        index_status=DocumentIndexStatus.INDEXING,
+        index_generation=3,
+    )
+    doc.chunks = {"items": [{"content": "previous chunks"}]}
+    test_db.commit()
+    doc_id = doc.id
+    user_id, user_name = test_user.id, test_user.user_name
+    enqueue = MagicMock()
+    monkeypatch.setattr(settings, "SUMMARY_ENABLED", True)
+    monkeypatch.setattr(
+        "app.tasks.knowledge_tasks._enqueue_document_summary_task", enqueue
+    )
+    statements = []
+
+    def capture(_conn, _cursor, statement, *_):
+        sql = statement.lower()
+        if sql.lstrip().startswith(
+            "select"
+        ) and "from knowledge_documents " in sql.replace("\n", " "):
+            statements.append(sql)
+
+    connection = test_db.get_bind()
+    event.listen(connection, "before_cursor_execute", capture)
+    try:
+        result = index_callback(
+            doc_id,
+            RemoteIndexUpdate(
+                event="success",
+                generation=3,
+                trigger_summary=True,
+                summary_actor_user_id=user_id + 1000,
+            ),
+            test_db,
+        )
+    finally:
+        event.remove(connection, "before_cursor_execute", capture)
+    assert result.status_code == 204
+    assert len(statements) == 1
+    assert "knowledge_documents.chunks" not in statements[0]
+    enqueue.assert_called_once_with(
+        document_id=doc_id, user_id=user_id, user_name=user_name
+    )
+    test_db.refresh(doc)
+    assert doc.index_status == DocumentIndexStatus.SUCCESS

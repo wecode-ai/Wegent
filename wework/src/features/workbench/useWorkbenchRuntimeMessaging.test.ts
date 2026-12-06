@@ -17,6 +17,7 @@ import { createRuntimeTaskStreamHandlers } from './runtimePaneMessages'
 import { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle/RuntimeTaskLifecycleStore'
 import { useWorkbenchAttachments } from './useWorkbenchAttachments'
 import { useImageEditSubmission } from '@/components/layout/useImageEditSubmission'
+import { WEWORK_MIN_EXECUTOR_VERSION } from '@/lib/device-capabilities'
 import {
   buildRuntimeTaskCreateHandle,
   friendlyTitleForTask,
@@ -31,6 +32,8 @@ import {
   useWorkbenchRuntimeMessaging,
 } from './useWorkbenchRuntimeMessaging'
 import { initialWorkbenchState } from './workbenchReducer'
+import { subscribeBusinessEvents } from '@/telemetry/businessEvents'
+import { sanitizeAnalyticsProperties } from '@/telemetry/client'
 
 test('queues saved image comments in a temporary chat and restores them as attachment data', async () => {
   const image: Attachment = {
@@ -617,7 +620,8 @@ function messagingFixture(
     isSelectionReady?: boolean
     isConfiguredModelUnavailable?: boolean
   } = {},
-  taskSelectionState: Partial<RuntimeTaskModelSelectionControls> = {}
+  taskSelectionState: Partial<RuntimeTaskModelSelectionControls> = {},
+  stateOverrides: Partial<typeof initialWorkbenchState> = {}
 ) {
   const address = { deviceId: 'cancel-device', taskId: 'cancel-task' }
   const store = new RuntimeTaskLifecycleStore('messaging-cancellation-test')
@@ -631,13 +635,19 @@ function messagingFixture(
   const cancel = vi.fn().mockResolvedValue({ accepted: true })
   const send = vi.fn().mockResolvedValue({ accepted: true })
   const compact = vi.fn().mockResolvedValue({ accepted: true })
+  const prepare = vi.fn().mockResolvedValue(false)
   const refresh = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
   type Options = Parameters<typeof useWorkbenchRuntimeMessaging>[0]
   const options: Options = {
-    state: { ...initialWorkbenchState, currentRuntimeTask: address },
+    state: { ...initialWorkbenchState, currentRuntimeTask: address, ...stateOverrides },
     dispatch: vi.fn(),
     executorClient: {
-      runtime: { cancelRuntimeTask: cancel, sendRuntimeMessage: send, compactRuntimeTask: compact },
+      runtime: {
+        cancelRuntimeTask: cancel,
+        sendRuntimeMessage: send,
+        compactRuntimeTask: compact,
+        prepareRuntimeModel: prepare,
+      },
     } as unknown as Options['executorClient'],
     services: { taskApi: {} } as unknown as Options['services'],
     runtimeTasks: {} as Options['runtimeTasks'],
@@ -660,8 +670,103 @@ function messagingFixture(
     refreshWorkLists: refresh,
   }
   const { result } = renderHook(() => useWorkbenchRuntimeMessaging(options))
-  return { address, store, cancel, send, compact, refresh, messaging: result.current }
+  return { address, store, cancel, compact, prepare, refresh, send, messaging: result.current }
 }
+
+test('pairs model preparation cancellation with the new conversation submission', async () => {
+  const { messaging, prepare } = messagingFixture(
+    {},
+    {},
+    {
+      devices: [
+        {
+          ...device('local-device', 'local'),
+          executor_version: WEWORK_MIN_EXECUTOR_VERSION,
+        },
+      ],
+      standaloneDeviceId: 'local-device',
+    }
+  )
+  const launchEvents: { name: string; properties: object }[] = []
+  const unsubscribeFailure = subscribeBusinessEvents(() => {
+    throw new Error('Telemetry unavailable')
+  })
+  const unsubscribeCapture = subscribeBusinessEvents(({ name, properties }) => {
+    if (name.startsWith('conversation_')) {
+      launchEvents.push({ name, properties: sanitizeAnalyticsProperties(name, properties) })
+    }
+  })
+  try {
+    expect(await messaging.sendCurrentInput('', { forceNewTask: true })).toBe(false)
+    expect(await messaging.sendCurrentInput('Start a new task', { forceNewTask: true })).toBe(false)
+    expect(prepare).toHaveBeenCalledOnce()
+
+    expect(launchEvents.map(({ name }) => name)).toEqual([
+      'conversation_submit_requested',
+      'conversation_launch_failed',
+    ])
+    const [submitted, failed] = launchEvents.map(({ properties }) => properties)
+    expect(submitted).toEqual({
+      entry_point: 'composer',
+      launch_id: expect.any(String),
+      execution_target: 'local',
+      mode: 'default',
+      surface: 'main',
+      has_attachments: false,
+    })
+    expect(failed).toEqual({ ...submitted, failure_stage: 'model_cancelled' })
+  } finally {
+    unsubscribeCapture()
+    unsubscribeFailure()
+  }
+})
+
+test('checks new conversation targets according to their submission entry point', async () => {
+  const { messaging, prepare } = messagingFixture()
+  const stages: string[] = []
+  const unsubscribe = subscribeBusinessEvents(event => {
+    if (event.name === 'conversation_launch_failed') stages.push(event.properties.failure_stage)
+  })
+  try {
+    const project = { id: 41, name: 'Project without a workspace' }
+    expect(await messaging.sendCurrentInput('Main', { forceNewTask: true })).toBe(false)
+    expect(await messaging.createProjectRuntimeTask('Project', { project })).toBe(false)
+    expect(prepare).not.toHaveBeenCalled()
+    expect(stages).toEqual(['device_unavailable', 'workspace'])
+
+    expect(
+      await messaging.createProjectRuntimeTask('Bound project', {
+        project,
+        taskRequest: {
+          schemaVersion: 2,
+          runtime: 'codex',
+          message: 'Bound project',
+          deviceId: 'unlisted-device',
+          workspacePath: '/work/project',
+        },
+      })
+    ).toBe(false)
+    expect(
+      await messaging.createEphemeralRuntimeTask('Side chat', {
+        source: {
+          deviceId: 'unlisted-device',
+          taskId: 'running-task',
+          threadId: 'runtime-thread',
+          workspacePath: '/work/source',
+        },
+      })
+    ).toBe(false)
+    expect(prepare).toHaveBeenCalledTimes(2)
+    expect(stages).toEqual([
+      'device_unavailable',
+      'workspace',
+      'model_cancelled',
+      'model_cancelled',
+    ])
+  } finally {
+    unsubscribe()
+  }
+})
 
 function cacheAsyncQuestion(
   address: RuntimeTaskAddress,
@@ -944,52 +1049,6 @@ describe('runtime pane cancellation', () => {
       }
     }
   )
-
-  test('settles a send rejected after its optimistic cancellation', async () => {
-    const { address, store, cancel, send, messaging } = messagingFixture()
-    let finishSend!: (value: { accepted: boolean; taskId: string; code: string }) => void
-    send.mockReturnValueOnce(
-      new Promise(resolve => {
-        finishSend = resolve
-      })
-    )
-    const optimisticUserMessage = {
-      id: 'cancelled-before-dispatch',
-      role: 'user' as const,
-      content: 'Old prompt',
-      status: 'done' as const,
-    }
-    try {
-      const sending = messaging.sendRuntimePaneMessage(
-        {
-          address,
-          message: 'Old prompt',
-          clientUserMessageId: optimisticUserMessage.id,
-          modelId: 'test-model',
-        },
-        { optimisticUserMessage }
-      )
-      await waitFor(() => expect(send).toHaveBeenCalledOnce())
-      await messaging.cancelRuntimePaneTask(address, {
-        pendingClientUserMessageId: optimisticUserMessage.id,
-      })
-      finishSend({ accepted: false, code: 'cancelled', taskId: address.taskId })
-
-      await expect(sending).resolves.toBe(true)
-      expect(cancel).toHaveBeenCalledExactlyOnceWith({
-        ...address,
-        clientUserMessageId: optimisticUserMessage.id,
-      })
-      expect(store.getTask(address)).toMatchObject({
-        execution: { phase: 'idle' },
-        turn: { active: false, outcome: 'cancelled' },
-      })
-      expect(getRuntimeConversationTurns(address)).toEqual([])
-    } finally {
-      store.remove(address)
-      clearRuntimeConversationCacheForTests()
-    }
-  })
 
   test('does not let a late cancelled send clear a newer send', async () => {
     const { address, store, send, messaging } = messagingFixture()

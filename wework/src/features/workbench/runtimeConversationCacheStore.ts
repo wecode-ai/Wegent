@@ -5,6 +5,10 @@ import {
   getConversationViewportCacheStats,
 } from '@wegent/collaboration/conversation/conversationViewportCache'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
+import {
+  logRuntimeTaskCreateStage,
+  runtimeSubscriberSources,
+} from '@/lib/runtime-create-diagnostics'
 import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import type {
   DeviceInfo,
@@ -28,6 +32,7 @@ type Listener = (action?: RuntimePaneMessageAction, coalesced?: boolean) => void
 interface Subscription {
   key: string
   listener: Listener
+  registration?: Error
 }
 
 export interface RuntimeConversationMetadata {
@@ -132,9 +137,24 @@ export const hydrationByConversation = new Map<
   { token: symbol; bufferedActions: RuntimePaneMessageAction[] }
 >()
 export const queuedMessagesByConversation = new Map<string, RuntimePaneQueuedMessage[]>()
+export const queuesWithSequenceFollowers = new WeakSet<RuntimePaneQueuedMessage[]>()
+
+function recordSequenceFollowers(messages: RuntimePaneQueuedMessage[]) {
+  if (
+    messages.some(
+      message =>
+        message.sequenceFollower &&
+        !message.runtimeQueued &&
+        (message.status === 'queued' || message.status === 'sending')
+    )
+  ) {
+    queuesWithSequenceFollowers.add(messages)
+  }
+  return messages
+}
 export const queuedMessagesPausedByConversation = new Map<string, boolean>()
 export const interruptedGuidanceIdsByConversation = new Map<string, Set<string>>()
-export const pendingStreamingNotifications = new Map<string, () => void>()
+const pendingStreamingNotifications = new Map<string, () => void>()
 const terminalConversationEvictionTimers = new Map<
   string,
   ReturnType<typeof globalThis.setTimeout>
@@ -267,8 +287,10 @@ function migrateRuntimeConversation(previousKey: string, nextKey: string): void 
     const messages = isMoreRecent(previous, current)
       ? [...current, ...previous]
       : [...previous, ...current]
-    return [...new Map(messages.map(message => [message.id, message])).values()].sort(
-      (left, right) => left.createdAt.localeCompare(right.createdAt)
+    return recordSequenceFollowers(
+      [...new Map(messages.map(message => [message.id, message])).values()].sort((left, right) =>
+        left.createdAt.localeCompare(right.createdAt)
+      )
     )
   })
   moveEntry(queuedMessagesPausedByConversation, previousKey, nextKey, (_, current) => current)
@@ -341,7 +363,8 @@ export function subscribeRuntimeConversation(
   options?: { retainWhileSubscribed?: boolean }
 ): () => void {
   const key = runtimeConversationKey(address)
-  const subscription = { key, listener }
+  const subscription: Subscription = { key, listener }
+  if (import.meta.env.VITE_WEWORK_E2E === 'true') subscription.registration = new Error()
   const listeners = listenersByConversation.get(key) ?? new Set()
   listeners.add(subscription)
   listenersByConversation.set(key, listeners)
@@ -363,26 +386,55 @@ export function subscribeRuntimeConversation(
   }
 }
 
+export function scheduleStreamingConversationNotification(key: string): void {
+  if (!listenersByConversation.has(key) || pendingStreamingNotifications.has(key)) return
+
+  const flush = () => {
+    pendingStreamingNotifications.delete(key)
+    notifyRuntimeConversation(key, undefined, true)
+  }
+  // Leave time for queued native events before another expensive transcript layout.
+  // Completion and interactive actions cancel this timer and publish immediately.
+  const timer = globalThis.setTimeout(flush, 100)
+  pendingStreamingNotifications.set(key, () => globalThis.clearTimeout(timer))
+}
+
 export function notifyRuntimeConversation(
   key: string,
   action?: RuntimePaneMessageAction,
   coalesced = false
 ): void {
   listenersByConversation.get(key)?.forEach(subscription => {
+    const registration =
+      action?.type === 'assistant_started' ? subscription.registration : undefined
+    const startedAt = registration ? performance.now() : 0
     if (coalesced) subscription.listener(action, true)
     else subscription.listener(action)
+    if (registration) {
+      const durationMs = performance.now() - startedAt
+      if (durationMs >= 16) {
+        logRuntimeTaskCreateStage('slow-conversation-start-subscriber', {
+          startedAt,
+          durationMs,
+          sources: runtimeSubscriberSources(registration),
+        })
+      }
+    }
   })
 }
+
+const terminalTranscriptStatuses = new Set(['done', 'completed', 'failed', 'cancelled'])
 
 export function cacheRuntimeConversationTurns(key: string, turns: RuntimeConversationTurn[]): void {
   if (archivedConversationKeys.has(key)) return
   if (turns.length === 0) transcriptAuthorityByConversation.delete(key)
   const authority = transcriptAuthorityByConversation.get(key)
-  for (const turn of turns) {
-    if (turn.id && !['done', 'completed', 'failed', 'cancelled'].includes(turn.status))
-      authority?.turns.delete(turn.id)
+  if (authority?.turns.size) {
+    for (const { id, status } of turns) {
+      if (id && !terminalTranscriptStatuses.has(status)) authority.turns.delete(id)
+    }
   }
-  projectedMessagesByConversation.delete(key)
+  if (turnsByConversation.get(key) !== turns) projectedMessagesByConversation.delete(key)
   cacheBoundedEntry(turnsByConversation, key, turns, evictedKey => {
     projectedMessagesByConversation.delete(evictedKey)
     transcriptAuthorityByConversation.delete(evictedKey)
@@ -403,7 +455,7 @@ export function cacheRuntimeConversationQueuedMessagesByKey(
     scheduleTerminalConversationEviction(key)
   } else {
     cancelTerminalConversationEviction(key)
-    cacheBoundedEntry(queuedMessagesByConversation, key, messages)
+    cacheBoundedEntry(queuedMessagesByConversation, key, recordSequenceFollowers(messages))
   }
   notifyRuntimeConversation(key)
 }
@@ -415,15 +467,26 @@ function reconcileAcceptedQueuedMessages(key: string, turns: RuntimeConversation
     message =>
       message.status !== 'sending' ||
       message.deliveryMode !== 'message' ||
-      !turns.some(
-        turn =>
-          turn.id !== null &&
-          turn.status !== 'pending' &&
-          turnContainsClientUserMessage(turn, message.id)
-      )
+      !hasStartedTurnForMessage(turns, message.id)
   )
   if (remaining.length === queuedMessages.length) return
   cacheRuntimeConversationQueuedMessagesByKey(key, remaining)
+}
+
+export function hasStartedTurnForMessage(
+  turns: RuntimeConversationTurn[],
+  messageId: string
+): boolean {
+  return turns.some(
+    turn =>
+      turn.id !== null &&
+      turn.status !== 'pending' &&
+      (turn.clientUserMessageId === messageId ||
+        turn.items.some(
+          item =>
+            item.type === 'user_message' && item.id === messageId && !item.message.runtimeGuidance
+        ))
+  )
 }
 
 export function turnContainsClientUserMessage(

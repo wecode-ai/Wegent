@@ -34,6 +34,7 @@ export interface DisplayMessage {
   timestamp: number
   /** Subtask ID from backend (set when confirmed) */
   subtaskId?: number
+  inherited?: boolean
   /** Message ID from backend for ordering (primary sort key) */
   messageId?: number
   /** Error message if status is 'error' */
@@ -60,6 +61,8 @@ export interface DisplayMessage {
   result?: {
     value?: string
     thinking?: unknown[]
+    termination_reason?: string
+    correction?: import('@/apis/correction').CorrectionData
     workbench?: Record<string, unknown>
     shell_type?: string // Shell type for frontend display (Chat, ClaudeCode, Agno, etc.)
     sources?: SourceReference[] // RAG knowledge base sources
@@ -143,6 +146,7 @@ function toDisplayMessage(
     content: msg.content,
     timestamp: msg.timestamp,
     subtaskId: msg.subtaskId,
+    inherited: msg.inherited,
     messageId: msg.messageId,
     error: msg.error,
     errorType: msg.errorType,

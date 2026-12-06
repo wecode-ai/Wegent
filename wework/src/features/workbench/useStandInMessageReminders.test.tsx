@@ -1,6 +1,8 @@
-import { act, render, renderHook } from '@testing-library/react'
+import { act, render, renderHook, waitFor } from '@testing-library/react'
 import { startTransition, Suspense } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { RuntimeTranscriptRequest, RuntimeTranscriptResponse } from '@/types/api'
+import type { WorkbenchServices } from './workbenchServices'
 import type { RuntimeConversationTurn } from '@/types/workbench'
 import { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
 import { useStandInMessageReminders } from './useStandInMessageReminders'
@@ -19,6 +21,13 @@ vi.mock('./runtimeConversationCache', () => ({
     mock.listeners.add(callback)
     return () => mock.listeners.delete(callback)
   },
+}))
+vi.mock('./runtimeConversationSynchronization', () => ({
+  synchronizeRuntimeConversation: (
+    read: NonNullable<WorkbenchServices['runtimeWorkApi']>['getRuntimeTranscript'],
+    request: RuntimeTranscriptRequest,
+    { signal, limit }: { signal: AbortSignal; limit: number }
+  ) => read({ ...request, limit }, { signal }),
 }))
 vi.mock('./runtimeTaskSystemNotifications', () => ({ sendSystemNotification: mock.send }))
 vi.mock('@/i18n', () => ({ default: { t: () => '我的助理' } }))
@@ -86,7 +95,7 @@ describe('stand-in message notification source', () => {
     }
   })
 
-  it('keeps subscriptions stable on unrelated lifecycle updates and observes real identity changes', () => {
+  it('keeps subscriptions stable on unrelated lifecycle updates and observes real identity changes', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(1000)
     const store = new RuntimeTaskLifecycleStore('notification-identity-test')
     const receiptsSubscribe = vi.spyOn(store.messageReceipts, 'subscribe')
@@ -135,7 +144,7 @@ describe('stand-in message notification source', () => {
     hook.rerender([ordinary, { ...item }])
     expect(hook.result.current).toBe(counts)
     expect([...mock.listeners]).toEqual([initialListener])
-    expect(receiptsSubscribe).toHaveBeenCalledTimes(2)
+    expect(receiptsSubscribe).toHaveBeenCalledTimes(1)
 
     const finish = (id: string, completedAt: number) => {
       act(() => {
@@ -185,15 +194,75 @@ describe('stand-in message notification source', () => {
     })
     expect(store.getTask(renamed.address)?.unread).toBe(true)
     hook.rerender([ordinary, renamed])
-    expect(mock.listeners.has(renamedListener)).toBe(false)
+    expect(mock.listeners.has(renamedListener)).toBe(true)
     expect(mock.send).toHaveBeenCalledTimes(2)
     act(() => store.markRead(renamed.address))
     expect(hook.result.current.get(key)).toBe(0)
     hook.unmount()
-    expect(mock.listeners.size).toBe(0)
+    await waitFor(() => expect(mock.listeners.size).toBe(0))
   })
 
-  it('sends one notification for each independent completed turn in the same conversation', () => {
+  it('keeps pending history on identity updates and cancels it on API replacement', async () => {
+    const store = new RuntimeTaskLifecycleStore('notification-startup-history')
+    const item = (taskId: string): RuntimeTaskReminderItem => ({
+      key: taskId,
+      address: { deviceId: 'device', taskId },
+      projectName: '',
+      workspace: { deviceId: 'device', available: true, workspacePath: '', tasks: [] },
+      task: {
+        taskId,
+        title: taskId,
+        runtime: 'codex',
+        workspacePath: '',
+        runtimeHandle: { origin: { type: 'stand_in_identity' } },
+      },
+    })
+    const primary = item('stand-in-chat-7-primary')
+    const peer = item('stand-in-chat-7-peer')
+    const reads = new Map<string, AbortSignal>()
+    const getRuntimeTranscript = vi.fn(
+      (request: RuntimeTranscriptRequest, options?: { signal?: AbortSignal }) =>
+        new Promise<RuntimeTranscriptResponse>((_resolve, reject) => {
+          const signal = options?.signal
+          if (!signal) throw new Error('Expected cancellation')
+          reads.set(request.taskId, signal)
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        })
+    )
+    const runtimeApi = { getRuntimeTranscript } as WorkbenchServices['runtimeWorkApi']
+    const hook = renderHook(
+      ({ items, api }) =>
+        useStandInMessageReminders(items, store, defaultNotificationPreferences, api),
+      { initialProps: { items: [primary], api: runtimeApi } }
+    )
+    await waitFor(() => expect(reads.has(primary.address.taskId)).toBe(true))
+    const original = reads.get(primary.address.taskId)
+    hook.rerender({ items: [primary, peer], api: runtimeApi })
+    await waitFor(() => expect(getRuntimeTranscript).toHaveBeenCalledTimes(2))
+    expect(original?.aborted).toBe(false)
+    expect(reads.get(primary.address.taskId)).toBe(original)
+    hook.rerender({ items: [peer], api: runtimeApi })
+    expect(original?.aborted).toBe(true)
+    const peerRead = reads.get(peer.address.taskId)
+    expect(peerRead?.aborted).toBe(false)
+    const oldReadAbortedAtDispatch = vi.fn()
+    const replacementApi = {
+      getRuntimeTranscript: (
+        request: RuntimeTranscriptRequest,
+        options?: { signal?: AbortSignal }
+      ) => {
+        oldReadAbortedAtDispatch(peerRead?.aborted)
+        return getRuntimeTranscript(request, options)
+      },
+    } as WorkbenchServices['runtimeWorkApi']
+    hook.rerender({ items: [peer], api: replacementApi })
+    await waitFor(() => expect(oldReadAbortedAtDispatch).toHaveBeenCalledExactlyOnceWith(true))
+    const replacementRead = reads.get(peer.address.taskId)
+    hook.unmount()
+    await waitFor(() => expect(replacementRead?.aborted).toBe(true))
+  })
+
+  it('sends one notification for each independent completed turn in the same conversation', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(1000)
     const store = new RuntimeTaskLifecycleStore('notification-test')
     const address = { deviceId: 'device', taskId: 'stand-in-chat-7-primary' }
@@ -238,7 +307,7 @@ describe('stand-in message notification source', () => {
     act(() => store.markRead(address))
     expect(hook.result.current.get(key)).toBe(0)
     hook.unmount()
-    expect(mock.listeners.size).toBe(0)
+    await waitFor(() => expect(mock.listeners.size).toBe(0))
   })
 
   it.each(['streaming', 'running'] as const)(

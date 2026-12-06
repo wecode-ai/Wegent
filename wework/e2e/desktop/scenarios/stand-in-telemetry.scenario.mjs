@@ -152,6 +152,8 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       await control.command('waitFor', CHAT, { text: COMPLETE })
       for (const name of [
         'stand_in_conversation_succeeded',
+        'stand_in_message_received',
+        'stand_in_message_sent',
         'stand_in_execution_started',
         'stand_in_execution_completed',
       ]) {
@@ -160,6 +162,15 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       const events = control.telemetryRequests
         .flatMap(request => telemetryEvents(request.payload))
         .filter(event => event.event.startsWith('stand_in_'))
+      for (const direction of ['received', 'sent']) {
+        const messages = events.filter(event => event.event === `stand_in_message_${direction}`)
+        assert.equal(messages.length, 1, direction)
+        assert.equal(messages[0].properties.channel, 'conversation')
+        assert.ok(messages[0].uuid)
+        assert.ok(Number.isFinite(Date.parse(messages[0].timestamp)))
+      }
+      const started = events.find(event => event.event === 'stand_in_execution_started')
+      assert.match(started.properties.assistant_key, /^[0-9a-f]{64}$/)
       const completed = events.filter(event => event.event === 'stand_in_execution_completed')
       assert.equal(completed.length, 1)
       assert.equal(completed[0].properties.result, 'success')

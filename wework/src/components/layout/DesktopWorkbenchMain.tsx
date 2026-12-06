@@ -1,3 +1,4 @@
+import type { RuntimeTaskAddress } from '@/types/api'
 import { WORKBENCH_MAIN_HEADER_PORTAL_ID } from '@/components/topnav/TitlebarActionsPortal'
 import {
   defaultAppearance,
@@ -13,7 +14,7 @@ import { closeLocalTerminal } from '@/lib/local-terminal'
 import { isDesktopRuntime } from '@/lib/runtime-environment'
 import { cn } from '@/lib/utils'
 import { memo, useCallback, useMemo, useState, useSyncExternalStore } from 'react'
-import styles from './DesktopWorkbenchMain.module.css'
+import { DesktopWorkbenchFrame } from './DesktopWorkbenchFrame'
 import {
   DEFAULT_ENVIRONMENT_INFO_VISIBILITY,
   type DesktopWorkbenchMainProps,
@@ -27,7 +28,7 @@ import type {
   LocalHarnessWorkbenchSession,
 } from './localHarnessWorkbench'
 import {
-  getRuntimeWorkbenchPaneKeys,
+  indexRuntimeWorkbenchPanes,
   getWorkbenchPaneKey,
   resolveRuntimeWorkbenchPane,
   type WorkbenchPaneIdentity,
@@ -114,10 +115,11 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     [onLocalHarnessSessionClose, handleLocalHarnessSessionExit]
   )
 
-  const runtimePaneKeys = useMemo(
-    () => getRuntimeWorkbenchPaneKeys(state.runtimeWork),
+  const runtimePanes = useMemo(
+    () => indexRuntimeWorkbenchPanes(state.runtimeWork),
     [state.runtimeWork]
   )
+  const runtimePaneKeys = useMemo(() => [...runtimePanes.keys()], [runtimePanes])
   const activePaneKey = getWorkbenchPaneKey(props.activePane)
   const resolvePane = useCallback(
     (paneKey: string) => {
@@ -132,14 +134,14 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
         activeLayout?.root.type === 'pane' &&
         activeLayout.root.paneKey === paneKey &&
         paneKey.startsWith('runtime:') &&
-        !runtimePaneKeys.includes(paneKey)
+        !runtimePanes.has(paneKey)
       return canShowBlankStartupPane ? props.activePane : null
     },
     [
       activePaneKey,
       props.activePane,
       props.splitGroups?.activeLayout,
-      runtimePaneKeys,
+      runtimePanes,
       state.runtimeWork,
     ]
   )
@@ -248,6 +250,25 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     },
     [openRuntimeTask]
   )
+  const focusLayoutPane = props.splitGroups?.focusPane
+  const focusBrowserPane = useCallback(
+    (paneId: string, pane: WorkbenchPaneIdentity) => {
+      focusLayoutPane?.(paneId)
+      focusPane(pane)
+    },
+    [focusLayoutPane, focusPane]
+  )
+  const groupLaunchedTasks = splitGroups?.groupLaunchedTasks
+  const onParallelTasksReady = useCallback(
+    (sourcePaneKey: string, addresses: readonly RuntimeTaskAddress[]) =>
+      groupLaunchedTasks?.(
+        addresses.map(currentRuntimeTask =>
+          getWorkbenchPaneKey({ currentRuntimeTask, currentProject: null })
+        ),
+        sourcePaneKey
+      ),
+    [groupLaunchedTasks]
+  )
   const renderWorkbenchPane = useCallback(
     (pane: WorkbenchPaneIdentity) => (
       <DesktopWorkbenchPane
@@ -260,6 +281,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
         workspaceSessionApi={services?.workspaceSessionApi}
         environmentInfoVisibilityByPane={environmentInfoVisibilityByPane}
         onSidebarCollapsedChange={props.onSidebarCollapsedChange}
+        onFocusPane={focusBrowserPane}
         onEnvironmentInfoVisibilityChange={updateEnvironmentInfoVisibility}
         onPaneResourceRetained={setPaneResourceRetained}
         pendingBrowserOpenRequest={pendingBrowserOpenRequests[getWorkbenchPaneKey(pane)] ?? null}
@@ -267,6 +289,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
         initialWorkspaceState={workspaceSource.readPaneWorkspaceState(getWorkbenchPaneKey(pane))}
         onWorkspaceStateChange={rememberPaneWorkspaceState}
         onRuntimeTaskCreated={transferPaneWorkspaceState}
+        onParallelTasksReady={groupLaunchedTasks ? onParallelTasksReady : undefined}
         onLocalHarnessSessionStarted={registerLocalHarnessSession}
         localHarnessSessions={localHarnessSessions}
         activeLocalHarnessSession={
@@ -283,6 +306,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       props.sidebarResizing,
       props.presentation,
       props.onSidebarCollapsedChange,
+      focusBrowserPane,
       services?.workspaceSessionApi,
       environmentInfoVisibilityByPane,
       updateEnvironmentInfoVisibility,
@@ -291,6 +315,8 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       markBrowserOpenRequestHandled,
       rememberPaneWorkspaceState,
       transferPaneWorkspaceState,
+      groupLaunchedTasks,
+      onParallelTasksReady,
       registerLocalHarnessSession,
       localHarnessSessions,
       activePaneKey,
@@ -340,15 +366,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
   if (!isDesktop) return mainContent
 
   return (
-    <div
-      className={cn(
-        'relative flex min-w-0 flex-1 flex-col overflow-hidden',
-        props.presentation !== 'popout' && styles.frame,
-        background.imagePath && (background.inMain || background.inTopBar)
-          ? 'bg-transparent'
-          : 'bg-background'
-      )}
-    >
+    <DesktopWorkbenchFrame popout={props.presentation === 'popout'}>
       {!splitMode && props.presentation !== 'popout' ? (
         <header
           id={WORKBENCH_MAIN_HEADER_PORTAL_ID}
@@ -360,6 +378,6 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
         />
       ) : null}
       {mainContent}
-    </div>
+    </DesktopWorkbenchFrame>
   )
 })

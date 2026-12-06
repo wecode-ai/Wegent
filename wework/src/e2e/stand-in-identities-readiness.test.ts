@@ -18,16 +18,7 @@ vi.mock('../../e2e/desktop/modules/preferences-automation-flows.mjs', () => ({
   ensureExperimentalFeaturesEnabled: vi.fn(),
 }))
 vi.mock('../../e2e/desktop/modules/executor-rpc.mjs', () => ({
-  requestExecutor: vi.fn(async (_control, method: string) =>
-    method === 'runtime.stand_in.work.list'
-      ? { items: [] }
-      : {
-          version: 1,
-          primary: { preferences: '回复简洁；需要决策时先问我。' },
-          roles: [],
-          executionDeviceId: 'device',
-        }
-  ),
+  requestExecutor: vi.fn(),
 }))
 vi.mock('../../e2e/desktop/modules/response-protocol.mjs', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -47,16 +38,19 @@ test('waits for role settings to load before opening source connections', async 
     { writeHead: vi.fn(), end: vi.fn() },
     new URL('http://fixture/responses')
   )
-  let personalReads = 0
+  let settings = {
+    version: 0,
+    primary: { preferences: '' },
+    roles: [] as Array<{ id: string; prompt: string }>,
+    executionDeviceId: 'device',
+  }
   const { requestExecutor } = await import('../../e2e/desktop/modules/executor-rpc.mjs')
-  vi.mocked(requestExecutor).mockImplementation(async (_control, method: string) => {
+  vi.mocked(requestExecutor).mockImplementation(async (_control, method: string, params) => {
     if (method === 'runtime.stand_in.work.list') return { items: [] }
-    return {
-      version: personalReads++ === 0 ? 0 : 1,
-      primary: { preferences: '回复简洁；需要决策时先问我。' },
-      roles: [],
-      executionDeviceId: 'device',
+    if (method === 'runtime.stand_in.personal.save') {
+      settings = { ...params.settings, version: settings.version + 1 }
     }
+    return settings
   })
   let settingsLoaded!: () => void
   let waitingStarted!: () => void
@@ -68,7 +62,18 @@ test('waits for role settings to load before opening source connections', async 
   })
   const reachedConnections = new Error('Source connections are ready')
   const command = vi.fn(async (action: string, selector: string) => {
-    if (action === 'getText') return '收到，我来拟定评审角色。'
+    if (action === 'getText') {
+      return selector === '[data-testid="stand-in-proposal-details"]'
+        ? '添加助理：评审角色'
+        : '收到，我来拟定评审角色。'
+    }
+    if (selector === '[data-testid="stand-in-primary-save"]') {
+      settings = {
+        ...settings,
+        version: settings.version + 1,
+        primary: { preferences: '回复简洁；需要决策时先问我。' },
+      }
+    }
     if (action === 'getElementCount') return '0'
     if (selector === '[data-testid="stand-in-connections-open"]') {
       expect(action).toBe('clickWhenEnabled')

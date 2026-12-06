@@ -1,5 +1,12 @@
 import { showAllCollaborationIssues } from '../modules/collaboration-board-flows.mjs'
-import { revealCollaborationSidebarElement } from '../modules/collaboration-sidebar-navigation.mjs'
+import {
+  clickControlWithMouse,
+  verifyCollaborationBoardIssueModal,
+} from '../modules/collaboration-board-issue.mjs'
+import {
+  inCollaborationSidebar,
+  revealCollaborationSidebarElement,
+} from '../modules/collaboration-sidebar-navigation.mjs'
 import { verifyCommentAssignmentTargets } from '../modules/comment-assignment-targets.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -15,6 +22,7 @@ import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automa
 import { createBoardReplyModelRegression } from '../modules/board-reply-model.mjs'
 import { createProjectOnlyNavigationRegression } from '../modules/project-only-navigation.mjs'
 import { createProjectSpacePickerRegression } from '../modules/project-space-picker.mjs'
+import { getSingleElementMetrics } from '../modules/conversation-layout.mjs'
 import { verifyIssueConversationDrawers } from '../modules/issue-conversation-drawers.mjs'
 import { verifyCollaborationIssueHome } from '../modules/collaboration-issue-home.mjs'
 import { verifyCollaborationMemberSettings } from '../modules/collaboration-member-settings.mjs'
@@ -24,6 +32,7 @@ import {
   verifyPrivateProjectCreation,
   verifyProjectCreateDialogUi,
 } from '../modules/project-create-dialog-regression.mjs'
+import { withProjectRenderer } from '../modules/project-create-test-utils.mjs'
 import {
   selectProjectBoardGrouping,
   verifyPersonalBoardGrouping,
@@ -34,6 +43,7 @@ import {
 } from '../modules/issue-composer-layout.mjs'
 import {
   verifyIssueDetailPropertyUi,
+  verifyIssueCreator,
   verifyNewDiscussionComposerUi,
   verifyReplyComposerUi,
 } from '../modules/collaboration-issue-detail-ui.mjs'
@@ -43,6 +53,7 @@ import {
 } from '../modules/issue-activity-timeline.mjs'
 import { verifyCollaborationLocalProjectImport } from '../modules/collaboration-local-project-import.mjs'
 import { verifyMultiTagBoardDrag } from '../modules/collaboration-board-tag-drag.mjs'
+import { until } from '../modules/plugin-regression-fixture.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
   DEFAULT_STEP_TIMEOUT_MS,
@@ -51,6 +62,7 @@ import {
 } from '../modules/shared.mjs'
 import {
   openDirectProjectCreation,
+  reloadMainWindow,
   configureFirstProjectExecutionEnvironment,
   selectCollaborationDomain,
   selectCollaborationProjectView,
@@ -71,20 +83,279 @@ const FIXED_TASK_TAB_CONTENT = '[data-testid="workspace-tab-content-fixed-task"]
 const FIXED_TASK_TAB_SELECT = '[data-testid="workspace-tab-select-fixed-task"]'
 const BOARD_SIDEBAR_ICON = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="collaboration-platform-sidebar"] svg`
 
+async function readIssueCreateOwnership(send) {
+  const inspect = async command => {
+    const { result, exceptionDetails } = await command('Runtime.evaluate', {
+      returnByValue: true,
+      expression: `(() => {
+          const flag = 'data-collaboration-issue-create-open'
+          const ownerSelector = '[data-collaboration-workbench]'
+          const board = document.querySelector('[data-workspace-tab-content="fixed-board"]')
+          const owner = board?.querySelector(ownerSelector)
+          const dialog = board?.querySelector('[data-collaboration-issue-create-dialog]')
+          const activeOwners = [...document.querySelectorAll('[data-workspace-tab-content][aria-hidden="false"] ' + ownerSelector)]
+          return {
+            boardFound: Boolean(board), ownerFound: Boolean(owner),
+            dialogMounted: Boolean(dialog), ownerOpen: owner?.hasAttribute(flag) ?? false,
+            dialogOwnsWorkbench: dialog ? dialog.closest(ownerSelector) === owner : null,
+            boardAriaHidden: board?.getAttribute('aria-hidden'), boardInert: board?.hasAttribute('inert'),
+            activeOwners: activeOwners.length,
+            activeOpenOwners: activeOwners.filter(element => element.hasAttribute(flag)).length,
+            bodyOpen: document.body.hasAttribute(flag)
+          }
+        })()`,
+    })
+    assert.equal(exceptionDetails, undefined, 'Issue creation ownership snapshot failed')
+    assert.ok(result?.value?.boardFound, 'Issue creation ownership snapshot lost the Board tab')
+    assert.ok(result.value.ownerFound, 'Issue creation ownership snapshot lost its workbench')
+    assert.equal(result.value.bodyOpen, false, 'Issue creation flag escaped to the document body')
+    return result.value
+  }
+  if (send) return inspect(send)
+  return withProjectRenderer((client, target) => {
+    return inspect((method, params) => client({ action: 'command', target, method, params }))
+  })
+}
+
+async function assertIssueCreateClosed(label) {
+  const ownership = await readIssueCreateOwnership()
+  assert.equal(ownership.dialogMounted, false, `${label}: Issue dialog remains mounted`)
+  assert.equal(
+    ownership.ownerOpen,
+    false,
+    `${label}: owner flag remains; ${JSON.stringify(ownership)}`
+  )
+  assert.equal(ownership.activeOpenOwners, 0, `${label}: active workbench retained an Issue flag`)
+}
+
+async function verifySharedDesktopLayout(control) {
+  const boardTab = '[data-testid="workspace-tab-select-fixed-board"]'
+  const boardSidebar = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="collaboration-sidebar-frame"]`
+  const taskSidebar = `${FIXED_TASK_TAB_CONTENT} [data-testid="desktop-sidebar"]`
+  const frame = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-workbench-frame"]`
+  const style = (selector, value) => control.command('getComputedStyleValue', selector, { value })
+  const metrics = async selector =>
+    JSON.parse(await control.command('getElementMetrics', selector))[0]
+  const waitForWidth = (selector, width) =>
+    until(
+      () => metrics(selector),
+      value => Math.abs(value?.width - width) <= 1,
+      `Expected ${selector} to have width ${width}px`,
+      3000
+    )
+  const resize = async (sidebar, handle, width) => {
+    const bounds = await metrics(handle)
+    const startX = Math.floor(bounds.left + bounds.width / 2)
+    await control.command('dragBy', handle, { value: JSON.stringify({ x: width - startX, y: 0 }) })
+    await waitForWidth(sidebar, width)
+  }
+  const boardHandle = `${boardSidebar} [data-testid="collaboration-sidebar-resize-handle"]`
+  const taskHandle = `${taskSidebar} [data-testid="sidebar-resize-handle"]`
+  const boardSearch = `${boardSidebar} [data-testid="collaboration-issue-search-open"]`
+  const verifyBoardAlignment = async () => {
+    await control.command('waitFor', boardSearch, { visible: true, timeoutMs: 3000 })
+    const sidebarBounds = await metrics(boardSidebar)
+    const mainBounds = await metrics(frame)
+    const searchBounds = await metrics(boardSearch)
+    const homeBounds = await metrics(`${boardSidebar} [data-testid="collaboration-primary-home"]`)
+    assert.equal(
+      await style(`${ACTIVE_WORKBENCH_SELECTOR} .collaboration-platform-app`, 'display'),
+      'flex'
+    )
+    assert.ok(
+      Math.abs(mainBounds.left - sidebarBounds.right) <= 1,
+      'The main frame must start at the sidebar edge'
+    )
+    assert.ok(
+      searchBounds.left >= sidebarBounds.left && searchBounds.right < sidebarBounds.right,
+      'The search button must be inside the sidebar'
+    )
+    assert.ok(
+      homeBounds.right < sidebarBounds.right,
+      'The navigation row must retain its right inset'
+    )
+    assert.equal(
+      Number(
+        await control.command(
+          'getElementCount',
+          `${boardSidebar} .collaboration-platform-brand button`
+        )
+      ),
+      1,
+      'The Collaboration header should contain only the search action'
+    )
+  }
+  const initial = await metrics(boardSidebar)
+  const initialWidth = Math.round(initial.width)
+  await verifyBoardAlignment()
+  const boardWidth = initialWidth === 340 ? 360 : 340
+  await resize(boardSidebar, boardHandle, boardWidth)
+  assert.equal(await control.command('getAttribute', boardHandle, { value: 'role' }), 'separator')
+  await control.command('nativePress', boardHandle, { key: 'ArrowRight' })
+  await waitForWidth(boardSidebar, boardWidth + 16)
+  await control.command('nativePress', boardHandle, { key: 'ArrowLeft' })
+  await waitForWidth(boardSidebar, boardWidth)
+  await verifyBoardAlignment()
+  assert.equal(await style(frame, 'border-top-left-radius'), '16px')
+  assert.equal(
+    await style(
+      `${boardSidebar} [data-testid="collaboration-platform-sidebar"]`,
+      'border-right-width'
+    ),
+    '0px'
+  )
+  const boardShadow = await style(frame, 'box-shadow')
+
+  await control.command('click', FIXED_TASK_TAB_SELECT)
+  await control.command('waitFor', taskSidebar, { visible: true, timeoutMs: 3000 })
+  await waitForWidth(taskSidebar, boardWidth)
+  await control.command('waitFor', frame, { visible: true, timeoutMs: 3000 })
+  assert.equal(await style(frame, 'border-top-left-radius'), '16px')
+  assert.equal(await style(frame, 'box-shadow'), boardShadow)
+  const maximum = Number(
+    await control.command('getAttribute', taskHandle, { value: 'aria-valuemax' })
+  )
+  await control.command('nativePress', taskHandle, { key: 'Home' })
+  await waitForWidth(taskSidebar, 240)
+  await control.command('nativePress', taskHandle, { key: 'End' })
+  await waitForWidth(taskSidebar, maximum)
+  await resize(taskSidebar, taskHandle, 420)
+  await control.command('nativePress', taskHandle, { key: 'ArrowLeft' })
+  await waitForWidth(taskSidebar, 404)
+  await control.command('nativePress', taskHandle, { key: 'ArrowRight' })
+  await waitForWidth(taskSidebar, 420)
+
+  await control.command('click', boardTab)
+  await control.command('waitFor', boardSidebar, { visible: true, timeoutMs: 3000 })
+  await waitForWidth(boardSidebar, 420)
+  await verifyBoardAlignment()
+  await resize(boardSidebar, boardHandle, 0)
+  const expand = `${frame} [data-testid="collaboration-expand-sidebar"]`
+  await control.command('clickWhenEnabled', expand, { timeoutMs: 3000 })
+  await waitForWidth(boardSidebar, 420)
+  const toggleKey = process.platform === 'win32' ? 'Control+B' : 'Meta+B'
+  await control.command('nativePress', boardHandle, { key: toggleKey })
+  await waitForWidth(boardSidebar, 0)
+  await control.command('nativePress', expand, { key: toggleKey })
+  await waitForWidth(boardSidebar, 420)
+
+  const main = `${ACTIVE_WORKBENCH_SELECTOR} .collaboration-platform-main`
+  const mobileToggle = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="collaboration-navigation-toggle"]`
+  const previousSize = JSON.parse(
+    await control.command('setMainWindowSize', 'body', {
+      value: JSON.stringify({ width: 800, height: Math.round(initial.viewportHeight) }),
+    })
+  )
+  try {
+    await waitForWidth(boardSidebar, 272)
+    await control.command('nativePress', boardHandle, { key: 'ArrowRight' })
+    assert.equal(
+      await control.command('getLocalStorageItem', 'body', {
+        value: 'wework.desktop.sidebar.width',
+      }),
+      '420'
+    )
+    await verifyBoardAlignment()
+    assert.ok((await metrics(frame)).width >= 527, 'The narrow workbench must retain content space')
+    await control.command('setMainWindowSize', 'body', {
+      value: JSON.stringify({ width: 700, height: previousSize.height }),
+    })
+    await control.command('waitFor', mobileToggle, { visible: true, timeoutMs: 3000 })
+    await control.command('waitFor', boardHandle, { visible: false, timeoutMs: 3000 })
+    await control.command('click', mobileToggle)
+    await control.command('waitFor', main, { visible: false, timeoutMs: 3000 })
+    await control.command('click', mobileToggle)
+    await control.command('waitFor', main, { visible: true, timeoutMs: 3000 })
+  } finally {
+    await control.command('setMainWindowSize', 'body', {
+      value: JSON.stringify(previousSize),
+    })
+  }
+  await control.command('waitFor', boardHandle, { visible: true, timeoutMs: 3000 })
+  await waitForWidth(boardSidebar, 420)
+  await reloadMainWindow(control, 'The sidebar width must survive reopening the workbench')
+  await control.command('clickWhenEnabled', boardTab)
+  await control.command('waitFor', boardHandle, { visible: true })
+  await selectCollaborationDomain(control, ACTIVE_WORKBENCH_SELECTOR, 'cloud')
+  await waitForWidth(boardSidebar, 420)
+  await resize(boardSidebar, boardHandle, initialWidth)
+}
+
 async function verifyIssueDraftTabSwitch(control, panel, timeoutMs) {
   const boardTab = '[data-testid="workspace-tab-select-fixed-board"]'
   const taskSidebar = `${FIXED_TASK_TAB_CONTENT} [data-testid="desktop-sidebar"]`
   const filter = selector => control.command('getComputedStyleValue', selector, { value: 'filter' })
   assert.equal(await filter(BOARD_SIDEBAR_ICON), 'blur(2px)')
+  const opened = await readIssueCreateOwnership()
+  assert.equal(
+    opened.dialogOwnsWorkbench,
+    true,
+    `Issue dialog lost its owner: ${JSON.stringify(opened)}`
+  )
+  assert.equal(
+    opened.ownerOpen,
+    true,
+    `Issue dialog owner flag is absent: ${JSON.stringify(opened)}`
+  )
+  assert.equal(
+    opened.activeOpenOwners,
+    1,
+    'Open Issue creation must mark only its active workbench'
+  )
 
-  await control.command('click', FIXED_TASK_TAB_SELECT)
-  await control.command('waitFor', `${FIXED_TASK_TAB_SELECT}[aria-selected="true"]`, { timeoutMs })
-  await control.command('waitFor', taskSidebar, { visible: true, timeoutMs })
-  assert.equal(await filter(`${taskSidebar} svg`), 'none', 'Issue dialog blurred the Tasks sidebar')
+  await withProjectRenderer(async (client, target) => {
+    const send = (method, params) => client({ action: 'command', target, method, params })
+    await send('Page.bringToFront')
+    await clickControlWithMouse(control, send, FIXED_TASK_TAB_SELECT)
+    await control.command('waitFor', `${FIXED_TASK_TAB_SELECT}[aria-selected="true"]`, {
+      timeoutMs,
+    })
+    await control.command('waitFor', taskSidebar, { visible: true, timeoutMs })
+    const hidden = await readIssueCreateOwnership(send)
+    assert.equal(
+      hidden.boardAriaHidden,
+      'true',
+      `Inactive Board must be hidden: ${JSON.stringify(hidden)}`
+    )
+    assert.equal(hidden.boardInert, true, `Inactive Board must be inert: ${JSON.stringify(hidden)}`)
+    assert.equal(
+      hidden.activeOpenOwners,
+      0,
+      `Issue flag leaked into Tasks: ${JSON.stringify(hidden)}`
+    )
+    assert.equal(
+      hidden.ownerOpen,
+      hidden.dialogMounted,
+      `Inactive Issue owner flag must follow its actual mounted dialog: ${JSON.stringify(hidden)}`
+    )
+    assert.equal(
+      await filter(`${taskSidebar} svg`),
+      'none',
+      'Issue dialog blurred the Tasks sidebar'
+    )
+    const newTask = await getSingleElementMetrics(
+      control,
+      `${taskSidebar} [data-testid="new-chat-button"]`,
+      'Tasks sidebar new task button'
+    )
+    assert.equal(newTask.hitTestVisible, true, 'Inactive Issue dialog blocked the Tasks sidebar')
 
-  await control.command('click', boardTab)
+    await clickControlWithMouse(control, send, boardTab)
+  })
   await control.command('waitFor', panel, { visible: true, timeoutMs })
   assert.equal(await filter(BOARD_SIDEBAR_ICON), 'blur(2px)')
+  const restored = await readIssueCreateOwnership()
+  assert.equal(restored.dialogOwnsWorkbench, true, 'Restored Issue dialog lost its original owner')
+  assert.equal(
+    restored.ownerOpen,
+    true,
+    `Restored Issue owner flag is absent: ${JSON.stringify(restored)}`
+  )
+  assert.equal(
+    restored.activeOpenOwners,
+    1,
+    'Restoring the draft must mark only its active workbench'
+  )
   assert.equal(
     await control.command('getValue', `${panel} [data-testid="cloud-todo-title"]`),
     ISSUE_TITLE,
@@ -95,6 +366,19 @@ async function verifyIssueDraftTabSwitch(control, panel, timeoutMs) {
     ISSUE_DESCRIPTION,
     'Issue description was lost after switching tabs'
   )
+  const createGroup = await getSingleElementMetrics(
+    control,
+    inCollaborationSidebar(
+      '[data-testid="collaboration-workspace-create"]',
+      ACTIVE_WORKBENCH_SELECTOR
+    ),
+    'Board sidebar create group button'
+  )
+  assert.ok(
+    createGroup.visibleIntersection,
+    'Board sidebar create group button is outside the viewport'
+  )
+  assert.equal(createGroup.hitTestVisible, false, 'Issue dialog stopped blocking the Board sidebar')
 }
 
 async function verifyCurrentTableAssignment(control, scoped, issueId, assigneeName, timeoutMs) {
@@ -409,6 +693,7 @@ export function createDesktopScenario({
             platformSnapshot.testIds.includes('collaboration-platform-root'),
           'The fixed Collaboration tab did not render the shared native Collaboration module'
         )
+        await verifySharedDesktopLayout(control)
         await control.command('waitFor', scoped('[data-testid="collaboration-workspace-create"]'), {
           timeoutMs: uiTimeoutMs,
         })
@@ -753,6 +1038,8 @@ export function createDesktopScenario({
         await showAllCollaborationIssues(control, scoped('').trim())
         await capture(control, 'collaboration-shared-core-personal-board-views.png')
         await verifyMultiTagBoardDrag(control, { scoped, request, project, uiTimeoutMs })
+        await verifyCollaborationBoardIssueModal(control, workspace.id)
+        await assertIssueCreateClosed('Cancelling Issue creation')
         await control.command('waitFor', scoped('[data-testid="collaboration-issue-create"]'), {
           visible: true,
           timeoutMs: uiTimeoutMs,
@@ -811,6 +1098,7 @@ export function createDesktopScenario({
           'none',
           'Issue creation blur remained after submitting the draft'
         )
+        await assertIssueCreateClosed('Submitting Issue creation')
         await capture(control, 'collaboration-shared-core-04-issue-created.png')
 
         await control.command('waitFor', scoped('[data-testid="cloud-todo-detail"]'), {
@@ -839,6 +1127,7 @@ export function createDesktopScenario({
         const activityComposerSelector = scoped('[data-testid="cloud-task-activity-composer"]')
         await control.command('waitFor', activitySelector, { timeoutMs: uiTimeoutMs })
         await verifyIssueDetailPropertyUi(control, scoped, uiTimeoutMs)
+        await verifyIssueCreator(control, scoped, owner.user_name, uiTimeoutMs)
         await verifyNewDiscussionComposerUi(control, scoped, uiTimeoutMs)
         assert.equal(
           await control.command('getValue', scoped('[data-testid="cloud-todo-detail-title"]')),
@@ -925,6 +1214,7 @@ export function createDesktopScenario({
           authToken,
           projectId: project.id,
           agentId: agent.id,
+          queryDatabase: (sql, params) => cloudEnvironment.queryDatabase(sql, params),
         })
         await verifyCommentExecutionStatus(control, scoped, uiTimeoutMs)
         await verifyIssueConversationDrawers(control, scoped, uiTimeoutMs)

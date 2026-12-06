@@ -52,16 +52,17 @@ export function suppressesRuntimeTaskCompletionReminder(
   return isStandInCoordinatorTask(task) || isStandInMemoryReviewTask(task)
 }
 
-export function isPrimaryStandInConversation(
+export function isPersonalStandInConversation(
   task: Pick<RuntimeTaskAddress, 'taskId' | 'runtimeHandle'>
 ): boolean {
   const origin = task.runtimeHandle?.origin
   if (!origin || typeof origin !== 'object' || Array.isArray(origin)) return false
   const identity = origin as Record<string, unknown>
+  const roleId = identity.standInId ?? undefined
+  if (roleId !== undefined && (typeof roleId !== 'string' || !roleId)) return false
   return (
     identity.type === 'stand_in_identity' &&
     task.runtimeHandle?.standInIdentityHistorical !== true &&
-    identity.standInId == null &&
     typeof identity.userId === 'number' &&
     Number.isSafeInteger(identity.userId) &&
     identity.userId >= 0 &&
@@ -70,7 +71,7 @@ export function isPrimaryStandInConversation(
       task,
       standInConversationTaskId(
         identity.userId,
-        undefined,
+        roleId,
         identity.conversationScope === 'collaboration' ? 'collaboration' : undefined
       )
     )

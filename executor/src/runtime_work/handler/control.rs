@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 pub(super) mod connection_events;
 mod execution;
+mod intent;
 mod materialization;
 mod new_conversation;
 mod query;
@@ -21,6 +22,14 @@ mod local_execution_tests;
 #[cfg(test)]
 mod tests;
 
+fn conversation_reference_addresses(context: &Value) -> Option<&serde_json::Map<String, Value>> {
+    let entry = &context["referencedConversations"];
+    if entry["kind"] != "application" {
+        return None;
+    }
+    entry["addresses"].as_object()
+}
+
 impl ControlService for RuntimeWorkRpcHandler {
     fn call<'a>(
         &'a self,
@@ -30,6 +39,16 @@ impl ControlService for RuntimeWorkRpcHandler {
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
         self.control_operation(context, operation, arguments)
     }
+
+    fn account_connection<'a>(
+        &'a self,
+        context: &'a ControlContext,
+    ) -> futures_util::future::BoxFuture<'a, Result<Option<ConnectionConfig>, AppIpcError>> {
+        Box::pin(async move {
+            self.validate_control_context(context)?;
+            self.control_account_connection(context).await
+        })
+    }
 }
 
 impl RuntimeWorkRpcHandler {
@@ -37,12 +56,23 @@ impl RuntimeWorkRpcHandler {
         &'a self,
         context: &'a ControlContext,
         operation: &'a str,
-        args: Value,
+        mut args: Value,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
         if let Err(error) = workbench_control::validate_arguments(operation, &args)
             .and_then(|_| self.validate_control_context(context))
         {
             return boxed_rpc(move || async move { Err(error) });
+        }
+        if operation == "read_conversation" {
+            if let Some(reference) = args["conversation_id"]
+                .as_str()
+                .filter(|id| id.starts_with("reference:"))
+            {
+                match self.resolve_control_reference(context, reference) {
+                    Ok(id) => args["conversation_id"] = json!(id),
+                    Err(error) => return boxed_rpc(move || async move { Err(error) }),
+                }
+            }
         }
         if operation.contains("automation") {
             return boxed_rpc(move || async move {
@@ -51,7 +81,9 @@ impl RuntimeWorkRpcHandler {
         }
         // Use the Runtime dispatcher so only the selected branch occupies a worker's stack.
         match operation {
-            "list_connection_event_providers"
+            "start_temporary_connection"
+            | "validate_connection_manifest"
+            | "list_connection_event_providers"
             | "list_connection_event_resources"
             | "subscribe_connection_events"
             | "list_connection_event_subscriptions"
@@ -62,12 +94,34 @@ impl RuntimeWorkRpcHandler {
             "present_interaction" => {
                 boxed_rpc(move || async move { workbench_control::apps::present(args) })
             }
-            "get_current_context" => boxed_rpc(move || async move {
-                Ok(
-                    json!({"conversation_id": workbench_control::conversation_id(&self.device_id, &context.task_id),
-                "device_id": self.device_id, "scope":"all", "continuation_scope":"owned_devices", "other_tools":["wework_space","wework_notifications"]}),
-                )
+            "get_control_context" => boxed_rpc(move || async move {
+                let scope = if self
+                    .backend_connection_snapshot()
+                    .is_ok_and(|value| value.is_some())
+                {
+                    "all"
+                } else {
+                    "current_device"
+                };
+                Ok(json!({
+                    "conversation_id": workbench_control::conversation_id(&self.device_id, &context.task_id),
+                    "device_id": self.device_id,
+                    "scope": scope,
+                    "continuation_scope":"owned_devices",
+                    "other_tools":["wework_space","wework_notifications"]
+                }))
             }),
+            "list_devices" => boxed_rpc(move || async move {
+                self.control_list_devices_filtered(context, &args).await
+            }),
+            "list_projects" | "search_projects" => {
+                boxed_rpc(
+                    move || async move { self.control_list_device_projects(context, &args).await },
+                )
+            }
+            "resolve_model" => {
+                boxed_rpc(move || async move { self.control_resolve_model(context, &args).await })
+            }
             "list_conversations" | "search_conversations" => {
                 boxed_rpc(move || async move { self.control_query(context, operation, args).await })
             }
@@ -105,9 +159,6 @@ impl RuntimeWorkRpcHandler {
             "create_conversation" => {
                 boxed_rpc(move || async move { self.control_create(context, args).await })
             }
-            "get_conversation_creation_options" => {
-                boxed_rpc(move || async move { self.control_creation_options(context, args).await })
-            }
             "find_conversations_by_change_request" => {
                 boxed_rpc(move || async move { self.control_find_pr(&args) })
             }
@@ -144,25 +195,120 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    fn validate_control_context(&self, context: &ControlContext) -> Result<(), AppIpcError> {
-        if context.device_id != self.device_id
-            || !ControlContext::from_request(&context.request).is_some_and(|bound| {
-                bound.device_id == context.device_id && bound.task_id == context.task_id
-            })
+    fn resolve_control_reference(
+        &self,
+        context: &ControlContext,
+        reference: &str,
+    ) -> Result<String, AppIpcError> {
+        let submitted = context
+            .request
+            .extra
+            .get("additionalContext")
+            .or_else(|| context.request.extra.get("additional_context"))
+            .and_then(conversation_reference_addresses)
+            .and_then(|addresses| addresses.get(reference));
+        let active;
+        let address = if submitted.is_some() {
+            submitted
+        } else {
+            active = self.active_codex_transcript_items.lock().map_err(|_| {
+                AppIpcError::new("unavailable", "Conversation execution state is unavailable")
+            })?;
+            active
+                .get(&context.task_id)
+                .and_then(|turn| turn.guidance_references.get(reference))
+        };
+        if let Some([Value::String(device), Value::String(task)]) =
+            address.and_then(Value::as_array).map(Vec::as_slice)
         {
+            if !device.is_empty() && !task.is_empty() {
+                return Ok(workbench_control::conversation_id(device, task));
+            }
+        }
+        Err(AppIpcError::new(
+            "bad_request",
+            "Select a conversation reference from this execution",
+        ))
+    }
+
+    pub(super) fn record_guidance_references(
+        &self,
+        task_id: &str,
+        thread_id: &str,
+        turn_id: &str,
+        context: Option<&Value>,
+    ) {
+        let Some(addresses) = context.and_then(conversation_reference_addresses) else {
+            return;
+        };
+        // A steer can see Running from the turn/start response before turn/started
+        // has initialized the native transcript. Serialize initialization with delivery.
+        let Ok(_delivery) = self.codex_notification_delivery.lock() else {
+            return;
+        };
+        let is_current = self.store.read_task(task_id, |link| {
+            link.thread_id.as_deref() == Some(thread_id)
+                && crate::runtime_work::lifecycle::native_execution_state(link).is_some_and(
+                    |state| {
+                        state.turn_id.as_deref() == Some(turn_id)
+                            && state.phase
+                                == crate::runtime_work::lifecycle::NativeExecutionPhase::Running
+                    },
+                )
+        }) == Some(true);
+        if !is_current {
+            return;
+        }
+        let initialized = self
+            .active_codex_transcript_items
+            .lock()
+            .is_ok_and(|items| {
+                items
+                    .get(task_id)
+                    .is_some_and(|turn| turn.thread_id == thread_id && turn.turn_id == turn_id)
+            });
+        if !initialized {
+            self.begin_active_codex_transcript(task_id, thread_id, turn_id);
+        }
+        let Ok(mut active) = self.active_codex_transcript_items.lock() else {
+            return;
+        };
+        let Some(turn) = active
+            .get_mut(task_id)
+            .filter(|turn| turn.thread_id == thread_id && turn.turn_id == turn_id)
+        else {
+            return;
+        };
+        for (reference, address) in addresses {
+            turn.guidance_references
+                .entry(reference.clone())
+                .or_insert_with(|| address.clone());
+        }
+    }
+
+    fn validate_control_context(&self, context: &ControlContext) -> Result<(), AppIpcError> {
+        if context.device_id != self.device_id || !context.matches_request() {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Invalid personal control context",
             ));
         }
-        let source = self
+        let restricted = self
             .store
-            .get_task(&context.task_id)
-            .filter(|link| !self.archived_link_is_deleted(link))
+            .read_retained_task(&context.task_id, |link| {
+                use crate::runtime_work::util::{
+                    external_work_kind_from_origin, saved_execution_origin,
+                };
+                let (origin, delegated_or_scheduled) = saved_execution_origin(&link.runtime_handle);
+                workbench_control::restricted_control(
+                    origin,
+                    external_work_kind_from_origin(origin, delegated_or_scheduled),
+                )
+            })
             .ok_or_else(|| {
                 AppIpcError::new("not_found", "Calling conversation no longer exists")
             })?;
-        if workbench_control::restricted_request(&runtime_event_request_from_link(&source)) {
+        if restricted {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Restricted executions cannot control personal conversations",
@@ -192,21 +338,107 @@ impl RuntimeWorkRpcHandler {
         context: &ControlContext,
         link: &RuntimeTaskLink,
     ) -> Result<(), AppIpcError> {
-        if cloud_bound(link) {
-            // The desktop resolves current owner/binding/project permissions through
-            // cloud-context before reading locally. A transcript RPC to this device
-            // would incorrectly require enabling remote control for local data.
-            let query = url::form_urlencoded::Serializer::new(String::new())
-                .append_pair("device_id", &self.device_id)
-                .append_pair("task_id", &link.local_task_id)
-                .finish();
-            self.control_http(
-                context,
+        if !cloud_bound(link) {
+            return Ok(());
+        }
+        // The desktop resolves current owner/binding/project permissions through
+        // cloud-context before reading locally. A transcript RPC to this device
+        // would incorrectly require enabling remote control for local data.
+        match self
+            .cloud_task_access(context, &self.device_id, &link.local_task_id)
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(error) if error.code == CLOUD_CONTEXT_MISSING => {
+                Err(AppIpcError::new("permission_denied", error.message))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Ask the backend which cloud project owns one task.
+    ///
+    /// The endpoint answers 404 when no `execution` loop item is bound to the
+    /// task. Callers decide whether that means "not project-owned" for a read
+    /// or "no live binding" for a mutation.
+    async fn cloud_task_access(
+        &self,
+        context: &ControlContext,
+        device: &str,
+        task: &str,
+    ) -> Result<(), AppIpcError> {
+        self.control_http(
+            context,
+            reqwest::Method::GET,
+            &cloud_task_context_path(device, task),
+            None,
+        )
+        .await
+        .and_then(|value| authorize_cloud_context_response(&value))
+    }
+
+    pub(super) async fn authorize_device_transcript(
+        &self,
+        owner: i64,
+        payload: &Value,
+    ) -> Result<(), AppIpcError> {
+        let denied = || {
+            AppIpcError::new(
+                "permission_denied",
+                "The transcript is outside the device read scope",
+            )
+        };
+        let task_id = runtime_task_id(payload).ok_or_else(denied)?;
+        let cloud = self
+            .store
+            .read_retained_task(&task_id, |link| {
+                let requested = runtime_session_id_from_payload(payload);
+                if requested.is_some() && requested != runtime_session_id_from_link(link) {
+                    return None;
+                }
+                Some(cloud_bound(link))
+            })
+            .flatten()
+            .ok_or_else(denied)?;
+        if cloud {
+            let connection = self.require_runtime_connection()?;
+            if Self::local_connection_user(&connection)? != owner {
+                return Err(denied());
+            }
+            let context = Self::runtime_http_on(
+                &connection,
                 reqwest::Method::GET,
-                &format!("/v1/runtime-tasks/cloud-context?{query}"),
+                &cloud_task_context_path(&self.device_id, &task_id),
                 None,
             )
             .await?;
+            authorize_cloud_context_response(&context)?;
+        }
+        Ok(())
+    }
+
+    /// Read access keeps working for a task that carries no project binding.
+    async fn authorize_cloud_read(
+        &self,
+        context: &ControlContext,
+        device: &str,
+        task: &str,
+    ) -> Result<(), AppIpcError> {
+        match self.cloud_task_access(context, device, task).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.code == CLOUD_CONTEXT_MISSING => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn authorize_read_target(
+        &self,
+        context: &ControlContext,
+        link: &RuntimeTaskLink,
+    ) -> Result<(), AppIpcError> {
+        if cloud_bound(link) {
+            self.authorize_cloud_read(context, &self.device_id, &link.local_task_id)
+                .await?;
         }
         Ok(())
     }
@@ -228,9 +460,27 @@ impl RuntimeWorkRpcHandler {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, AppIpcError> {
-        let (backend, token) = if context.use_runtime_backend {
-            // Take the URL and token from the same current Runtime connection.
-            let connection = self.require_runtime_connection()?;
+        let connection = self.control_account_connection(context).await?;
+        let proof = connection
+            .as_ref()
+            .filter(|connection| {
+                connection.auth_token.starts_with("wg-")
+                    && !context.use_runtime_backend
+                    && method == reqwest::Method::POST
+                    && matches!(
+                        path,
+                        "/runtime-work/create"
+                            | "/runtime-work/send"
+                            | "/runtime-work/transcript"
+                            | "/runtime-work/rename"
+                            | "/runtime-work/archive"
+                            | "/runtime-work/archived-conversations/unarchive"
+                            | "/runtime-work/cancel"
+                            | "/runtime-work/guidance"
+                    )
+            })
+            .and(context.request.auth_token.as_deref());
+        let (backend, token) = if let Some(connection) = connection {
             (connection.backend_url, connection.auth_token)
         } else {
             let backend =
@@ -255,6 +505,13 @@ impl RuntimeWorkRpcHandler {
         };
         let client = crate::agents::backend_url::backend_http_client()
             .map_err(|_| AppIpcError::new("cloud_unavailable", "Backend client unavailable"))?;
+        let timeout = if path == "/runtime-work/create" {
+            150
+        } else {
+            60
+        };
+        let reads_cloud_context =
+            method == reqwest::Method::GET && path.starts_with("/v1/runtime-tasks/cloud-context");
         let mut request = client
             .request(
                 method,
@@ -264,22 +521,42 @@ impl RuntimeWorkRpcHandler {
                     })?,
             )
             .bearer_auth(token)
-            .timeout(Duration::from_secs(60));
+            .timeout(Duration::from_secs(timeout));
+        if let Some(proof) = proof {
+            let mut header = reqwest::header::HeaderValue::from_str(proof).map_err(|_| {
+                AppIpcError::new(
+                    "invalid_configuration",
+                    "Invalid personal execution credential",
+                )
+            })?;
+            header.set_sensitive(true);
+            request = request.header("X-Wework-Control-Task", header);
+        }
         if let Some(body) = &body {
             request = request.json(body);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|_| AppIpcError::new("cloud_unavailable", "Wework backend request failed"))?;
+        let response = request.send().await.map_err(|error| {
+            AppIpcError::new(
+                "cloud_unavailable",
+                format!("Wework backend request failed: {error}"),
+            )
+        })?;
         if !response.status().is_success() {
-            let code = if response.status().is_client_error() && path == "/runtime-work/create" {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            let detail = backend_error_detail(&body);
+            let code = if status.is_client_error() && path == "/runtime-work/create" {
                 "backend_request_rejected"
-            } else if response.status() == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
+            } else if reads_cloud_context
+                && status == reqwest::StatusCode::NOT_FOUND
+                && detail == "Cloud context not found"
+            {
+                CLOUD_CONTEXT_MISSING
+            } else if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
                 "backend_validation_error"
-            } else if matches!(response.status().as_u16(), 401 | 403 | 404) {
+            } else if matches!(status.as_u16(), 401 | 403 | 404) {
                 "permission_denied"
-            } else if response.status().is_server_error() {
+            } else if status.is_server_error() {
                 "backend_unavailable"
             } else {
                 "backend_request_rejected"
@@ -288,13 +565,17 @@ impl RuntimeWorkRpcHandler {
                 "Wework control backend request failed",
                 &[
                     ("path", path.to_owned()),
-                    ("http_status", response.status().as_u16().to_string()),
+                    ("http_status", status.as_u16().to_string()),
                     ("code", code.to_owned()),
                 ],
             );
             return Err(AppIpcError::new(
                 code,
-                format!("Wework request returned {}", response.status()),
+                if detail.is_empty() {
+                    format!("Wework request returned {status}")
+                } else {
+                    format!("Wework request returned {status}: {detail}")
+                },
             ));
         }
         if response.status() == reqwest::StatusCode::NO_CONTENT {
@@ -306,6 +587,97 @@ impl RuntimeWorkRpcHandler {
             .map_err(|_| AppIpcError::new("invalid_response", "Invalid Wework backend response"))
     }
 
+    async fn desktop_control_connection(
+        &self,
+        context: &ControlContext,
+    ) -> Result<Option<ConnectionConfig>, AppIpcError> {
+        if context.use_runtime_backend
+            || !context.matches_request()
+            || context
+                .task_authority
+                .is_some_and(|authority| authority.delegated)
+        {
+            return Ok(None);
+        }
+        use super::turns::{ControlAccountScope, StandInPermissionSource};
+        let saved = self
+            .store
+            .read_loaded_task(&context.task_id, |caller| {
+                (caller.runtime_handle["personalRuntimeControl"] == true
+                    && caller.runtime_handle["executionRequest"]["user_id"]
+                        == context.request.extra["user_id"])
+                    .then(|| {
+                        StandInPermissionSource::from_queued_value(
+                            caller.runtime_handle.get("personalRuntimeControlScope"),
+                        )
+                    })
+            })
+            .flatten();
+        let Some(StandInPermissionSource::ControlSavedTask(scope)) = saved else {
+            return Ok(None);
+        };
+        if self
+            .backend_connection_snapshot()?
+            .is_some_and(|connection| connection.auth_token.starts_with("wg-"))
+        {
+            return Ok(None);
+        }
+        self.verified_desktop_session()
+            .await?
+            .filter(|connection| {
+                ControlAccountScope::from_connection(connection).as_ref() == Some(&scope)
+                    && context.request.extra["user_id"].as_i64() == Some(scope.user)
+            })
+            .map(Some)
+            .ok_or_else(|| {
+                AppIpcError::new(
+                    "permission_denied",
+                    "The calling conversation must belong to the authenticated Desktop account",
+                )
+            })
+    }
+
+    async fn control_account_connection(
+        &self,
+        context: &ControlContext,
+    ) -> Result<Option<ConnectionConfig>, AppIpcError> {
+        if context.use_runtime_backend {
+            return self.require_runtime_connection().map(Some);
+        }
+        if let Some(connection) = self.desktop_control_connection(context).await? {
+            return Ok(Some(connection));
+        }
+        let Some(credential) = context.task_authority else {
+            return Ok(None);
+        };
+        if credential.delegated {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "A delegated task cannot use the connected account for personal control",
+            ));
+        }
+        let mut connection = self.require_runtime_connection()?;
+        if connection.authenticated_user_id.is_none() {
+            let initialization = self.task_send_gate("stand-in-owner:connection");
+            let _initializing = initialization.lock().await;
+            connection = self.require_runtime_connection()?;
+            if connection.authenticated_user_id.is_none() {
+                self.initialize_connection_service_owner().await?;
+                connection = self.require_runtime_connection()?;
+            }
+        }
+        let owner = Self::local_connection_user(&connection)?;
+        if context.request.extra["user_id"].as_i64() != Some(owner)
+            || credential.user_id != Some(owner)
+        {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "The calling conversation must belong to the connected account",
+            ));
+        }
+        Ok(Some(connection))
+    }
+
     async fn control_authorized_links(
         &self,
         context: &ControlContext,
@@ -315,7 +687,7 @@ impl RuntimeWorkRpcHandler {
         let (mut authorized, cloud): (Vec<_>, Vec<_>) =
             links.into_iter().partition(|link| !cloud_bound(link));
         let mut checks = stream::iter(cloud.into_iter().map(|link| async move {
-            let result = self.authorize_control_target(context, &link).await;
+            let result = self.authorize_read_target(context, &link).await;
             (link, result)
         }))
         .buffer_unordered(8);
@@ -421,7 +793,7 @@ impl RuntimeWorkRpcHandler {
                     return Err(AppIpcError::new(
                         "project_operation_required",
                         "Use project-space controls for this project-bound operation",
-                    ))
+                    ));
                 }
             };
             return self.control_backend(context, path, body).await;
@@ -441,6 +813,23 @@ impl RuntimeWorkRpcHandler {
             _ => Err(AppIpcError::new("not_found", "Unknown Wework operation")),
         }
     }
+}
+
+/// A task without a bound `execution` loop item has no cloud project context.
+const CLOUD_CONTEXT_MISSING: &str = "cloud_context_missing";
+
+fn backend_error_detail(body: &str) -> String {
+    let value =
+        serde_json::from_str::<Value>(body).unwrap_or_else(|_| Value::String(body.to_owned()));
+    let detail = value
+        .get("detail")
+        .or_else(|| value.get("message"))
+        .unwrap_or(&value);
+    let text = detail
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| detail.to_string());
+    text.chars().take(1000).collect()
 }
 
 fn restricted_execution(link: &RuntimeTaskLink) -> bool {
@@ -482,21 +871,44 @@ fn control_target_restriction(device: &str, task: &str, origin: Option<&Value>) 
 }
 
 fn cloud_bound(link: &RuntimeTaskLink) -> bool {
-    if link.runtime_handle["origin"]["projectStore"] == "local"
-        || link.runtime_handle["origin"]["project_store"] == "local"
-    {
+    let origin =
+        crate::runtime_work::util::runtime_origin(&link.runtime_handle).unwrap_or(&Value::Null);
+    if origin["projectStore"] == "local" || origin["project_store"] == "local" {
         return false;
     }
     link.runtime_handle
         .get("cloudProjectId")
         .or_else(|| link.runtime_handle.get("cloud_project_id"))
         .is_some_and(|v| !v.is_null())
-        || link.runtime_handle["origin"]
+        || origin
             .get("cloudProjectId")
-            .or_else(|| link.runtime_handle["origin"].get("cloud_project_id"))
+            .or_else(|| origin.get("cloud_project_id"))
             .is_some_and(|v| !v.is_null())
-        || link.runtime_handle["origin"]["projectStore"] == "cloud"
-        || link.runtime_handle["origin"]["project_store"] == "cloud"
+        || ["projectStore", "project_store"]
+            .iter()
+            .any(|key| matches!(origin[*key].as_str(), Some("backend" | "cloud")))
+}
+
+fn cloud_task_context_path(device: &str, task: &str) -> String {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("device_id", device)
+        .append_pair("task_id", task)
+        .finish();
+    format!("/v1/runtime-tasks/cloud-context?{query}")
+}
+
+fn authorize_cloud_context_response(context: &Value) -> Result<(), AppIpcError> {
+    if context["loop_item_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty())
+        && context["loop_item"]["can_view_detail"] != true
+    {
+        return Err(AppIpcError::new(
+            "permission_denied",
+            "The account cannot read the conversation's Issue",
+        ));
+    }
+    Ok(())
 }
 
 fn canonical_pr(raw: &str) -> Result<String, AppIpcError> {

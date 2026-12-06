@@ -261,10 +261,10 @@ describe('WeworkDesktopControlBridge', () => {
   test('registers an authenticated generic desktop instance and removes it on stop', async () => {
     const registryDirectory = await mkdtemp(join(tmpdir(), 'wework-control-'))
     directories.push(registryDirectory)
-    const executeJavaScript = vi.fn(async code => ({
-      ok: true,
-      inspected: code.includes('__WEWORK_INSPECT_OPTIONS__') === false,
-    }))
+    const executeJavaScript = vi.fn(async (code: string) => {
+      const payload = code.match(/^[ \t]*const (?:rawOptions|input) = (.+)$/m)?.[1]
+      return { ok: true, payload: JSON.parse(payload ?? 'null') }
+    })
     const bridge = new WeworkDesktopControlBridge({
       instanceId: 'plugin-development-example',
       instanceKind: 'core-dsh-plugin-development',
@@ -317,13 +317,26 @@ describe('WeworkDesktopControlBridge', () => {
       },
     })
 
-    const inspect = await fetch(`http://${record.address}/desktop`, {
-      method: 'POST',
-      headers: { ...headers, 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'inspect' }),
-    }).then(response => response.json())
-    expect(inspect).toMatchObject({ ok: true, data: { ok: true, inspected: true } })
-    expect(executeJavaScript).toHaveBeenCalledOnce()
+    const literal = "literal $& $$ $' $`"
+    for (const request of [
+      { action: 'inspect', options: { mode: literal } },
+      { action: 'fill', selector: '#field', text: literal },
+      { action: 'wait', text: literal },
+    ]) {
+      const response = await fetch(`http://${record.address}/desktop`, {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: JSON.stringify(request),
+      }).then(result => result.json())
+      expect(response).toMatchObject({
+        ok: true,
+        data: {
+          ok: true,
+          payload: request.action === 'inspect' ? request.options : { text: literal },
+        },
+      })
+    }
+    expect(executeJavaScript).toHaveBeenCalledTimes(3)
 
     await bridge.stop()
     await expect(readdir(registryDirectory)).resolves.toEqual([])
@@ -393,6 +406,44 @@ describe('WeworkDesktopControlBridge', () => {
     })
     expect(debuggerSession.detach).toHaveBeenCalledOnce()
     await bridge.stop()
+  })
+
+  test('connection package installation preserves the native decision', async () => {
+    const registryDirectory = await mkdtemp(join(tmpdir(), 'wework-control-connection-'))
+    directories.push(registryDirectory)
+    const installPlugin = vi
+      .fn()
+      .mockRejectedValue(new Error('Core plugin installation was cancelled'))
+    const bridge = new WeworkDesktopControlBridge({
+      instanceId: 'main',
+      instanceKind: 'main',
+      displayName: 'Wework',
+      projectRoot: null,
+      registryDirectory,
+      window: () => null,
+      installPlugin,
+    })
+    try {
+      await bridge.start()
+      const [filename] = await readdir(registryDirectory)
+      const record = JSON.parse(await readFile(join(registryDirectory, filename), 'utf8'))
+      const submit = (token: string, projectRoot: string) =>
+        fetch(`http://${record.address}/connection/install`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ projectRoot }),
+        })
+      expect((await submit('wrong-token', registryDirectory)).status).toBe(401)
+      expect((await (await submit(record.token, 'relative')).json()).ok).toBe(false)
+      expect(installPlugin).not.toHaveBeenCalled()
+      expect(await (await submit(record.token, registryDirectory)).json()).toEqual({
+        ok: false,
+        error: 'Core plugin installation was cancelled',
+      })
+      expect(installPlugin).toHaveBeenCalledOnce()
+    } finally {
+      await bridge.stop()
+    }
   })
 
   test('exposes only fixed Smart App verification actions', async () => {

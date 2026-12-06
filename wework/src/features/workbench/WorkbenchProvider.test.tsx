@@ -28,7 +28,7 @@ import {
   getArchivedCleanupError,
   resetArchivedConversationsSettingsStateForTest,
 } from '@/components/settings/archivedConversationsSettingsState'
-import { buildAutomationTaskOptions } from '@/features/automations/automationDraft'
+import { buildAutomationTaskOptions } from '../../../dsh/ui-automations/src/automationDraft'
 import {
   CloudConnectionContext,
   DISCONNECTED_STATE,
@@ -59,6 +59,7 @@ import {
 } from '@/lib/local-runtime-sidebar-identity'
 import {
   buildRuntimeTaskRoute,
+  navigateTo,
   parseRuntimeTaskRoute,
   WORKSPACE_NAVIGATION_EVENT,
 } from '@/lib/navigation'
@@ -67,6 +68,7 @@ import {
   appendRuntimeTerminalContext,
   resetRuntimeTerminalContextForTests,
 } from '@/lib/runtime-terminal-context'
+import { requestWorkbenchNewChat } from '@/lib/workbenchComposerFocus'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type {
   Attachment,
@@ -3132,7 +3134,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     clearRuntimeConversationCacheForTests()
   })
 
-  test('publishes background archive cleanup failures outside the settings page', async () => {
+  test('updates background archive cleanup errors outside the settings page', async () => {
     resetArchivedConversationsSettingsStateForTest()
     let onChanged: ChatStreamHandlers['onRuntimeWorkChanged']
     const services = createWorkbenchServices({
@@ -3153,6 +3155,25 @@ describe('WorkbenchProvider runtime tasks', () => {
       })
     )
     expect(getArchivedCleanupError()).toContain('Git metadata missing')
+    act(() =>
+      onChanged?.({
+        taskId: 'task-2',
+        deviceId: 'device-1',
+        archiveCleanup: {
+          workspacePath: '/managed/task-2/repo',
+          errors: ['Worktree still in use'],
+        },
+      })
+    )
+    act(() =>
+      onChanged?.({
+        taskId: 'task-1',
+        deviceId: 'device-1',
+        archiveCleanup: { workspacePath: '/managed/task-1/repo', errors: [] },
+      })
+    )
+    expect(getArchivedCleanupError()).not.toContain('Git metadata missing')
+    expect(getArchivedCleanupError()).toContain('Worktree still in use')
     resetArchivedConversationsSettingsStateForTest()
   })
 
@@ -3196,6 +3217,32 @@ describe('WorkbenchProvider runtime tasks', () => {
       return {}
     })
     localExecutorMocks.subscribeLocalExecutorEvents.mockResolvedValue(vi.fn())
+  })
+
+  test('passes the desktop layout preference to the cloud agent page with its login redirect', () => {
+    render(
+      <WorkspaceTabSurface
+        active
+        cloudWebUrl="https://example.com/login/oidc?access_token=test-token"
+        lifecycleStore={new RuntimeTaskLifecycleStore('agent-tab')}
+        services={createWorkbenchServices()}
+        tab={{
+          id: 'agent',
+          kind: 'agent',
+          title: 'Agent',
+          contentRoute: '/app/wegent/resource-library?type=agent',
+          fixed: true,
+        }}
+        user={{ id: 1, user_name: 'alice', email: 'a@b.c' }}
+      />
+    )
+    const frame = screen.getByTestId('app-iframe-wegent')
+    const url = new URL(frame.getAttribute('data-src')!)
+    expect(url.pathname).toBe('/login/oidc')
+    expect(url.searchParams.get('access_token')).toBe('test-token')
+    expect(url.searchParams.get('redirect')).toBe('/resource-library?type=agent')
+    expect(url.searchParams.get('wework_embed')).toBe('1')
+    expect(frame).not.toHaveClass('app-view-surface')
   })
 
   test('keeps the task tab mounted and refreshes work only on a change event', async () => {
@@ -7735,58 +7782,73 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
   })
 
-  test('starts a new task in the destination tab when requested from the plugin tab', async () => {
-    let activeTabId = 'task'
-    const user = { id: 1, user_name: 'alice', email: 'a@b.c' }
-    const taskServices = createWorkbenchServices()
-    const pluginServices = createWorkbenchServices()
-    render(
-      <WorkspaceTabActivityContext.Provider value={tabId => tabId === activeTabId}>
-        <section data-testid="destination-task-tab">
-          <WorkbenchProvider
-            taskRouteActive
-            user={user}
-            services={taskServices}
-            workspaceTabId="task"
-          >
-            <WorkbenchProbeSessionProvider>
-              <ProjectSendProbe />
-            </WorkbenchProbeSessionProvider>
-          </WorkbenchProvider>
-        </section>
-        <section data-testid="source-plugin-tab">
-          <WorkbenchProvider
-            taskRouteActive
-            user={user}
-            services={pluginServices}
-            workspaceTabId="plugins"
-          >
-            <WorkbenchProbeSessionProvider>
-              <ProjectSendProbe />
-            </WorkbenchProbeSessionProvider>
-          </WorkbenchProvider>
-        </section>
-      </WorkspaceTabActivityContext.Provider>
-    )
-    const taskTab = within(screen.getByTestId('destination-task-tab'))
-    const pluginTab = within(screen.getByTestId('source-plugin-tab'))
-    await userEvent.click(await taskTab.findByText('open project runtime task'))
-    expect(taskTab.getByTestId('current-runtime-task-address')).toHaveTextContent(
-      'device-1:runtime-a'
-    )
-    activeTabId = 'plugins'
-    const selectDestination = () => {
-      activeTabId = 'task'
+  test.each(['regular', 'local troubleshooting'])(
+    'opens a %s chat in the destination task tab',
+    async mode => {
+      let activeTabId = 'task'
+      const user = { id: 1, user_name: 'alice', email: 'a@b.c' }
+      const taskServices = createWorkbenchServices()
+      const pluginServices = createWorkbenchServices()
+      render(
+        <WorkspaceTabActivityContext.Provider value={tabId => tabId === activeTabId}>
+          <section data-testid="destination-task-tab">
+            <WorkbenchProvider
+              taskRouteActive
+              user={user}
+              services={taskServices}
+              workspaceTabId="task"
+            >
+              <WorkbenchProbeSessionProvider>
+                <ProjectSendProbe />
+              </WorkbenchProbeSessionProvider>
+            </WorkbenchProvider>
+          </section>
+          <section data-testid="source-plugin-tab">
+            <WorkbenchProvider
+              taskRouteActive
+              user={user}
+              services={pluginServices}
+              workspaceTabId="plugins"
+            >
+              <WorkbenchProbeSessionProvider>
+                <ProjectSendProbe />
+              </WorkbenchProbeSessionProvider>
+            </WorkbenchProvider>
+          </section>
+        </WorkspaceTabActivityContext.Provider>
+      )
+      const taskTab = within(screen.getByTestId('destination-task-tab'))
+      const pluginTab = within(screen.getByTestId('source-plugin-tab'))
+      await userEvent.click(await taskTab.findByText('open project runtime task'))
+      expect(taskTab.getByTestId('current-runtime-task-address')).toHaveTextContent(
+        'device-1:runtime-a'
+      )
+      activeTabId = 'plugins'
+      const selectDestination = () => {
+        activeTabId = 'task'
+      }
+      window.addEventListener(WORKSPACE_NAVIGATION_EVENT, selectDestination)
+      try {
+        if (mode === 'local troubleshooting') {
+          const initialInput = 'Troubleshoot this desktop problem'
+          act(() => {
+            navigateTo('/')
+            requestWorkbenchNewChat({ initialInput, localDeviceId: 'device-1' })
+          })
+          expect(taskTab.getByTestId('current-project-name')).toHaveTextContent('none')
+          expect(taskTab.getByTestId('standalone-device-id')).toHaveTextContent('device-1')
+          expect(taskTab.getByTestId('composer-input')).toHaveTextContent(initialInput)
+          expect(pluginTab.getByTestId('composer-input')).toBeEmptyDOMElement()
+        } else {
+          await userEvent.click(pluginTab.getByText('start new chat'))
+          expect(taskTab.getByTestId('current-project-name')).toHaveTextContent('Wegent')
+        }
+        expect(taskTab.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
+      } finally {
+        window.removeEventListener(WORKSPACE_NAVIGATION_EVENT, selectDestination)
+      }
     }
-    window.addEventListener(WORKSPACE_NAVIGATION_EVENT, selectDestination)
-    try {
-      await userEvent.click(pluginTab.getByText('start new chat'))
-      expect(taskTab.getByTestId('current-runtime-task-address')).toHaveTextContent('none')
-      expect(taskTab.getByTestId('current-project-name')).toHaveTextContent('Wegent')
-    } finally {
-      window.removeEventListener(WORKSPACE_NAVIGATION_EVENT, selectDestination)
-    }
-  })
+  )
 
   test('keeps a standalone new task unassigned when starting another new task', async () => {
     renderWorkbench(<ProjectSendProbe />)
@@ -19550,6 +19612,48 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('assistant-stopped-notice')).toHaveTextContent('已停止')
   })
 
+  test.each([false, true])(
+    'sends a recovering Goal follow-up without a guidance turn (running=%s)',
+    async running => {
+      const work = createRuntimeWork()
+      Object.assign(work.projects[0].deviceWorkspaces[0].tasks[0], {
+        runtime: 'codex',
+        running,
+        goalStatus: 'active',
+        goalExecutionStatus: 'recovering',
+      })
+      const api = createRuntimeWorkApiMock({
+        listRuntimeWork: vi.fn().mockResolvedValue(work),
+        getRuntimeGoal: vi.fn().mockResolvedValue({
+          accepted: true,
+          goal: createRuntimeGoal({ status: 'active' }),
+        }),
+        getRuntimeTranscript: vi.fn().mockResolvedValue({
+          taskId: 'runtime-a',
+          workspacePath: '/workspace/project-alpha',
+          runtime: 'codex',
+          messages: [],
+        }),
+      })
+      renderWorkbench(
+        <>
+          <RuntimeOpenProbe />
+          <FollowUpProbe />
+        </>,
+        createWorkbenchServices({ runtimeWorkApi: api as WorkbenchServices['runtimeWorkApi'] })
+      )
+      await userEvent.click(await screen.findByText('open runtime a'))
+      await waitFor(() =>
+        expect(screen.getByTestId('current-runtime-task-running')).toHaveTextContent('running')
+      )
+      await userEvent.click(screen.getByText('set follow-up'))
+      await userEvent.click(screen.getByTestId('capture-idle-follow-up-send'))
+      await userEvent.click(screen.getByText('send follow-up as guidance'))
+      await waitFor(() => expect(api.sendRuntimeMessage).toHaveBeenCalledTimes(1))
+      expect(api.guideRuntimeTask).not.toHaveBeenCalled()
+    }
+  )
+
   test('sends queued guidance through native runtime guidance without DB task context', async () => {
     let streamHandlers: ChatStreamHandlers = {}
     const subscribe = vi.fn((handlers: ChatStreamHandlers) => {
@@ -19939,7 +20043,7 @@ describe('WorkbenchProvider runtime tasks', () => {
           method: 'skills/list',
           params: {
             cwds: ['/workspace/runtime-device'],
-            forceReload: false,
+            forceReload: true,
           },
         }
       )
@@ -20056,5 +20160,193 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('runtime-open-messages')).not.toHaveTextContent(
       'stale runtime a output'
     )
+  })
+
+  test('shows pending message in blank split pane while prepareRuntimeModel is blocked and handles cancellation, failure, and handoff', async () => {
+    let prepareDeferred = deferred<boolean>()
+    const prepareRuntimeModel = vi.fn(() => prepareDeferred.promise)
+    const createRuntimeTask = vi.fn(async request => ({
+      accepted: true,
+      deviceId: 'device-1',
+      taskId: request.taskId,
+      workspacePath: '/workspace/project-alpha',
+      runtime: 'codex' as const,
+    }))
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      prepareRuntimeModel,
+      createRuntimeTask,
+      getRuntimeTranscript: vi.fn().mockResolvedValue({
+        taskId: 'runtime-left',
+        workspacePath: '/workspace/project-alpha',
+        runtime: 'codex',
+        messages: [],
+      }),
+      listRuntimeWork: vi.fn().mockResolvedValue(
+        createRuntimeWork({
+          projects: [
+            {
+              project: { id: 7, name: 'Wegent' },
+              deviceWorkspaces: [
+                {
+                  id: 22,
+                  projectId: 7,
+                  deviceId: 'device-1',
+                  deviceName: 'Project Device',
+                  deviceStatus: 'online',
+                  workspacePath: '/workspace/project-alpha',
+                  mapped: true,
+                  available: true,
+                  tasks: [
+                    {
+                      taskId: 'runtime-left',
+                      workspacePath: '/workspace/project-alpha',
+                      title: 'Left active task',
+                      runtime: 'codex',
+                      running: false,
+                      continuable: true,
+                    },
+                  ],
+                },
+              ],
+              totalTasks: 1,
+            },
+          ],
+        })
+      ),
+    })
+    const services = createWorkbenchServices({
+      deviceApi: {
+        listDevices: vi.fn().mockResolvedValue([createDevice({ device_type: 'local' })]),
+      } as Partial<WorkbenchServices['deviceApi']> as WorkbenchServices['deviceApi'],
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+    })
+
+    function SplitBlankPrepareProbe() {
+      const workbench = useWorkbench()
+      const leftTask: RuntimeTaskAddress = {
+        deviceId: 'device-1',
+        taskId: 'runtime-left',
+        workspacePath: '/workspace/project-alpha',
+        runtime: 'codex',
+      }
+      const leftPane = useWorkbenchPaneSession({
+        currentRuntimeTask: leftTask,
+        scopeKey: 'runtime:device-1:runtime-left',
+        debugSnapshotEnabled: false,
+      })
+      const blankPane = useWorkbenchPaneSession({
+        currentRuntimeTask: null,
+        scopeKey: 'blank:1',
+        debugSnapshotEnabled: false,
+      })
+      return (
+        <div>
+          <span data-testid="left-messages">
+            {leftPane.messages.map(m => `${m.id}:${m.status}:${m.content}`).join('|')}
+          </span>
+          <span data-testid="left-error">{leftPane.error ?? ''}</span>
+          <span data-testid="blank-messages">
+            {blankPane.messages.map(m => `${m.status}:${m.content}`).join('|')}
+          </span>
+          <span data-testid="blank-message-ids">{blankPane.messages.map(m => m.id).join('|')}</span>
+          <span data-testid="blank-sending">{blankPane.sending ? 'sending' : 'idle'}</span>
+          <span data-testid="blank-waiting">
+            {blankPane.waitingForAssistant ? 'waiting' : 'idle'}
+          </span>
+          <span data-testid="blank-input">{blankPane.getInput()}</span>
+          <span data-testid="blank-error">{blankPane.error ?? ''}</span>
+          <button
+            type="button"
+            onClick={() => {
+              void workbench.openRuntimeTask(leftTask)
+            }}
+          >
+            open left task
+          </button>
+          <button type="button" onClick={() => workbench.selectStandaloneDevice('device-1')}>
+            select device
+          </button>
+          <button type="button" onClick={() => blankPane.setInput('Blank prompt during prepare')}>
+            set blank input
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              blankPane.setInput('Newer blank draft while blocked')
+              blankPane.onDraftEdit()
+            }}
+          >
+            edit newer blank draft
+          </button>
+          <button type="button" onClick={() => void blankPane.send()}>
+            send blank
+          </button>
+        </div>
+      )
+    }
+
+    renderWorkbench(<SplitBlankPrepareProbe />, services)
+    await waitFor(() => expect(runtimeWorkApi.listRuntimeWork).toHaveBeenCalledTimes(1))
+    await userEvent.click(screen.getByText('select device'))
+    await userEvent.click(screen.getByText('open left task'))
+    await waitFor(() => expect(runtimeWorkApi.getRuntimeTranscript).toHaveBeenCalled())
+
+    // 1. Blocked prepareRuntimeModel: draft clears, pending message is immediately visible in blank pane.
+    await userEvent.click(screen.getByText('set blank input'))
+    await userEvent.click(screen.getByText('send blank'))
+    await waitFor(() => expect(prepareRuntimeModel).toHaveBeenCalledTimes(1))
+    expect(createRuntimeTask).not.toHaveBeenCalled()
+    expect(screen.getByTestId('blank-input')).toHaveTextContent('')
+    expect(screen.getByTestId('blank-sending')).toHaveTextContent('sending')
+    expect(screen.getByTestId('blank-waiting')).toHaveTextContent('waiting')
+    expect(screen.getByTestId('blank-messages')).toHaveTextContent(
+      'pending:Blank prompt during prepare'
+    )
+    expect(screen.getByTestId('left-messages')).toHaveTextContent('')
+
+    // 2. Cancelled prepareRuntimeModel (false): pending message clears, draft restores, error scopes to blank pane.
+    await act(async () => {
+      prepareDeferred.resolve(false)
+    })
+    await waitFor(() => expect(screen.getByTestId('blank-sending')).toHaveTextContent('idle'))
+    expect(createRuntimeTask).not.toHaveBeenCalled()
+    expect(screen.getByTestId('blank-messages')).toHaveTextContent('')
+    expect(screen.getByTestId('blank-waiting')).toHaveTextContent('idle')
+    expect(screen.getByTestId('blank-input')).toHaveTextContent('Blank prompt during prepare')
+    expect(screen.getByTestId('blank-error').textContent).not.toBe('')
+    expect(screen.getByTestId('left-error')).toHaveTextContent('')
+
+    // 3. Rejected prepareRuntimeModel while user edited a newer draft: pending message clears, newer draft preserved.
+    prepareDeferred = deferred<boolean>()
+    await userEvent.click(screen.getByText('send blank'))
+    await waitFor(() => expect(prepareRuntimeModel).toHaveBeenCalledTimes(2))
+    expect(screen.getByTestId('blank-messages')).toHaveTextContent(
+      'pending:Blank prompt during prepare'
+    )
+    await userEvent.click(screen.getByText('edit newer blank draft'))
+    await act(async () => {
+      prepareDeferred.reject(new Error('Model catalog sync failed'))
+    })
+    await waitFor(() => expect(screen.getByTestId('blank-sending')).toHaveTextContent('idle'))
+    expect(screen.getByTestId('blank-messages')).toHaveTextContent('')
+    expect(screen.getByTestId('blank-input')).toHaveTextContent('Newer blank draft while blocked')
+    expect(screen.getByTestId('blank-error')).toHaveTextContent('Model catalog sync failed')
+
+    // 4. Successful prepareRuntimeModel: hands off same optimistic message id to created task and clears draftMessages.
+    prepareDeferred = deferred<boolean>()
+    await userEvent.click(screen.getByText('send blank'))
+    await waitFor(() => expect(prepareRuntimeModel).toHaveBeenCalledTimes(3))
+    const pendingMessageId = screen.getByTestId('blank-message-ids').textContent
+    expect(pendingMessageId).toMatch(/^runtime-local-pane-/)
+    expect(screen.getByTestId('blank-messages')).toHaveTextContent(
+      'pending:Newer blank draft while blocked'
+    )
+    await act(async () => {
+      prepareDeferred.resolve(true)
+    })
+    await waitFor(() => expect(createRuntimeTask).toHaveBeenCalledTimes(1))
+    expect(createRuntimeTask.mock.calls[0]?.[0]?.clientUserMessageId).toBe(pendingMessageId)
+    await waitFor(() => expect(screen.getByTestId('blank-sending')).toHaveTextContent('idle'))
+    expect(screen.getByTestId('blank-messages')).toHaveTextContent('')
   })
 })

@@ -130,6 +130,12 @@ class InstalledPluginService:
             spec["description"] = request.description
         if request.updatePolicy is not None:
             source = spec.get("source") if isinstance(spec.get("source"), dict) else {}
+            if (
+                request.updatePolicy == "auto"
+                and (spec.get("sourcePayload") or {}).get("confirmedRelease")
+                is not None
+            ):
+                raise HTTPException(409, "PLUGIN_RELEASE_CONFIRMATION_REQUIRED")
             if request.updatePolicy == "auto" and (
                 source.get("type") != "marketplace"
                 or not isinstance(spec.get("pluginId"), int)

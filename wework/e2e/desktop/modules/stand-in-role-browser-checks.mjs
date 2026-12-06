@@ -35,7 +35,7 @@ const BROWSER_APPROVAL_FIXTURE = '/role-browser-approval-fixture'
 const BROWSER_COOKIE = 'wework_role_browser_e2e=present'
 
 export function createNativeProfileWaiter(executorLog, uiTimeoutMs) {
-  return (taskId, profile, fromOffset = 0) =>
+  return (taskId, profile, fromOffset = 0, { reviewer = 'user', threadId } = {}) =>
     storyUntil(
       async () =>
         (await readFile(executorLog, 'utf8'))
@@ -46,10 +46,11 @@ export function createNativeProfileWaiter(executorLog, uiTimeoutMs) {
         lines.some(
           line =>
             line.includes(String.raw`\"id\":\"${profile}\"`) &&
-            line.includes(String.raw`reviewer="\"user\""`)
+            line.includes(String.raw`reviewer="\"${reviewer}\""`) &&
+            (!threadId || line.includes(` thread_id=${threadId} `))
         ),
       uiTimeoutMs,
-      `Task ${taskId} must run with native profile ${profile} and the human reviewer`
+      `Task ${taskId} must run with native profile ${profile} and reviewer ${reviewer}`
     )
 }
 
