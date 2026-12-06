@@ -6462,13 +6462,10 @@ fn configure_managed_mcp_server(
     }
     append_managed_mcp_config(server_name, config, &mut launch.config_overrides);
     if stand_in_approval::uses_source_reviewer(request) && !external_work::applies(request) {
-        let mode = if server_name != crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME
-            && stand_in_approval::native_reviewer(request) == Some("user")
-        {
-            "writes"
-        } else {
-            "approve"
-        };
+        let mode = stand_in_approval::managed_server_approval_mode(
+            server_name,
+            stand_in_approval::native_reviewer(request),
+        );
         let key = toml_key_path(&["mcp_servers", server_name]);
         launch.config_overrides.push(format!(
             "{key}.default_tools_approval_mode={}",

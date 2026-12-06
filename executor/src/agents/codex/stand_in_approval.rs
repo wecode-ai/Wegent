@@ -45,6 +45,14 @@ pub(super) fn requires_single_approval(request: &ExecutionRequest) -> bool {
         || (uses_source_reviewer(request) && native_reviewer(request) == Some("user"))
 }
 
+pub(super) fn managed_server_approval_mode(server: &str, reviewer: Option<&str>) -> &'static str {
+    if server == crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME || reviewer != Some("user") {
+        "approve"
+    } else {
+        "writes"
+    }
+}
+
 fn reviewer_for_command_mode(mode: &str) -> &'static str {
     if mode == "ai" {
         "auto_review"
@@ -140,7 +148,7 @@ pub(super) fn stand_in_mcp_approval_overrides(
     }
     let mut result = Vec::new();
     let assistant = uses_source_reviewer(request);
-    let automatic = assistant && native_reviewer(request) == Some("auto_review");
+    let reviewer = native_reviewer(request);
     for (name, tools) in servers {
         // Preserve non-secret stdio transport and instance-home binding for Wegent-managed
         // connector MCP so an external connectors.clear removing [mcp_servers.wegent_apps] from
@@ -190,11 +198,10 @@ pub(super) fn stand_in_mcp_approval_overrides(
                         == crate::protocol::StandInPermissionMode::FullAccess
                 });
         let browser_restricted_task = is_browser && request.stand_in_task_permissions.is_some();
-        let mode = if name == crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME
-            || browser_owner_approved
-            || (automatic && super::runtime_capabilities::codex_mcp::is_managed_server(&name))
-        {
+        let mode = if browser_owner_approved {
             "approve"
+        } else if super::runtime_capabilities::codex_mcp::is_managed_server(&name) {
+            managed_server_approval_mode(&name, reviewer)
         } else if browser_restricted_task {
             "writes"
         } else if assistant {
@@ -399,7 +406,7 @@ mod tests {
         for (command_approval, reviewer, built_in_mode) in [
             (None, "auto_review", "approve"),
             (Some(StandInCommandApproval::Ai), "auto_review", "approve"),
-            (Some(StandInCommandApproval::Manual), "user", "prompt"),
+            (Some(StandInCommandApproval::Manual), "user", "writes"),
         ] {
             request.stand_in_task_permissions = Some(StandInTaskPermissions {
                 command_approval,
