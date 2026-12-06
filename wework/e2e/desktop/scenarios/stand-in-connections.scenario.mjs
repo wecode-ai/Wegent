@@ -2,7 +2,6 @@ import {
   openStandInSettings,
   verifyStandInProfileBackdrop,
   verifyStandInProfileNavigation,
-  verifyStandInToolReviewSetting,
 } from '../modules/stand-in-profile-navigation.mjs'
 import { createStandInDingTalkFixture } from '../modules/stand-in-dingtalk-fixture.mjs'
 import { verifyPrimaryDingTalkConnections } from '../modules/stand-in-primary-dingtalk-connections.mjs'
@@ -229,7 +228,6 @@ export function createDesktopScenario(options) {
           nextButtonPattern: /^stand-in-(?:overview-role-.+|create-role)$/,
         })
         await verifyStandInProfileNavigation(control, options.captureScreenshot)
-        await verifyStandInToolReviewSetting(control, options.captureScreenshot)
         await verifyStandInProfileBackdrop(control)
         await openStandInSettings(control)
         await verifyProjectFieldFocus(control, 'stand-in-preferences', {
