@@ -105,10 +105,10 @@ export function createDesktopScenario({
         is_active: true,
       })
       const device = await selectDevice(cloud)
-      // App installations route through their record ID. The Cloud device API
-      // reports its canonical executor address as the Socket.IO device ID.
+      // App installations route through their execution target. Cloud device IDs
+      // already identify the registered executor.
       const executionTargetId =
-        device.device_type === 'app' ? device.execution_target_id : device.socket_device_id
+        device.device_type === 'app' ? device.execution_target_id : device.device_id
       assert.ok(executionTargetId, 'The selected device must expose its execution route')
       const send = (turn, taskId) =>
         post('/api/device-chat/tasks', {

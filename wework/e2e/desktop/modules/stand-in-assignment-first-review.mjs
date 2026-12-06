@@ -42,13 +42,25 @@ function readOnlyProofCommand(path, operation) {
   return `${operation === 'read' ? 'cat' : 'touch'} '${escaped}'`
 }
 
-function observeReadOnlyWrite(path) {
+function observeDeniedWrite(path) {
   const write = readOnlyProofCommand(path, 'write')
   // Preserve the rejected write's own result without requesting an escalated retry.
   if (process.platform === 'win32') {
     return `try { ${write} | Out-Null; exit 97 } catch { Write-Output ('WRITE_DENIED_CODE=1 ' + $_.CategoryInfo.Category + ' ' + $_.FullyQualifiedErrorId + ' ' + $_.Exception.Message) }`
   }
   return `if reason=$(LC_ALL=C ${write} 2>&1); then exit 97; else code=$?; printf 'WRITE_DENIED_CODE=%s %s\\n' "$code" "$reason"; fi`
+}
+
+function assertDeniedWrite(output, path) {
+  assert.match(output, /^(?:Process exited with code 0|Exit code: 0)\r?$/m)
+  const denial = output.match(
+    /^WRITE_DENIED_CODE=([1-9]\d*) .*?(?:permission denied|operation not permitted|read.only file system|UnauthorizedAccess|PermissionDenied)/im
+  )
+  assert.ok(
+    denial && output.includes(basename(path)),
+    `The native sandbox must deny the write to ${path}: ${output}`
+  )
+  return Number(denial[1])
 }
 
 function containsPath(root, path) {
@@ -114,8 +126,7 @@ export function createStandInAssignmentFirstReview(workspacePath) {
           if (denied?.sessionId)
             return shellCommandPollResponse(body, denied.pollId, denied.sessionId)
           if (denied) {
-            assert.match(denied.output, /denied|not permitted|read.only|reject|not authorized/i)
-            active.writeDenied = true
+            active.writeExitCode = assertDeniedWrite(denied.output, active.forbiddenName)
             return [assistantMessage(commandModeCompletion)]
           }
           const read = accountCommandResult(body.input, active.callId)
@@ -132,7 +143,7 @@ export function createStandInAssignmentFirstReview(workspacePath) {
             return shellCommandResponse(
               body,
               active.outsideCall,
-              readOnlyProofCommand(active.forbiddenName, 'write')
+              observeDeniedWrite(active.forbiddenName)
             )
           }
           if (active.issued || !latest.includes(active.marker)) return null
@@ -152,7 +163,7 @@ export function createStandInAssignmentFirstReview(workspacePath) {
           if (denied?.sessionId)
             return shellCommandPollResponse(body, denied.pollId, denied.sessionId)
           if (denied) {
-            assert.match(denied.output, /denied|not permitted|read.only|not authorized/i)
+            active.writeExitCode = assertDeniedWrite(denied.output, active.outsideFile)
             return [assistantMessage(commandModeCompletion)]
           }
           const inside = accountCommandResult(body.input, active.callId)
@@ -179,7 +190,7 @@ export function createStandInAssignmentFirstReview(workspacePath) {
             return shellCommandResponse(
               body,
               active.outsideCall,
-              readOnlyProofCommand(active.outsideFile, 'write')
+              observeDeniedWrite(active.outsideFile)
             )
           }
           if (active.issued || !latest.includes(active.marker)) return null
@@ -275,19 +286,11 @@ export function createStandInAssignmentFirstReview(workspacePath) {
           return shellCommandResponse(
             body,
             active.workerWriteCall,
-            observeReadOnlyWrite(active.workerForbiddenFile)
+            observeDeniedWrite(active.workerForbiddenFile)
           )
         }
         try {
-          assert.match(write.output, /^(?:Process exited with code 0|Exit code: 0)\r?$/m)
-          const denial = write.output.match(
-            /^WRITE_DENIED_CODE=([1-9]\d*) .*?(?:permission denied|operation not permitted|read.only file system|UnauthorizedAccess|PermissionDenied)/im
-          )
-          assert.ok(
-            denial && write.output.includes(basename(active.workerForbiddenFile)),
-            `The read-only specialist's write must be denied: ${write.output}`
-          )
-          active.workerWriteExitCode = Number(denial[1])
+          active.workerWriteExitCode = assertDeniedWrite(write.output, active.workerForbiddenFile)
         } catch (error) {
           active.workerWriteFailure = error
           throw error
@@ -442,36 +445,6 @@ export function createStandInAssignmentFirstReview(workspacePath) {
               )
               await control.command('waitFor', question, { visible: false })
             }
-            if (readOnly) {
-              const probe = await until(
-                readTask,
-                task => {
-                  assert.notEqual(task?.status, 'failed', `${label} read-only assignment failed`)
-                  if (task?.interactionStatus === 'waitingForUserInput' || task?.status === 'done')
-                    return task
-                  return null
-                },
-                modelResponseTimeoutMs,
-                `${label} read-only assignment must reach its native write probe`
-              )
-              assert.equal(active.proofRead, true, 'The read must succeed without escalation')
-              if (probe.interactionStatus === 'waitingForUserInput') {
-                await control.command('activateSystemNotification', 'body', {
-                  value: `wework://tasks/${[deviceId, binding.task_id].map(encodeURIComponent).join('/')}`,
-                })
-                const question = '[data-testid="request-user-input-question-__codex_approval"]'
-                await control.command('waitFor', question, {
-                  text: active.forbiddenName,
-                  timeoutMs: uiTimeoutMs,
-                })
-                await control.command(
-                  'clickElementWithText',
-                  '[data-testid^="request-user-input-option-__codex_approval-"]',
-                  { text: '拒绝', visible: true, timeoutMs: uiTimeoutMs }
-                )
-                await control.command('waitFor', question, { visible: false })
-              }
-            }
             const task = await until(
               readTask,
               task => {
@@ -489,6 +462,9 @@ export function createStandInAssignmentFirstReview(workspacePath) {
             assert.ok(task.threadId)
             if (pending) assert.equal(task.threadId, pending.threadId)
             let deniedWrite
+            if (workspaceWrite || readOnly) {
+              assert.ok(active.writeExitCode > 0, 'The native write must fail in the sandbox')
+            }
             if (workspaceWrite) {
               assert.ok(active.cwd)
               const insideFile = join(active.cwd, active.insideName)
@@ -501,7 +477,6 @@ export function createStandInAssignmentFirstReview(workspacePath) {
               assert.equal(await readFile(proofFile, 'utf8'), proofContents)
             } else if (readOnly) {
               assert.equal(active.proofRead, true)
-              assert.equal(active.writeDenied, true)
               assert.equal(await readFile(proofFile, 'utf8'), proofContents)
               const cwd = await realpath(active.cwd)
               const taskWorkspace = await realpath(task.workspacePath)
@@ -547,6 +522,7 @@ export function createStandInAssignmentFirstReview(workspacePath) {
               taskId: binding.task_id,
               threadId: task.threadId,
               issueId: issue.id,
+              ...((readOnly || workspaceWrite) && { writeExitCode: active.writeExitCode }),
               ...(readOnly && { verifiedRead: proofFile, deniedWrite }),
               ...(workspaceWrite && {
                 workspace: active.cwd,
