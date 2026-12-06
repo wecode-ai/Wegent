@@ -10,6 +10,7 @@ from sqlalchemy import (
     JSON,
     Boolean,
     Column,
+    Computed,
     DateTime,
     ForeignKey,
     Index,
@@ -25,7 +26,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import column_property
+from sqlalchemy.orm import column_property, deferred
 from sqlalchemy.sql import func
 
 from app.core.provider_credentials import mask_provider_config
@@ -169,7 +170,26 @@ class LoopNode(Base):
     deleted_at = Column(DateTime, nullable=True, index=True)
 
     __mapper_args__ = {"polymorphic_on": resource_type, "polymorphic_identity": "node"}
+    assignment_event = deferred(
+        Column(
+            Boolean,
+            Computed(
+                "CASE WHEN resource_type = 'comment' AND "
+                "JSON_EXTRACT(metadata, '$.event_type') = 'assignment' "
+                "THEN 1 ELSE 0 END",
+                persisted=False,
+            ),
+        ),
+        raiseload=True,
+    )
+
     __table_args__ = (
+        Index(
+            "idx_loop_items_assignment_history",
+            "loop_item_id",
+            "resource_type",
+            "assignment_event",
+        ),
         Index("idx_loop_items_project_type", "cloud_project_id", "resource_type"),
         Index("idx_loop_items_parent_type", "parent_id", "resource_type", "sort_order"),
         Index(

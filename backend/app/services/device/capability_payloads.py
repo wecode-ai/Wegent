@@ -453,7 +453,9 @@ class CapabilityPayloadResolver:
     ) -> dict[int, int]:
         if not device_id or not installed_rows:
             return {}
-        rows_by_installed_id = plugin_device_rows(db, user_id, device_id)
+        rows_by_installed_id = plugin_device_rows(
+            db, user_id, device_id, installed_ids=[row.id for row in installed_rows]
+        )
         overrides: dict[int, int] = {}
         for installed in installed_rows:
             release_id = installed.json.get("spec", {}).get("releaseId")

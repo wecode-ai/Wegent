@@ -43,19 +43,6 @@ impl<'a, M: Mysql> LoopItemRepository<'a, M> {
         Ok(rows.into_iter().map(|row| row.id).collect())
     }
 
-    /// `issue_assignment_service._active_events` ->
-    /// `active_for_issues` -> `_assignment_comments(for_update=False)`: the item's
-    /// assignment-event comment rows in activity order, read through the shared
-    /// inlined-`IN` form.
-    pub async fn list_item_comments(&self, item_id: &str) -> MysqlResult<Vec<CommentRow>> {
-        self.mysql
-            .fetch_all(
-                assignment_comments_query(std::slice::from_ref(&item_id.to_string())),
-                (),
-            )
-            .await
-    }
-
     /// `issue_assignment_service.active_for_issues(db, issue_ids)`
     /// (`app/services/issue_assignments.py:110-122`): one batch read of the
     /// assignment-event comments for every eligible item, keyed by item id and
@@ -69,7 +56,7 @@ impl<'a, M: Mysql> LoopItemRepository<'a, M> {
         }
         let rows: Vec<CommentRow> = self
             .mysql
-            .fetch_all(assignment_comments_query(item_ids), ())
+            .fetch_all(assignment_comments_query(item_ids.len()), item_ids.to_vec())
             .await?;
         let mut grouped: std::collections::HashMap<String, Vec<CommentRow>> =
             std::collections::HashMap::new();
@@ -84,12 +71,7 @@ impl<'a, M: Mysql> LoopItemRepository<'a, M> {
     /// Read assignment history without initializing or locking the active index.
     pub async fn list_assignment_comments(&self, item_id: &str) -> MysqlResult<Vec<CommentRow>> {
         self.mysql
-            .fetch_all(
-                ordered_comments_query(
-                    "AND JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, '$.event_type')) = 'assignment'",
-                ),
-                (item_id,),
-            )
+            .fetch_all(assignment_comments_query(1), (item_id,))
             .await
     }
 

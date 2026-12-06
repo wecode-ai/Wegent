@@ -59,6 +59,7 @@ CREATE TABLE loop_items (
   completed_at DATETIME,
   delivered_at DATETIME,
   deleted_at DATETIME,
+  assignment_event TINYINT GENERATED ALWAYS AS (CASE WHEN resource_type = 'comment' AND JSON_EXTRACT(metadata, '$.event_type') = 'assignment' THEN 1 ELSE 0 END) VIRTUAL,
   PRIMARY KEY (id),
   UNIQUE (public_id),
   UNIQUE (project_key),
