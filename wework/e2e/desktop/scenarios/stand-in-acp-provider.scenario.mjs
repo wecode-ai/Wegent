@@ -1,4 +1,4 @@
-import { verifyAcpCollaboration } from '../modules/acp-collaboration.mjs'
+import { verifyAcpCollaboration } from '../modules/local-issue-dispatch.mjs'
 import {
   createDesktopScenario as createAcpConversation,
   prepareOpenCodeModel,

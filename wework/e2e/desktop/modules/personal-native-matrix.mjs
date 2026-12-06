@@ -134,7 +134,7 @@ export function personalNativeMatrix({
       const capabilities = await Promise.all(
         [1, 2].map(slot => installPersonalBotCapability(cloud, resultDir, slot, probe))
       )
-      await verifyMatrix(control, cloud, userId, capabilities, probe)
+      return await verifyMatrix(control, cloud, userId, capabilities, probe)
     } finally {
       await probe.close()
     }
@@ -413,7 +413,7 @@ export function personalNativeMatrix({
       )
       cell = null
     }
-    if (!adopted) return
+    if (!adopted) return model
     const deliveries = Object.keys(adopted.sources).map(id => {
       const cell = cells.find(cell => cell.id === id)
       const run = evidence.find(run => run.teamRef === cell.teamRef)

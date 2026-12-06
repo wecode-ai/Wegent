@@ -22,19 +22,19 @@ export const ACP_ISSUE_PROMPT = 'Verify the local collaboration ACP execution.'
 export const ACP_ISSUE_RESULT = 'OpenCode completed the assigned ACP issue.'
 const scoped = id => `${CONTENT} ${testId(id)}`
 
-async function selectAcpAgentModel(control, providerId, model, timeoutMs) {
+async function selectAgentModel(control, { runtime, runtimeLabel, modelKey }, timeoutMs) {
   const prefix = 'cloud-project-chat-agent'
   const environment = testId(`${prefix}-environment`)
-  const runtime = testId(`${prefix}-runtime`)
+  const runtimeSelector = testId(`${prefix}-runtime`)
   const modelSelector = testId(`${prefix}-model`)
   const configuredDevice = `${testId(`${prefix}-environment-menu`)} [role="option"]:not([data-testid$="policy:project_pool"]):not([data-testid$="policy:user_select"])`
-  const identity = JSON.stringify(['acp', providerId, model])
+  const identity = JSON.stringify(modelKey)
   const modelOption = `${testId(`${prefix}-model-menu`)} [role="option"][data-value='${identity}']`
   await setAgentRuntimeExpanded(control, `${prefix}-editor`, true, timeoutMs)
   await control.command('clickWhenEnabled', environment)
   await control.command('clickWhenEnabled', configuredDevice)
-  await control.command('select', runtime, { value: 'acp', timeoutMs })
-  await control.command('waitFor', runtime, { text: 'ACP', timeoutMs })
+  await control.command('select', runtimeSelector, { value: runtime, timeoutMs })
+  await control.command('waitFor', runtimeSelector, { text: runtimeLabel, timeoutMs })
   await control.command('scrollIntoView', modelSelector)
   await control.command('setExpanded', modelSelector, { value: 'true', timeoutMs, visible: true })
   await control.command('waitFor', modelOption, { timeoutMs })
@@ -43,19 +43,23 @@ async function selectAcpAgentModel(control, providerId, model, timeoutMs) {
   await control.command('waitFor', `${modelSelector}[data-value='${identity}']`, { timeoutMs })
 }
 
-async function setupAssignedAgent(control, rpc, providerId, model, timeoutMs, capture, agentName) {
+async function setupAssignedAgent(
+  control,
+  rpc,
+  { selection, timeoutMs, capture, agentName, projectName, modelScreenshot }
+) {
   await control.command('clickWhenEnabled', testId('workspace-tab-select-fixed-board'))
-  await createLocalCollaborationProject(control, CONTENT, PROJECT)
+  await createLocalCollaborationProject(control, CONTENT, projectName)
   await configureFirstProjectExecutionEnvironment(control, CONTENT, timeoutMs)
-  const project = (await rpc('projects.list', {})).find(candidate => candidate.name === PROJECT)
+  const project = (await rpc('projects.list', {})).find(candidate => candidate.name === projectName)
   assert.ok(project, 'The local collaboration project must be persisted')
   await openWorkspaceAgentConfiguration(control, CONTENT, 'wework-local-workspace')
   await openProjectAgentCreator(control, scoped('project-agent-add'), timeoutMs)
   await control.command('fill', testId('cloud-project-chat-agent-display-name'), {
     value: agentName,
   })
-  await selectAcpAgentModel(control, providerId, model, timeoutMs)
-  await capture('acp-conversation-08-collaboration-model.png')
+  await selectAgentModel(control, selection, timeoutMs)
+  await capture(modelScreenshot)
   await control.command('clickWhenEnabled', testId('cloud-project-chat-agent-save'))
   await control.command('waitFor', testId('cloud-project-chat-agent-editor'), { visible: false })
   const sourceRow = await waitForTestIdByText(
@@ -94,29 +98,31 @@ async function createAssignedIssue(control, sourceId, timeoutMs, issuePrompt, is
   })
 }
 
-export async function verifyAcpCollaboration(
+export async function verifyLocalIssueDispatch(
   control,
   {
-    providerId,
-    model,
+    selection,
     timeoutMs,
     capture,
-    agentName = AGENT,
-    issuePrompt = ACP_ISSUE_PROMPT,
-    issueReply = ACP_ISSUE_RESULT,
+    agentName,
+    projectName,
+    issuePrompt,
+    issueReply,
+    modelScreenshot,
+    replyScreenshot,
+    verifyModel,
     issueDescription = 'Respond with the result of this isolated verification in the Issue activity.',
   }
 ) {
   const rpc = (method, params) => requestExecutor(control, method, params, timeoutMs)
-  const { project, sourceId } = await setupAssignedAgent(
-    control,
-    rpc,
-    providerId,
-    model,
+  const { project, sourceId } = await setupAssignedAgent(control, rpc, {
+    selection,
     timeoutMs,
     capture,
-    agentName
-  )
+    agentName,
+    projectName,
+    modelScreenshot,
+  })
   await createAssignedIssue(control, sourceId, timeoutMs, issuePrompt, issueDescription)
   const issue = (await rpc('todos.list', { project_id: project.id })).find(
     row => row.title === issuePrompt
@@ -135,8 +141,8 @@ export async function verifyAcpCollaboration(
     timeoutMs
   )
   const { task } = await rpc('runtime.tasks.get', { taskId: execution.runtime_task_id })
-  assert.equal(task?.runtime, 'acp')
-  assert.equal(task.modelSelection?.options?.providerInstanceId, providerId)
+  assert.equal(task?.runtime, selection.runtime)
+  verifyModel(task.modelSelection)
   const replyId = await waitForTestIdByText(
     control,
     scoped('cloud-task-activity-list'),
@@ -147,5 +153,20 @@ export async function verifyAcpCollaboration(
   const reply = scoped(replyId)
   await control.command('scrollIntoView', reply)
   await control.command('waitFor', reply, { text: issueReply, visible: true, timeoutMs })
-  await capture('acp-conversation-09-collaboration-result.png')
+  await capture(replyScreenshot)
+  return { issueId: issue.id, taskId: execution.runtime_task_id }
+}
+
+export function verifyAcpCollaboration(control, { providerId, model, ...options }) {
+  return verifyLocalIssueDispatch(control, {
+    agentName: AGENT,
+    projectName: PROJECT,
+    issuePrompt: ACP_ISSUE_PROMPT,
+    issueReply: ACP_ISSUE_RESULT,
+    ...options,
+    selection: { runtime: 'acp', runtimeLabel: 'ACP', modelKey: ['acp', providerId, model] },
+    modelScreenshot: 'acp-conversation-08-collaboration-model.png',
+    replyScreenshot: 'acp-conversation-09-collaboration-result.png',
+    verifyModel: selection => assert.equal(selection?.options?.providerInstanceId, providerId),
+  })
 }

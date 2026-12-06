@@ -8,7 +8,7 @@
     "executor/src/runtime_work/handler/acp_providers.rs",
     "executor/src/runtime_work/handler/acp_turns.rs",
     "wework/dsh/ui-core-settings/src/ConversationProvidersSettings.tsx",
-    "wework/e2e/desktop/modules/acp-collaboration.mjs",
+    "wework/e2e/desktop/modules/local-issue-dispatch.mjs",
     "wework/scripts/lib/codex-free-installation.mjs",
     "executor/src/runtime_work/codex_global_state.rs",
     "executor/src/runtime_work/codex_global_state/**",
