@@ -102,7 +102,7 @@ export function QuestionDiscussionTabPanel({
   const session = store?.sessions[key]
   if (!session) return null
   return (
-    <div data-testid="question-discussion-sidebar" className="h-full min-h-0">
+    <div data-testid="question-discussion-sidebar" className="h-full min-h-0 w-full min-w-0">
       <QuestionDiscussionPanel
         key={`${store.accountKey}:${key}`}
         sessionKey={key}
@@ -218,7 +218,7 @@ function QuestionDiscussionPanel({
     }
   }
   return (
-    <div hidden={!open} aria-hidden={!open} inert={!open} className="h-full min-h-0">
+    <div hidden={!open} aria-hidden={!open} inert={!open} className="h-full min-h-0 w-full min-w-0">
       <div
         ref={panelRef}
         role="region"
@@ -273,7 +273,7 @@ function QuestionDiscussionPanel({
                     density="compact"
                     id={`${id}-question`}
                     data-testid="question-discussion-question"
-                    className="block w-full min-w-0 max-w-full"
+                    className="flex w-full min-w-0 max-w-full"
                   />
                   <SelectContent>
                     {answerQuestions.map(question => (

@@ -420,7 +420,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
     >
       {renderTabsInTitlebar ? <TitlebarRightPanelPortal>{tabBar}</TitlebarRightPanelPortal> : null}
       {renderTabsInTitlebar ? null : tabBar}
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 min-w-0 flex-1">
         {!isRightWorkspaceChatTab(activeView) && activeView === 'launcher' ? (
           <RightWorkspaceLauncher
             canOpenReview={canOpenReview}
@@ -700,7 +700,10 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
           return (
             <div
               key={tab}
-              className={cn('min-h-0 flex-1 flex-col', activeView === tab ? 'flex' : 'hidden')}
+              className={cn(
+                'min-h-0 min-w-0 flex-1 flex-col',
+                activeView === tab ? 'flex' : 'hidden'
+              )}
             >
               <CentralHarnessTerminal
                 sessionId={session.sessionId}
@@ -716,7 +719,10 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
         {openTabs.filter(isQuestionDiscussionTab).map(tab => (
           <div
             key={tab}
-            className={cn('min-h-0 flex-1 flex-col', activeView === tab ? 'flex' : 'hidden')}
+            className={cn(
+              'min-h-0 min-w-0 flex-1 flex-col',
+              activeView === tab ? 'flex' : 'hidden'
+            )}
           >
             <QuestionDiscussionTabPanel
               tab={tab}
@@ -730,7 +736,10 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
           .map(panel => (
             <div
               key={panel.id}
-              className={cn('min-h-0 flex-1 flex-col', activeView === panel.id ? 'flex' : 'hidden')}
+              className={cn(
+                'min-h-0 min-w-0 flex-1 flex-col',
+                activeView === panel.id ? 'flex' : 'hidden'
+              )}
             >
               <McpAppPanelSlot panel={panel} />
             </div>
@@ -743,7 +752,10 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
             <div
               key={tab}
               data-testid={`right-workspace-extension-panel-${descriptor.id}`}
-              className={cn('min-h-0 flex-1 flex-col', activeView === tab ? 'flex' : 'hidden')}
+              className={cn(
+                'min-h-0 min-w-0 flex-1 flex-col',
+                activeView === tab ? 'flex' : 'hidden'
+              )}
             >
               <DshSidebarExtensionPanel
                 descriptor={descriptor}

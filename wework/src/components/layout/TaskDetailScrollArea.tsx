@@ -56,11 +56,11 @@ export function TaskDetailScrollArea({
         style={{
           overflowX: 'hidden',
           overflowY: hasConversation ? 'auto' : 'hidden',
-          ...(lockViewportWidth ? { width: `${viewportWidth}px`, maxWidth: '100%' } : undefined),
+          ...(lockViewportWidth ? { width: `${viewportWidth}px` } : undefined),
         }}
         className={cn(
           'relative flex h-full min-h-0 scrollbar-none [overflow-anchor:none]',
-          lockViewportWidth ? 'mx-auto shrink-0' : 'min-w-0 flex-1',
+          lockViewportWidth ? 'shrink-0' : 'min-w-0 flex-1',
           hasConversation && 'flex-col',
           showPageTopBar && 'pt-11'
         )}
