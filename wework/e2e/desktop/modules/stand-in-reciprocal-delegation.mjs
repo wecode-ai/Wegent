@@ -211,6 +211,7 @@ export async function runReciprocalDelegation({
   start,
   waitForOwnerResult,
   evidencePath,
+  afterVerify,
 }) {
   let verified = false
   try {
@@ -221,6 +222,7 @@ export async function runReciprocalDelegation({
     await waitForOwnerResult()
     const evidence = await delegation.verify({ ...verification, ...address })
     await writeFile(evidencePath, JSON.stringify(evidence, null, 2))
+    await afterVerify?.(address)
     verified = true
   } finally {
     await delegation.cleanup(fixture).catch(error => {
@@ -321,11 +323,11 @@ export function createReciprocalDelegation(workerResult, parentResult, root = nu
         timeoutMs,
         'The cloud owner did not receive the final result from the local worker'
       ),
-    startOwner: userId =>
+    startOwner: (userId, message = root.message) =>
       ownerDevice.rpc('runtime.stand_in.conversation', {
         userId,
         roleId: root.owner.roleId,
-        message: root.message,
+        message,
       }),
     release: () => release.resolve(),
 

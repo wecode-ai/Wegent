@@ -497,12 +497,29 @@ async fn submitted_interface_rpc_replays_the_owner_command_with_its_original_mod
         .as_str()
         .unwrap()
         .starts_with("stand-in-owner-input:"));
-    let mut changed = envelope;
-    changed["payload"]["executionRequest"]["model_config"]["api_key"] = json!("changed");
-    changed["modelBinding"]["modelConfig"]["api_key"] = json!("changed");
+    let mut refreshed_credentials = envelope.clone();
+    refreshed_credentials["payload"]["executionRequest"]["model_config"]["api_key"] =
+        json!("changed");
+    refreshed_credentials["modelBinding"]["modelConfig"]["api_key"] = json!("changed");
     assert_eq!(
-        handler.handle_runtime_rpc(changed).await.unwrap_err().code,
-        "RUNNER_MODEL_BINDING_INVALID"
+        handler
+            .handle_runtime_rpc(refreshed_credentials)
+            .await
+            .unwrap(),
+        replay
+    );
+
+    let mut changed_model = envelope;
+    changed_model["payload"]["executionRequest"]["model_config"]["model_id"] =
+        json!("local-model:different");
+    changed_model["modelBinding"]["modelConfig"]["model_id"] = json!("local-model:different");
+    assert_eq!(
+        handler
+            .handle_runtime_rpc(changed_model)
+            .await
+            .unwrap_err()
+            .code,
+        "command_conflict"
     );
     assert_eq!(handler.current_stand_in_owner_request(task), Some(owner));
     let scheduler = handler.turn_scheduler.lock().unwrap();

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createCloudTeamMemberStory } from '../modules/cloud-team-member-devices.mjs'
 import { openStandInManualCreate } from '../modules/stand-in-profile-navigation.mjs'
-import { readFile, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
@@ -15,6 +15,7 @@ import {
 } from '../modules/stand-in-reciprocal-delegation.mjs'
 import { captureQueuedTeamRestart } from '../modules/queued-team-restart.mjs'
 import { standInTaskFollowup } from '../modules/stand-in-task-followup.mjs'
+import { standInDelegationRecovery } from '../modules/stand-in-delegation-recovery.mjs'
 import {
   assistantMessage,
   createSse,
@@ -61,16 +62,6 @@ const TOGGLE = `${CARD} [data-testid="stand-in-delegated-work-toggle"]`
 const ROW = `${CARD} ${testId('stand-in-delegated-work-open')}`
 const CANCEL_REQUEST = '请交给跨设备发布工程，核对下周一的发布窗口。'
 const CANCEL_BRIEF = '核对下周一的独立排期。'
-const DEPENDENCY_REQUEST = '先准备一份记录，再复核其内容，并将复核意见交回原任务。'
-const DEPENDENCY_WORK = [
-  { title: '准备记录', message: '整理一份记录供复核。' },
-  { title: '复核记录', message: '使用已有记录核对所缺内容。' },
-]
-const PREREQUISITE_RESULT = '记录已就绪。'
-const DEPENDENCY_FINAL = '复核完成，请补充结论。'
-const REWORK_BRIEF = '请在原任务中补齐结论。'
-const REWORK_RESULT = '结论已写入原记录。'
-const REWORK_FINAL = '原任务已按复核意见完成。'
 
 export function createDesktopScenario({
   captureScreenshot,
@@ -125,10 +116,7 @@ export function createDesktopScenario({
   let workerTurns = 0
   let deliveries = 0
   let sequence = 0
-  const dependencies = []
-  const dependencyRuns = [0, 0]
-  let reworkRuns = 0
-  const releaseReview = Promise.withResolvers()
+  const recovery = standInDelegationRecovery()
   const work = Promise.withResolvers()
   const reply = (response, events) => {
     const id = `cross-device-role-${++sequence}`
@@ -144,7 +132,7 @@ export function createDesktopScenario({
     },
     cleanup() {
       work.resolve()
-      releaseReview.resolve()
+      recovery.release()
       releaseTeamSlot.resolve()
       reciprocal.release()
     },
@@ -257,50 +245,14 @@ export function createDesktopScenario({
         reply(response, reciprocalEvents)
         return true
       }
+      if (await recovery.handleModel(body, latest, response, reply, roleId, CLOUD_DEVICE_ID)) {
+        return true
+      }
       assert.ok(!latest.includes(CANCEL_BRIEF), 'The cancelled offline task must never start')
       if (latest.includes('A specialist task on another device has finished.')) {
-        if (latest.includes(DEPENDENCY_WORK[1].title)) {
-          assert.ok(latest.includes(DEPENDENCY_FINAL))
-          assert.ok(latest.includes(dependencies[1]), 'The remote review must identify its task')
-          const id = 'remote-record-rework'
-          if (!requestContainsToolOutput(body, id)) {
-            const { events } = mcpToolRequestEvents(body, {
-              toolName: 'delegate_role_task',
-              directToolName: 'mcp__wework_stand_in__delegate_role_task',
-              argumentsValue: {
-                roleId,
-                taskId: dependencies[0],
-                requestId: id,
-                message: REWORK_BRIEF,
-                dependsOn: [dependencies[1]],
-              },
-              searchCallId: `${id}-search`,
-              toolCallId: id,
-            })
-            reply(response, events)
-            return true
-          }
-          const dispatch = JSON.parse(readMcpToolOutput(body, id))
-          assert.equal(dispatch.accepted, true)
-          assert.equal(dispatch.taskId, dependencies[0])
-          assert.equal(dispatch.deviceId, CLOUD_DEVICE_ID)
-          reply(response, [assistantMessage(DEPENDENCY_FINAL)])
-          return true
-        }
-        if (latest.includes(DEPENDENCY_WORK[0].title)) {
-          assert.ok(latest.includes(dependencies[0]))
-          reply(response, latest.includes(REWORK_RESULT) ? [assistantMessage(REWORK_FINAL)] : [])
-          return true
-        }
         assert.ok(latest.includes(RESULT), 'A recorded conclusion must reach the original turn')
         deliveries++
         reply(response, [assistantMessage(FINAL)])
-        return true
-      }
-      if (latest.includes(REWORK_BRIEF)) {
-        assert.ok(latest.includes(DEPENDENCY_FINAL), 'Rework must receive the review conclusion')
-        reworkRuns++
-        reply(response, [assistantMessage(REWORK_RESULT)])
         return true
       }
       if (latest.includes(BRIEF)) {
@@ -311,68 +263,6 @@ export function createDesktopScenario({
         if (reciprocal.isInitialRequest(body)) workerTurns++
         await work.promise
         reply(response, reciprocal.delegate(body))
-        return true
-      }
-      for (const [index, item] of DEPENDENCY_WORK.entries()) {
-        if (!latest.includes(item.message)) continue
-        dependencyRuns[index]++
-        if (index === 0 && dependencyRuns[index] === 1) {
-          const id = `cross-device-error-${++sequence}`
-          response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
-          response.end(
-            createSse([
-              responseCreated(id),
-              {
-                type: 'response.failed',
-                response: {
-                  id,
-                  status: 'failed',
-                  error: {
-                    code: 'invalid_prompt',
-                    message: 'The model rejected the first execution attempt.',
-                  },
-                },
-              },
-            ])
-          )
-        } else if (index === 0) {
-          reply(response, [assistantMessage(PREREQUISITE_RESULT)])
-        } else {
-          assert.ok(
-            latest.includes(PREREQUISITE_RESULT),
-            'The remote dependent needs the actual recorded result'
-          )
-          await releaseReview.promise
-          if (!response.destroyed) reply(response, [assistantMessage(DEPENDENCY_FINAL)])
-        }
-        return true
-      }
-      if (latest.includes(DEPENDENCY_REQUEST)) {
-        for (const [index, item] of DEPENDENCY_WORK.entries()) {
-          const id = `remote-dependency-${index}`
-          if (!requestContainsToolOutput(body, id)) {
-            const { events } = mcpToolRequestEvents(body, {
-              toolName: 'delegate_role_task',
-              directToolName: 'mcp__wework_stand_in__delegate_role_task',
-              argumentsValue: {
-                roleId,
-                requestId: id,
-                ...item,
-                ...(index ? { dependsOn: [dependencies[0]] } : {}),
-              },
-              searchCallId: `${id}-search`,
-              toolCallId: id,
-            })
-            reply(response, events)
-            return true
-          }
-          const dispatch = JSON.parse(readMcpToolOutput(body, id))
-          assert.equal(dispatch.accepted, true)
-          assert.equal(dispatch.deviceId, CLOUD_DEVICE_ID)
-          if (index) assert.equal(dispatch.status, 'waiting_for_dependencies')
-          dependencies[index] = dispatch.taskId
-        }
-        reply(response, [assistantMessage('已安排准备与复核。')])
         return true
       }
       const cancellationStory = latest.includes(CANCEL_REQUEST)
@@ -721,98 +611,48 @@ export function createDesktopScenario({
       })
       assert.equal(workerTurns, 1, 'Reconnection must not start a cancelled dispatch')
       await captureScreenshot(control, '06-cancelled-when-device-returns.png', ROOT)
-      await control.command('fill', input, { value: DEPENDENCY_REQUEST })
-      await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
-      await selectDelegation(
-        branch => branch.title === DEPENDENCY_WORK[0].title,
-        DEPENDENCY_WORK[0].title
-      )
-      await control.command('waitFor', toggle, {
-        text: english ? 'A prerequisite did not complete' : '前置任务未成功',
+      const recoveryEvidence = await recovery.verify({
+        target: remote,
+        targetLogPath: cloud.remoteExecutorRuntimeLogPath,
+        userId,
+        readBranches,
         timeoutMs: modelResponseTimeoutMs,
+        async start(message) {
+          await control.command('fill', input, { value: message })
+          await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
+        },
+        async observeFailure({ title }) {
+          await selectDelegation(branch => branch.title === title, title)
+          await control.command('waitFor', toggle, {
+            text: english ? 'A prerequisite did not complete' : '前置任务未成功',
+            timeoutMs: modelResponseTimeoutMs,
+          })
+          await expandDelegation()
+          const retry = `${card} ${testId('stand-in-delegated-work-retry')}`
+          await control.command('waitFor', retry, { timeoutMs: uiTimeoutMs })
+          await captureScreenshot(control, '07-cross-device-prerequisite-blocked.png', ROOT)
+        },
+        retry: () =>
+          control.command('clickWhenEnabled', `${card} ${testId('stand-in-delegated-work-retry')}`),
+        async waitForOwnerReplies(replies) {
+          for (const text of replies) {
+            await control.command('waitFor', `${CHAT} ${testId('assistant-message-content')}`, {
+              text,
+              timeoutMs: modelResponseTimeoutMs,
+            })
+          }
+          await control.command('waitFor', toggle, {
+            text: english ? '2 of 2 complete' : '已完成 2/2',
+            timeoutMs: uiTimeoutMs,
+          })
+        },
       })
-      await expandDelegation()
-      const retry = `${card} ${testId('stand-in-delegated-work-retry')}`
-      await control.command('waitFor', retry, { timeoutMs: uiTimeoutMs })
-      assert.deepEqual(dependencyRuns, [1, 0])
-      await captureScreenshot(control, '07-cross-device-prerequisite-blocked.png', ROOT)
-      await control.command('clickWhenEnabled', retry)
-      const originalId = dependencies[0]
-      const getOriginal = async () =>
-        (await remote('runtime.tasks.get', { taskId: originalId })).task
-      const writePermission = { permissionMode: 'workspace-write' }
-      let beforeRework
-      let reworkLogOffset
-      try {
-        const { items } = await storyUntil(
-          readBranches,
-          ({ items }) =>
-            items.some(branch => branch.taskId === originalId && branch.status === 'done'),
-          modelResponseTimeoutMs,
-          'The original conversation should receive the successful prerequisite retry'
-        )
-        const retried = items.find(branch => branch.taskId === originalId)
-        assert.equal(retried.attempt, 1)
-        assert.equal(retried.taskAddress.taskId, originalId)
-        beforeRework = await getOriginal()
-        assert.equal(beforeRework.taskId, originalId)
-        assert.ok(beforeRework.threadId)
-        assert.ok(beforeRework.workspacePath)
-        assert.equal(beforeRework.runtimeHandle.taskPermissions.permissionMode, 'full-access')
-        const changed = await remote('runtime.tasks.permissions.set', {
-          userId,
-          taskId: originalId,
-          taskPermissions: writePermission,
-        })
-        assert.deepEqual(changed.taskPermissions, writePermission)
-        reworkLogOffset = (await readFile(cloud.remoteExecutorRuntimeLogPath, 'utf8')).length
-      } finally {
-        releaseReview.resolve()
-      }
-      await control.command('waitFor', `${CHAT} ${testId('assistant-message-content')}`, {
-        text: DEPENDENCY_FINAL,
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      await control.command('waitFor', `${CHAT} ${testId('assistant-message-content')}`, {
-        text: REWORK_FINAL,
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      await control.command('waitFor', toggle, {
-        text: english ? '2 of 2 complete' : '已完成 2/2',
-        timeoutMs: uiTimeoutMs,
-      })
-      const branches = await readBranches()
-      const reworked = branches.items.find(branch => branch.taskId === originalId)
-      assert.equal(reworked.status, 'done')
-      assert.equal(reworked.attempt, 2)
-      assert.deepEqual(reworked.prerequisiteTaskIds, [dependencies[1]])
-      assert.equal(branches.items.filter(branch => branch.root === reworked.root).length, 2)
-      assert.deepEqual(dependencyRuns, [2, 1])
-      assert.equal(reworkRuns, 1)
-      const resumed = await getOriginal()
-      assert.equal(resumed.threadId, beforeRework.threadId)
-      assert.equal(resumed.workspacePath, beforeRework.workspacePath)
-      assert.equal(resumed.title, beforeRework.title)
-      assert.deepEqual(resumed.runtimeHandle.taskPermissions, writePermission)
-      const sandboxLog = await readFile(cloud.remoteExecutorRuntimeLogPath, 'utf8')
-      const applied = sandboxLog
-        .slice(reworkLogOffset)
-        .split('\n')
-        .findLast(
-          line =>
-            line.includes('codex source sandbox applied ') &&
-            line.includes(` thread_id=${resumed.threadId} `)
-        )
-      assert.ok(
-        applied?.includes(String.raw`\"id\":\":workspace\"`) && applied.includes('workspaceWrite'),
-        'The resumed cloud Codex turn must use the owner-granted workspace-write profile'
-      )
-      const { messages } = await remote('runtime.tasks.transcript', { taskId: originalId })
-      const answers = messages.filter(item => item.role === 'assistant').map(item => item.content)
-      assert.ok(answers.includes(PREREQUISITE_RESULT))
-      assert.ok(answers.includes(REWORK_RESULT))
       await expandDelegation()
       await captureScreenshot(control, '08-cross-device-prerequisite-retry-result.png', ROOT)
+      await writeFile(
+        join(resultDir, 'stand-in-delegation-recovery-evidence.json'),
+        JSON.stringify(recoveryEvidence, null, 2)
+      )
       const deviceIdentity = await rpc('runtime.stand_in.device_identity', {})
       localDeviceId = deviceIdentity.deviceId
       assert.ok(localDeviceId)

@@ -151,7 +151,11 @@ impl CodexAppServerClient {
                     .get(thread_id)
                     .cloned();
                 if config_reload_resume_thread_id(plan, request, loaded.as_ref()).is_some() {
-                    if let CodexThreadStart::Request { params, .. } = &plan.start {
+                    let diagnostics = std::env::var_os("VITE_WEWORK_E2E").is_some()
+                        || std::env::var_os("WEWORK_E2E_MODEL_API_KEY").is_some();
+                    if let (true, CodexThreadStart::Request { params, .. }) =
+                        (diagnostics, &plan.start)
+                    {
                         let desired = thread_context_configuration(params);
                         let previous = loaded.as_ref();
                         let changed = |key: &str| {

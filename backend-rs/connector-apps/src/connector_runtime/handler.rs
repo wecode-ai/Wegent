@@ -10,8 +10,8 @@ use crate::ConnectorState;
 use crate::apps_installed::{db, service as apps};
 use crate::http_compat::FastApiError;
 
+use super::list_connected_tools;
 use super::models::ConnectorToolListResponse;
-use super::service;
 
 /// GET /api/connector-runtime/tools: the connector-runtime tool listing,
 /// injecting the process-lifetime application state.
@@ -77,7 +77,7 @@ async fn connector_tools(
     let eager = connected
         .into_iter()
         .filter(|app| !compact || app.tool_loading_mode != "lazy");
-    let tools = service::list_connected_tools(&state.mysql, eager, user).await?;
+    let tools = list_connected_tools(&state.mysql, eager, user).await?;
     Ok(ConnectorToolListResponse {
         tools,
         deferred_tools,

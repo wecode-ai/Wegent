@@ -22,6 +22,7 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID } from '../modules/shared.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { standInDelegationRecovery } from '../modules/stand-in-delegation-recovery.mjs'
 import {
   assertStandInAccountDevice,
   chooseStandInExecutionDevice,
@@ -53,6 +54,7 @@ const MARKER = `STAND_IN_CLOUD_${process.pid}`
 
 const NOTIFICATION_FOLLOW_UP = MARKER + '_NOTIFICATION_FOLLOW_UP'
 const NOTIFICATION_REPLY = '云端原任务已收到追问。'
+const REVERSE_WORKER_ROLE = 'reciprocal-desktop-worker'
 const REVERSE_REQUEST = '在云端发起跨设备反向验收。'
 const REVERSE_WORKER_RESULT = '本机核验完成，云端清单与复核均通过。'
 const REVERSE_FINAL = '云端原会话已收到反向验收结果。'
@@ -92,12 +94,14 @@ export function createDesktopScenario({
   const reverseReciprocal = createReciprocalDelegation(REVERSE_WORKER_RESULT, REVERSE_FINAL, {
     owner: { roleId: 'reciprocal-cloud-owner', title: '云端验收发起人' },
     worker: {
-      roleId: 'reciprocal-desktop-worker',
+      roleId: REVERSE_WORKER_ROLE,
       title: '本机反向验收',
       message: '请在本机执行反向验收，并委派给云端整理与复核。',
     },
     message: REVERSE_REQUEST,
   })
+  const reverseRecovery = standInDelegationRecovery()
+  let reverseWorkerDeviceId
   let actionConfirmation
   let user
   let project
@@ -204,20 +208,38 @@ export function createDesktopScenario({
     prepareRemoteEnvironment({ dockerEnvironment }) {
       dockerEnvironment.WEGENT_AUTH_TOKEN = deviceKey
     },
+    cleanup() {
+      reverseRecovery.release()
+      reverseReciprocal.release()
+    },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
       const input = Array.isArray(body.input) ? body.input : []
       const latest = JSON.stringify(input.filter(item => item.role === 'user').at(-1) ?? '')
-      const resultEvents =
-        (await reverseReciprocal.handleModel(body, latest)) ?? delegatedTaskResultEvents(body)
-      if (resultEvents) {
+      const reply = (response, resultEvents) => {
         const resultId = `${MARKER}-result-${crypto.randomUUID()}`
         response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
         response.end(
           createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
         )
+      }
+      if (
+        await reverseRecovery.handleModel(
+          body,
+          latest,
+          response,
+          reply,
+          REVERSE_WORKER_ROLE,
+          reverseWorkerDeviceId
+        )
+      )
+        return true
+      const resultEvents =
+        (await reverseReciprocal.handleModel(body, latest)) ?? delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        reply(response, resultEvents)
         return true
       }
       const text = JSON.stringify(body)
@@ -627,6 +649,7 @@ export function createDesktopScenario({
           workspace: { projectKey, workspacePath, executionMode: 'current_workspace' },
         }
         const cloudExecutor = { label: 'cloud', rpc: cloudRpc, deviceId: CLOUD_DEVICE_ID }
+        reverseWorkerDeviceId = localIdentity.backendDeviceId
         await runReciprocalDelegation({
           delegation: reverseReciprocal,
           fixture: {
@@ -652,6 +675,52 @@ export function createDesktopScenario({
             return { parent: address.taskId }
           },
           waitForOwnerResult: () => reverseReciprocal.waitForOwnerResult(modelResponseTimeoutMs),
+          async afterVerify({ parent }) {
+            const evidence = await reverseRecovery.verify({
+              target: localRpc,
+              targetLogPath: join(resultDir, 'executor.log'),
+              userId: user.id,
+              timeoutMs: modelResponseTimeoutMs,
+              readBranches: () =>
+                cloudRpc('runtime.stand_in.role_task.branches', {
+                  userId: user.id,
+                  taskId: parent,
+                }),
+              async start(message) {
+                const address = await reverseReciprocal.startOwner(user.id, message)
+                assert.equal(address.deviceId, CLOUD_DEVICE_ID)
+                assert.equal(address.taskId, parent)
+              },
+              retry: branch =>
+                cloudRpc('runtime.stand_in.role_task.retry', {
+                  userId: user.id,
+                  taskId: parent,
+                  root: branch.root,
+                  branchTaskId: branch.taskId,
+                  attempt: branch.attempt,
+                }),
+              async waitForOwnerReplies(replies) {
+                await until(
+                  () => cloudRpc('runtime.tasks.transcript', { taskId: parent, limit: 30 }),
+                  ({ messages }) =>
+                    replies.every(text =>
+                      messages.some(
+                        entry =>
+                          entry.role === 'assistant' &&
+                          entry.status === 'done' &&
+                          entry.content === text
+                      )
+                    ),
+                  modelResponseTimeoutMs,
+                  'The original Cloud owner must persist the review and rework replies'
+                )
+              },
+            })
+            await writeFile(
+              join(resultDir, 'stand-in-reverse-delegation-recovery-evidence.json'),
+              JSON.stringify({ parent, ...evidence }, null, 2)
+            )
+          },
         })
         const local = await verifyStandInAssignmentDelivery(localExecutor, context)
         const cloud = await verifyStandInAssignmentDelivery(cloudExecutor, context)

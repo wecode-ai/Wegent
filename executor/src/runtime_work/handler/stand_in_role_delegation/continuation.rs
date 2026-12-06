@@ -255,7 +255,7 @@ impl RuntimeWorkRpcHandler {
             && admitted_intent["sourceRoute"].is_null()
             && admitted_intent["dependsOn"].is_null()
         {
-            let result = async {
+            let result = super::super::dispatch::boxed_rpc(|| async {
                 let settings = store
                     .read_personal_stand_in(user, &self.device_id)
                     .map_err(settings_error)?;
@@ -286,7 +286,7 @@ impl RuntimeWorkRpcHandler {
                     None,
                 )
                 .await
-            }
+            })
             .await;
             self.record_local_role_attempt_outcome(
                 store,

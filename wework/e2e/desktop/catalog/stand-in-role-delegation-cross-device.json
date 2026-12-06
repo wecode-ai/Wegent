@@ -22,6 +22,7 @@
     "wework/e2e/desktop/modules/queued-team-restart.mjs",
     "wework/e2e/desktop/modules/cloud-team-member-devices.mjs",
     "wework/e2e/desktop/modules/stand-in-reciprocal-delegation.mjs",
+    "wework/e2e/desktop/modules/stand-in-delegation-recovery.mjs",
     "wework/e2e/desktop/modules/stand-in-task-followup.mjs"
   ],
   "ci": {

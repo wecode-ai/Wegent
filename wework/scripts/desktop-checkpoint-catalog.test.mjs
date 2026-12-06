@@ -126,6 +126,28 @@ test('every registered checkpoint retains a real module and a CI execution owner
     if (catalog.DESKTOP_CHECKPOINT_GROUPS.has(id)) continue
     assert(ciCheckpoints.includes(catalog.DESKTOP_CHECKPOINT_CI_HOSTS.get(id) ?? id), id)
   }
+  const core = new Set([
+    ...catalog.ci.core_segments,
+    ...expandDesktopCheckpoints(catalog.ci.core_segments),
+  ])
+  const cloud = new Set([
+    ...catalog.ci.cloud_segments,
+    ...expandDesktopCheckpoints(catalog.ci.cloud_segments),
+  ])
+  const crossDevice = 'stand-in-role-delegation-cross-device'
+  for (const { id } of definitions.filter(entry => /^stand-in(?:-|$)/.test(entry.id))) {
+    const host = catalog.DESKTOP_CHECKPOINT_CI_HOSTS.get(id) ?? id
+    if (id === crossDevice) {
+      assert(core.has(host), id)
+      continue
+    }
+    assert(cloud.has(host), id)
+  }
+  for (const module of ['stand-in-reciprocal-delegation', 'stand-in-delegation-recovery']) {
+    const targets = catalog.PATH_TARGETS.get(`wework/e2e/desktop/modules/${module}.mjs`)
+    assert(targets?.includes(`core:${crossDevice}`), module)
+    assert(targets.includes('cloud:stand-in-cloud'), module)
+  }
   for (const [id, module] of Object.entries(catalog.CHECKPOINT_SCENARIO_MODULES)) {
     assert(existsSync(new URL(`../e2e/desktop/${module}`, import.meta.url)), `${id}: ${module}`)
   }
