@@ -961,11 +961,20 @@ impl RuntimeWorkRpcHandler {
         let models = crate::server::codex_model_catalog::write_custom_models(entries)
             .map_err(|error| AppIpcError::new("invalid_model_catalog", error))?;
         let already_loaded = if payload["checkLoaded"] == true {
-            let revision = crate::server::codex_model_catalog::custom_models_revision(&models)
-                .map_err(|error| AppIpcError::new("invalid_model_catalog", error))?;
-            self.codex_app_server
-                .has_loaded_custom_models_revision(revision)
-                .await
+            match crate::server::codex_model_catalog::catalog_inputs_revision(&models) {
+                Ok(revision) => {
+                    self.codex_app_server
+                        .has_loaded_catalog_inputs_revision(revision)
+                        .await
+                }
+                Err(error) => {
+                    log_executor_event(
+                        "codex model catalog revision unavailable",
+                        &[("error", error)],
+                    );
+                    false
+                }
+            }
         } else {
             false
         };

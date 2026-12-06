@@ -60,10 +60,10 @@ impl CodexAppServerChild {
         self.catalog = catalog;
     }
 
-    pub(super) fn has_custom_models_revision(&self, revision: [u8; 32]) -> bool {
+    pub(super) fn has_catalog_inputs_revision(&self, revision: [u8; 32]) -> bool {
         self.catalog
             .as_ref()
-            .is_some_and(|catalog| catalog.has_custom_models_revision(revision))
+            .is_some_and(|catalog| catalog.has_catalog_inputs_revision(revision))
     }
 
     pub(super) async fn kill(&mut self) -> std::io::Result<()> {

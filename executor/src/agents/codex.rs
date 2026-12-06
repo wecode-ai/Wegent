@@ -1233,14 +1233,14 @@ impl CodexAppServerClient {
         })
     }
 
-    pub(crate) async fn has_loaded_custom_models_revision(&self, revision: [u8; 32]) -> bool {
+    pub(crate) async fn has_loaded_catalog_inputs_revision(&self, revision: [u8; 32]) -> bool {
         self.state
             .lock()
             .await
             .process
             .as_mut()
             .is_some_and(|process| {
-                !process.has_exited() && process.child.has_custom_models_revision(revision)
+                !process.has_exited() && process.child.has_catalog_inputs_revision(revision)
             })
     }
 

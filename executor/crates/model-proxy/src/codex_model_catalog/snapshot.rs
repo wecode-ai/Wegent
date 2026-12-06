@@ -7,7 +7,7 @@ use super::*;
 /// An immutable catalog remains available until its native process has exited.
 pub struct ProcessCatalog {
     path: PathBuf,
-    custom_models_revision: [u8; 32],
+    catalog_inputs_revision: [u8; 32],
 }
 
 impl ProcessCatalog {
@@ -15,15 +15,19 @@ impl ProcessCatalog {
         &self.path
     }
 
-    pub fn has_custom_models_revision(&self, revision: [u8; 32]) -> bool {
-        self.custom_models_revision == revision
+    pub fn has_catalog_inputs_revision(&self, revision: [u8; 32]) -> bool {
+        self.catalog_inputs_revision == revision
     }
 
-    fn write(path: PathBuf, catalog: &Value, custom_models: &[Value]) -> Result<Self, String> {
+    fn write(
+        path: PathBuf,
+        catalog: &Value,
+        catalog_inputs_revision: [u8; 32],
+    ) -> Result<Self, String> {
         write_json(&path, catalog)?;
         Ok(Self {
             path,
-            custom_models_revision: custom_models_revision(custom_models)?,
+            catalog_inputs_revision,
         })
     }
 }
@@ -67,13 +71,15 @@ pub async fn prepare_process_catalog(
     let mut models = builtin_model_entries();
     models.extend(custom_models.iter().cloned());
     let mut catalog = load_baseline_catalog_with_native(None, Some(&native), models).await?;
-    apply_catalog_overrides(&mut catalog, &read_catalog_overrides());
+    let overrides = read_catalog_overrides();
+    apply_catalog_overrides(&mut catalog, &overrides);
+    let revision = catalog_inputs_revision_with_overrides(&custom_models, &overrides)?;
     append_catalog_vision_sidecars(&mut catalog);
     let path = home.join(format!(
         "wework-model-catalog-{}.json",
         uuid::Uuid::new_v4()
     ));
-    let snapshot = ProcessCatalog::write(path, &catalog, &custom_models)?;
+    let snapshot = ProcessCatalog::write(path, &catalog, revision)?;
     log_executor_event(
         "codex router model catalog prepared",
         &[
@@ -124,7 +130,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("catalog.json");
         let catalog = json!({"models":[{"slug":"native", "base_instructions":"legacy", "model_messages":{"instructions_template":"完整原生指令\n".repeat(100_000),"permissions":{"read_only":"keep policy"}}}]});
-        let snapshot = ProcessCatalog::write(path.clone(), &catalog, &[]).unwrap();
+        let snapshot = ProcessCatalog::write(path.clone(), &catalog, [0; 32]).unwrap();
         assert!(fs::metadata(snapshot.path()).unwrap().len() > 1_048_576);
         assert_eq!(
             serde_json::from_slice::<Value>(&fs::read(snapshot.path()).unwrap()).unwrap(),
@@ -132,6 +138,26 @@ mod tests {
         );
         drop(snapshot);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn process_catalog_revision_includes_applied_overrides() {
+        let path = tempfile::tempdir().unwrap();
+        let models = [json!({"slug": "wework-custom-test", "context_window": 1000})];
+        let overrides = [CatalogOverride {
+            slug: "wework-custom-test".to_owned(),
+            fields: BTreeMap::from([("context_window".to_owned(), json!(2000))]),
+        }];
+        let baseline_revision = catalog_inputs_revision_with_overrides(&models, &[]).unwrap();
+        let revision = catalog_inputs_revision_with_overrides(&models, &overrides).unwrap();
+        let mut catalog = json!({"models": models});
+        apply_catalog_overrides(&mut catalog, &overrides);
+        let snapshot =
+            ProcessCatalog::write(path.path().join("catalog.json"), &catalog, revision).unwrap();
+
+        assert_eq!(catalog["models"][0]["context_window"], 2000);
+        assert!(snapshot.has_catalog_inputs_revision(revision));
+        assert!(!snapshot.has_catalog_inputs_revision(baseline_revision));
     }
 
     #[tokio::test]

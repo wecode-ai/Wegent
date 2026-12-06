@@ -205,8 +205,16 @@ pub fn write_custom_models(entries: &[Value]) -> Result<Vec<Value>, String> {
     Ok(entries)
 }
 
-pub fn custom_models_revision(models: &[Value]) -> Result<[u8; 32], String> {
-    let bytes = serde_json::to_vec(models).map_err(|error| error.to_string())?;
+pub fn catalog_inputs_revision(models: &[Value]) -> Result<[u8; 32], String> {
+    let overrides = read_catalog_overrides_from(&catalog_overrides_path())?;
+    catalog_inputs_revision_with_overrides(models, &overrides)
+}
+
+fn catalog_inputs_revision_with_overrides(
+    models: &[Value],
+    overrides: &[CatalogOverride],
+) -> Result<[u8; 32], String> {
+    let bytes = serde_json::to_vec(&(models, overrides)).map_err(|error| error.to_string())?;
     Ok(Sha256::digest(bytes).into())
 }
 
