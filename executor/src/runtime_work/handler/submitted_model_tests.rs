@@ -13,7 +13,11 @@ fn fixture() -> (Value, Value) {
 fn bind(handler: &RuntimeWorkRpcHandler) -> ExecutionRequest {
     let (mut payload, binding) = fixture();
     handler
-        .bind_submitted_interface("runtime.tasks.create", &mut payload, Some(&binding))
+        .bind_submitted_interface(
+            "runtime.tasks.create",
+            &mut payload,
+            Some(SubmittedInterfaceSource::Fixture(&binding)),
+        )
         .unwrap()
         .unwrap()
         .retain();
@@ -34,13 +38,51 @@ fn submitted_interface_rejects_every_binding_identity_mismatch() {
         binding[key] = value;
         assert_eq!(
             handler
-                .bind_submitted_interface("runtime.tasks.create", &mut payload, Some(&binding))
+                .bind_submitted_interface(
+                    "runtime.tasks.create",
+                    &mut payload,
+                    Some(SubmittedInterfaceSource::Fixture(&binding))
+                )
                 .err()
                 .unwrap()
                 .code,
             "RUNNER_MODEL_BINDING_INVALID"
         );
     }
+    assert!(handler.submitted_model_bindings.lock().unwrap().is_empty());
+}
+
+#[test]
+fn submitted_interface_keeps_the_inbound_backend_if_the_active_connection_changes() {
+    let handler = RuntimeWorkRpcHandler::new("target", "unused");
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        backend_url: "https://replacement.example".into(),
+        ..Default::default()
+    });
+    let (mut payload, binding) = fixture();
+    let socket: (
+        String,
+        wegent_execution_contracts::ipc::SocketConnectionBinding,
+    ) = ("https://original.example".into(), Arc::new(|| true));
+    let source = SubmittedInterfaceSource::from_socket(&binding, Some(&socket)).unwrap();
+    let pending = handler
+        .bind_submitted_interface("runtime.tasks.create", &mut payload, Some(source))
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        payload["executionRequest"][BINDING_KEY]["backendUrl"],
+        "https://original.example"
+    );
+    let mut request = execution_request(&payload).unwrap();
+    assert_eq!(
+        handler
+            .resolve_submitted_interface(&mut request, "remote-task")
+            .unwrap_err()
+            .code,
+        "RUNNER_MODEL_BINDING_INVALID"
+    );
+    drop(pending);
     assert!(handler.submitted_model_bindings.lock().unwrap().is_empty());
 }
 
@@ -52,7 +94,11 @@ fn submitted_create_retains_the_model_under_the_first_sequence_command() {
     binding["generatedCommandId"] = json!(true);
 
     let registration = handler
-        .bind_submitted_interface("runtime.tasks.create", &mut payload, Some(&binding))
+        .bind_submitted_interface(
+            "runtime.tasks.create",
+            &mut payload,
+            Some(SubmittedInterfaceSource::Fixture(&binding)),
+        )
         .unwrap()
         .unwrap();
     assert_eq!(payload["commandId"], "sequence-1");
@@ -73,7 +119,11 @@ async fn submitted_send_and_interrupt_release_only_their_own_registration() {
     let (payload, binding) = fixture();
     let mut send = payload.clone();
     let send_binding = handler
-        .stage_submitted_send(&mut send, Some(&binding), "remote-task")
+        .stage_submitted_send(
+            &mut send,
+            Some(SubmittedInterfaceSource::Fixture(&binding)),
+            "remote-task",
+        )
         .await
         .unwrap()
         .unwrap();
@@ -82,7 +132,7 @@ async fn submitted_send_and_interrupt_release_only_their_own_registration() {
         .bind_submitted_interface(
             "runtime.tasks.interrupt_and_send",
             &mut interrupt,
-            Some(&binding),
+            Some(SubmittedInterfaceSource::Fixture(&binding)),
         )
         .unwrap()
         .unwrap();
@@ -187,7 +237,11 @@ fn submitted_interface_command_binding_is_immutable_and_task_cleanup_removes_sec
     binding["modelConfig"] = payload["executionRequest"]["model_config"].clone();
     assert_eq!(
         handler
-            .bind_submitted_interface("runtime.tasks.send", &mut payload, Some(&binding))
+            .bind_submitted_interface(
+                "runtime.tasks.send",
+                &mut payload,
+                Some(SubmittedInterfaceSource::Fixture(&binding))
+            )
             .err()
             .unwrap()
             .code,
@@ -226,7 +280,11 @@ async fn owner_replay_cannot_supply_credentials_to_a_restored_queued_command() {
     let (handler, root) = super::super::tests::isolated_runtime_work_handler("submitted-replay");
     let (mut payload, binding) = owner_input(&handler);
     let prepared = handler
-        .prepare_submitted_interface("runtime.tasks.send", &mut payload, Some(&binding))
+        .prepare_submitted_interface(
+            "runtime.tasks.send",
+            &mut payload,
+            Some(SubmittedInterfaceSource::Fixture(&binding)),
+        )
         .unwrap()
         .unwrap();
     let task = payload["taskId"].as_str().unwrap();
@@ -268,7 +326,7 @@ async fn owner_replay_cannot_supply_credentials_to_a_restored_queued_command() {
             replay.clone(),
             false,
             None,
-            Some(&replay_binding),
+            Some(SubmittedInterfaceSource::Fixture(&replay_binding)),
         )
         .await
         .unwrap();
@@ -285,7 +343,7 @@ async fn owner_replay_cannot_supply_credentials_to_a_restored_queued_command() {
             replay,
             false,
             None,
-            Some(&replay_binding),
+            Some(SubmittedInterfaceSource::Fixture(&replay_binding)),
         )
         .await
         .unwrap();
@@ -321,7 +379,11 @@ async fn upgraded_owner_send_replays_legacy_queued_and_projected_terminal_receip
         .unwrap()
         .remove("generatedCommandId");
     handler
-        .prepare_submitted_interface("runtime.tasks.send", &mut payload, Some(&binding))
+        .prepare_submitted_interface(
+            "runtime.tasks.send",
+            &mut payload,
+            Some(SubmittedInterfaceSource::Fixture(&binding)),
+        )
         .unwrap();
     assert_eq!(payload["commandId"], legacy);
 
@@ -382,7 +444,7 @@ async fn upgraded_owner_send_replays_legacy_queued_and_projected_terminal_receip
         .prepare_submitted_interface(
             "runtime.tasks.send",
             &mut explicit_payload,
-            Some(&explicit_binding),
+            Some(SubmittedInterfaceSource::Fixture(&explicit_binding)),
         )
         .unwrap();
     let mut explicit_request = execution_request(&explicit_payload).unwrap();
@@ -440,7 +502,7 @@ async fn upgraded_owner_send_replays_legacy_queued_and_projected_terminal_receip
                 replay.clone(),
                 false,
                 None,
-                Some(&replay_binding),
+                Some(SubmittedInterfaceSource::Fixture(&replay_binding)),
             )
             .await
             .unwrap();
@@ -454,7 +516,11 @@ async fn upgraded_owner_send_replays_legacy_queued_and_projected_terminal_receip
             .unwrap()
             .remove("generatedCommandId");
         let staged = handler
-            .stage_submitted_send(&mut explicit, Some(&explicit_binding), &task)
+            .stage_submitted_send(
+                &mut explicit,
+                Some(SubmittedInterfaceSource::Fixture(&explicit_binding)),
+                &task,
+            )
             .await
             .unwrap();
         assert_eq!(explicit["commandId"], replay["commandId"]);
@@ -467,7 +533,7 @@ async fn upgraded_owner_send_replays_legacy_queued_and_projected_terminal_receip
                 replay,
                 false,
                 None,
-                Some(&replay_binding),
+                Some(SubmittedInterfaceSource::Fixture(&replay_binding)),
             )
             .await
             .unwrap_err();
@@ -493,7 +559,11 @@ async fn retired_guidance_and_cancelled_queue_require_a_saved_client_binding() {
     payload["commandId"] = json!(legacy);
     payload["message"] = json!("Continue this work");
     handler
-        .prepare_submitted_interface("runtime.tasks.send", &mut payload, Some(&binding))
+        .prepare_submitted_interface(
+            "runtime.tasks.send",
+            &mut payload,
+            Some(SubmittedInterfaceSource::Fixture(&binding)),
+        )
         .unwrap();
     let mut request = execution_request(&payload).unwrap();
     apply_runtime_payload_metadata(&mut request, &payload);
@@ -573,7 +643,7 @@ async fn retired_guidance_and_cancelled_queue_require_a_saved_client_binding() {
             payload.clone(),
             false,
             None,
-            Some(&replay_binding),
+            Some(SubmittedInterfaceSource::Fixture(&replay_binding)),
         )
         .await
         .unwrap();
@@ -587,7 +657,7 @@ async fn retired_guidance_and_cancelled_queue_require_a_saved_client_binding() {
             payload,
             false,
             None,
-            Some(&replay_binding),
+            Some(SubmittedInterfaceSource::Fixture(&replay_binding)),
         )
         .await
         .unwrap_err();

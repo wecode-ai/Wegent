@@ -478,20 +478,43 @@ async fn submitted_interface_rpc_replays_the_owner_command_with_its_original_mod
         "modelBinding":{"kind":"submitted_interface","actorUserId":7,"deviceId":"mac",
             "taskId":task,"commandId":"remote-command-first","generatedCommandId":true,"modelConfig":config},
     });
+    let error = handler
+        .handle_runtime_rpc(envelope.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "permission_denied");
+    let error = handler
+        .handle_socket_runtime_rpc(
+            envelope.clone(),
+            "https://superseded.example".into(),
+            Arc::new(|| false),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "permission_denied");
     let mut invalid = envelope.clone();
     invalid["payload"]["userMessagePresentation"] = json!({"content":null});
     invalid["payload"]["executionRequest"]["model_config"]["api_key"] = json!("unused");
     invalid["modelBinding"]["modelConfig"]["api_key"] = json!("unused");
-    let error = handler.handle_runtime_rpc(invalid).await.unwrap_err();
+    let error = handler
+        .handle_socket_runtime_rpc(invalid, String::new(), Arc::new(|| true))
+        .await
+        .unwrap_err();
     assert!(error.message.contains("explicit message presentation"));
     assert_eq!(
-        handler.handle_runtime_rpc(envelope.clone()).await.unwrap()["accepted"],
+        handler
+            .handle_socket_runtime_rpc(envelope.clone(), String::new(), Arc::new(|| true))
+            .await
+            .unwrap()["accepted"],
         true
     );
     let owner = handler.current_stand_in_owner_request(task).unwrap();
     envelope["payload"]["commandId"] = json!("remote-command-retry");
     envelope["modelBinding"]["commandId"] = json!("remote-command-retry");
-    let replay = handler.handle_runtime_rpc(envelope.clone()).await.unwrap();
+    let replay = handler
+        .handle_socket_runtime_rpc(envelope.clone(), String::new(), Arc::new(|| true))
+        .await
+        .unwrap();
     assert_eq!(replay["commandId"], owner["commandId"]);
     assert!(replay["commandId"]
         .as_str()
@@ -503,7 +526,7 @@ async fn submitted_interface_rpc_replays_the_owner_command_with_its_original_mod
     refreshed_credentials["modelBinding"]["modelConfig"]["api_key"] = json!("changed");
     assert_eq!(
         handler
-            .handle_runtime_rpc(refreshed_credentials)
+            .handle_socket_runtime_rpc(refreshed_credentials, String::new(), Arc::new(|| true))
             .await
             .unwrap(),
         replay
@@ -515,7 +538,7 @@ async fn submitted_interface_rpc_replays_the_owner_command_with_its_original_mod
     changed_model["modelBinding"]["modelConfig"]["model_id"] = json!("local-model:different");
     assert_eq!(
         handler
-            .handle_runtime_rpc(changed_model)
+            .handle_socket_runtime_rpc(changed_model, String::new(), Arc::new(|| true))
             .await
             .unwrap_err()
             .code,

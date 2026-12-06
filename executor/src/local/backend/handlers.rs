@@ -301,7 +301,11 @@ where
                         ) || (method == "runtime.tasks.send"
                             && payload.get("personalRuntimeContinuationUserId").is_some()));
                     let compiled = payload.get("compiledContinuation").is_some();
-                    let result = if role_result || control || compiled {
+                    let result = if role_result
+                        || control
+                        || compiled
+                        || payload.get("modelBinding").is_some()
+                    {
                         let binding =
                             super::socket_transport::inbound_socket_binding().filter(|_| {
                                 !role_result

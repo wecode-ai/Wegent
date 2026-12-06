@@ -1549,7 +1549,7 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
         personal_control: bool,
         continuation_scope: Option<turns::ControlAccountScope>,
-        submitted_send: Option<&'a Value>,
+        submitted_send: Option<submitted_model::SubmittedInterfaceSource<'a>>,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
         dispatch::boxed_rpc(move || {
             self.dispatch_inner(
@@ -1568,7 +1568,7 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
         personal_control: bool,
         continuation_scope: Option<turns::ControlAccountScope>,
-        submitted_send: Option<&Value>,
+        submitted_send: Option<submitted_model::SubmittedInterfaceSource<'_>>,
     ) -> Result<Value, AppIpcError> {
         if method.starts_with("runtime.codex.plugin.")
             || method.starts_with("runtime.codex.marketplace.")

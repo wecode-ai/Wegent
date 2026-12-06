@@ -390,7 +390,15 @@ impl RuntimeWorkRpcHandler {
                     _ => {}
                 }
             }
-            let model_binding = data.get("modelBinding");
+            let model_binding = data
+                .get("modelBinding")
+                .map(|envelope| {
+                    super::submitted_model::SubmittedInterfaceSource::from_socket(
+                        envelope,
+                        socket.as_ref(),
+                    )
+                })
+                .transpose()?;
             let (submitted_send, pending_binding) = if method == "runtime.tasks.send" {
                 (model_binding, None)
             } else {
@@ -535,14 +543,7 @@ impl RuntimeWorkRpcHandler {
                     submitted_send,
                 )
                 .await;
-            if let Some(binding) = pending_binding {
-                if result.as_ref().is_ok_and(|value| {
-                    value["accepted"] == true
-                        || (value["success"] == true && value["accepted"] != false)
-                }) {
-                    binding.retain();
-                }
-            }
+            super::submitted_model::retain_accepted_binding(pending_binding, &result);
             result
         })
     }

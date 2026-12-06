@@ -505,8 +505,11 @@ impl RuntimeWorkRpcHandler {
         });
         use sha2::{Digest, Sha256};
         let command = format!("stand-in-task:{:x}", Sha256::digest(client.as_bytes()));
-        let payload = json!({"taskId":id,"message":message,"executionRequest":request,"clientUserMessageId":client,"commandId":command,"queueIfBusy":true,"automaticStandIn":true});
-        Box::pin(self.send_stand_in_followup(payload, scope)).await
+        let mut payload = json!({"taskId":id,"message":message,"executionRequest":request,"clientUserMessageId":client,"commandId":command,"queueIfBusy":true,"automaticStandIn":true});
+        let binding = self.stage_saved_submitted_followup(&mut payload, identity.user)?;
+        let result = Box::pin(self.send_stand_in_followup(payload, scope)).await;
+        super::submitted_model::retain_accepted_binding(binding, &result);
+        result
     }
 
     pub(super) async fn validate_primary_task_followup(
@@ -642,9 +645,16 @@ impl RuntimeWorkRpcHandler {
         })
         .await?;
         if self.is_role_attempt_continuation(id, attempt, args) {
-            return self
+            let mut payload = payload;
+            let binding = self.stage_saved_submitted_followup(
+                &mut payload,
+                user.ok_or_else(super::stand_in_role_delegation::denied)?,
+            )?;
+            let result = self
                 .send_prepared_role_attempt(args, payload, attempt)
                 .await;
+            super::submitted_model::retain_accepted_binding(binding, &result);
+            return result;
         }
         let initial_permissions = self
             .assistant_creation_permissions(user, config, authority)
@@ -779,9 +789,6 @@ pub(super) fn resume_saved_stand_in_request(
     mut delegation: Value,
 ) -> Result<Value, AppIpcError> {
     let saved = &link.runtime_handle["executionRequest"];
-    // A submitted interface is authorized only for its original command. A
-    // stand-in continuation cannot resubmit credentials or replace the model.
-    super::submitted_model::require_restorable_saved_model(saved)?;
     let mut request = saved.clone();
     // A continuation cannot relax the original approval requirement.
     delegation["askBeforeAct"] = json!(
@@ -916,17 +923,145 @@ mod tests {
     }
 
     #[test]
-    fn primary_followup_requires_fresh_submitted_interface_credentials() {
+    fn primary_followup_reuses_only_the_live_task_interface() {
+        let handler = RuntimeWorkRpcHandler::new("device", "unused");
+        let connection = ConnectionConfig {
+            backend_url: "https://original.example".into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        };
+        *handler.backend_connection.lock().unwrap() = Some(connection.clone());
+        let config = json!({"wework_model_kind":"model-interface",
+            "model_id":"local-model:review","model_provider":"source","api_key":"test-only"});
+        let mut initial = json!({"taskId":"task","commandId":"original","executionRequest":{
+            "user_id":7,"runtime_command_id":"original","model_config":config
+        }});
+        let submitted = json!({"kind":"submitted_interface","taskId":"task","actorUserId":7,
+            "deviceId":"device","commandId":"original","modelConfig":config});
+        handler
+            .bind_submitted_interface(
+                "runtime.tasks.create",
+                &mut initial,
+                Some(super::super::submitted_model::SubmittedInterfaceSource::Fixture(&submitted)),
+            )
+            .unwrap()
+            .unwrap()
+            .retain();
+
         let mut link = RuntimeTaskLink::new_pending("task".into(), "".into(), "Task".into());
-        link.runtime_handle["executionRequest"] = json!({
-            "model_config":{"wework_model_kind":"model-interface","model_id":"local-model:review"},
-            "submittedModelBinding":{"kind":"submitted_interface","taskId":"task",
-                "actorUserId":7,"deviceId":"device","commandId":"original"},
-            "runtime_command_id":"original"
-        });
-        let error = resume_saved_stand_in_request(&link, &json!("Continue"), json!({"userId":7}))
-            .unwrap_err();
-        assert_eq!(error.code, "RUNNER_MODEL_UNAVAILABLE");
+        link.runtime_handle["executionRequest"] = initial["executionRequest"].clone();
+        link.runtime_handle["executionRequest"]["model_config"]
+            .as_object_mut()
+            .unwrap()
+            .remove("api_key");
+        let request =
+            resume_saved_stand_in_request(&link, &json!("Continue"), json!({"userId":7})).unwrap();
+        let payload = json!({"taskId":"task","commandId":"followup","executionRequest":request});
+
+        let mut foreign = payload.clone();
+        assert_eq!(
+            handler
+                .stage_saved_submitted_followup(&mut foreign, 8)
+                .err()
+                .unwrap()
+                .code,
+            "RUNNER_MODEL_BINDING_INVALID"
+        );
+
+        let mut followup = payload.clone();
+        let pending = handler
+            .stage_saved_submitted_followup(&mut followup, 7)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            followup["executionRequest"]["runtime_command_id"],
+            "followup"
+        );
+        assert_eq!(
+            followup["executionRequest"]["submittedModelBinding"]["commandId"],
+            "followup"
+        );
+        assert!(followup["executionRequest"]["model_config"]
+            .get("api_key")
+            .is_none());
+        let mut request = execution_request(&followup).unwrap();
+        assert!(handler
+            .resolve_submitted_interface(&mut request, "task")
+            .unwrap());
+        assert_eq!(request.model_config, config);
+        drop(pending);
+        assert_eq!(
+            handler
+                .resolve_submitted_interface(&mut request, "task")
+                .unwrap_err()
+                .code,
+            "RUNNER_MODEL_UNAVAILABLE"
+        );
+
+        handler
+            .backend_connection
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .backend_url = "https://another.example".into();
+        assert_eq!(
+            handler
+                .stage_saved_submitted_followup(&mut payload.clone(), 7)
+                .err()
+                .unwrap()
+                .code,
+            "RUNNER_MODEL_BINDING_INVALID"
+        );
+        *handler.backend_connection.lock().unwrap() = Some(connection);
+
+        handler.forget_submitted_interfaces("task");
+        assert_eq!(
+            handler
+                .stage_saved_submitted_followup(&mut payload.clone(), 7)
+                .err()
+                .unwrap()
+                .code,
+            "RUNNER_MODEL_UNAVAILABLE"
+        );
+
+        let turn = |payload: &Value| {
+            let mut request = execution_request(payload).unwrap();
+            apply_runtime_payload_metadata(&mut request, payload);
+            SpawnTurnRequest {
+                scoped_followup: None,
+                platform_command: None,
+                task_kind: None,
+                local_task_id: "task".into(),
+                runtime: "codex".into(),
+                request,
+                send_payload: Some(payload.clone()),
+                direct_thread_id: None,
+                fork_thread_id: None,
+                fork_thread_path: None,
+                resume_thread_id: None,
+                initial_thread_goal: None,
+            }
+        };
+        let accepted = super::super::command_journal::RuntimeCommand::from_turn(
+            &turn(&followup),
+            super::super::command_journal::CommandState::Queued,
+        )
+        .unwrap()
+        .unwrap();
+        handler
+            .command_journal
+            .lock()
+            .unwrap()
+            .insert(accepted.key(), accepted);
+        let mut replay = payload.clone();
+        assert!(handler
+            .stage_saved_submitted_followup(&mut replay, 7)
+            .unwrap()
+            .is_none());
+        assert!(handler.existing_command(&turn(&replay)).unwrap().is_some());
+        replay["executionRequest"]["prompt"] = json!("Changed input");
+        assert!(handler.existing_command(&turn(&replay)).is_err());
     }
 
     #[test]

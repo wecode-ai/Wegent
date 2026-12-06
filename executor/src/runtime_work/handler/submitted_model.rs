@@ -14,12 +14,67 @@ struct SubmittedInterfaceIdentity {
     command_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     generated_command_id: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backend_url: Option<String>,
 }
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum SubmittedInterfaceKind {
     SubmittedInterface,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SubmittedInterfaceSource<'a> {
+    Socket {
+        envelope: &'a Value,
+        backend: &'a str,
+        current: &'a wegent_execution_contracts::ipc::SocketConnectionBinding,
+    },
+    #[cfg(test)]
+    Fixture(&'a Value),
+}
+
+impl<'a> SubmittedInterfaceSource<'a> {
+    pub(super) fn from_socket(
+        envelope: &'a Value,
+        socket: Option<&'a (
+            String,
+            wegent_execution_contracts::ipc::SocketConnectionBinding,
+        )>,
+    ) -> Result<Self, AppIpcError> {
+        let (backend, current) = socket.ok_or_else(super::stand_in_role_delegation::denied)?;
+        Ok(Self::Socket {
+            envelope,
+            backend,
+            current,
+        })
+    }
+
+    pub(super) fn envelope(self) -> &'a Value {
+        match self {
+            Self::Socket { envelope, .. } => envelope,
+            #[cfg(test)]
+            Self::Fixture(envelope) => envelope,
+        }
+    }
+
+    pub(super) fn backend(
+        self,
+        _handler: &RuntimeWorkRpcHandler,
+    ) -> Result<Option<String>, AppIpcError> {
+        match self {
+            Self::Socket {
+                backend, current, ..
+            } => current()
+                .then(|| {
+                    Some(backend.trim_end_matches('/').to_owned()).filter(|url| !url.is_empty())
+                })
+                .ok_or_else(super::stand_in_role_delegation::denied),
+            #[cfg(test)]
+            Self::Fixture(_) => _handler.submitted_interface_backend(),
+        }
+    }
 }
 
 pub(super) fn redact_persisted_submitted_interface(turn: &mut SpawnTurnRequest) {
@@ -251,6 +306,19 @@ impl Drop for PendingSubmittedInterface<'_> {
     }
 }
 
+pub(super) fn retain_accepted_binding(
+    binding: Option<PendingSubmittedInterface<'_>>,
+    result: &Result<Value, AppIpcError>,
+) {
+    if let Some(binding) = binding {
+        if result.as_ref().is_ok_and(|value| {
+            value["accepted"] == true || (value["success"] == true && value["accepted"] != false)
+        }) {
+            binding.retain();
+        }
+    }
+}
+
 fn binding_error(message: &str) -> AppIpcError {
     AppIpcError::new("RUNNER_MODEL_BINDING_INVALID", message)
 }
@@ -262,18 +330,90 @@ fn submitted_interface_credentials_required() -> AppIpcError {
     )
 }
 
-pub(super) fn require_restorable_saved_model(request: &Value) -> Result<(), AppIpcError> {
-    if request.get(BINDING_KEY).is_some() {
-        return Err(submitted_interface_credentials_required());
-    }
-    Ok(())
-}
-
 fn binding_key(metadata: &SubmittedInterfaceIdentity) -> String {
     format!("{}\0{}", metadata.task_id, metadata.command_id)
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn stage_saved_submitted_followup(
+        &self,
+        payload: &mut Value,
+        user: i64,
+    ) -> Result<Option<PendingSubmittedInterface<'_>>, AppIpcError> {
+        let request = &payload["executionRequest"];
+        let Some(saved) = request.get(BINDING_KEY) else {
+            return Ok(None);
+        };
+        let mut metadata = SubmittedInterfaceIdentity::deserialize(saved)
+            .map_err(|_| submitted_interface_credentials_required())?;
+        let task = runtime_task_id(payload).ok_or_else(submitted_interface_credentials_required)?;
+        let command = payload["commandId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(submitted_interface_credentials_required)?;
+        if metadata.actor_user_id != user
+            || request["user_id"].as_i64() != Some(user)
+            || metadata.device_id != self.device_id
+            || metadata.task_id != task
+            || request["runtime_command_id"] != metadata.command_id
+        {
+            return Err(binding_error(
+                "The saved submitted interface does not belong to this continuation",
+            ));
+        }
+        let active_backend = self.submitted_interface_backend()?;
+        if metadata.backend_url.is_none() && active_backend.is_some() {
+            return Err(submitted_interface_credentials_required());
+        }
+        if metadata.backend_url != active_backend {
+            return Err(binding_error(
+                "The saved submitted interface belongs to another backend",
+            ));
+        }
+        let original = metadata.clone();
+        metadata.command_id = command.to_owned();
+        metadata.generated_command_id = None;
+        payload["executionRequest"]["runtime_command_id"] = json!(metadata.command_id);
+        payload["executionRequest"][BINDING_KEY] = json!(metadata);
+        // Existing commands must reach the ordinary fingerprint check even after
+        // a process restart has discarded their credentials.
+        if self
+            .command_journal
+            .lock()
+            .expect("command journal poisoned")
+            .contains_key(&command_journal::key(&task, &metadata.command_id))
+        {
+            return Ok(None);
+        }
+        let config = self
+            .submitted_model_bindings
+            .lock()
+            .expect("submitted model bindings lock")
+            .get(&binding_key(&original))
+            .filter(|binding| binding.metadata == original)
+            .map(|binding| binding.config.clone())
+            .ok_or_else(submitted_interface_credentials_required)?;
+        // The original registration supplies its immutable configuration.
+        // A new command receives a separate binding and no persisted secrets.
+        self.register_submitted_interface(
+            SubmittedInterfaceBinding {
+                metadata,
+                config,
+                registration: Arc::new(()),
+                pending: 1,
+                retained: false,
+            },
+            &task,
+        )
+    }
+
+    fn submitted_interface_backend(&self) -> Result<Option<String>, AppIpcError> {
+        Ok(self
+            .backend_connection_snapshot()?
+            .map(|connection| connection.backend_url.trim_end_matches('/').to_owned())
+            .filter(|backend| !backend.is_empty()))
+    }
+
     pub(super) fn forget_submitted_interfaces(&self, task_id: &str) {
         self.submitted_model_bindings
             .lock()
@@ -285,7 +425,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         method: &str,
         payload: &mut Value,
-        binding: Option<&Value>,
+        binding: Option<SubmittedInterfaceSource<'_>>,
     ) -> Result<Option<PendingSubmittedInterface<'_>>, AppIpcError> {
         let Some(binding) = self.prepare_submitted_interface(method, payload, binding)? else {
             return Ok(None);
@@ -297,7 +437,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn stage_submitted_send(
         &self,
         payload: &mut Value,
-        binding: Option<&Value>,
+        binding: Option<SubmittedInterfaceSource<'_>>,
         task: &str,
     ) -> Result<Option<PendingSubmittedInterface<'_>>, AppIpcError> {
         let Some(envelope) = binding else {
@@ -308,6 +448,7 @@ impl RuntimeWorkRpcHandler {
         else {
             return Ok(None);
         };
+        let envelope = envelope.envelope();
         if envelope["generatedCommandId"] == true
             && envelope["commandId"] != payload["commandId"]
             && request_user_input_response(payload).is_none()
@@ -427,11 +568,13 @@ impl RuntimeWorkRpcHandler {
         &self,
         method: &str,
         payload: &mut Value,
-        binding: Option<&Value>,
+        binding: Option<SubmittedInterfaceSource<'_>>,
     ) -> Result<Option<SubmittedInterfaceBinding>, AppIpcError> {
-        let Some(binding) = binding else {
+        let Some(source) = binding else {
             return Ok(None);
         };
+        let backend = source.backend(self)?;
+        let binding = source.envelope();
         if !matches!(
             method,
             "runtime.tasks.create"
@@ -447,6 +590,7 @@ impl RuntimeWorkRpcHandler {
             .as_object_mut()
             .ok_or_else(|| binding_error("Invalid submitted interface binding"))?;
         fields.remove("modelConfig");
+        fields.remove("backendUrl");
         if method == "runtime.tasks.create" {
             if let Some(sequence_id) = payload["initialMessageSequence"]["id"].as_str() {
                 let command = json!(sequence_id);
@@ -471,9 +615,10 @@ impl RuntimeWorkRpcHandler {
             metadata["commandId"] = payload["commandId"].clone();
         }
         let config = binding["modelConfig"].clone();
-        payload["executionRequest"][BINDING_KEY] = metadata.clone();
-        let metadata: SubmittedInterfaceIdentity = serde_json::from_value(metadata)
+        let mut metadata: SubmittedInterfaceIdentity = serde_json::from_value(metadata)
             .map_err(|_| binding_error("Invalid submitted interface identity"))?;
+        metadata.backend_url = backend;
+        payload["executionRequest"][BINDING_KEY] = json!(metadata);
         Ok(Some(SubmittedInterfaceBinding {
             metadata,
             config,
@@ -573,6 +718,15 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(binding_error(
                 "The submitted interface does not belong to this execution",
+            ));
+        }
+        let active_backend = self.submitted_interface_backend()?;
+        if metadata.backend_url.is_none() && active_backend.is_some() {
+            return Err(submitted_interface_credentials_required());
+        }
+        if metadata.backend_url != active_backend {
+            return Err(binding_error(
+                "The submitted interface belongs to another backend",
             ));
         }
         let bindings = self

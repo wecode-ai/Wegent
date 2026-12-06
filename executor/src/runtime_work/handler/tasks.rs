@@ -1261,7 +1261,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: Value,
     ) -> Result<Value, AppIpcError> {
-        self.send_message_with_task_gate(payload, None, true, None, None)
+        self.send_message_with_task_gate(payload, None, true, None, None, false)
             .await
     }
 
@@ -1276,6 +1276,7 @@ impl RuntimeWorkRpcHandler {
             false,
             None,
             None,
+            false,
         )
         .await
     }
@@ -1366,11 +1367,12 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: Value,
         owner: Option<OwnerMessage>,
-        submitted: Option<&Value>,
+        submitted: Option<super::submitted_model::SubmittedInterfaceSource<'_>>,
     ) -> Result<Value, AppIpcError> {
         if matches!(owner, Some(OwnerMessage::Direct)) && payload["action"] == "pipeline:confirm" {
             if let Some(binding) = submitted {
-                self.validate_submitted_interface(&payload, binding)?;
+                binding.backend(self)?;
+                self.validate_submitted_interface(&payload, binding.envelope())?;
             }
             let task = runtime_task_id(&payload)
                 .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
@@ -1378,7 +1380,7 @@ impl RuntimeWorkRpcHandler {
                 .advance_personal_pipeline(&task, Some(&payload["expectedStage"]))
                 .await;
         }
-        self.send_message_with_task_gate(payload, owner, false, submitted, None)
+        self.send_message_with_task_gate(payload, owner, false, submitted, None, false)
             .await
     }
 
@@ -1387,7 +1389,10 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
         scope: Option<ScopedFollowupAdmission>,
     ) -> Result<Value, AppIpcError> {
-        self.send_message_with_task_gate(payload, None, false, None, scope)
+        let saved_interface = payload["executionRequest"]
+            .get(super::submitted_model::BINDING_KEY)
+            .is_some();
+        self.send_message_with_task_gate(payload, None, false, None, scope, saved_interface)
             .await
     }
 
@@ -1396,8 +1401,9 @@ impl RuntimeWorkRpcHandler {
         mut payload: Value,
         owner_message: Option<OwnerMessage>,
         from_event: bool,
-        submitted: Option<&Value>,
+        submitted: Option<super::submitted_model::SubmittedInterfaceSource<'_>>,
         scope: Option<ScopedFollowupAdmission>,
+        saved_interface: bool,
     ) -> Result<Value, AppIpcError> {
         let local_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
@@ -1408,7 +1414,7 @@ impl RuntimeWorkRpcHandler {
         let _binding = self
             .stage_submitted_send(&mut payload, submitted, &local_task_id)
             .await?;
-        if scope.is_none() && !from_event && prepared.is_none() {
+        if scope.is_none() && !saved_interface && !from_event && prepared.is_none() {
             if let Some(receipt) = self
                 .append_followup_to_message_sequence(&local_task_id, &payload)
                 .await?
