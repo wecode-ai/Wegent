@@ -15,6 +15,8 @@ Note: Requires Milvus 2.5+ for keyword and hybrid search support.
 
 import json
 import logging
+from functools import partial
+from types import FunctionType
 from typing import Any, ClassVar, Dict, List, Optional, cast
 
 from llama_index.core import StorageContext, VectorStoreIndex
@@ -39,7 +41,10 @@ from knowledge_engine.embedding.contract import (
     is_positive_int,
     resolve_declared_dimension,
 )
-from knowledge_engine.embedding.errors import EmbeddingResponseFormatError
+from knowledge_engine.embedding.errors import (
+    EmbeddingDimensionMismatchError,
+    EmbeddingResponseFormatError,
+)
 from knowledge_engine.retrieval.filters import (
     filter_chunk_records,
     parse_metadata_filters,
@@ -49,6 +54,7 @@ from knowledge_engine.storage.base import BaseStorageBackend
 from knowledge_engine.storage.capabilities import STORAGE_BACKEND_SPECS
 from knowledge_engine.storage.chunk_metadata import ChunkMetadata
 from knowledge_engine.storage.cleanup_timeout import CleanupTimeoutClient
+from knowledge_engine.storage.index_writes import check_index_write, index_write_guarded
 from knowledge_engine.storage.milvus_batching import (
     DEFAULT_BATCH_HEADROOM_BYTES,
     DEFAULT_MAX_BATCH_BYTES,
@@ -61,7 +67,7 @@ from knowledge_engine.storage.milvus_dimension import (
     raise_on_dimension_mismatch,
     read_collection_snapshot,
 )
-from knowledge_engine.storage.milvus_readiness import load_for_document_cleanup
+from knowledge_engine.storage.milvus_document_cleanup import delete_document_rows
 from shared.event_reporting.operations import storage_fact
 from shared.knowledge_contracts import RetrievalScope
 
@@ -96,6 +102,33 @@ def hybrid_candidate_k(top_k: int) -> int:
     return max(top_k, widened)
 
 
+def _initialize_sync_milvus_store(store: MilvusVectorStore, **kwargs: Any) -> None:
+    """Override constructor dependencies without patching the shared SDK module."""
+    constructor = MilvusVectorStore.__init__
+    dependencies = dict(constructor.__globals__)
+    dependencies["AsyncMilvusClient"] = lambda **options: None
+    timeout = kwargs.get("timeout")
+    if timeout is not None:
+        original_client = dependencies["MilvusClient"]
+
+        def bounded_client(**options: Any) -> CleanupTimeoutClient:
+            return CleanupTimeoutClient(original_client(**options), timeout)
+
+        dependencies["MilvusClient"] = bounded_client
+        dependencies["Collection"] = partial(
+            dependencies["Collection"], timeout=timeout
+        )
+
+    initialize = FunctionType(
+        constructor.__code__,
+        dependencies,
+        argdefs=constructor.__defaults__,
+        closure=constructor.__closure__,
+    )
+    initialize.__kwdefaults__ = constructor.__kwdefaults__
+    initialize(store, **kwargs)
+
+
 class LazyAsyncMilvusVectorStore(MilvusVectorStore):
     """
     MilvusVectorStore subclass with lazy AsyncMilvusClient initialization.
@@ -125,36 +158,22 @@ class LazyAsyncMilvusVectorStore(MilvusVectorStore):
         """
         Initialize without creating AsyncMilvusClient.
 
-        Stores connection params for lazy initialization and patches
-        the parent class to skip AsyncMilvusClient creation.
+        Store connection parameters for lazy initialization.
         """
-        import llama_index.vector_stores.milvus.base as milvus_base
-
         validate_batch_limits(
             max_batch_bytes,
             batch_headroom_bytes,
             kwargs.get("batch_size", DEFAULT_BATCH_SIZE),
         )
 
-        # Store the original AsyncMilvusClient class
-        original_async_client = milvus_base.AsyncMilvusClient
-
-        # Replace AsyncMilvusClient with a dummy that does nothing
-        # This prevents the parent __init__ from creating the async client
-        milvus_base.AsyncMilvusClient = lambda **kw: None  # type: ignore
-
-        try:
-            # Call parent __init__ - it will use our dummy AsyncMilvusClient
-            super().__init__(**kwargs)
-        finally:
-            # Restore the original AsyncMilvusClient
-            milvus_base.AsyncMilvusClient = original_async_client
+        _initialize_sync_milvus_store(self, **kwargs)
 
         self._bounded_client = MilvusWriteClient(
             self._milvusclient,
             max_batch_bytes=max_batch_bytes,
             batch_headroom_bytes=batch_headroom_bytes,
             max_rows=self.batch_size,
+            request_timeout=kwargs.get("timeout"),
         )
 
         # Store connection params for lazy async client creation
@@ -332,7 +351,7 @@ class MilvusBackend(BaseStorageBackend):
         """
         return value.replace("\\", "\\\\").replace('"', '\\"')
 
-    def _get_client(self) -> MilvusClient:
+    def _get_client(self, *, document_cleanup: bool = False) -> MilvusClient:
         """
         Create a MilvusClient instance.
 
@@ -352,7 +371,11 @@ class MilvusBackend(BaseStorageBackend):
             db_name=self.db_name,
             **({"timeout": timeout} if timeout else {}),
         )
-        return CleanupTimeoutClient(client, timeout) if timeout else client
+        if timeout or document_cleanup:
+            return CleanupTimeoutClient(
+                client, timeout, respect_deadline=document_cleanup
+            )
+        return client
 
     def _resolve_hybrid_ranker(self) -> str:
         """
@@ -450,6 +473,11 @@ class MilvusBackend(BaseStorageBackend):
             enable_sparse=True,  # Enable sparse vector for keyword/hybrid search
             hybrid_ranker=hybrid_ranker,
             hybrid_ranker_params=hybrid_ranker_params,
+            **(
+                {"timeout": self.config["request_timeout"]}
+                if "request_timeout" in self.config
+                else {}
+            ),
             **self._write_options,
         )
 
@@ -542,6 +570,34 @@ class MilvusBackend(BaseStorageBackend):
             "status": "success",
         }
 
+    def prepare_index_vectors(
+        self, nodes, embed_model, check_running, chunk_metadata, **kwargs
+    ):
+        prepared = super().prepare_index_vectors(
+            nodes, embed_model, check_running, chunk_metadata, **kwargs
+        )
+        if prepared:
+            dimension = resolve_declared_dimension(embed_model) or len(
+                prepared[0].get_embedding()
+            )
+            for node in prepared:
+                actual = len(node.get_embedding())
+                if actual != dimension:
+                    raise EmbeddingDimensionMismatchError(
+                        model=embedding_model_name(embed_model),
+                        expected=dimension,
+                        actual=actual,
+                    )
+            collection_name = self.get_index_name(chunk_metadata.knowledge_id, **kwargs)
+            snapshot = self._collection_snapshot(collection_name)
+            if snapshot.exists:
+                raise_on_dimension_mismatch(
+                    stored_dim=snapshot.dimension,
+                    expected_dim=dimension,
+                    model=embedding_model_name(embed_model),
+                )
+        return prepared
+
     def _resolve_write_dimension(
         self,
         nodes: List[BaseNode],
@@ -550,6 +606,8 @@ class MilvusBackend(BaseStorageBackend):
     ) -> Optional[int]:
         """Resolve the dimension a write must use, embedding the first batch once."""
         declared_dim = resolve_declared_dimension(embed_model)
+        if nodes[0].embedding is not None:
+            return declared_dim or len(nodes[0].embedding)
         batch_dim = self._embed_first_batch(
             nodes,
             embed_model,
@@ -700,6 +758,7 @@ class MilvusBackend(BaseStorageBackend):
 
         filter_expr = self._build_parent_node_filter_expr(knowledge_id, doc_ref)
         try:
+            check_index_write()
             client.delete(collection_name=collection_name, filter=filter_expr)
         except TypeError:
             client.delete(collection_name=collection_name, expr=filter_expr)
@@ -1003,12 +1062,27 @@ class MilvusBackend(BaseStorageBackend):
         Returns:
             Deletion result dict
         """
-        collection_name = self.get_index_name(knowledge_id, **kwargs)
-        client = self._get_client()
-        deleted_count = self._delete_collection_by_knowledge_id(
-            client, collection_name, knowledge_id, doc_ref=doc_ref
+        client = self._get_client(document_cleanup=True)
+        condition = self._build_parent_node_filter_expr(knowledge_id, doc_ref)
+        byte_budget = self._write_options.get(
+            "max_batch_bytes", DEFAULT_MAX_BATCH_BYTES
+        ) - self._write_options.get(
+            "batch_headroom_bytes", DEFAULT_BATCH_HEADROOM_BYTES
         )
-        self.delete_parent_nodes(knowledge_id, doc_ref, **kwargs)
+        deleted_count = delete_document_rows(
+            client,
+            self.get_index_name(knowledge_id, **kwargs),
+            condition,
+            byte_budget=byte_budget,
+            load_collection=True,
+        )
+        delete_document_rows(
+            client,
+            self.get_parent_store_name(knowledge_id, **kwargs),
+            condition,
+            byte_budget=byte_budget,
+            load_collection=False,
+        )
         return {
             "doc_ref": doc_ref,
             "knowledge_id": knowledge_id,
@@ -1285,9 +1359,10 @@ class MilvusBackend(BaseStorageBackend):
                 "batch_headroom_bytes", DEFAULT_BATCH_HEADROOM_BYTES
             ),
             max_rows=self._write_options.get("batch_size", DEFAULT_BATCH_SIZE),
+            request_timeout=self.config.get("request_timeout"),
         )
         writer.validate_insert_rows(collection_name, rows)
-        if existed:
+        if existed and not index_write_guarded():
             self._delete_parent_nodes_with_client(
                 client,
                 collection_name,
@@ -1302,26 +1377,19 @@ class MilvusBackend(BaseStorageBackend):
         client: MilvusClient,
         collection_name: str,
         knowledge_id: str,
-        doc_ref: str | None = None,
     ) -> int:
         if not client.has_collection(collection_name):
             return 0
 
-        if doc_ref is not None:
-            load_for_document_cleanup(client, collection_name)
-
         safe_knowledge_id = self._sanitize_filter_value(knowledge_id)
-        filter_expr = (
-            self._build_parent_node_filter_expr(knowledge_id, doc_ref)
-            if doc_ref is not None
-            else f'knowledge_id == "{safe_knowledge_id}"'
-        )
+        filter_expr = f'knowledge_id == "{safe_knowledge_id}"'
         results = client.query(
             collection_name=collection_name,
             filter=filter_expr,
             output_fields=["doc_ref"],
             limit=MAX_QUERY_LIMIT,
         )
+        check_index_write()
         client.delete(
             collection_name=collection_name,
             filter=filter_expr,

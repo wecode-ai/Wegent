@@ -1,4 +1,29 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 2165,
+      "max": 3248
+    },
+    "mysqlRowsExamined": {
+      "expected": 420,
+      "max": 630
+    },
+    "redisCommands": {
+      "expected": 24818,
+      "max": 37227
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
+  "paths": [
+    "wework/e2e/desktop/modules/runtime-goal-concurrency.mjs",
+    "wework/e2e/desktop/scenarios/goal-native-command.scenario.mjs",
+    "wework/e2e/desktop/scenarios/goal-resume-route.scenario.mjs",
+    "wework/e2e/desktop/scenarios/goal-stopped-state.scenario.mjs",
+    "wework/e2e/desktop/scenarios/goal-stream-order.scenario.mjs",
+    "wework/e2e/desktop/scenarios/goal-state-sync.scenario.mjs",
+    "wework/e2e/desktop/scenarios/native-guidance.scenario.mjs"
+  ],
   "order": 175000,
   "ci": {
     "core": {

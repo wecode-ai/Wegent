@@ -1,9 +1,27 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 3931,
+      "max": 5897
+    },
+    "mysqlRowsExamined": {
+      "expected": 1017,
+      "max": 1526
+    },
+    "redisCommands": {
+      "expected": 37845,
+      "max": 56768
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 178000,
   "scenario": "./scenarios/dots-closed-loops.scenario.mjs",
   "scenarioOnly": true,
   "paths": [
     "wework/e2e/desktop/modules/dots-story-fixtures.mjs",
+    "wework/e2e/desktop/modules/stand-in-role-device-change.mjs",
+    "executor/src/runtime_work/handler/stand_in_task_permissions.rs",
     "executor/src/agents/codex.rs",
     "executor/src/agents/codex/task_artifact_env_tests.rs",
     "executor/src/runtime_work/response/task_workspace.rs",

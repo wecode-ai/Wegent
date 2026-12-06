@@ -11,6 +11,9 @@ export function createElementFrameSampler(root: HTMLElement, selector: string) {
       const trackStyle = track ? getComputedStyle(track) : null
       return {
         identity: identities.get(element),
+        testId: element.dataset.testid ?? null,
+        ariaHidden: element.getAttribute('aria-hidden'),
+        panelPresent: element.dataset.panelPresent ?? null,
         anchorId: element.dataset.e2eAnchorId ?? null,
         markdownPlaceholder: element.hasAttribute('data-markdown-window-placeholder'),
         conversationVirtualizerEnabled: element.dataset.conversationVirtualizerEnabled ?? null,

@@ -149,9 +149,11 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    pub(super) fn link_from_thread(&self, thread: &Value) -> Option<RuntimeTaskLink> {
-        let thread_id = string_field(thread, "id")?;
-        let local_link = self.local_task_by_thread_id(&thread_id);
+    pub(super) fn link_from_thread(
+        &self,
+        thread: &Value,
+        local_link: Option<RuntimeTaskLink>,
+    ) -> RuntimeTaskLink {
         let local_active = local_link
             .as_ref()
             .is_some_and(|link| self.is_active_local_task(&link.local_task_id));
@@ -172,7 +174,7 @@ impl RuntimeWorkRpcHandler {
         if let Some(path) = string_field(thread, "path") {
             link.runtime_handle["threadPath"] = Value::String(path);
         }
-        Some(link)
+        link
     }
 
     pub(super) fn local_task_links(&self, include_archived: bool) -> Vec<RuntimeTaskLink> {
@@ -227,9 +229,12 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn canonical_local_task_id(&self, task_id: &str) -> String {
-        self.local_task_link(task_id)
-            .or_else(|| self.local_task_by_thread_id(task_id))
-            .map(|link| link.local_task_id)
+        self.store
+            .read_task(task_id, |link| link.local_task_id.clone())
+            .or_else(|| {
+                self.local_task_by_thread_id(task_id)
+                    .map(|link| link.local_task_id)
+            })
             .unwrap_or_else(|| task_id.to_owned())
     }
 
@@ -329,15 +334,16 @@ impl RuntimeWorkRpcHandler {
         settle_inactive: bool,
     ) {
         let goal_is_active = goal_status.as_deref() == Some("active");
-        self.store.update_task(local_task_id, |link| {
-            if link.goal_status == goal_status {
-                return;
-            }
-            link.goal_status = goal_status;
-            if update_activity_time {
-                link.updated_at = now_ms();
-            }
-        });
+        self.store
+            .update_task_without_snapshot(local_task_id, |link| {
+                if link.goal_status == goal_status {
+                    return;
+                }
+                link.goal_status = goal_status;
+                if update_activity_time {
+                    link.updated_at = now_ms();
+                }
+            });
         if !goal_is_active && settle_inactive {
             self.clear_active_goal_turn(local_task_id);
         }

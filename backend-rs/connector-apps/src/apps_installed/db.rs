@@ -189,17 +189,58 @@ pub(crate) async fn find_connector_app<M: Mysql>(
     mysql: &M,
     slug: &str,
 ) -> MysqlResult<Option<KindRow>> {
+    load_connector_app(mysql, slug, false).await
+}
+
+pub(crate) async fn load_connector_app<M: Mysql>(
+    mysql: &M,
+    slug: &str,
+    include_inactive: bool,
+) -> MysqlResult<Option<KindRow>> {
+    let active = if include_inactive {
+        ""
+    } else {
+        " AND kinds.is_active = 1"
+    };
     mysql
         .fetch_optional(
-            "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+            format!(
+                "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
              kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
              kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
              kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
              kinds.updated_at AS kinds_updated_at \
              FROM kinds \
              WHERE kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' \
-             AND kinds.user_id = 0 AND kinds.is_active = 1 AND kinds.name = ? LIMIT 1",
+             AND kinds.user_id = 0{active} AND kinds.name = ? LIMIT 1"
+            ),
             (slug,),
+        )
+        .await
+}
+
+pub(crate) async fn connector_apps_at_endpoint(
+    mysql: &impl Mysql,
+    endpoint: &str,
+) -> MysqlResult<Vec<KindRow>> {
+    let authority_end = endpoint
+        .split_once("://")
+        .and_then(|(scheme, rest)| rest.find('/').map(|index| scheme.len() + 3 + index))
+        .expect("built-in endpoint has a scheme, authority and path");
+    let (authority, path) = endpoint.split_at(authority_end);
+    mysql
+        .fetch_all(
+            "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+             kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
+             kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
+             kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
+             kinds.updated_at AS kinds_updated_at FROM kinds \
+             WHERE kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' \
+             AND kinds.user_id = 0 \
+             AND CAST(LOWER(LEFT(JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.mcpUrl')), ?)) AS BINARY) = ? \
+             AND CAST(TRIM(TRAILING '/' FROM SUBSTRING(JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.mcpUrl')), ?)) AS BINARY) = ? \
+             ORDER BY CAST(kinds.name AS BINARY)",
+            (authority_end as u64, authority, authority_end as u64 + 1, path),
         )
         .await
 }

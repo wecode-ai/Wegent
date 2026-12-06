@@ -12,6 +12,7 @@ pub mod redis_lease;
 pub use database_name::unique_database_name;
 
 pub const LOOP_ITEMS_NULLABLE_SQL: &str = include_str!("../fixtures/loop_items_nullable.sql");
+pub const TASKS_DDL: &str = include_str!("../fixtures/tasks.sql");
 
 use brz_mysql::{
     FromMysqlRow, Mysql, MysqlArgs, MysqlExecution, MysqlResult, MysqlRouteKey, MysqlRouting,
@@ -205,3 +206,4 @@ pub fn assert_fixture(name: &str, actual: impl serde::Serialize) {
 }
 
 pub mod object_store;
+pub const PROJECT_CHAT_MESSAGES_DDL: &str = "CREATE TABLE project_chat_messages(id BIGINT AUTO_INCREMENT PRIMARY KEY,message_id VARCHAR(64) NOT NULL UNIQUE,client_message_id VARCHAR(64) NOT NULL DEFAULT '',project_id VARCHAR(64) NOT NULL DEFAULT '',task_id VARCHAR(64) NOT NULL DEFAULT '',sender_type VARCHAR(32) NOT NULL DEFAULT 'agent',sender_id VARCHAR(64) NOT NULL DEFAULT '',sender_name VARCHAR(255) NOT NULL DEFAULT '',message_type VARCHAR(32) NOT NULL DEFAULT 'run',content TEXT NOT NULL,metadata JSON NOT NULL,trigger_message_id VARCHAR(64) NOT NULL DEFAULT '',reply_to_message_id VARCHAR(64) NOT NULL DEFAULT '',thread_root_message_id VARCHAR(64) NOT NULL DEFAULT '',agent_id VARCHAR(64) NOT NULL DEFAULT '',runtime_device_id VARCHAR(64) NOT NULL DEFAULT '',runtime_task_id VARCHAR(64) NOT NULL DEFAULT '',runtime_activity_key VARCHAR(64) NULL UNIQUE,deleted_at DATETIME(6) NOT NULL DEFAULT '1970-01-01 00:00:00',status VARCHAR(32) NOT NULL,created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)) ENGINE=InnoDB";

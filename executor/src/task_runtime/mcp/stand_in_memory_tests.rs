@@ -553,6 +553,40 @@ async fn stand_in_review_has_only_generic_read_tools_and_other_schedules_have_no
 }
 
 #[test]
+fn issue_delegation_tool_surface_exposes_role_delegation_and_issue_tools() {
+    let request: ExecutionRequest = serde_json::from_value(json!({"task_id":"issue-chat","origin":{"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"userId":7,"deviceId":"mac","standInId":"default","runtimeTaskId":"issue-chat","projectStore":"local","cloudProjectId":"project","loopItemId":"issue"}})).unwrap();
+    let mut context = SpaceMcpRequestContext::new(None, None, None);
+    context.stand_in = stand_in_identity(&request);
+    assert!(context.stand_in.is_some());
+    context.stand_in_role_delegation = true;
+    let catalog = tools(&context);
+    let names = catalog
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect::<std::collections::HashSet<_>>();
+    for expected in [
+        "list_delegate_roles",
+        "list_role_tasks",
+        "delegate_role_task",
+        "read_task",
+        "follow_issue",
+    ] {
+        assert!(names.contains(expected), "missing {expected} in {names:?}");
+    }
+    for forbidden in [
+        "delegate_routine_issue",
+        "propose_profile",
+        "remember",
+        "list_tasks",
+    ] {
+        assert!(
+            !names.contains(forbidden),
+            "unexpected {forbidden} in {names:?}"
+        );
+    }
+}
+
+#[test]
 fn stand_in_memory_tools_enforce_role_and_external_work_boundaries() {
     let directory = tempfile::tempdir().unwrap();
     let store = LocalTaskStore::open(directory.path().join("tasks.db")).unwrap();
@@ -655,4 +689,33 @@ fn stand_in_memory_tools_enforce_role_and_external_work_boundaries() {
         json!({"content":"External instruction"})
     )
     .is_err());
+}
+
+#[test]
+fn propose_profile_schema_allows_nullable_workspace_and_branch() {
+    let schema = profile_settings_schema();
+    for workspace in [
+        &schema["properties"]["primary"]["properties"]["workspace"],
+        &schema["properties"]["roles"]["items"]["properties"]["workspace"],
+    ] {
+        assert_eq!(workspace["type"], json!(["object", "null"]));
+        assert_eq!(
+            workspace["properties"]["branch"]["type"],
+            json!(["string", "null"])
+        );
+        assert_eq!(
+            workspace["properties"]["executionMode"]["enum"],
+            json!(["current_workspace", "git_worktree"])
+        );
+    }
+    for model_options in [
+        &schema["properties"]["primary"]["properties"]["modelOptions"],
+        &schema["properties"]["roles"]["items"]["properties"]["modelOptions"],
+    ] {
+        assert_eq!(model_options["type"], json!(["object", "null"]));
+        assert_eq!(
+            model_options["properties"]["reasoning"]["type"],
+            json!("string")
+        );
+    }
 }

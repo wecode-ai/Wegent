@@ -25,10 +25,17 @@ pub(super) fn capture_consumers(state: &mut Value, id: &str, observation: &Value
             record["error_code"] = json!("observation_history_gap");
             continue;
         }
+        let deadline = subscription_deadline(record);
         let matching: Vec<_> = retained
             .iter()
             .filter(|entry| entry["sequence"].as_u64().unwrap_or_default() > after)
             .filter(|entry| resource_delivery::active_observed_event(record, entry))
+            .filter(|entry| {
+                deadline.is_none_or(|end| {
+                    super::super::super::stand_in_ingress::message_time(&entry["event"]["at"])
+                        .is_ok_and(|at| at < end)
+                })
+            })
             .filter(|entry| matches_event(&record["match"], &entry["event"]))
             .take(1000)
             .collect();
@@ -67,26 +74,29 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn attach_event_observation(
         &self,
         source: &mut Value,
+        scope: Option<&str>,
     ) -> Result<(String, u64, Value), AppIpcError> {
         source
             .as_object_mut()
             .ok_or_else(|| invalid("Invalid observation source"))?
             .remove("boundary");
-        let initialized = self
-            .connection_call(
-                "initializeObservation",
-                source["providerId"].as_str(),
-                source.clone(),
-            )
-            .await?;
+        let initialized = call_scoped(
+            "initializeObservation",
+            source["providerId"].as_str(),
+            source.clone(),
+            scope,
+        )
+        .await?;
         let checkpoint = &initialized["checkpoint"];
         let expected = wegent_protocol::connection_events::initialized_source(source, &initialized)
             .map_err(|_| invalid("Provider returned an invalid observation activation"))?;
         *source = expected;
-        let id = format!(
-            "{:x}",
-            Sha256::digest(canonical_json(&observation_identity(source)))
-        );
+        let identity = observation_identity(source);
+        let identity = match scope {
+            Some(scope) => json!([scope, identity]),
+            None => identity,
+        };
+        let id = format!("{:x}", Sha256::digest(canonical_json(&identity)));
         let gate = self.task_send_gate(&format!("connection-observation:{id}"));
         let _guard = gate.lock().await;
         let existing = event_store::read(
@@ -107,9 +117,7 @@ impl RuntimeWorkRpcHandler {
                     source,
                     &existing,
                     |value| {
-                        chrono::DateTime::parse_from_rfc3339(value.as_str()?)
-                            .ok()
-                            .map(|time| time.timestamp_millis())
+                        wegent_local_task_store::store::connection_message_millis(value.as_str()?)
                     },
                 ),
                 checkpoint.clone(),
@@ -133,49 +141,22 @@ impl RuntimeWorkRpcHandler {
     pub(in crate::runtime_work::handler) async fn poll_connection_observation_sources(
         &self,
     ) -> Result<(), AppIpcError> {
-        let sources = event_store::read(
+        let sources = event_store::due_local_observations(
             &self.event_subscription_path(),
-            event_store::Scope::Active,
-            |state| {
-                let now = now_ms();
-                let sidebar = state["observers"]
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|rows| rows.values())
-                    .filter(|row| {
-                        row["status"] == "observing"
-                            && row["cloud_registration"].is_null()
-                            && row["expires_at"].as_i64().unwrap_or_default() > now
-                    });
-                let conversations = state["operations"]
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|rows| rows.values())
-                    .filter(|row| {
-                        matches!(row["status"].as_str(), Some("armed" | "pending"))
-                            && row["operation_id"].is_null()
-                            && row["cloud_subscription"].is_null()
-                            && row["cloud_registration"].is_null()
-                    });
-                Ok(sidebar
-                    .chain(conversations)
-                    .filter_map(|row| row["observation_id"].as_str().map(str::to_owned))
-                    .filter(|id| {
-                        state["observations"][id]["next_poll_at"]
-                            .as_i64()
-                            .unwrap_or_default()
-                            <= now
-                    })
-                    .collect::<std::collections::BTreeSet<_>>())
-            },
+            now_ms(),
+            |user| self.verify_local_stand_in_owner(user).is_ok(),
         )?;
         let cycle = uuid::Uuid::new_v4().to_string();
         let mut collection = stream::iter(sources)
-            .map(|source| {
+            .map(|(source, task)| {
                 let cycle = cycle.clone();
                 async move {
-                    self.read_event_observation(&json!({"observation_id":source}), &cycle, false)
-                        .await
+                    self.read_event_observation(
+                        &json!({"observation_id":source,"task_id":task}),
+                        &cycle,
+                        false,
+                    )
+                    .await
                 }
             })
             .buffer_unordered(4);
@@ -226,12 +207,49 @@ impl RuntimeWorkRpcHandler {
             && (force || observation["next_poll_at"].as_i64().unwrap_or_default() <= now_ms())
         {
             let source = observation["source"].clone();
+            let review_feedback_since =
+                if wegent_protocol::connection_events::is_git_status_observation(&source) {
+                    event_store::read(
+                        &self.event_subscription_path(),
+                        event_store::Scope::SourceConsumers(id),
+                        |state| {
+                            Ok(state["operations"]
+                                .as_object()
+                                .unwrap()
+                                .values()
+                                .filter(|record| {
+                                    record["status"] == "armed"
+                                    && wegent_protocol::connection_events::requests_review_feedback(
+                                        &record["match"],
+                                    )
+                                })
+                                .filter_map(|record| {
+                                    let at = record["source"]["enabledAfter"].as_str()?;
+                                    let parsed = chrono::DateTime::parse_from_rfc3339(at).ok()?;
+                                    Some((parsed, at.to_owned()))
+                                })
+                                .min_by_key(|(at, _)| *at)
+                                .map(|(_, raw)| raw))
+                        },
+                    )?
+                } else {
+                    None
+                };
             let previous_error = observation["error_code"].as_str().map(str::to_owned);
-            let result = self
-                .connection_call(
+            let scope = source["providerId"]
+                .as_str()
+                .filter(|id| is_temporary_provider(id))
+                .and_then(|_| record["task_id"].as_str())
+                .map(task_scope);
+            let result = call_scoped(
                     "collectObservation",
                     source["providerId"].as_str(),
-                    json!({"source":source,"checkpoint":observation["checkpoint"],"force":force}),
+                    {
+                        let mut input = json!({"observationId":id,"source":source,"checkpoint":observation["checkpoint"],"force":force});
+                        if let Some(since) = review_feedback_since { input["includeReviewFeedback"] = json!(true); input["reviewFeedbackSince"] = json!(since); }
+                        input
+                    },
+                    scope.as_deref(),
                 )
                 .await
                 .and_then(|page| {
@@ -249,8 +267,7 @@ impl RuntimeWorkRpcHandler {
             match result {
                 Ok(page) => {
                     // An explicit deadline starts another cycle only after this page is committed.
-                    if source["providerId"] == "@wegent/dsh-connection-git/github"
-                        && source["observeCurrentStatus"] == true
+                    if wegent_protocol::connection_events::is_git_status_observation(&source)
                         && page["errorCode"].is_null()
                     {
                         if let Some(deadline) = page["nextPollAt"].as_i64() {
@@ -294,9 +311,11 @@ impl RuntimeWorkRpcHandler {
                 event_store::Scope::Source(id),
                 |state| {
                     let mut wakeup = false;
+                    inquiries::update_collection_health(state, id, &observation["error_code"]);
                     if collected {
                         // Capture every consumer before compacting shared history in this commit.
                         wakeup = capture_consumers(state, id, &observation);
+                        wakeup |= inquiries::capture_inquiries(state, id, &observation);
                         let retained = observation["events"].as_array_mut().unwrap();
                         if retained.len() > 1000 {
                             retained.drain(..retained.len() - 1000);
@@ -460,6 +479,33 @@ mod tests {
         let captured = state.clone();
         assert!(!capture_consumers(&mut state, "shared", &observation));
         assert_eq!(state, captured);
+    }
+
+    #[test]
+    fn same_second_review_feedback_reaches_the_local_waiting_consumer_once() {
+        let source = json!({"providerId":"@wegent/dsh-connection-git/github","enabledAfter":"2026-11-15T00:00:01.500Z"});
+        let external = json!({"eventType":"tracked.review_feedback","timestampPrecision":"second"});
+        let observation = json!({"sequence":2,"events":[
+            {"sequence":1,"key":"old","event":{"id":"old","at":"2026-11-15T00:00:00Z","external":external}},
+            {"sequence":2,"key":"comment","event":{"id":"comment","at":"2026-11-15T00:00:01Z","external":external}}
+        ]});
+        let baseline =
+            wegent_protocol::connection_events::activation_sequence(&source, &observation, |v| {
+                chrono::DateTime::parse_from_rfc3339(v.as_str()?)
+                    .ok()
+                    .map(|v| v.timestamp_millis())
+            });
+        assert_eq!(baseline, 1);
+        let mut state = json!({"operations":{"waiting":{"observation_id":"shared","source":source,
+            "status":"armed","initial_sequence":baseline,"after_sequence":baseline,
+            "match":{"/external/eventType":"tracked.review_feedback"}}}});
+        assert!(capture_consumers(&mut state, "shared", &observation));
+        assert_eq!(
+            state["operations"]["waiting"]["resource_event_keys"],
+            json!(["comment"])
+        );
+        assert_eq!(state["operations"]["waiting"]["status"], "pending");
+        assert!(!capture_consumers(&mut state, "shared", &observation));
     }
 
     #[test]

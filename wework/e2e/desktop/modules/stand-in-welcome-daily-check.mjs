@@ -144,7 +144,7 @@ export function createWelcomeDailyCheck(options) {
         text.startsWith('Handle only these newly received source events') &&
         text.includes(MAIL_SUBJECT)
       ) {
-        // Mail intake can start after the scheduled check has finished.
+        // Restoring the prior connection can release intake after the daily check.
         events = [assistantMessage('已收到采购审批邮件，留待每日检查汇总。')]
       } else if (!active) return false
       else if (text === prompt) events = [assistantMessage(SETUP)]
@@ -198,7 +198,17 @@ export function createWelcomeDailyCheck(options) {
             primary: {
               ...original.primary,
               enabled: true,
-              connections: [...original.primary.connections, group],
+              connections: [
+                ...original.primary.connections.map(source =>
+                  source.providerId === EMAIL
+                    ? {
+                        ...source,
+                        policy: { ...source.policy, automatic: false, immediate: false },
+                      }
+                    : source
+                ),
+                group,
+              ],
             },
           },
         })

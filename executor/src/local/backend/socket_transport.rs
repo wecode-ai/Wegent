@@ -20,6 +20,7 @@ use tf_rust_socketio::{
     Event, Payload, TransportType,
 };
 use tokio::sync::oneshot;
+use wegent_execution_contracts::ipc::SocketConnectionBinding;
 
 use crate::logging::{format_executor_log, write_executor_log_line};
 
@@ -33,6 +34,7 @@ const NAMESPACE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 mod completed_event_budget;
 mod connection_error;
+mod im_receipt;
 
 #[cfg(test)]
 mod completed_event_tests;
@@ -89,6 +91,24 @@ where
     } else {
         future.await;
     }
+}
+
+tokio::task_local! {
+    static INBOUND_SOCKET_BINDING: SocketConnectionBinding;
+}
+
+pub(super) fn inbound_socket_binding() -> Option<SocketConnectionBinding> {
+    INBOUND_SOCKET_BINDING.try_with(Arc::clone).ok()
+}
+
+fn socket_binding(
+    generation: u64,
+    active: Arc<AtomicU64>,
+    closed: Arc<AtomicBool>,
+) -> SocketConnectionBinding {
+    Arc::new(move || {
+        active.load(Ordering::Acquire) == generation && !closed.load(Ordering::Acquire)
+    })
 }
 
 #[derive(Clone)]
@@ -228,10 +248,16 @@ impl SocketIoTransport {
             let run_in_background = event == DEVICE_SYNC_CAPABILITIES_EVENT;
             let handler_event = event.clone();
             let ack_transport = self.clone();
+            let binding = socket_binding(
+                generation,
+                Arc::clone(&self.generation),
+                Arc::clone(&closed),
+            );
             builder = builder.on(event, move |payload: Payload, socket: Client| {
                 let handler = Arc::clone(&handler);
                 let handler_event = handler_event.clone();
                 let ack_transport = ack_transport.clone();
+                let binding = Arc::clone(&binding);
                 async move {
                     dispatch_handler(run_in_background, async move {
                         let ack_id = payload.ack_id();
@@ -241,7 +267,13 @@ impl SocketIoTransport {
                             .and_then(Value::as_str)
                             .unwrap_or("-")
                             .to_owned();
-                        let ack_payload = handler(value).await;
+                        let ack_payload = if handler_event == RUNTIME_RPC_EVENT {
+                            INBOUND_SOCKET_BINDING
+                                .scope(binding, async move { handler(value).await })
+                                .await
+                        } else {
+                            handler(value).await
+                        };
                         if handler_event == RUNTIME_RPC_EVENT {
                             write_executor_log_line(&format_executor_log(
                                 "runtime:rpc ack prepared",
@@ -312,6 +344,42 @@ impl SocketIoTransport {
         });
         Ok(())
     }
+    async fn begin_call(
+        &self,
+        event: &str,
+        payload: Value,
+        timeout: Duration,
+    ) -> Result<oneshot::Receiver<Value>, String> {
+        let connected = self.connected_socket().await?;
+        let (event, payload) = completed_event_budget::fit_completed_event(event, payload)?;
+        let (sender, receiver) = oneshot::channel();
+        let sender = Arc::new(Mutex::new(Some(sender)));
+        let ack_sender = Arc::clone(&sender);
+
+        if let Err(error) = connected
+            .client
+            .emit_with_ack(
+                event.to_owned(),
+                payload,
+                timeout,
+                move |payload: Payload, _socket: Client| {
+                    let ack_sender = Arc::clone(&ack_sender);
+                    async move {
+                        if let Some(sender) = ack_sender.lock().expect("ack lock").take() {
+                            let _ = sender.send(payload_to_value(payload));
+                        }
+                    }
+                    .boxed()
+                },
+            )
+            .await
+        {
+            self.invalidate_generation(connected.generation).await;
+            return Err(format_socket_error("call", Some(event), &error));
+        }
+
+        Ok(receiver)
+    }
 }
 
 impl LocalBackendTransport for SocketIoTransport {
@@ -340,34 +408,7 @@ impl LocalBackendTransport for SocketIoTransport {
         timeout: Duration,
     ) -> TransportFuture<'a, Value> {
         Box::pin(async move {
-            let connected = self.connected_socket().await?;
-            let (event, payload) = completed_event_budget::fit_completed_event(event, payload)?;
-            let (sender, receiver) = oneshot::channel();
-            let sender = Arc::new(Mutex::new(Some(sender)));
-            let ack_sender = Arc::clone(&sender);
-
-            if let Err(error) = connected
-                .client
-                .emit_with_ack(
-                    event.to_owned(),
-                    payload,
-                    timeout,
-                    move |payload: Payload, _socket: Client| {
-                        let ack_sender = Arc::clone(&ack_sender);
-                        async move {
-                            if let Some(sender) = ack_sender.lock().expect("ack lock").take() {
-                                let _ = sender.send(payload_to_value(payload));
-                            }
-                        }
-                        .boxed()
-                    },
-                )
-                .await
-            {
-                self.invalidate_generation(connected.generation).await;
-                return Err(format_socket_error("call", Some(event), &error));
-            }
-
+            let receiver = self.begin_call(event, payload, timeout).await?;
             tokio::time::timeout(timeout, receiver)
                 .await
                 .map_err(|_| format!("{event} timed out"))?
@@ -377,6 +418,16 @@ impl LocalBackendTransport for SocketIoTransport {
 
     fn emit<'a>(&'a self, event: &'a str, payload: Value) -> TransportFuture<'a, ()> {
         Box::pin(async move {
+            if event == super::RUNTIME_EVENT_EVENT && im_receipt::requested(&payload) {
+                let timeout = Duration::from_secs(30);
+                let receiver = self.begin_call(event, payload, timeout).await?;
+                tokio::spawn(async move {
+                    if let Ok(Ok(ack)) = tokio::time::timeout(timeout, receiver).await {
+                        let _ = tokio::task::spawn_blocking(move || im_receipt::record(&ack)).await;
+                    }
+                });
+                return Ok(());
+            }
             let connected = self.connected_socket().await?;
             let (event, payload) = completed_event_budget::fit_completed_event(event, payload)?;
             if let Err(error) = connected.client.emit(event.to_owned(), payload).await {
@@ -445,6 +496,25 @@ mod tests {
 
             assert_eq!(connected.load(Ordering::Acquire), expected_connected);
         }
+    }
+
+    #[test]
+    fn inbound_binding_expires_even_if_the_backend_url_and_account_are_reused() {
+        use std::sync::{
+            atomic::{AtomicBool, AtomicU64, Ordering},
+            Arc,
+        };
+
+        let generation = Arc::new(AtomicU64::new(1));
+        let old = super::socket_binding(1, generation.clone(), Arc::new(AtomicBool::new(false)));
+        assert!(old());
+        generation.store(2, Ordering::Release);
+        assert!(!old());
+        let closed = Arc::new(AtomicBool::new(false));
+        let current = super::socket_binding(2, generation, closed.clone());
+        assert!(current());
+        closed.store(true, Ordering::Release);
+        assert!(!current());
     }
 
     #[derive(Debug, thiserror::Error)]

@@ -9,7 +9,9 @@ import {
 } from '@/stream/runtimeStreamDiagnostics'
 import {
   createResponseApiStreamState,
-  emitResponseApiEvent,
+  decodeResponseApiPayload,
+  emitDecodedResponseApiEvent,
+  handlesResponseApiEvent,
   RESPONSE_API_STREAM_EVENTS,
 } from '@/stream/responseApiStream'
 
@@ -27,17 +29,20 @@ export const E2E_RUNTIME_EVENT_DISPATCHERS_KEY = '__WEWORK_E2E_RUNTIME_EVENT_DIS
 export const E2E_RUNTIME_EVENT_LISTENERS_KEY = '__WEWORK_E2E_RUNTIME_EVENT_LISTENERS__'
 
 export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
-  const subscriptions = new Map<
+  type SubscriptionEntry = [
     number,
     {
       handlers: ChatStreamHandlers
       state: ReturnType<typeof createResponseApiStreamState>
       eventCount: number
       textDeltaCount: number
-    }
-  >()
+    },
+  ]
+  const subscriptions = new Map<SubscriptionEntry[0], SubscriptionEntry[1]>()
+  let subscriptionSnapshot: SubscriptionEntry[] | undefined
   let nativeCleanup: (() => void) | null = null
   let nativeSubscribePromise: Promise<void> | null = null
+  let batchDeadline = 0
   let pendingStreamEvent: LocalExecutorEvent | null = null
   let streamEventFlushTimer: ReturnType<typeof globalThis.setTimeout> | null = null
 
@@ -69,18 +74,23 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
         deviceId: stringField(asRecord(event.payload), 'deviceId') ?? null,
       })
     }
-    const subscriptionEntries = Array.from(subscriptions)
+    // A handler can subscribe or unsubscribe during delivery. Preserve the
+    // listeners that were present when this event started.
+    const subscriptionEntries = (subscriptionSnapshot ??= [...subscriptions])
     const debugEnabled = isRuntimeChatStreamDebugEnabled()
     if (debugEnabled) logRuntimeChatStreamNativeEvent(event, subscriptionEntries)
     if (
       (debugEnabled || import.meta.env.VITE_WEWORK_E2E === 'true') &&
       shouldLogRuntimeChatStreamEvent(event.event)
     ) {
-      const matchedSubscriptionCount = subscriptionEntries.filter(([, subscription]) =>
-        isLocalExecutorEventInScope(event, subscription.handlers.scope)
+      const matchedSubscriptionCount = subscriptionEntries.filter(
+        ([, { handlers }]) =>
+          isLocalExecutorEventInScope(event, handlers.scope) &&
+          handlesResponseApiEvent(handlers, event.event)
       ).length
       logRuntimeChatTerminalEvent(event, matchedSubscriptionCount, subscriptionEntries.length)
     }
+    let decodedPayload: ReturnType<typeof decodeResponseApiPayload> | undefined
     for (const [subscriptionId, subscription] of subscriptionEntries) {
       if (event.event === 'wework.notification.created') {
         const { id, stored, standInStartFailure } = event.payload
@@ -160,16 +170,19 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
           subscription.eventCount,
           subscription.textDeltaCount
         )
-      const measureTurn =
-        import.meta.env.VITE_WEWORK_E2E === 'true' && event.event === 'runtime.turn.updated'
-      const startedAt = measureTurn ? performance.now() : 0
+      if (!handlesResponseApiEvent(subscription.handlers, event.event)) continue
+      const measureHandler =
+        import.meta.env.VITE_WEWORK_E2E === 'true' &&
+        (event.event === 'runtime.turn.updated' || event.event === 'response.created')
+      const startedAt = measureHandler ? performance.now() : 0
       try {
         measureRuntimeStreamEvent(event.event, () => {
-          emitResponseApiEvent(
+          emitDecodedResponseApiEvent(
             subscription.handlers,
             event.event,
-            event.payload,
-            subscription.state
+            (decodedPayload ??= decodeResponseApiPayload(event.payload)),
+            subscription.state,
+            { isDevelopment: import.meta.env.DEV }
           )
         })
       } catch (error) {
@@ -179,17 +192,23 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
           errorName: error instanceof Error ? error.name : 'UnknownError',
         })
       } finally {
-        if (measureTurn) {
+        if (measureHandler) {
           const durationMs = performance.now() - startedAt
           if (durationMs >= 16) {
-            logRuntimeTaskCreateStage('runtime-slow-turn-handler', {
-              sequence: event.sequence,
-              subscriptionId,
-              durationMs,
-              handlers: Object.keys(subscription.handlers).filter(
-                key => typeof subscription.handlers[key as keyof ChatStreamHandlers] === 'function'
-              ),
-            })
+            logRuntimeTaskCreateStage(
+              event.event === 'runtime.turn.updated'
+                ? 'runtime-slow-turn-handler'
+                : 'runtime-slow-response-created-handler',
+              {
+                sequence: event.sequence,
+                subscriptionId,
+                durationMs,
+                handlers: Object.keys(subscription.handlers).filter(
+                  key =>
+                    typeof subscription.handlers[key as keyof ChatStreamHandlers] === 'function'
+                ),
+              }
+            )
           }
         }
       }
@@ -197,6 +216,7 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
   }
 
   function flushPendingStreamEvent(): void {
+    batchDeadline = 0
     if (streamEventFlushTimer !== null) {
       globalThis.clearTimeout(streamEventFlushTimer)
       streamEventFlushTimer = null
@@ -204,15 +224,6 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
     const event = pendingStreamEvent
     pendingStreamEvent = null
     if (event) processNativeEvent(event)
-  }
-
-  function startStreamEventBatchWindow(): void {
-    streamEventFlushTimer = globalThis.setTimeout(() => {
-      streamEventFlushTimer = null
-      const event = pendingStreamEvent
-      pendingStreamEvent = null
-      if (event) processNativeEvent(event)
-    }, STREAM_EVENT_BATCH_INTERVAL_MS)
   }
 
   function handleNativeEvent(event: LocalExecutorEvent): void {
@@ -226,14 +237,17 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
       return
     }
 
-    if (streamEventFlushTimer === null) {
+    const remaining = batchDeadline - performance.now()
+    if (remaining <= 0) {
+      flushPendingStreamEvent()
       processNativeEvent(event)
-      startStreamEventBatchWindow()
+      batchDeadline = performance.now() + STREAM_EVENT_BATCH_INTERVAL_MS
       return
     }
 
     if (!pendingStreamEvent) {
       pendingStreamEvent = event
+      streamEventFlushTimer = globalThis.setTimeout(flushPendingStreamEvent, remaining)
       return
     }
 
@@ -245,7 +259,7 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
 
     flushPendingStreamEvent()
     processNativeEvent(event)
-    startStreamEventBatchWindow()
+    batchDeadline = performance.now() + STREAM_EVENT_BATCH_INTERVAL_MS
   }
 
   function ensureNativeListener(): void {
@@ -303,12 +317,14 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
       flushPendingStreamEvent()
       const subscriptionId = nextRuntimeChatStreamSubscriptionId++
       let released = false
-      subscriptions.set(subscriptionId, {
+      const subscription = {
         handlers,
         state: createResponseApiStreamState(),
         eventCount: 0,
         textDeltaCount: 0,
-      })
+      }
+      subscriptions.set(subscriptionId, subscription)
+      subscriptionSnapshot = undefined
       activeRuntimeChatStreamSubscriptions += 1
       logRuntimeChatStreamSubscription('subscribed', subscriptionId, {
         activeSubscriptions: activeRuntimeChatStreamSubscriptions,
@@ -321,14 +337,14 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
         if (released) return
         released = true
         flushPendingStreamEvent()
-        const subscription = subscriptions.get(subscriptionId)
         subscriptions.delete(subscriptionId)
+        subscriptionSnapshot = undefined
         activeRuntimeChatStreamSubscriptions = Math.max(0, activeRuntimeChatStreamSubscriptions - 1)
         logRuntimeChatStreamSubscription('unsubscribed', subscriptionId, {
           activeSubscriptions: activeRuntimeChatStreamSubscriptions,
-          eventCount: subscription?.eventCount ?? 0,
-          textDeltaCount: subscription?.textDeltaCount ?? 0,
-          ...streamScopeDebug(subscription?.handlers.scope),
+          eventCount: subscription.eventCount,
+          textDeltaCount: subscription.textDeltaCount,
+          ...streamScopeDebug(subscription.handlers.scope),
         })
       }
     },
@@ -443,17 +459,13 @@ function sameRuntimeTextDeltaIdentity(
   currentData: Record<string, unknown>,
   nextData: Record<string, unknown>
 ): boolean {
-  return [
-    [currentData.itemId ?? currentData.item_id, nextData.itemId ?? nextData.item_id],
-    [
-      currentData.outputIndex ?? currentData.output_index,
-      nextData.outputIndex ?? nextData.output_index,
-    ],
-    [
-      currentData.contentIndex ?? currentData.content_index,
-      nextData.contentIndex ?? nextData.content_index,
-    ],
-  ].every(([currentValue, nextValue]) => currentValue === nextValue)
+  return (
+    (currentData.itemId ?? currentData.item_id) === (nextData.itemId ?? nextData.item_id) &&
+    (currentData.outputIndex ?? currentData.output_index) ===
+      (nextData.outputIndex ?? nextData.output_index) &&
+    (currentData.contentIndex ?? currentData.content_index) ===
+      (nextData.contentIndex ?? nextData.content_index)
+  )
 }
 
 function isRuntimeBlockContentDeltaEvent(event: LocalExecutorEvent): boolean {
@@ -568,6 +580,7 @@ function hasLocalExecutorResponseHandlers(handlers: ChatStreamHandlers): boolean
     handlers.onSubagentActivity ||
     handlers.onRuntimeTaskTitleUpdated ||
     handlers.onRuntimeWorkChanged ||
+    handlers.onRuntimeMessageSequenceChanged ||
     handlers.onRuntimeGoalUpdated ||
     handlers.onRuntimeGoalCleared ||
     handlers.onRuntimeSupervisorUpdated ||

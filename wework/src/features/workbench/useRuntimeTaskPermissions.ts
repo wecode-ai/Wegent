@@ -36,9 +36,14 @@ export function useRuntimeTaskPermissions(
 ): ComposerControls {
   const [mutation, setMutation] = useState<PermissionMutation | null>(null)
   const inFlight = useRef(new Set<string>())
+  if (task?.runtimeHandle?.taskPermissionsError) return HIDDEN_TASK_PERMISSIONS
   const handle = task?.runtimeHandle ?? address?.runtimeHandle
-  const origin = handle?.origin as { type?: string; userId?: number } | undefined
-  const stored = handle?.taskPermissions as StandInTaskPermissions | undefined
+  const origin = handle?.origin as
+    | { type?: string; userId?: number; initiatedBy?: string }
+    | undefined
+  const stored = (handle?.taskPermissions ?? address?.runtimeHandle?.taskPermissions) as
+    | StandInTaskPermissions
+    | undefined
   const scope = JSON.stringify([userId, address?.deviceId, address?.taskId])
   const current = mutation?.scope === scope ? mutation : null
   if (
@@ -49,7 +54,10 @@ export function useRuntimeTaskPermissions(
     origin?.userId !== userId ||
     !api?.setTaskPermissions
   ) {
-    return origin?.type === 'stand_in_task' ? HIDDEN_TASK_PERMISSIONS : NO_TASK_PERMISSIONS
+    return origin?.type === 'stand_in_task' ||
+      (origin?.type === 'issue_dispatch' && origin.initiatedBy === 'stand_in')
+      ? HIDDEN_TASK_PERMISSIONS
+      : NO_TASK_PERMISSIONS
   }
   const storedSnapshot = { taskPermissions: stored, snapshotRevision: task?.snapshotRevision }
   let snapshot = current?.snapshot ?? storedSnapshot

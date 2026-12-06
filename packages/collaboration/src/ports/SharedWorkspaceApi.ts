@@ -395,6 +395,7 @@ export interface WorkspaceDelivery {
   version?: number;
   sourceTaskSnapshot?: Record<string, unknown> | null;
   createdByUserId?: number | null;
+  deliveryCorrelationId?: string | null;
   id: string;
   issueId: string;
   status: "draft" | "delivered";

@@ -3,6 +3,43 @@ use super::*;
 const MANIFEST_KEY: &str = "wework.host-policy.z-manifest";
 
 #[test]
+fn coordinate_team_delegates_and_reports_every_configured_member_by_default() {
+    let mut request = ExecutionRequest {
+        bot: json!([
+            {"name": "lead", "shell_type": "Codex"},
+            {"id": 17, "name": "Planner", "shell_type": "Codex"},
+            {"id": 18, "name": "Reviewer", "shell_type": "Codex"}
+        ]),
+        ..Default::default()
+    };
+    let launch = CodexLaunchConfig::default();
+    assert!(!effective_instructions::text(&request, &launch).contains("Codex Team coordination"));
+
+    request.extra.insert("mode".into(), json!("coordinate"));
+    for params in [
+        thread_start_params(&request, &launch),
+        thread_resume_params("source", &request, &launch),
+        effective_instructions::turn_context_for_test(&request),
+    ] {
+        let text = params["developerInstructions"].as_str().unwrap();
+        assert!(text.contains("Only the root Team lead coordinates this roster"));
+        assert!(text.contains("Assign work to every configured Team member using native subagents"));
+        assert!(text.contains("Team roles: planner-17, reviewer-18"));
+        assert!(text.contains("Use the native wait tools"));
+        assert!(text.contains("reason in a progress update"));
+        assert!(text.contains("In the final answer, report every member still unfinished"));
+    }
+
+    request
+        .extra
+        .insert("collaborationMode".into(), json!("single"));
+    assert!(!effective_instructions::text(&request, &launch).contains("Codex Team coordination"));
+    request.extra.remove("collaborationMode");
+    request.extra.insert("enable_tools".into(), json!(false));
+    assert!(!effective_instructions::text(&request, &launch).contains("Codex Team coordination"));
+}
+
+#[test]
 fn source_question_channels_follow_scoped_provider_guidance_without_vendor_rules() {
     let mut request = ExecutionRequest::default();
     request.extra.insert(
@@ -40,7 +77,9 @@ fn host_control_routing_reaches_native_start_fork_resume_and_turn_policy() {
     ] {
         let instructions = params["developerInstructions"].as_str().unwrap();
         assert!(instructions.contains("Standalone Wework tasks are conversations"));
-        assert!(instructions.contains("conversations skill and wework_control"));
+        assert!(instructions
+            .contains("conversations skill for the four-scenario task-creation routing"));
+        assert!(instructions.contains("wework_control for task lookup"));
         assert!(instructions.contains("Discover those tools before claiming they are unavailable"));
         assert!(instructions.contains("subscribe_connection_events with wait_for_event:true"));
         assert!(instructions.contains("Do not use CLI watch commands or status polling to wait."));
@@ -234,6 +273,77 @@ fn policy_turn_params(request: &ExecutionRequest, launch: &CodexLaunchConfig) ->
         launch,
         vec![json!({"type":"text","text":"Business request stays unchanged"})],
     )
+}
+
+#[test]
+fn source_follow_up_uses_the_current_native_policy_without_publishing_a_skill() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("policies");
+    let launch = CodexLaunchConfig {
+        runtime_policy_root: Some(root.clone()),
+        ..Default::default()
+    };
+    let mut request: ExecutionRequest = serde_json::from_value(json!({
+        "origin":{"type":"connection_work","initiatedBy":"stand_in","askBeforeAct":true},
+        "additionalContext":{
+            "role":{"kind":"application","runtimePolicy":true,"value":"Previous source policy"},
+            "source":{"kind":"untrusted","value":"New source event"}
+        }
+    }))
+    .unwrap();
+    request.system_prompt = "日本語の指示🧪".repeat(700);
+    let original = policy_turn_params(&request, &launch);
+    request.extra.get_mut("additionalContext").unwrap()["role"]["value"] =
+        json!("Current source policy");
+
+    effective_instructions::publish(&request, &launch).unwrap();
+    assert!(!root.exists());
+
+    let resume = thread_resume_params("thread", &request, &launch);
+    let native = resume["developerInstructions"].as_str().unwrap();
+    let revision = native
+        .lines()
+        .last()
+        .unwrap()
+        .strip_prefix("Wework runtime policy revision: ")
+        .unwrap();
+    assert!(native.contains("Current source policy"));
+    assert!(!native.contains("Previous source policy"));
+    assert_eq!(resume["permissions"], external_work::SOURCE_READ_PROFILE);
+    assert_eq!(resume["approvalsReviewer"], "user");
+
+    let turn = policy_turn_params(&request, &launch);
+    let context = &turn["additionalContext"];
+    let manifest = context[MANIFEST_KEY]["value"].as_str().unwrap();
+    assert_ne!(
+        context[MANIFEST_KEY],
+        original["additionalContext"][MANIFEST_KEY]
+    );
+    assert!(manifest.contains(revision));
+    let part_prefix = format!("wework.host-policy.{revision}.part.");
+    assert!(manifest.contains(&part_prefix));
+    let parts: Vec<_> = context
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(key, _)| key.starts_with(&part_prefix))
+        .map(|(_, entry)| {
+            assert_eq!(entry["kind"], "application");
+            let part = entry["value"].as_str().unwrap();
+            assert!(part.len() <= 3000);
+            part
+        })
+        .collect();
+    assert!(parts.len() > 1);
+    assert_eq!(
+        parts.concat(),
+        effective_instructions::text(&request, &launch)
+    );
+    assert!(!manifest.contains("SKILL.md"));
+    assert!(context.get("role").is_none());
+    assert_eq!(context["source"]["value"], "New source event");
+    assert_eq!(turn["approvalsReviewer"], "user");
+    assert!(!codex_auto_approve_commands(&request));
 }
 
 #[test]
@@ -453,4 +563,95 @@ fn application_and_source_context_stay_separate_from_codex_turn_input() {
     for key in ["cloudCollaboration", "source"] {
         assert_eq!(params["additionalContext"][key], context[key]);
     }
+}
+
+#[test]
+fn updated_wework_runtime_skill_rotates_policy_revision_for_resumed_threads() {
+    let home = tempfile::tempdir().unwrap();
+    let plugin_root = home
+        .path()
+        .join("plugins/cache/wework-personal/wework-runtime/0.1.7");
+    let source = home.path().join("bundled-runtime");
+    let manifest_dir = source.join(".codex-plugin");
+    let browser_skill = source.join("skills/browser/SKILL.md");
+    std::fs::create_dir_all(&manifest_dir).unwrap();
+    std::fs::create_dir_all(browser_skill.parent().unwrap()).unwrap();
+    std::fs::write(
+        manifest_dir.join("plugin.json"),
+        r#"{"name":"wework-runtime","version":"0.1.7","skills":"./skills/"}"#,
+    )
+    .unwrap();
+    std::fs::write(&browser_skill, "---\nname: browser\n---\nOld sample rule\n").unwrap();
+    let publish = || {
+        crate::local::bundled_plugins::publish_runtime_skill_revision(&source).unwrap();
+        crate::local::plugin_cache::replace_cache(&source, &plugin_root, || Ok(())).unwrap();
+    };
+    publish();
+
+    let policy_root = home.path().join("runtime-policies");
+    let request = ExecutionRequest::default();
+    let initial_revisions = host_skills::runtime_skill_revisions(home.path()).unwrap();
+    assert!(initial_revisions.contains("Wework runtime skill revision:"));
+    let initial_launch = CodexLaunchConfig {
+        runtime_policy_root: Some(policy_root.clone()),
+        runtime_skill_revisions: Some(initial_revisions.clone()),
+        ..Default::default()
+    };
+    let unchanged_launch = CodexLaunchConfig {
+        runtime_policy_root: Some(policy_root.clone()),
+        runtime_skill_revisions: host_skills::runtime_skill_revisions(home.path()),
+        ..Default::default()
+    };
+    assert_eq!(
+        policy_turn_params(&request, &initial_launch)["additionalContext"][MANIFEST_KEY],
+        policy_turn_params(&request, &unchanged_launch)["additionalContext"][MANIFEST_KEY]
+    );
+
+    crate::local::bundled_plugins::publish_runtime_skill_revision(&source).unwrap();
+    assert!(crate::local::plugin_cache::cache_matches_source(&source, &plugin_root).unwrap());
+    std::fs::write(&browser_skill, "---\nname: browser\n---\nNew sample rule\n").unwrap();
+    assert_eq!(
+        host_skills::runtime_skill_revisions(home.path()),
+        Some(initial_revisions.clone())
+    );
+    publish();
+    let updated_revisions = host_skills::runtime_skill_revisions(home.path()).unwrap();
+    assert_ne!(initial_revisions, updated_revisions);
+    let updated_launch = CodexLaunchConfig {
+        runtime_policy_root: Some(policy_root.clone()),
+        runtime_skill_revisions: Some(updated_revisions.clone()),
+        ..Default::default()
+    };
+    effective_instructions::publish(&request, &updated_launch).unwrap();
+
+    let initial_manifest = policy_turn_params(&request, &initial_launch)["additionalContext"]
+        [MANIFEST_KEY]["value"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let updated_manifest = policy_turn_params(&request, &updated_launch)["additionalContext"]
+        [MANIFEST_KEY]["value"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(initial_manifest, updated_manifest);
+    assert!(updated_manifest.contains("Preserve independent application context"));
+    assert!(updated_manifest.contains("actual tool results and approval decisions"));
+
+    let published_dir = std::fs::read_dir(&policy_root)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let published = std::fs::read_to_string(published_dir.path().join("SKILL.md")).unwrap();
+    assert!(published.contains(&updated_revisions));
+    assert!(published.contains("its revision changed"));
+
+    let mut text_only_request = ExecutionRequest::default();
+    text_only_request
+        .extra
+        .insert("enable_tools".into(), json!(false));
+    let text_only =
+        effective_instructions::native_instructions(&text_only_request, &updated_launch);
+    assert!(!text_only.contains("Wework runtime skill revision:"));
 }

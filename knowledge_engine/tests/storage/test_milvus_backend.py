@@ -835,10 +835,7 @@ class TestDeleteDocument:
         mock_milvus_vs.return_value = mock_store
 
         mock_node = MagicMock()
-        mock_client.query.return_value = [
-            {"doc_ref": "doc_123"},
-            {"doc_ref": "doc_123"},
-        ]
+        mock_client.delete.return_value = {"delete_count": 2}
 
         config = {
             "url": "http://localhost:19530/default",

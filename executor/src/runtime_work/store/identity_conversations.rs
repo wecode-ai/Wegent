@@ -102,7 +102,7 @@ impl RuntimeWorkIndex {
     pub(super) fn reconstruct_missing_identity_conversations(&mut self) {
         let mut rotated_by_identity = BTreeMap::<String, BTreeSet<String>>::new();
         let mut verified_by_identity = BTreeMap::<String, BTreeSet<String>>::new();
-        for (id, task) in &self.tasks {
+        for (id, task) in self.tasks.iter() {
             let Some(identity) = verified_stand_in_identity(id, task) else {
                 continue;
             };
@@ -173,13 +173,13 @@ impl RuntimeWorkIndex {
                     if task_id == &active {
                         continue;
                     }
-                    if let Some(task) = self.tasks.get_mut(task_id) {
+                    self.tasks.update(task_id, |task| {
                         if task.runtime_handle["standInIdentityHistorical"] != true {
                             let before = MetadataSnapshot::capture(task);
                             task.runtime_handle["standInIdentityHistorical"] = json!(true);
                             before.advance(task);
                         }
-                    }
+                    });
                 }
             }
         }
@@ -222,6 +222,17 @@ impl RuntimeWorkStore {
             return true;
         }
         self.refresh_index_from_disk_if_changed();
+        self.identity_conversation_matches_loaded(identity, task)
+    }
+
+    pub(in crate::runtime_work) fn identity_conversation_matches_loaded(
+        &self,
+        identity: &str,
+        task: &str,
+    ) -> bool {
+        if identity == task {
+            return true;
+        }
         self.index.lock().is_ok_and(|index| {
             index
                 .identity_conversation_instances
@@ -272,11 +283,11 @@ impl RuntimeWorkStore {
             if target == previous {
                 return Ok(false);
             }
-            if let Some(task) = index.tasks.get_mut(&previous) {
+            index.tasks.update(&previous, |task| {
                 let before = MetadataSnapshot::capture(task);
                 task.runtime_handle["standInIdentityHistorical"] = json!(true);
                 before.advance(task);
-            }
+            });
             index
                 .identity_conversations
                 .insert(identity.into(), target.clone());
@@ -309,13 +320,13 @@ impl RuntimeWorkStore {
                     .insert(identity.into(), previous.into());
             }
             index.identity_conversation_instances.remove(target);
-            if let Some(task) = index.tasks.get_mut(previous) {
+            index.tasks.update(previous, |task| {
                 let before = MetadataSnapshot::capture(task);
                 if let Some(handle) = task.runtime_handle.as_object_mut() {
                     handle.remove("standInIdentityHistorical");
                 }
                 before.advance(task);
-            }
+            });
             Ok(true)
         })
     }

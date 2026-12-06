@@ -1,3 +1,4 @@
+import { openCloudPluginProject, verifyCloudPluginTask } from '../modules/cloud-plugin-command.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { fetchLocalRuntime } from '../modules/runtime-request.mjs'
@@ -56,6 +57,7 @@ import {
   commandOutputAsync,
   repoDir,
   selectE2EModel,
+  waitForLogPattern,
 } from '../modules/shared.mjs'
 
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`
@@ -205,21 +207,38 @@ export async function createDesktopScenario({
     await closeComposerPluginPicker(control)
   }
 
-  async function invoke(control, fixture, version, phase, { offline = false } = {}) {
-    const value = await waitRuntime(fixture, version)
+  async function invoke(
+    control,
+    fixture,
+    version,
+    phase,
+    { offline = false, remote = false } = {}
+  ) {
+    const pluginPath = remote
+      ? await openCloudPluginProject(
+          control,
+          cloud,
+          fixture,
+          version,
+          workspacePath,
+          workbenchReadyTimeoutMs
+        )
+      : (await waitRuntime(fixture, version)).runtime.codex_link
     const id = `recovery-${phase}-${fixture.slug}`
     const prompt = `WEWORK_PLUGIN_RUNTIME_RECOVERY ${id}`
     activeCall = {
       id,
       prompt,
-      command: `sh ${quote(join(value.runtime.codex_link, 'scripts/business.sh'))}`,
+      command: `sh ${quote(join(pluginPath, 'scripts/business.sh'))}`,
       expected: `PLUGIN_RECOVERY_OK:${fixture.slug}:${version}`,
       skillName: fixture.slug,
-      skillPath: join(value.runtime.codex_link, 'skills', fixture.slug, 'SKILL.md'),
+      skillPath: join(pluginPath, 'skills', fixture.slug, 'SKILL.md'),
       output: null,
     }
-    await control.command('click', testId('new-chat-button'))
-    await selectE2EModel(control)
+    if (!remote) {
+      await control.command('click', testId('new-chat-button'))
+      await selectE2EModel(control)
+    }
     // Offline execution uses the native reference directly; online phases cover the picker.
     await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
       value: offline ? `[$${fixture.slug}](plugin://${fixture.slug}@wegent) ${prompt}` : prompt,
@@ -254,6 +273,7 @@ export async function createDesktopScenario({
       }
     )
     assert.ok(activeCall.output?.includes(activeCall.expected), 'Codex did not execute the plugin')
+    if (remote) await verifyCloudPluginTask(control, cloud, workspacePath)
     evidence.push({ phase, plugin: fixture.slug, version, toolOutput: activeCall.output })
     activeCall = null
   }
@@ -321,8 +341,11 @@ export async function createDesktopScenario({
 
     await cloud.stopBackend()
     backendStopped = true
+    const executorLog = join(resultDir, 'executor.log')
+    let restartLogOffset
     await restartDesktopApp({
       async afterStop() {
+        restartLogOffset = (await readFile(executorLog, 'utf8')).length
         for (const value of [original, retained]) {
           recordFormatting(
             'format-only-before-relocation',
@@ -386,6 +409,7 @@ export async function createDesktopScenario({
     await control.command('waitFor', testId('new-chat-button'), {
       timeoutMs: workbenchReadyTimeoutMs,
     })
+    assert.deepEqual(await requestExecutor(control, 'executor.health'), { status: 'healthy' })
     const configuration = await requestExecutor(control, 'executor.codex_home.config.read')
     assert.equal(configuration.codexHome, join(nextExecutor, 'codex'))
     const startup = await requestExecutor(control, 'runtime.codex.ensure_started')
@@ -408,6 +432,11 @@ export async function createDesktopScenario({
       codexHome: configuration.codexHome,
     })
     const recovered = await waitRuntime(primary, '2.0.0')
+    await waitForLogPattern(
+      executorLog,
+      /app IPC local endpoint listening[\s\S]*plugin runtime recovery completed/,
+      { fromOffset: restartLogOffset, timeoutMs: 5_000 }
+    )
     assertCurrentRuntime(recovered, { home: nextHome, executorHome: nextExecutor })
     assert.equal(recovered.installed_plugin_id, original.installed_plugin_id)
     assert.equal(recovered.cloud_plugin_id, original.cloud_plugin_id)
@@ -642,6 +671,7 @@ export async function createDesktopScenario({
     await waitRuntime(primary, '3.0.0')
     await refresh(control, primary)
     await invoke(control, primary, '3.0.0', 'reinstalled-after-home-change')
+    await invoke(control, primary, '3.0.0', 'remote-after-home-change', { remote: true })
     await verifyPluginEnabledState(control, disabled, false, workbenchReadyTimeoutMs)
     await captureScreenshot(control, 'plugin-home-reinstalled-business-command.png', 'body')
   }

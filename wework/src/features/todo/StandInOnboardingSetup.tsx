@@ -184,7 +184,12 @@ export function StandInOnboardingSetup({
         const saved = await configuration.onSave(next)
         if (!saved) return
         setBaseline(saved)
-        const savedRole = { ...newStandInPrimaryRole(saved.executionDeviceId), ...saved.primary }
+        const defaults = newStandInPrimaryRole(saved.executionDeviceId)
+        const savedRole = {
+          ...defaults,
+          ...saved.primary,
+          collaboration: saved.primary?.collaboration ?? defaults.collaboration,
+        }
         setInitialRole(savedRole)
         setRole(
           !chatting && detail
@@ -236,7 +241,7 @@ export function StandInOnboardingSetup({
           data-testid="stand-in-onboarding-drop-scope"
           disabled={busy}
           className="min-h-11 md:min-h-10"
-          onClick={() => connections.current?.back()}
+          onClick={() => connections.current?.discardScope()}
         >
           {t('standIn.personal.discard')}
         </Button>

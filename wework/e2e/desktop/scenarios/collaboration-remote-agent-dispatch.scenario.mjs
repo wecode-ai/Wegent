@@ -1,10 +1,25 @@
+import { findOwnedRuntimeTask } from '../modules/workspace-attachment-evidence.mjs'
+import { verifyLinkExistingTask } from '../modules/issue-link-existing-task.mjs'
+import { createIssueDelegationModel } from '../modules/issue-delegation-model.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { verifyExecutionEnvironmentConflict } from '../modules/execution-environment-conflict.mjs'
 import assert from 'node:assert/strict'
 import { createDispatchIssueBoundaryRegression } from '../modules/dispatch-issue-boundary.mjs'
+import { writeFile } from 'node:fs/promises'
+import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { createStandInAssignmentFirstReview } from '../modules/stand-in-assignment-first-review.mjs'
+import { createQueuedIssueDelegationRevocation } from '../modules/queued-issue-delegation-revocation.mjs'
+import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
-import { verifyExecutionActivityOrder } from '../modules/issue-execution-activity-order.mjs'
+import {
+  verifyExecutionActivityOrder,
+  readIssueExecutionCardId,
+  verifyQueuedIssueReplies,
+  verifyRunningIssueDispatch,
+  waitForIssueDispatchResult,
+} from '../modules/issue-execution-activity-order.mjs'
+import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import { readProjectChatMessages } from '../modules/project-chat-snapshot.mjs'
 import { verifyUnconfiguredAssignment } from '../modules/unconfigured-issue-archive.mjs'
 import {
@@ -20,6 +35,7 @@ import {
   codexRequestKind,
   createSse,
   customToolCall,
+  delegatedTaskResultEvents,
   mcpToolRequestEvents,
   readRequestBody,
   requestAdvertisesProgrammaticExec,
@@ -31,7 +47,9 @@ import {
   toolOutputText,
 } from '../modules/response-protocol.mjs'
 import {
+  CLOUD_DEVICE_ID,
   REMOTE_DOCKER_DEVICE_ID,
+  commandOutput,
   join,
   pathToFileURL,
   readFile,
@@ -52,10 +70,13 @@ const PROJECT = `远程单智能体项目-${process.pid}`
 const AGENT = `远程执行智能体-${process.pid}`
 const ISSUE = `远程执行闭环-${process.pid}`
 const UNCONFIGURED_ISSUE = `等待执行配置-${process.pid}`
+const AUTO_PROMPT = '检查当前事项的交付结果。\n保留中文与 `code` 格式，并提交待确认。'
 const MARKER = `REMOTE_AGENT_DISPATCH_${process.pid}`
 const COMPLETION = `${MARKER}_COMPLETED_BY_REMOTE_EXECUTOR`
 const CONTINUATION = `${MARKER}_CONTINUE_MANUAL_SESSION`
 const CONTINUATION_RESULT = `${MARKER}_MANUAL_CONTINUATION_COMPLETE`
+const QUEUED = `${MARKER}_SECOND_ISSUE_REPLY`
+const QUEUED_RESULT = `${MARKER}_SECOND_REPLY_DONE`
 const MANUAL_READ_CALL = `${MARKER}_MANUAL_READ_ISSUE`
 const MANUAL_READ_OK = `${MARKER}_BOARD_READ_OK`
 const ENVIRONMENT_MARKER = `${MARKER}_ENVIRONMENT_READY`
@@ -136,7 +157,7 @@ export async function createAutoTaggedIssue(
     method: 'POST',
     body: JSON.stringify({
       name: `${MARKER}_AUTO_TAG`,
-      prompt: 'Complete the bound Issue with the configured agent model.',
+      prompt: AUTO_PROMPT,
       trigger_type: 'event',
       event_type: 'task.tag_added',
       event_config: { executionTarget: 'existing_issue', tags: ['auto'] },
@@ -192,12 +213,16 @@ function runtimeDeviceId(execution) {
   return execution.runtimeDeviceId ?? execution.runtime_device_id
 }
 
-function findRuntimeTask(runtimeWork, taskId) {
-  const workspaces = [
-    ...(runtimeWork.projects ?? []).flatMap(project => project.deviceWorkspaces ?? []),
-    ...(runtimeWork.chats ?? []),
-  ]
-  return workspaces.flatMap(workspace => workspace.tasks ?? []).find(task => task.taskId === taskId)
+async function waitForRemoteIssueTask(request, taskId, timeoutMs) {
+  assert.ok(taskId, 'The Issue execution did not bind a runtime task')
+  return waitForValue(
+    async () =>
+      findOwnedRuntimeTask(await request('/api/runtime-work'), REMOTE_DOCKER_DEVICE_ID, taskId)
+        ?.task,
+    task => task,
+    `The assigned remote device did not persist Issue task ${taskId}`,
+    timeoutMs
+  )
 }
 
 async function activityIds(control) {
@@ -214,7 +239,8 @@ async function verifyManualSessionReply(
   cloud,
   issueId,
   timeoutMs,
-  captureScreenshot
+  captureScreenshot,
+  queue
 ) {
   const previousIds = await activityIds(control)
   const previousBindings = await request(`/api/v1/loop-items/${issueId}/tasks`)
@@ -243,6 +269,7 @@ async function verifyManualSessionReply(
   )
   assert.ok(manualBinding?.task_id, 'Manual execution did not persist its TaskBinding')
   assert.equal(manualBinding.device_id, REMOTE_DOCKER_DEVICE_ID)
+  await waitForRemoteIssueTask(request, manualBinding.task_id, timeoutMs)
 
   const persistedMessages = await readProjectChatMessages(cloud, issueId, timeoutMs)
   const manualResponse = persistedMessages.find(message => message.messageId === rootId)
@@ -253,68 +280,120 @@ async function verifyManualSessionReply(
   assert.equal(manualResponse.triggerMessageId, userRoot.messageId)
   assert.equal(manualResponse.runtimeAddress.taskId, manualBinding.task_id)
 
-  const cardTestId = await control.command(
-    'getAttribute',
-    scoped(
-      `[data-testid^="cloud-task-activity-card-"]:has([data-testid="cloud-task-activity-execution-badge-${rootId}"])`
-    ),
-    { value: 'data-testid' }
+  const executionCardId = await readIssueExecutionCardId(
+    control,
+    scoped,
+    `[data-testid="cloud-task-activity-execution-badge-${rootId}"]`
   )
-  assert.ok(cardTestId?.startsWith('cloud-task-activity-card-'))
-  const executionCardId = cardTestId.slice('cloud-task-activity-card-'.length)
   assert.equal(executionCardId, rootId, 'The execution must have its own activity card')
-  const beforeReply = await activityIds(control)
-  await control.command(
-    'click',
-    scoped(`[data-testid="cloud-task-activity-reply-toggle-${executionCardId}"]`)
+  const { completedIssue, content, replyId } = await withCloudRuntimeRequest(cloud, rpc =>
+    verifyQueuedIssueReplies(control, scoped, {
+      activityId: executionCardId,
+      taskId: manualBinding.task_id,
+      replies: [
+        {
+          prompt: CONTINUATION,
+          result: CONTINUATION_RESULT,
+          submit: () =>
+            control.command(
+              'clickWhenEnabled',
+              scoped('[data-testid="issue-reply-composer"] [data-testid="send-message-button"]')
+            ),
+        },
+        { prompt: QUEUED, result: QUEUED_RESULT },
+      ],
+      timeoutMs,
+      model: {
+        turns: () => queue.turns,
+        releaseFirst: () => queue.release.resolve(),
+      },
+      readTask: async () =>
+        (
+          await rpc(
+            'runtime.tasks.get',
+            { address: manualResponse.runtimeAddress },
+            REMOTE_DOCKER_DEVICE_ID
+          )
+        ).task,
+      readTranscript: () =>
+        rpc(
+          'runtime.tasks.transcript',
+          { address: manualResponse.runtimeAddress, refresh: true, limit: 20 },
+          REMOTE_DOCKER_DEVICE_ID
+        ),
+      observe: {
+        async queued() {
+          const queuedRow = scoped('[data-testid^="conversation-queue-row-queued-task-card-"]')
+          await control.command('waitFor', queuedRow, { text: QUEUED, timeoutMs })
+          await control.command('scrollIntoView', queuedRow)
+          await control.command('waitFor', queuedRow, { text: QUEUED, visible: true, timeoutMs })
+        },
+        async firstCompleted() {
+          const firstResponse = await waitForValue(
+            () => readProjectChatMessages(cloud, issueId, timeoutMs),
+            messages =>
+              messages.find(
+                message =>
+                  message.status === 'completed' && message.content.trim() === CONTINUATION_RESULT
+              ),
+            'The first queued reply did not complete',
+            timeoutMs
+          )
+          const replyId = firstResponse.messageId
+          const content = scoped(`[data-testid="task-activity-content-${replyId}"]`)
+          await control.command(
+            'waitFor',
+            scoped(`[data-testid="cloud-task-activity-execution-badge-${replyId}"]`),
+            { text: '已完成', timeoutMs }
+          )
+          // Read the settled reply in the same command that observes its final text.
+          const replyText = await control.command('waitFor', content, {
+            text: CONTINUATION_RESULT,
+            stableMs: 300,
+            timeoutMs,
+          })
+          assert.equal(replyText.trim(), CONTINUATION_RESULT)
+          return { content, replyId }
+        },
+        async completed({ content, replyId }) {
+          const replyMessages = await waitForValue(
+            () => readProjectChatMessages(cloud, issueId, timeoutMs),
+            messages =>
+              messages.some(
+                message =>
+                  message.status === 'completed' && message.content.trim() === QUEUED_RESULT
+              ),
+            'The queued second reply did not complete on the remote task',
+            timeoutMs
+          )
+          const queuedResponse = replyMessages.find(
+            message => message.content.trim() === QUEUED_RESULT
+          )
+          const queuedPrompt = replyMessages.find(
+            message => message.sender.type === 'user' && message.content.trim() === QUEUED
+          )
+          assert.equal(queuedResponse.triggerMessageId, queuedPrompt.messageId)
+          assert.deepEqual(queuedResponse.runtimeAddress, manualResponse.runtimeAddress)
+          const continuedResponse = replyMessages.find(message => message.messageId === replyId)
+          assert.equal(continuedResponse?.rootMessageId, userRoot.messageId)
+          assert.deepEqual(continuedResponse.runtimeAddress, manualResponse.runtimeAddress)
+          const afterReply = await request(`/api/v1/loop-items/${issueId}/tasks`)
+          assert.deepEqual(
+            afterReply.map(binding => [binding.device_id, binding.task_id]).sort(),
+            bindings.map(binding => [binding.device_id, binding.task_id]).sort(),
+            'The reply created a new task instead of continuing the bound session'
+          )
+          const completedIssue = await waitForValue(
+            () => request(`/api/v1/loop-items/${issueId}`),
+            item => item.status === 'in_review' && item.execution_state === 'succeeded',
+            'The remote session reply did not return its Issue to review',
+            timeoutMs
+          )
+          return { completedIssue, content, replyId }
+        },
+      },
+    })
   )
-  const composer = scoped('[data-testid="issue-reply-composer"]')
-  await control.command('fill', `${composer} [data-testid="cloud-task-activity-composer"]`, {
-    value: CONTINUATION,
-  })
-  await control.command('clickWhenEnabled', `${composer} [data-testid="send-message-button"]`)
-  const replyId = await waitForValue(
-    () => activityIds(control),
-    ids => ids.find(id => !beforeReply.includes(id)),
-    'The manual session reply did not create an agent response',
-    timeoutMs
-  )
-  const content = scoped(`[data-testid="task-activity-content-${replyId}"]`)
-  await control.command(
-    'waitFor',
-    scoped(`[data-testid="cloud-task-activity-execution-badge-${replyId}"]`),
-    { text: '已完成', timeoutMs }
-  )
-  // Read the settled reply in the same command that observes its final text.
-  const replyText = await control.command('waitFor', content, {
-    text: CONTINUATION_RESULT,
-    stableMs: 300,
-    timeoutMs,
-  })
-  assert.equal(replyText.trim(), CONTINUATION_RESULT)
-  const replyMessages = await readProjectChatMessages(cloud, issueId, timeoutMs)
-  const continuedResponse = replyMessages.find(message => message.messageId === replyId)
-  assert.equal(continuedResponse?.rootMessageId, userRoot.messageId)
-  assert.deepEqual(continuedResponse.runtimeAddress, manualResponse.runtimeAddress)
-  const afterReply = await request(`/api/v1/loop-items/${issueId}/tasks`)
-  assert.deepEqual(
-    afterReply.map(binding => [binding.device_id, binding.task_id]).sort(),
-    bindings.map(binding => [binding.device_id, binding.task_id]).sort(),
-    'The reply created a new task instead of continuing the bound session'
-  )
-  await waitForValue(
-    () => readProjectChatMessages(cloud, issueId, timeoutMs),
-    messages =>
-      messages.some(
-        message =>
-          message.messageId === replyId &&
-          message.status === 'completed' &&
-          message.content.trim() === CONTINUATION_RESULT
-      ),
-    'The completed reply was not persisted before refreshing its Issue',
-    timeoutMs
-  )
-  const completedIssue = await request(`/api/v1/loop-items/${issueId}`)
   const refreshedTitle = `${completedIssue.title} · refreshed`
   const refreshedIssue = await request(`/api/v1/loop-items/${issueId}`, {
     method: 'PATCH',
@@ -415,6 +494,11 @@ async function verifyConfiguredExecutionEnvironment(
   await control.command('waitFor', environmentError, { visible: true, timeoutMs })
   await captureScreenshot(control, 'remote-environment-01-setup-failed.png', CONTENT)
 
+  await control.command(
+    'select',
+    scoped(`[data-testid="${ENVIRONMENT_PREFIX}-workspace-policy"]`),
+    { value: 'git_worktree' }
+  )
   await control.command('fill', setupCommand, {
     value: `test -f auth.ts && printf ${ENVIRONMENT_MARKER} > .remote-env-ready`,
   })
@@ -453,6 +537,7 @@ async function verifyConfiguredExecutionEnvironment(
     { timeoutMs }
   )
   await captureScreenshot(control, 'remote-environment-02-retried-ready.png', CONTENT)
+  return readyDevice.workspace_path
 }
 
 async function verifyAutomaticProcessingControls(
@@ -568,7 +653,13 @@ export function createDesktopScenario({
   modelResponseTimeoutMs,
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
+  workspacePath,
 }) {
+  const assignmentReview = createStandInAssignmentFirstReview(workspacePath)
+  const queuedRevocation = createQueuedIssueDelegationRevocation()
+  let queuedRevocationActive = false
+  let assignmentReviewActive = false
+  let cloudEnvironment
   let backendUrl = ''
   let authToken = ''
   let remoteDevice = null
@@ -584,19 +675,35 @@ export function createDesktopScenario({
   const modelStarted = new Promise(resolve => {
     resolveModelStarted = resolve
   })
+  const queue = { turns: [], release: Promise.withResolvers() }
   const completeModelTurn = async (response, responseId, serialized) => {
     resolveModelStarted()
     await modelRelease
+    if (serialized.includes(CONTINUATION)) {
+      queue.turns.push(CONTINUATION)
+      await queue.release.promise
+      queue.firstFinished = true
+    }
     writeEvents(response, responseId, [
       assistantMessage(serialized.includes(CONTINUATION) ? CONTINUATION_RESULT : COMPLETION),
     ])
   }
   const request = (pathname, options) => requestJson(backendUrl, authToken, pathname, options)
   const dispatchBoundary = createDispatchIssueBoundaryRegression(request)
+  const marker = `REMOTE_NATIVE_DELEGATION_${process.pid}`
+  let delegation
+  let delegatedActivityEvidence
+  const result = `${marker}_RESULT`
+  const privateEvidence = `${marker}_PRIVATE`
 
   return {
     requiresCloudEnvironment: true,
     backendEnv: { WEGENT_BACKEND_PUBLIC_URL: 'http://backend-public-unreachable.invalid:8000' },
+    reviewApproval: body => assignmentReview.reviewApproval(body),
+
+    setCloudEnvironment(environment) {
+      cloudEnvironment = environment
+    },
 
     async prepareCloud(cloud) {
       backendUrl = cloud.backendUrl
@@ -605,6 +712,25 @@ export function createDesktopScenario({
     },
 
     async handleHttp(requestMessage, response, url) {
+      if (
+        (assignmentReviewActive || queuedRevocationActive) &&
+        requestMessage.method === 'POST' &&
+        ['/responses', '/v1/responses'].includes(url.pathname)
+      ) {
+        const body = await readRequestBody(requestMessage)
+        if (
+          queuedRevocationActive &&
+          (await queuedRevocation.intercept(body, response, modelResponseTimeoutMs))
+        )
+          return true
+        writeEvents(
+          response,
+          `assignment-review-core-${Date.now()}`,
+          delegatedTaskResultEvents(body) ?? assignmentReview.respond(body) ?? []
+        )
+        return true
+      }
+      if (delegation) return delegation.handleHttp(requestMessage, response, url)
       if (
         requestMessage.method !== 'POST' ||
         !['/responses', '/v1/responses'].includes(url.pathname)
@@ -629,12 +755,28 @@ export function createDesktopScenario({
         return true
       }
       modelRequests += 1
+      if (modelRequests === 2) {
+        assert.ok(
+          serialized.includes(JSON.stringify(AUTO_PROMPT).slice(1, -1)),
+          'The remote agent did not receive the saved multiline automation prompt'
+        )
+      }
       assert.equal(body.model, MODEL_LABEL, 'The executor did not use the assigned Team model')
       assert.equal(
         serialized.includes('You are the manager for one project Issue.'),
         false,
         'Direct agent dispatch incorrectly entered the collaboration manager path'
       )
+      if (serialized.includes(QUEUED)) {
+        assert.equal(
+          queue.firstFinished,
+          true,
+          'The second follow-up ran while the first model response was held'
+        )
+        queue.turns.push(QUEUED)
+        writeEvents(response, responseId, [assistantMessage(QUEUED_RESULT)])
+        return true
+      }
       const toolNames = advertisedToolNames(body)
       if (requestAdvertisesProgrammaticExec(body) && modelRequests >= 3) {
         if (!requestContainsToolOutput(body, MANUAL_READ_CALL)) {
@@ -807,30 +949,37 @@ export function createDesktopScenario({
         uiTimeoutMs
       )
 
-      try {
-        await waitForPromise(
-          modelStarted,
-          'The remote Executor did not start the assigned Agent model',
-          modelResponseTimeoutMs
-        )
-        const runningExecution = await waitForValue(
-          async () => {
-            const result = await request(
-              `/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`
-            )
-            return result.items.find(candidate => directExecution(candidate, issue.id)) ?? null
-          },
-          candidate => Boolean(candidate?.status === 'running' && candidate.runtimeTaskId),
-          'The remote Executor did not persist the direct Agent execution as running',
-          modelResponseTimeoutMs
-        )
-        assert.equal(runtimeDeviceId(runningExecution), REMOTE_DOCKER_DEVICE_ID)
-        await control.command('waitFor', scoped('[data-testid="cloud-todo-detail-status"]'), {
-          value: 'in_progress',
+      const waitForStatus = value =>
+        control.command('waitFor', scoped('[data-testid="cloud-todo-detail-status"]'), {
+          value,
           timeoutMs: uiTimeoutMs,
         })
-        await captureScreenshot(control, 'remote-agent-dispatch-01-running.png', CONTENT)
-        await verifyExecutionActivityOrder(control, scoped, 'running', uiTimeoutMs)
+      try {
+        await verifyRunningIssueDispatch(control, scoped, {
+          async waitForExecutionStart() {
+            await waitForPromise(
+              modelStarted,
+              'The remote Executor did not start the assigned Agent model',
+              modelResponseTimeoutMs
+            )
+            const runningExecution = await waitForValue(
+              async () => {
+                const result = await request(
+                  `/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`
+                )
+                return result.items.find(candidate => directExecution(candidate, issue.id)) ?? null
+              },
+              candidate => Boolean(candidate?.status === 'running' && candidate.runtimeTaskId),
+              'The remote Executor did not persist the direct Agent execution as running',
+              modelResponseTimeoutMs
+            )
+            assert.equal(runtimeDeviceId(runningExecution), REMOTE_DOCKER_DEVICE_ID)
+          },
+          waitForStatus,
+          beforeActivity: () =>
+            captureScreenshot(control, 'remote-agent-dispatch-01-running.png', CONTENT),
+          timeoutMs: uiTimeoutMs,
+        })
       } finally {
         releaseModel()
       }
@@ -856,10 +1005,9 @@ export function createDesktopScenario({
       assert.equal(execution.teamId ?? null, null)
       assert.notEqual(execution.executorType, 'collaboration_group_dispatch')
 
-      const runtimeTask = await waitForValue(
-        async () => findRuntimeTask(await request('/api/runtime-work'), execution.runtimeTaskId),
-        task => task,
-        'The completed execution was not persisted by a real Executor runtime task',
+      const runtimeTask = await waitForRemoteIssueTask(
+        request,
+        execution.runtimeTaskId,
         uiTimeoutMs
       )
       assert.equal(runtimeTask.taskId, execution.runtimeTaskId)
@@ -881,14 +1029,7 @@ export function createDesktopScenario({
         source,
         issue: persistedIssue,
       })
-      await control.command('waitFor', scoped('[data-testid="cloud-todo-detail-status"]'), {
-        value: 'in_review',
-        timeoutMs: uiTimeoutMs,
-      })
-      await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {
-        text: COMPLETION,
-        timeoutMs: uiTimeoutMs,
-      })
+      await waitForIssueDispatchResult(control, scoped, COMPLETION, uiTimeoutMs, waitForStatus)
       await captureScreenshot(control, 'remote-agent-dispatch-02-in-review.png', CONTENT)
       await verifyExecutionActivityOrder(control, scoped, 'completed', uiTimeoutMs)
 
@@ -931,7 +1072,7 @@ export function createDesktopScenario({
       )
       assert.equal(runtimeDeviceId(autoExecution), REMOTE_DOCKER_DEVICE_ID)
       assert.equal(String(autoExecution.agentId), String(agent.id))
-      assert.ok(autoExecution.runtimeTaskId, 'Auto processing did not bind a real runtime task')
+      await waitForRemoteIssueTask(request, autoExecution.runtimeTaskId, uiTimeoutMs)
       await waitForValue(
         () => request(`/api/v1/loop-items/${issue.id}`),
         item => item?.status === 'in_review',
@@ -964,18 +1105,19 @@ export function createDesktopScenario({
         { backendUrl, authToken, projectId: project.id },
         issue.id,
         modelResponseTimeoutMs,
-        captureScreenshot
+        captureScreenshot,
+        queue
       )
       assert.equal(
         modelRequests - toolSearchRequests - dispatchBoundary.modelRequests,
-        5,
-        'Manual execution and its reply made unexpected model requests'
+        6,
+        'Manual execution and its replies made unexpected model requests'
       )
       const requestsAfterReply = modelRequests
       const issueClose = scoped('[data-testid="cloud-todo-detail-close"]')
       await control.command('clickWhenEnabled', issueClose, { timeoutMs: uiTimeoutMs })
       await control.command('waitFor', issueClose, { visible: false, timeoutMs: uiTimeoutMs })
-      await verifyConfiguredExecutionEnvironment(
+      const preparedWorkspace = await verifyConfiguredExecutionEnvironment(
         control,
         request,
         project.id,
@@ -996,10 +1138,210 @@ export function createDesktopScenario({
         'Managing a default human automation invoked the model'
       )
       assert.equal(dispatchBoundary.verified, true, 'Dispatch scope tools were not exercised')
+      // Cloud dispatch sends the bound Issue URI and agent instructions, not the Issue title.
+      delegation = createIssueDelegationModel({
+        marker: MARKER,
+        acknowledgment: '开始检查。',
+        result,
+        privateEvidence,
+      })
+      const delegated = await createAndAssignCloudIssue(control, request, {
+        contentSelector: CONTENT,
+        projectId: project.id,
+        title: marker,
+        description: marker,
+        assigneeTarget: `agent:${agent.id}`,
+        assignDuringCreate: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      const activity = scoped('[data-testid="cloud-task-activity-list"]')
+      try {
+        await control.command('waitFor', activity, {
+          text: result,
+          timeoutMs: modelResponseTimeoutMs,
+        })
+      } catch (error) {
+        const messages = await readProjectChatMessages(
+          { backendUrl, authToken, projectId: project.id },
+          delegated.id,
+          uiTimeoutMs
+        )
+        delegatedActivityEvidence = {
+          issueId: delegated.id,
+          modelState: delegation.state,
+          messages: messages.map(message => ({
+            messageId: message.messageId,
+            kind: message.metadata?.kind,
+            status: message.status,
+            contentLength: message.content?.length,
+            containsResult: message.content?.includes(result),
+            containsPrivateEvidence: message.content?.includes(privateEvidence),
+            runtimeAddress: message.runtimeAddress,
+          })),
+        }
+        throw error
+      }
+      assert.ok(!(await control.command('getText', activity)).includes(privateEvidence))
+      assert.deepEqual(delegation.state, { spawned: true, childRan: true, completed: true })
+      const executionRows = await waitForValue(
+        async () =>
+          (
+            await request(`/api/v1/cloud-projects/${project.id}/executions?include_terminal=true`)
+          ).items.filter(row => directExecution(row, delegated.id)),
+        rows => rows.some(row => ['completed', 'succeeded'].includes(row.status)),
+        'The delegated remote Issue did not finish',
+        modelResponseTimeoutMs
+      )
+      assert.equal(
+        executionRows.length,
+        1,
+        'The native worker must remain within its Issue execution'
+      )
+      const [parent] = executionRows
+      assert.equal(String(parent.agentId), String(agent.id))
+      assert.equal(runtimeDeviceId(parent), REMOTE_DOCKER_DEVICE_ID)
+      const task = await waitForRemoteIssueTask(
+        request,
+        parent.runtimeTaskId,
+        modelResponseTimeoutMs
+      )
+      assert.equal(task.workspaceKind, 'worktree')
+      assert.notEqual(task.workspacePath, preparedWorkspace)
+      const head = cwd => commandOutput('git', ['rev-parse', 'HEAD'], { cwd })
+      assert.equal(head(task.workspacePath), head(join(resultDir, 'workspace')))
+      await verifyLinkExistingTask({
+        control,
+        request,
+        owner: await request('/api/users/me'),
+        projectId: project.id,
+        originalIssueId: delegated.id,
+        pickerDeviceId: REMOTE_DOCKER_DEVICE_ID,
+        taskId: parent.runtimeTaskId,
+        uiTimeoutMs,
+        createIssue: (control, projectId, request, owner, timeoutMs, title) =>
+          createAndAssignCloudIssue(control, request, {
+            contentSelector: CONTENT,
+            projectId,
+            title,
+            description: '关联已有远端任务，保留任务原来的执行设备。',
+            assigneeTarget: `user:${owner.id}`,
+            assignDuringCreate: true,
+            timeoutMs,
+          }),
+      })
+      const user = await request('/api/users/me')
+      const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
+      const identity = await rpc('runtime.stand_in.device_identity', {})
+      assert.ok(identity.backendDeviceId, 'The IPC Executor must expose its real Backend route')
+      const cloudDevices = (await request('/api/devices/online')).items
+      const cloudPeer = cloudDevices.find(device => device.device_id === CLOUD_DEVICE_ID)
+      assert.equal(cloudPeer?.device_type, 'cloud', 'The specialist must use the real cloud device')
+      const assignmentRequest = (path, body, token = authToken, method) =>
+        requestJson(backendUrl, token, `/api${path}`, {
+          method: method ?? (body === undefined ? 'GET' : 'POST'),
+          ...(body !== undefined && { body: JSON.stringify(body) }),
+          signal: AbortSignal.timeout(uiTimeoutMs),
+        })
+      assert.ok(project.workspace_id, 'The review fixture must belong to a real cloud workspace')
+      for (const scope of [`workspaces/${project.workspace_id}`, `cloud-projects/${project.id}`]) {
+        await assignmentRequest(`/v1/${scope}/execution-environments`, {
+          device_id: cloudPeer.id,
+        })
+      }
+      const projectKey = `assignment-first-review-core-${process.pid}`
+      await control.command('seedLocalProject', 'body', {
+        value: JSON.stringify({ projectKey, name: projectKey, path: workspacePath }),
+      })
+      const context = {
+        control,
+        request: assignmentRequest,
+        params: { userId: user.id, projectId: project.id },
+        marker: `ASSIGNMENT_FIRST_REVIEW_CORE_${process.pid}`,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+        until: (load, accept, timeoutMs, message) => waitForValue(load, accept, message, timeoutMs),
+      }
+      const local = {
+        label: 'local',
+        rpc,
+        deviceId: identity.backendDeviceId,
+        workspace: { projectKey, workspacePath, executionMode: 'current_workspace' },
+      }
+      async function prepareAssistant(rpc) {
+        await seedStandInRoleFixture(rpc, user.id)
+        await rpc('runtime.stand_in.onboarding.complete', {
+          userId: user.id,
+          weeklyReview: false,
+          language: 'zh-CN',
+        })
+      }
+      assignmentReviewActive = true
+      try {
+        await prepareAssistant(rpc)
+        const firstReview = await withCloudRuntimeRequest(
+          { backendUrl, authToken },
+          async (request, requestAck) => {
+            const peerRpc = (method, params) => request(method, params, CLOUD_DEVICE_ID)
+            await prepareAssistant(peerRpc)
+            return assignmentReview.verify(
+              {
+                ...local,
+                peer: {
+                  rpc: peerRpc,
+                  deviceId: CLOUD_DEVICE_ID,
+                  async readMissingTaskCode(taskId) {
+                    const ack = await requestAck('runtime.tasks.get', { taskId }, CLOUD_DEVICE_ID)
+                    assert.equal(ack.ok, false, 'The owning cloud executor must reject a missing task')
+                    return ack.error?.code
+                  },
+                },
+              },
+              context
+            )
+          }
+        )
+        await writeFile(
+          join(resultDir, 'stand-in-assignment-first-review-evidence.json'),
+          JSON.stringify({ local: firstReview }, null, 2)
+        )
+        const commandModes = await assignmentReview.verifyCommandModes(local, context)
+        await writeFile(
+          join(resultDir, 'stand-in-assignment-command-modes-evidence.json'),
+          JSON.stringify({ local: commandModes }, null, 2)
+        )
+      } finally {
+        assignmentReviewActive = false
+      }
+      queuedRevocationActive = true
+      try {
+        const evidence = await withCloudRuntimeRequest({ backendUrl, authToken }, request =>
+          queuedRevocation.verify({
+            local,
+            peer: {
+              deviceId: CLOUD_DEVICE_ID,
+              rpc: (method, params) => request(method, params, CLOUD_DEVICE_ID),
+            },
+            request: assignmentRequest,
+            userId: user.id,
+            cloudRecordId: cloudPeer.id,
+            cloud: cloudEnvironment,
+            until: context.until,
+            timeoutMs: modelResponseTimeoutMs,
+          })
+        )
+        await writeFile(
+          join(resultDir, 'queued-issue-delegation-revocation.json'),
+          JSON.stringify(evidence, null, 2)
+        )
+      } finally {
+        queuedRevocationActive = false
+      }
     },
 
     diagnostics() {
       return {
+        delegatedActivityEvidence,
+        queuedIssueDelegationRevocation: queuedRevocation.diagnostics(),
         issueId: issue?.id ?? null,
         modelRequests,
         toolSearchRequests,

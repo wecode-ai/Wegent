@@ -22,6 +22,17 @@ pub(super) fn validate_project_coordinator_target(
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) async fn normalize_project_coordinator_agent(
+        &self,
+        agent: Value,
+    ) -> Result<Value, AppIpcError> {
+        if agent["runtime"] == "wegent" && agent["wegentTeamId"].as_u64().is_some_and(|id| id > 0) {
+            // Project listings carry the Team binding; the lead Bot owns its policies.
+            return Ok(agent);
+        }
+        self.normalize_stand_in_agent(agent).await
+    }
+
     pub(super) async fn project_coordinator_context(
         &self,
         user: i64,
@@ -174,9 +185,9 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         let mut agent = self
-            .normalize_stand_in_agent(context["agent"].clone())
+            .normalize_project_coordinator_agent(context["agent"].clone())
             .await?;
-        let config = self
+        let (config, native_catalog) = self
             .conversation_model(
                 json!({"userId":user,"handlingPolicy":{"askBeforeAct":true}}),
                 &payload["options"],
@@ -186,8 +197,15 @@ impl RuntimeWorkRpcHandler {
         let mut input = json!({"taskId":task_id,"title":context["project"]["name"],"message":message,"origin":origin,"cloudProjectId":payload["projectId"],"attachments":payload["options"]["attachments"],"clientUserMessageId":payload["options"]["clientUserMessageId"],"queueIfBusy":true});
         if let Some(team) = agent["wegentTeamId"].as_u64() {
             // The backend resolves the Team. The private message stays on this device.
+            // The draft runtime is required by materialize. The saved Team's
+            // lead Bot determines the actual runtime for Team-backed profiles.
+            let runtime = if agent["runtime"] == "wegent" {
+                "codex"
+            } else {
+                agent["runtime"].as_str().unwrap_or_default()
+            };
             let intent = json!({"schemaVersion":3,"wegentTeamId":team,"cloudProjectId":payload["projectId"],
-                "deviceId":self.device_id,"taskId":task_id,"message":"Project coordination","runtime":agent["runtime"],"origin":origin,
+                "deviceId":self.device_id,"taskId":task_id,"message":"Project coordination","runtime":runtime,"origin":origin,
                 "newSession":self.local_task_link(task_id).is_none(),"standaloneChatWorkspace":true});
             let compiled = self
                 .runtime_http(
@@ -205,7 +223,23 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
             let request = &compiled["payload"]["executionRequest"];
+            if !matches!(
+                request["bot"][0]["shell_type"].as_str(),
+                Some("Codex" | "ClaudeCode")
+            ) || !matches!(
+                compiled["payload"]["runtime"].as_str(),
+                Some("codex" | "claude_code")
+            ) {
+                return Err(AppIpcError::new(
+                    "unsupported_runtime",
+                    "Choose a Codex or Claude Code agent",
+                ));
+            }
             agent["runtime"] = compiled["payload"]["runtime"].clone();
+            let lead = &request["bot"][0];
+            agent["execution_policy"] = lead["execution_policy"].clone();
+            agent["model_policy"] = lead["model_policy"].clone();
+            agent = self.normalize_stand_in_agent(agent).await?;
             agent["bot"] = request["bot"].clone();
             agent["collaboration_model"] = request["collaboration_model"].clone();
             input["executionRequest"] = request.clone();
@@ -213,7 +247,7 @@ impl RuntimeWorkRpcHandler {
             input["runtimeHandle"] = compiled["runtimeHandle"].clone();
         }
         let mut prepared = self
-            .prepare_stand_in_execution_with_agent(input, &config, agent)
+            .prepare_stand_in_execution_with_agent(input, &config, agent, native_catalog)
             .await?;
         super::stand_in_conversations::apply_runtime_model_selection(
             &mut prepared,
@@ -252,11 +286,20 @@ impl RuntimeWorkRpcHandler {
         if request_user_input_response(&payload).is_some() {
             return Ok(payload);
         }
-        let options = if payload["options"].is_object() {
+        let mut options = if payload["options"].is_object() {
             payload["options"].clone()
         } else {
             json!({"modelId":payload["modelId"],"modelType":payload["modelType"],"modelOptions":payload["modelOptions"],"attachments":payload["attachments"],"clientUserMessageId":payload["clientUserMessageId"]})
         };
+        let selection = payload
+            .get("modelSelection")
+            .or_else(|| payload.get("model_selection"))
+            .unwrap_or(&Value::Null);
+        if selection["modelName"].is_string() {
+            options["modelId"] = selection["modelName"].clone();
+            options["modelType"] = selection["modelType"].clone();
+            options["modelOptions"] = selection["options"].clone();
+        }
         let source = json!({"projectId":origin["cloudProjectId"],"projectStore":origin["projectStore"],"groupId":origin["groupId"],"options":options});
         let message = super::stand_in_tasks::required(&payload, "message")?;
         self.prepare_project_coordinator_turn(&source, &context, &link.local_task_id, user, message)
@@ -318,7 +361,7 @@ impl RuntimeWorkRpcHandler {
             )
             .await
             .map_err(|e| e.message)?;
-        self.normalize_stand_in_agent(context["agent"].clone())
+        self.normalize_project_coordinator_agent(context["agent"].clone())
             .await
             .map_err(|e| e.message)?;
         if context["project"]["version"] != origin["projectVersion"]

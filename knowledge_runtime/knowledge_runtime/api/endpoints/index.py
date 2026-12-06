@@ -6,27 +6,18 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from fastapi import APIRouter
-from knowledge_runtime.services.index_executor import IndexExecutor
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
 
 from shared.models import RemoteIndexRequest
 
 router = APIRouter()
 
 
-@router.post("/index")
+@router.post("/index", status_code=202)
 async def index_document(
     request: RemoteIndexRequest,
-) -> dict[str, Any]:
-    """Index a document for RAG retrieval.
-
-    Args:
-        request: The index request containing knowledge_base_id and content_ref.
-
-    Returns:
-        Indexing result with chunk_count, doc_ref, etc.
-    """
-    executor = IndexExecutor()
-    return await executor.execute(request)
+    http_request: Request,
+) -> JSONResponse:
+    """Accept a document index attempt for background execution."""
+    return http_request.app.state.index_jobs.submit(request)

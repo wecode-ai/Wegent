@@ -51,9 +51,11 @@ pub(super) fn valid_activation(source: &Value) -> bool {
 }
 
 pub(super) fn apply(state: &mut Value, input: &Value, now: i64) -> Result<Value> {
-    super::validation::validate(state)?;
+    let action = text(input, "action")?;
+    let review_demand =
+        super::validation::validate_with_review_demand(state, action == "read_lease")?;
     super::collector::upgrade_validated(state);
-    match text(input, "action")? {
+    match action {
         "attach" => attach(state, input, now),
         "observe" => super::observers::observe(state, input, now),
         "renew_observer" => super::observers::renew(state, input, now),
@@ -69,7 +71,12 @@ pub(super) fn apply(state: &mut Value, input: &Value, now: i64) -> Result<Value>
         "list" => Ok(
             json!({"observations":state["observations"],"subscriptions":state["subscriptions"],"deliveries":state["deliveries"]}),
         ),
-        "get_subscription" => get_subscription(state, input),
+        "get_subscription" => {
+            if input["checkWaitDeadline"] == true {
+                capture_timeout(state, text(input, "subscriptionId")?, now)?;
+            }
+            get_subscription(state, input)
+        }
         "get_task_subscriptions" => get_task_subscriptions(state, input),
         "ack_projection" => ack_projection(state, input),
         "cancel" => cancel(state, input, now),
@@ -77,7 +84,15 @@ pub(super) fn apply(state: &mut Value, input: &Value, now: i64) -> Result<Value>
         "claim" => claim(state, now),
         "renew" => renew(state, input, now),
         "fail" => fail(state, input, now),
-        "read_lease" => Ok(json!({"observation":leased(state,input,now)?})),
+        "read_lease" => {
+            let row = leased(state, input, now)?.clone();
+            let review_feedback_since = review_demand
+                .get(row["id"].as_str().unwrap())
+                .map(|(_, at)| at.clone());
+            Ok(
+                json!({"observation":row, "includeReviewFeedback":review_feedback_since.is_some(),"reviewFeedbackSince":review_feedback_since}),
+            )
+        }
         "commit" => commit(state, input, now),
         "claim_delivery" => claim_delivery(state, now),
         "renew_delivery" => renew_delivery(state, input, now),
@@ -231,8 +246,11 @@ fn attach(state: &mut Value, input: &Value, now: i64) -> Result<Value> {
     validate_filter(&filter)?;
     let source = observation_identity(&subscription["source"]);
     let id = target.subscription_id(&subscription["subscription_key"]);
-    let intent = json!({"source":source,"target":target.value(),"match":filter,"continuation":subscription["continuation"],"goalIdentity":subscription["waiting_goal"]});
+    let mut intent = json!({"source":source,"target":target.value(),"match":filter,"continuation":subscription["continuation"],"goalIdentity":subscription["waiting_goal"]});
     let request_intent = subscription.get("request_intent");
+    if let Some(seconds) = request_intent.and_then(|request| request.get("timeout_seconds")) {
+        intent["timeout_seconds"] = seconds.clone();
+    }
     if request_intent.is_some_and(|request| {
         !matches_subscription_request(request, &intent, &json!(wait_for_event))
     }) {
@@ -253,6 +271,9 @@ fn attach(state: &mut Value, input: &Value, now: i64) -> Result<Value> {
             })
         {
             return Err("observation_subscription_conflict");
+        }
+        if input["checkWaitDeadline"] == true {
+            enable_wait_deadline(previous)?;
         }
         // Backfill only from the original authenticated, hash-identical request.
         previous["subscriptionKey"] = subscription["subscription_key"].clone();
@@ -278,17 +299,16 @@ fn attach(state: &mut Value, input: &Value, now: i64) -> Result<Value> {
     if let Some(request) = request_intent {
         state["subscriptions"][&id]["requestIntent"] = request.clone();
     }
+    if input["checkWaitDeadline"] == true {
+        enable_wait_deadline(&mut state["subscriptions"][&id])?;
+    }
     let retained = state["observations"][&observation]["events"]
         .as_array()
         .cloned()
         .unwrap_or_default();
     let matching: Vec<_> = retained
         .iter()
-        .filter(|entry| {
-            entry["sequence"].as_u64().unwrap_or_default() > after_sequence
-                && matches_activation(&subscription["source"], &entry["event"], event_time)
-                && matches_event(&filter, &entry["event"])
-        })
+        .filter(|entry| matches_wait(&state["subscriptions"][&id], entry))
         .collect();
     if !matching.is_empty() {
         let (delivery_id, delivery) = pending_delivery(&mut state["subscriptions"][&id], &matching);
@@ -447,7 +467,20 @@ fn finish_collection(row: &mut Value, page: &Value, now: i64) -> Result<()> {
                 .min(3_600_000)
         })
         .unwrap_or(15_000);
-    row["nextPollAt"] = json!(if refresh_pending { 0 } else { now + delay });
+    let git_deadline = if error.is_none()
+        && wegent_protocol::connection_events::is_git_status_observation(&row["source"])
+    {
+        page["nextPollAt"]
+            .as_i64()
+            .map(|deadline| deadline.clamp(now, now + delay))
+    } else {
+        None
+    };
+    row["nextPollAt"] = json!(if refresh_pending {
+        0
+    } else {
+        git_deadline.unwrap_or(now + delay)
+    });
     row["collectedForceVersion"] = row["lease"]["forceVersion"].clone();
     row["lease"] = Value::Null;
     Ok(())
@@ -514,6 +547,14 @@ fn commit(state: &mut Value, input: &Value, now: i64) -> Result<Value> {
     row["lastCollectedAt"] = json!(now);
     finish_collection(row, page, now)?;
     row["lastCommit"] = json!({"leaseId":input["leaseId"],"accepted":true,"sequence":sequence,"pageFingerprint":hash(page)});
+    if wegent_protocol::connection_events::is_git_status_observation(&row["source"])
+        && page["nextPollAt"].is_i64()
+        && row["nextPollAt"]
+            .as_i64()
+            .is_some_and(|deadline| deadline <= now)
+    {
+        row["lastCommit"]["continueCollection"] = json!(true);
+    }
     let receipt = row["lastCommit"].clone();
     let mut deliveries = Vec::new();
     for subscription in state["subscriptions"]
@@ -524,12 +565,7 @@ fn commit(state: &mut Value, input: &Value, now: i64) -> Result<Value> {
     {
         let matching: Vec<_> = incoming
             .iter()
-            .filter(|entry| {
-                entry["sequence"].as_u64().unwrap()
-                    > subscription["afterSequence"].as_u64().unwrap_or_default()
-                    && matches_activation(&subscription["activation"], &entry["event"], event_time)
-                    && matches_event(&subscription["intent"]["match"], &entry["event"])
-            })
+            .filter(|entry| matches_wait(subscription, entry))
             .collect();
         subscription["afterSequence"] = json!(sequence);
         if matching.is_empty() {
@@ -541,6 +577,17 @@ fn commit(state: &mut Value, input: &Value, now: i64) -> Result<Value> {
         state["deliveries"][id] = delivery;
     }
     Ok(receipt)
+}
+
+fn matches_wait(subscription: &Value, entry: &Value) -> bool {
+    let event = &entry["event"];
+    entry["sequence"].as_u64().unwrap_or_default()
+        > subscription["afterSequence"].as_u64().unwrap_or_default()
+        && matches_activation(&subscription["activation"], event, event_time)
+        && subscription["deadlineMs"]
+            .as_i64()
+            .is_none_or(|end| event_time(&event["at"]).is_some_and(|at| at < end))
+        && matches_event(&subscription["intent"]["match"], event)
 }
 
 fn pending_delivery(subscription: &mut Value, matching: &[&Value]) -> (String, Value) {
@@ -557,6 +604,35 @@ fn pending_delivery(subscription: &mut Value, matching: &[&Value]) -> (String, V
         delivery_id.clone(),
         json!({"id":delivery_id,"subscriptionId":subscription["id"],"intent":subscription["intent"],"source":subscription["activation"],"events":matching.iter().map(|entry|&entry["event"]).collect::<Vec<_>>(),"eventKeys":matching.iter().map(|entry|&entry["key"]).collect::<Vec<_>>(),"status":"pending"}),
     )
+}
+
+// Older executors cannot consume timeout deliveries. Enable the deadline when
+// the owning executor opts in at registration or during recovery.
+fn enable_wait_deadline(subscription: &mut Value) -> Result<i64> {
+    let deadline = event_time(&subscription["activation"]["enabledAfter"])
+        .and_then(|at| {
+            wegent_protocol::connection_events::wait_deadline(&subscription["intent"], at)
+        })
+        .ok_or("invalid_observation_activation")?;
+    subscription["deadlineMs"] = json!(deadline);
+    Ok(deadline)
+}
+
+fn capture_timeout(state: &mut Value, id: &str, now: i64) -> Result<()> {
+    let subscription = state["subscriptions"]
+        .get_mut(id)
+        .ok_or("observation_subscription_unavailable")?;
+    if subscription["status"] == "armed" {
+        let deadline = enable_wait_deadline(subscription)?;
+        if deadline <= now {
+            let event = wegent_protocol::connection_events::timeout_event(id, deadline);
+            let entry = json!({"key":hash(&event),"event":event});
+            let (id, mut delivery) = pending_delivery(subscription, &[&entry]);
+            delivery["wakeReason"] = json!("timeout");
+            state["deliveries"][id] = delivery;
+        }
+    }
+    Ok(())
 }
 
 fn claim_delivery(state: &mut Value, now: i64) -> Result<Value> {

@@ -223,6 +223,33 @@ export async function moveLinuxWindowPointer(windowId, { x, y }, clickButton) {
   }
 }
 
+export async function inspectLinuxPointer(windowId) {
+  const [{ stdout: activeWindow }, { stdout: location }] = await Promise.all([
+    execute('xdotool', ['getactivewindow'], { encoding: 'utf8', timeout: 1_000 }),
+    execute('xdotool', ['getmouselocation', '--shell'], { encoding: 'utf8', timeout: 1_000 }),
+  ])
+  return {
+    windowId,
+    activeWindow: activeWindow.trim(),
+    state: location.trim(),
+    capturedAt: new Date().toISOString(),
+  }
+}
+
+export async function pressLinuxPointer(button = 1) {
+  await execute('xdotool', ['mousedown', '--clearmodifiers', String(button)], {
+    encoding: 'utf8',
+    timeout: 3_000,
+  })
+}
+
+export async function releaseLinuxPointer(button = 1) {
+  await execute('xdotool', ['mouseup', '--clearmodifiers', String(button)], {
+    encoding: 'utf8',
+    timeout: 3_000,
+  })
+}
+
 export async function clickLinuxPointer(button = 1, waitForPress) {
   const options = { encoding: 'utf8', timeout: 3_000 }
   const number = String(button)
@@ -344,11 +371,36 @@ export async function triggerEmbeddedBrowserContextMenuItem({
   const y = Math.round(webviewRect.top + elementRect.top + elementRect.height / 2)
   if (onWindows) {
     assert.ok(windowsMenuLabels?.length, 'The native menu item must have a Windows label')
-    return windowsDownloadDialog(control, 'context-menu', {
-      timeoutMs,
-      args: ['-X', String(x), '-Y', String(y)],
-      env: { WEWORK_E2E_DOWNLOAD_MENU_LABELS: JSON.stringify(windowsMenuLabels) },
+    await bridgeCall({
+      action: 'evaluate',
+      expression: `(() => {
+        window.__e2eDownloadContextTarget = null
+        window.addEventListener('contextmenu', event => {
+          window.__e2eDownloadContextTarget = {
+            id: event.target?.id, tag: event.target?.tagName,
+            x: event.clientX, y: event.clientY, trusted: event.isTrusted,
+          }
+        }, { once: true, capture: true })
+      })()`,
+      timeoutMs: 5_000,
     })
+    try {
+      return await windowsDownloadDialog(control, 'context-menu', {
+        timeoutMs,
+        args: ['-X', String(x), '-Y', String(y)],
+        env: { WEWORK_E2E_DOWNLOAD_MENU_LABELS: JSON.stringify(windowsMenuLabels) },
+      })
+    } catch (error) {
+      const hit = await bridgeCall({
+        action: 'evaluate',
+        expression: 'window.__e2eDownloadContextTarget',
+        timeoutMs: 5_000,
+      }).catch(diagnosticError => ({ error: diagnosticError.message }))
+      throw new Error(
+        `Native menu for ${targetSelector} received guest event ${JSON.stringify(hit)}: ${error.message}`,
+        { cause: error }
+      )
+    }
   }
   const existingPopups = new Set(await listVisiblePopupMenus(pid))
 

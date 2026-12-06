@@ -101,6 +101,7 @@ export interface CodexPluginDetail {
   }>
   mcpServers?: string[]
   connectors?: CodexPluginConnector[]
+  configuration?: InstalledPluginComponents['configuration']
 }
 
 export type WegentStorePluginSummary = {

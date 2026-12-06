@@ -1,8 +1,7 @@
 //! Observe persisted Runtime transitions independently of connected desktop windows.
 use super::response::RuntimeTaskLink;
 use crate::task_runtime::{
-    stand_in_telemetry::{origin_properties, StandInRunObservation},
-    LocalTaskStore, TaskRuntimeError,
+    stand_in_telemetry::StandInRunObservation, LocalTaskStore, TaskRuntimeError,
 };
 use serde_json::Value;
 use std::path::Path;
@@ -15,7 +14,7 @@ pub(super) struct Observation {
     running: bool,
     waiting: bool,
     result: Option<&'static str>,
-    properties: Value,
+    origin: Value,
 }
 
 pub(super) fn snapshot(link: &RuntimeTaskLink) -> Option<Observation> {
@@ -50,7 +49,7 @@ pub(super) fn snapshot(link: &RuntimeTaskLink) -> Option<Observation> {
         running: link.running,
         waiting,
         result,
-        properties: origin_properties(origin),
+        origin: origin.clone(),
     })
 }
 
@@ -64,7 +63,7 @@ pub(super) fn observe(path: &Path, observation: Observation) {
             running: observation.running,
             waiting: observation.waiting,
             result: observation.result,
-            properties: &observation.properties,
+            origin: &observation.origin,
         })
     });
     diagnose(outcome);

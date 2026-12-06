@@ -16,6 +16,9 @@ import {
   getRuntimeConversationQueueController,
   resetRuntimeConversationQueueControllersForTests,
 } from './runtimeConversationQueueController'
+import { admitSequence, enqueueSequenceFollower } from './runtimeMessageSequenceAdmission'
+import { createScopedDraftStore } from './scopedDraftStore'
+import { getRuntimeTaskChatScopeKey } from './workbenchProviderHelpers'
 import type { RuntimeQueuedMessageSenderDependencies } from './runtimeQueuedMessageSender'
 import { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle/RuntimeTaskLifecycleStore'
 import { createRuntimeTaskStreamHandlers } from './runtimePaneMessages'
@@ -118,42 +121,56 @@ function settleTurn(
 }
 
 describe('RuntimeConversationQueueController', () => {
-  test('a retried question retains its identity when the executor accepts guidance', async () => {
-    const store = idleStore(taskA)
-    const item: RuntimePaneQueuedMessage = {
-      ...message('question-retry'),
-      status: 'failed',
-      requestUserInputResponse: {
-        itemId: 'question',
-        interactionScope: 'active-turn',
-        delivery: 'async',
-        answers: { q: { answers: ['Proceed'] } },
-      },
-    }
-    const send = vi.fn<SendRuntimePaneMessage>(async (request, options) => {
-      store.turnStarted(taskA, 'active-turn')
-      options?.onAccepted?.({
-        accepted: true,
-        taskId: taskA.taskId,
-        turnId: 'active-turn',
-        guidanceId: request.clientUserMessageId,
+  test.each(['retry', 'pump'] as const)(
+    '%s delivers an async answer while other guidance is pending',
+    async mode => {
+      const store = idleStore(taskA)
+      const item: RuntimePaneQueuedMessage = {
+        ...message('question-retry'),
+        status: mode === 'retry' ? 'failed' : 'queued',
+        requestUserInputResponse: {
+          itemId: 'question',
+          interactionScope: 'active-turn',
+          delivery: 'async',
+          answers: { q: { answers: ['Proceed'] } },
+        },
+      }
+      const send = vi.fn<SendRuntimePaneMessage>(async (request, options) => {
+        store.turnStarted(taskA, 'active-turn')
+        options?.onAccepted?.({
+          accepted: true,
+          taskId: taskA.taskId,
+          turnId: 'active-turn',
+          guidanceId: request.clientUserMessageId,
+        })
+        return true
       })
-      return true
-    })
-    cacheRuntimeConversationQueuedMessages(taskA, [item])
-    const { controller } = attach(taskA, store, send)
-    await controller.send(item)
-    expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({
-        requestUserInputResponse: item.requestUserInputResponse,
-        clientUserMessageId: item.id,
-      }),
-      expect.any(Object)
-    )
-    expect(getRuntimeConversationQueuedMessages(taskA)).toEqual([
-      expect.objectContaining({ ...item, status: 'sending', deliveryMode: 'guidance' }),
-    ])
-  })
+      store.turnStarted(taskA, 'active-turn')
+      const pending: RuntimePaneQueuedMessage = {
+        ...message('pending-guidance'),
+        deliveryMode: 'guidance',
+        status: 'sending',
+      }
+      const ordinary = message('ordinary')
+      cacheRuntimeConversationQueuedMessages(taskA, [pending, ordinary, item])
+      const { controller } = attach(taskA, store, send)
+      if (mode === 'retry') await controller.send(item)
+      await flushQueue()
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requestUserInputResponse: item.requestUserInputResponse,
+          clientUserMessageId: item.id,
+        }),
+        expect.any(Object)
+      )
+      expect(getRuntimeConversationQueuedMessages(taskA)).toEqual([
+        pending,
+        ordinary,
+        expect.objectContaining({ ...item, status: 'sending', deliveryMode: 'guidance' }),
+      ])
+    }
+  )
 
   beforeEach(() => {
     vi.spyOn(console, 'info').mockImplementation(() => {})
@@ -166,6 +183,35 @@ describe('RuntimeConversationQueueController', () => {
     resetRuntimeConversationQueueControllersForTests()
     clearRuntimeConversationCacheForTests()
     vi.restoreAllMocks()
+  })
+
+  test('dispatches a follower after the batch receipt even when its pane detached', async () => {
+    const owner = createScopedDraftStore()
+    const scope = getRuntimeTaskChatScopeKey(taskA)
+    const store = idleStore(taskA)
+    const send = acceptingTransport(store)
+    const { detach } = attach(taskA, store, send)
+    const receipt = Promise.withResolvers<RuntimeTaskAddress>()
+    const follower = message('follows-batch')
+
+    admitSequence(owner, scope, [message('batch-head')], () => receipt.promise, 'Send failed')?.()
+    enqueueSequenceFollower(owner, scope, follower, address =>
+      getRuntimeConversationQueueController(address).attach({
+        lifecycleStore: store,
+        sendRuntimePaneMessage: send,
+      })
+    )
+    detach()
+    await flushQueue()
+    expect(send).not.toHaveBeenCalled()
+
+    receipt.resolve(taskA)
+    await vi.waitFor(() =>
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({ address: taskA, clientUserMessageId: follower.id }),
+        expect.any(Object)
+      )
+    )
   })
 
   test('logs a complete dispatch snapshot only when the queue state changes', async () => {
@@ -218,6 +264,44 @@ describe('RuntimeConversationQueueController', () => {
       ],
     })
     expect(send).not.toHaveBeenCalled()
+  })
+
+  test('leaves an empty queue idle during text streaming and sends after settlement', async () => {
+    vi.useFakeTimers()
+    try {
+      const store = idleStore(taskA)
+      const send = acceptingTransport(store)
+      attach(taskA, store, send)
+      const turnId = startTurn(store, taskA, message('active-turn'))
+      await vi.advanceTimersByTimeAsync(0)
+
+      const readLifecycle = vi.spyOn(store, 'getTask')
+      applyRuntimeConversationAction(taskA, {
+        type: 'assistant_chunk',
+        subtaskId: turnId,
+        itemId: 'reply',
+        content: 'Streaming text',
+      })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(readLifecycle).not.toHaveBeenCalled()
+
+      const next = message('next')
+      cacheRuntimeConversationQueuedMessages(taskA, [next])
+      await vi.advanceTimersByTimeAsync(0)
+      expect(send).not.toHaveBeenCalled()
+
+      settleTurn(store, taskA, turnId)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(send).not.toHaveBeenCalled()
+      store.executorSettled(taskA)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ clientUserMessageId: next.id }),
+        expect.any(Object)
+      )
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   test.each([

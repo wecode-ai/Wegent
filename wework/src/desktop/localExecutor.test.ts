@@ -800,7 +800,7 @@ describe('localExecutor', () => {
     ).toHaveLength(1)
   })
 
-  test('busy updates defer usage and resume only after work finishes', async () => {
+  test('busy updates back off in the background and explicit use checks readiness immediately', async () => {
     vi.useFakeTimers()
     try {
       let busy = true
@@ -813,8 +813,13 @@ describe('localExecutor', () => {
       await expect(ensureBundledPluginInstalled('smart-app-builder')).rejects.toMatchObject({
         code: 'bundled_plugin_update_deferred',
       })
-      busy = false
       await vi.advanceTimersByTimeAsync(2_000)
+      expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('deferred')
+      const requestCount = requestDshExecutorMock.mock.calls.length
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(requestDshExecutorMock.mock.calls).toHaveLength(requestCount)
+      busy = false
+      await ensureBundledPluginInstalled('smart-app-builder')
       expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('ready')
     } finally {
       vi.useRealTimers()

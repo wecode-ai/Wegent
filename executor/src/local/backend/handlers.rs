@@ -246,10 +246,12 @@ where
     pub(super) fn runtime_rpc_handler(&self) -> EventHandler {
         let runtime_work_handler = self.runtime_work_handler.clone();
         let config = self.client.config.clone();
+        let connection_snapshot = Arc::clone(&self.connection_snapshot);
         let remote_task_access = self.client.remote_task_access.clone();
         Arc::new(move |payload| {
             let runtime_work_handler = runtime_work_handler.clone();
             let config = config.clone();
+            let connection_snapshot = Arc::clone(&connection_snapshot);
             let remote_task_access = remote_task_access.clone();
             Box::pin(async move {
                 let method = payload
@@ -260,7 +262,20 @@ where
                 if config.device_type == "app" {
                     // Scoped grants are issued by the Backend after validating the caller.
                     let access_scope = payload.get("appTaskAccessScope").and_then(Value::as_str);
-                    if let Err(error) = remote_task_access.authorize(&method, access_scope) {
+                    let consent_method = match method.as_str() {
+                        "runtime.stand_in.role_task.start"
+                            if payload["payload"]["intent"]["roleId"] == "@primary" =>
+                        {
+                            "runtime.tasks.create"
+                        }
+                        "runtime.runner.catalog"
+                            if payload["payload"].get("codeProjects").is_some() =>
+                        {
+                            "runtime.tasks.list"
+                        }
+                        _ => method.as_str(),
+                    };
+                    if let Err(error) = remote_task_access.authorize(consent_method, access_scope) {
                         return Some(runtime_error_response(error));
                     }
                 }
@@ -278,10 +293,62 @@ where
                     ],
                 ));
                 let response = if let Some(handler) = runtime_work_handler {
-                    match handler.handle_runtime_rpc(payload).await {
-                        Ok(result) => result,
-                        Err(error) => runtime_error_response(error),
-                    }
+                    let role_result = method == "runtime.stand_in.role_task.result_ready";
+                    let control = payload["personalRuntimeControl"] == true
+                        && (matches!(
+                            method.as_str(),
+                            "runtime.tasks.create" | "runtime.tasks.create_from_intent"
+                        ) || (method == "runtime.tasks.send"
+                            && payload.get("personalRuntimeContinuationUserId").is_some()));
+                    let compiled = payload.get("compiledContinuation").is_some();
+                    let result = if role_result
+                        || control
+                        || compiled
+                        || payload.get("modelBinding").is_some()
+                    {
+                        let binding =
+                            super::socket_transport::inbound_socket_binding().filter(|_| {
+                                !role_result
+                                    || payload["appTaskAccessScope"] == "stand-in-role-result-ready"
+                            });
+                        match binding {
+                            Some(socket) => {
+                                let backend_url = config.backend_url.clone();
+                                let binding = Arc::new(move || {
+                                    socket()
+                                        && connection_snapshot.lock().ok().is_some_and(|snapshot| {
+                                            snapshot.as_ref().is_some_and(|current| {
+                                                current.backend_url == config.backend_url
+                                                    && current.auth_token == config.auth_token
+                                                    && config.authenticated_user_id.is_none_or(
+                                                        |owner| {
+                                                            current.authenticated_user_id
+                                                                == Some(owner)
+                                                        },
+                                                    )
+                                            })
+                                        })
+                                });
+                                if role_result {
+                                    handler.handle_socket_role_result_ready(
+                                        payload["payload"].clone(),
+                                        binding,
+                                    )
+                                } else {
+                                    handler
+                                        .handle_socket_runtime_rpc(payload, backend_url, binding)
+                                        .await
+                                }
+                            }
+                            None => Err(AppIpcError::new(
+                                "permission_denied",
+                                "A current device connection is required",
+                            )),
+                        }
+                    } else {
+                        handler.handle_runtime_rpc(payload).await
+                    };
+                    result.unwrap_or_else(runtime_error_response)
                 } else {
                     runtime_error_response(AppIpcError::new(
                         "runtime_unavailable",
@@ -359,10 +426,12 @@ where
     pub(super) fn capability_sync_handler(&self) -> EventHandler {
         let capability_sync_handler = self.capability_sync_handler.clone();
         let config = self.client.config.clone();
+        let connector_sync_trigger = Arc::clone(&self.connector_sync_trigger);
         let verified_scope = Arc::new(tokio::sync::OnceCell::new());
         Arc::new(move |payload| {
             let capability_sync_handler = capability_sync_handler.clone();
             let config = config.clone();
+            let connector_sync_trigger = Arc::clone(&connector_sync_trigger);
             let verified_scope = verified_scope.clone();
             Box::pin(async move {
                 let started_at = Instant::now();
@@ -381,12 +450,7 @@ where
                     Some(handler) => {
                         let binding = verified_scope
                             .get_or_try_init(|| async {
-                                let (_, account) = capability::probe_account_capabilities(
-                                    &config.backend_url,
-                                    &config.auth_token,
-                                    &config.runtime_instance_id,
-                                )
-                                .await?;
+                                let account = capability::capability_sync_account(&config).await?;
                                 handler.bind_account_scope(&config.backend_url, account)?;
                                 Ok::<_, String>(account)
                             })
@@ -401,6 +465,9 @@ where
                         "error": "Capability sync handler is not available",
                     }),
                 };
+                if response.get("success").and_then(Value::as_bool) == Some(true) {
+                    connector_sync_trigger.notify_one();
+                }
                 log_capability_sync_items(&response, "skills", "skill");
                 log_capability_sync_items(&response, "plugins", "plugin");
                 write_executor_log_line(&format_executor_log(
@@ -503,7 +570,7 @@ where
                         _ => {
                             return Some(
                                 json!({"success": false, "error": "protocol_version must be 1 or 2"}),
-                            )
+                            );
                         }
                     },
                 };

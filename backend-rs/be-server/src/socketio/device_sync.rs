@@ -282,12 +282,12 @@ async fn publish_sync_call(
     };
     use brz_redis::Redis as _;
     let data = python_json_value(&Value::Array(vec![payload.clone()]));
-    let message = crate::socketio_emit::emit_message_with_callback(
+    let message = crate::socketio_emit::emit_message_after_local_dispatch(
         SYNC_EVENT,
         &data,
         SYNC_NAMESPACE,
         socket_id,
-        Some((socket_id, callback_id)),
+        callback_id,
     );
     match redis
         .publish(crate::socketio_emit::SOCKETIO_CHANNEL, message)

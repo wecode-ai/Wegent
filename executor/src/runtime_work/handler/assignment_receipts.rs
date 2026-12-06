@@ -87,7 +87,10 @@ impl RuntimeWorkRpcHandler {
                 .backend_url
         };
         let mut binding = binding.clone();
-        binding["deviceId"] = json!(if local {
+        binding["deviceId"] = json!(if local
+            || (config["projectStore"] == super::stand_in_personal_issues::INDEPENDENT
+                && binding["triggerCommentId"].is_string())
+        {
             self.device_id.clone()
         } else {
             self.cloud_device_id()?
@@ -105,7 +108,28 @@ impl RuntimeWorkRpcHandler {
         }
         binding["executionContext"]["origin"] = self.stand_in_issue_origin(config, issue, &binding);
         let issue_id = issue["id"].as_str().unwrap_or_default();
-        if config["projectStore"] == super::stand_in_personal_issues::INDEPENDENT {
+        if local {
+            // A comment wakeup is not a human assignment receipt. Preserve an
+            // existing assignment binding when the same Issue conversation is reused.
+            let dispatch = if binding["triggerCommentId"].is_string() {
+                json!({"standInPending":binding["standInPending"],"standInConversationId":binding["standInConversationId"]})
+            } else {
+                binding.clone()
+            };
+            LocalTaskStore::open(self.task_store_path.as_ref())
+                .map_err(settings_error)?
+                .bind_task(
+                    config["projectId"].as_str().unwrap_or_default(),
+                    Some(issue_id),
+                    None,
+                    serde_json::from_value(binding.clone())
+                        .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?,
+                    Some(&dispatch),
+                )
+                .map_err(settings_error)?;
+        } else if config["projectStore"] == super::stand_in_personal_issues::INDEPENDENT
+            && !binding["triggerCommentId"].is_string()
+        {
             let address =
                 self.personal_issue_assignment_address(&binding["executionContext"]["origin"])?;
             let path = format!("/v1/personal-issues/{issue_id}/assistant-binding");
@@ -127,6 +151,9 @@ impl RuntimeWorkRpcHandler {
                     "Another assistant already owns this assignment",
                 ));
             }
+        } else if config["projectStore"] == super::stand_in_personal_issues::INDEPENDENT {
+            // Independent comment work is private and read-scoped. It cannot
+            // claim the current human assignment or publish assignment results.
         } else if binding["triggerCommentId"].is_string() {
             self.runtime_http(
                 reqwest::Method::POST,
@@ -136,18 +163,6 @@ impl RuntimeWorkRpcHandler {
                 })),
             )
             .await?;
-        } else if local {
-            LocalTaskStore::open(self.task_store_path.as_ref())
-                .map_err(settings_error)?
-                .bind_task(
-                    config["projectId"].as_str().unwrap_or_default(),
-                    Some(issue_id),
-                    None,
-                    serde_json::from_value(binding.clone())
-                        .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?,
-                    Some(&binding),
-                )
-                .map_err(settings_error)?;
         } else {
             self.runtime_http(
                 reqwest::Method::POST,
@@ -247,7 +262,10 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         let gate = self.task_send_gate("assignment-receipt-sync");
         let _guard = gate.lock().await;
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         // Authorization can recover; retain failures for 30 days instead of guessing from 403/404.
         store
             .expire_assignment_receipts(&(now - chrono::Duration::days(30)).to_rfc3339())
@@ -272,7 +290,7 @@ impl RuntimeWorkRpcHandler {
                 continue;
             }
             // Match the recipient against the same connection used for the write.
-            let Ok(owner) = Self::connected_runtime_user(&connection).await else {
+            let Ok(owner) = self.connected_runtime_user(&connection).await else {
                 self.log_stand_in_receipt(&receipt, "identity_verification_failed", json!({}));
                 defer_receipt(&store, &id, &receipt, now)?;
                 continue;

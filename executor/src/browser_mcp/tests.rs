@@ -2,8 +2,12 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 
-use super::payload::{evaluate_action_violation, wait_payload};
-use super::result_text::action_text_result;
+use super::payload::{
+    batch_payload, evaluate_action_violation, normalize_wait_result, wait_payload,
+    WaitConditionOptions,
+};
+use super::result_text::{action_text_result, text_result};
+use super::tools::tools;
 use super::{bridge_payload_is_read_only, execute_tool, BrowserMcpRequestContext};
 
 #[test]
@@ -62,6 +66,11 @@ fn bridge_reconnect_replays_only_observation_requests() {
     assert!(!bridge_payload_is_read_only(&json!({ "action": "click" })));
     assert!(!bridge_payload_is_read_only(&json!({ "action": "fill" })));
     assert!(!bridge_payload_is_read_only(&json!({ "action": "open" })));
+    assert!(!bridge_payload_is_read_only(&json!({ "action": "reload" })));
+    assert!(super::bridge_value_is_error(
+        "browser_reload",
+        &json!({ "ok": false })
+    ));
 }
 
 #[tokio::test]
@@ -105,6 +114,48 @@ fn open_and_inspect_waits_for_page_stability_across_redirects() {
         }),
     );
     assert_eq!(explicit["url"], "/dashboard");
+
+    // Shorthand condition.text / selector / url aliases must map to canonical wait checks.
+    let reload_text = wait_payload(
+        "browser_reload_and_inspect",
+        &json!({
+            "condition": { "text": "图片已生成" }
+        }),
+    );
+    assert_eq!(reload_text["text"], "图片已生成");
+    assert_eq!(
+        reload_text["options"]["condition"]["textVisible"],
+        "图片已生成"
+    );
+    assert!(reload_text["options"]["condition"].get("text").is_none());
+    assert!(reload_text.get("expression").is_none());
+    let wait_summary = normalize_wait_result(
+        &json!({ "condition": { "text": "图片已生成" } }),
+        &json!({ "ok": true, "elapsedMs": 120 }),
+        WaitConditionOptions {
+            allow_flat_text: false,
+            allow_flat_selector: false,
+            allow_flat_url: false,
+        },
+    );
+    assert_eq!(wait_summary["reason"], "text_visible");
+
+    let wait_selector = wait_payload(
+        "browser_wait_and_inspect",
+        &json!({
+            "condition": { "selector": "#done", "url": "/result" }
+        }),
+    );
+    assert_eq!(wait_selector["selector"], "#done");
+    assert_eq!(wait_selector["url"], "/result");
+    assert_eq!(
+        wait_selector["options"]["condition"]["selectorAttached"],
+        "#done"
+    );
+    assert_eq!(
+        wait_selector["options"]["condition"]["urlIncludes"],
+        "/result"
+    );
 }
 
 #[test]
@@ -131,4 +182,300 @@ fn browser_tools_declare_conservative_read_only_and_destructive_annotations() {
         );
         assert!(annotations["openWorldHint"].is_boolean(), "{name}");
     }
+}
+
+#[test]
+fn login_page_results_follow_the_browser_skill_sign_in_rules() {
+    let inspect_text = "Page: Sign in\nURL: https://example.test/login";
+    for data in [
+        json!({ "kind": "browser.inspect", "inspectText": inspect_text }),
+        json!({ "kind": "browser.combined", "ok": true, "inspect": { "inspectText": inspect_text } }),
+        json!({ "kind": "browser.batch", "ok": true, "inspect": { "inspectText": inspect_text } }),
+    ] {
+        let result = text_result(data, false);
+        let text = result
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .unwrap();
+        assert!(text.contains("Auth warning:"));
+        assert!(text.contains("Wework browser skill's sign-in rules"));
+        assert!(text.contains("browser permissions and sensitive-action approvals"));
+        assert!(text.contains("wait for their confirmation"));
+        assert!(text.contains("Continue authenticated work only after sign-in succeeds"));
+        assert!(!text.contains("Action guidance: Continue"));
+    }
+
+    let result = text_result(
+        json!({ "kind": "browser.inspect", "inspectText": "Page: Dashboard\nURL: https://example.test/dashboard" }),
+        false,
+    );
+    let text = result
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .unwrap();
+    assert!(!text.contains("Auth warning:"));
+    assert!(text.contains("Action guidance: Continue"));
+}
+
+#[test]
+fn approval_error_results_do_not_advise_blind_retries() {
+    let expired = text_result(
+        json!({
+            "action": "fill",
+            "ok": false,
+            "error": { "code": "approval_expired", "message": "Browser action approval was expired." }
+        }),
+        false,
+    );
+    let expired_text = expired
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .unwrap();
+    assert!(expired_text.contains("timed out waiting for per-action user confirmation"));
+    assert!(expired_text.contains("follow the native approval flow"));
+    assert!(expired_text.contains("Do not retry automatically"));
+    assert!(!expired_text.contains("Recovery: Call browser_inspect"));
+
+    let rejected_batch = text_result(
+        json!({
+            "kind": "browser.batch",
+            "ok": false,
+            "completedSteps": 1,
+            "totalSteps": 2,
+            "steps": [],
+            "error": { "code": "approval_rejected", "message": "Browser action approval was rejected." }
+        }),
+        false,
+    );
+    let rejected_text = rejected_batch
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .unwrap();
+    assert!(rejected_text.contains("Approval was rejected or cancelled"));
+    assert!(rejected_text.contains("Do not retry automatically"));
+}
+
+#[test]
+fn batch_payload_maps_steps_and_formats_summary_with_inspect() {
+    let payload = batch_payload(&json!({
+        "steps": [
+            { "action": "fill", "index": 2, "text": "Wegent" },
+            { "action": "click", "index": 3 },
+            { "action": "waitFor", "text": "Done" }
+        ],
+        "inspectAfter": true
+    }))
+    .unwrap();
+
+    assert_eq!(payload["action"], "batch");
+    assert_eq!(payload["inspectAfter"], true);
+    assert_eq!(payload["steps"].as_array().unwrap().len(), 3);
+    assert_eq!(payload["steps"][0]["action"], "fill");
+    assert_eq!(payload["steps"][1]["action"], "click");
+    assert_eq!(payload["steps"][2]["action"], "waitFor");
+    assert_eq!(payload["timeoutMs"], 30_000);
+    assert!(!bridge_payload_is_read_only(&payload));
+
+    let clamped = batch_payload(&json!({
+        "steps": [
+            { "action": "press", "key": "Enter" },
+            { "action": "waitFor", "fn": "document.title === 'Done'", "timeoutMs": 2000 }
+        ],
+        "inspectAfter": true,
+        "inspectOptions": { "interactiveOnly": true, "maxNodes": 50 },
+        "includeJson": true,
+        "timeoutMs": 999_999
+    }))
+    .unwrap();
+    assert_eq!(clamped["timeoutMs"], 40_000);
+    assert_eq!(clamped["steps"][1]["action"], "waitFor");
+    assert_eq!(
+        clamped["steps"][1]["expression"],
+        "document.title === 'Done'"
+    );
+    assert_eq!(clamped["inspectOptions"]["includeTextPreview"], true);
+
+    assert!(batch_payload(&json!({ "steps": [] })).is_err());
+    assert!(batch_payload(&json!({
+        "steps": vec![json!({ "action": "press", "key": "Tab" }); 11]
+    }))
+    .is_err());
+
+    let rendered = text_result(
+        json!({
+            "kind": "browser.batch",
+            "ok": true,
+            "completedSteps": 2,
+            "totalSteps": 2,
+            "elapsedMs": 85,
+            "steps": [
+                { "index": 0, "action": "fill", "ok": true, "result": { "outcome": "effect_observed" } },
+                { "index": 1, "action": "click", "ok": true, "result": { "outcome": "effect_observed" } }
+            ],
+            "inspect": { "inspectText": "Page: Result\nURL: https://example.test/done" }
+        }),
+        false,
+    );
+    let text = rendered
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .unwrap();
+    assert!(text.contains("Batch: ok=true completed=2/2"));
+    assert!(text.contains("Step 0: fill ok=true outcome=effect_observed"));
+    assert!(text.contains("Page: Result"));
+
+    // Do not surface a stale inspect snapshot when later actions mutated the page.
+    let stale_rendered = text_result(
+        json!({
+            "ok": true,
+            "kind": "browser.batch",
+            "completedSteps": 2,
+            "totalSteps": 2,
+            "steps": [
+                {
+                    "index": 0,
+                    "action": "inspect",
+                    "ok": true,
+                    "result": { "inspectText": "Page: Before Click" }
+                },
+                {
+                    "index": 1,
+                    "action": "click",
+                    "ok": true,
+                    "result": { "outcome": "effect_observed" }
+                }
+            ]
+        }),
+        false,
+    );
+    let stale_text = stale_rendered
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .unwrap();
+    assert!(!stale_text.contains("Inspect:\n"));
+    assert!(!stale_text.contains("Page: Before Click"));
+
+    // Surface inspect text when the final completed step itself is a successful inspect.
+    let final_inspect_rendered = text_result(
+        json!({
+            "ok": true,
+            "kind": "browser.batch",
+            "completedSteps": 2,
+            "totalSteps": 2,
+            "steps": [
+                {
+                    "index": 0,
+                    "action": "click",
+                    "ok": true,
+                    "result": { "outcome": "effect_observed" }
+                },
+                {
+                    "index": 1,
+                    "action": "inspect",
+                    "ok": true,
+                    "result": { "inspectText": "Page: After Click" }
+                }
+            ]
+        }),
+        false,
+    );
+    let final_inspect_text = final_inspect_rendered
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .unwrap();
+    assert!(final_inspect_text.contains("Inspect:\nPage: After Click"));
+}
+
+#[test]
+fn semantic_targets_and_batch_settle_options_are_mapped_and_exposed() {
+    let payload = batch_payload(&json!({
+        "autoSettle": false,
+        "settleMs": 600,
+        "inspectAfter": true,
+        "steps": [
+            {
+                "action": "click",
+                "role": "menuitemcheckbox",
+                "name": "English",
+                "exact": true,
+                "waitForTargetMs": 900
+            },
+            {
+                "action": "fill",
+                "role": "textbox",
+                "name": "Search",
+                "text": "hello"
+            },
+            {
+                "action": "reload",
+                "timeoutMs": 4000
+            }
+        ]
+    }))
+    .expect("semantic batch payload should build");
+    assert_eq!(payload["autoSettle"], false);
+    assert_eq!(payload["settleMs"], 600);
+    assert_eq!(payload["steps"][0]["role"], "menuitemcheckbox");
+    assert_eq!(payload["steps"][0]["name"], "English");
+    assert_eq!(payload["steps"][0]["exact"], true);
+    assert_eq!(payload["steps"][0]["waitForTargetMs"], 900);
+    assert_eq!(payload["steps"][1]["role"], "textbox");
+    assert_eq!(payload["steps"][1]["name"], "Search");
+    assert_eq!(payload["steps"][1]["text"], "hello");
+    assert_eq!(payload["steps"][2]["action"], "reload");
+    assert_eq!(payload["steps"][2]["timeoutMs"], 4000);
+
+    let all_tools = tools();
+    assert!(all_tools
+        .iter()
+        .any(|entry| entry["name"] == "browser_reload"));
+    assert!(all_tools
+        .iter()
+        .any(|entry| entry["name"] == "browser_reload_and_inspect"));
+    let click_tool = all_tools
+        .iter()
+        .find(|entry| entry["name"] == "browser_click")
+        .expect("browser_click schema");
+    assert!(click_tool.pointer("/inputSchema/properties/role").is_some());
+    assert!(click_tool.pointer("/inputSchema/properties/name").is_some());
+    assert!(click_tool
+        .pointer("/inputSchema/properties/exact")
+        .is_some());
+
+    let batch_tool = all_tools
+        .iter()
+        .find(|entry| entry["name"] == "browser_batch")
+        .expect("browser_batch schema");
+    assert!(batch_tool
+        .pointer("/inputSchema/properties/autoSettle")
+        .is_some());
+    assert!(batch_tool
+        .pointer("/inputSchema/properties/settleMs")
+        .is_some());
+    assert!(batch_tool
+        .pointer("/inputSchema/properties/steps/items/properties/role")
+        .is_some());
+    assert!(batch_tool
+        .pointer("/inputSchema/properties/steps/items/properties/name")
+        .is_some());
+    assert!(batch_tool
+        .pointer("/inputSchema/properties/steps/items/properties/waitForTargetMs")
+        .is_some());
+
+    let missing_y = batch_payload(&json!({
+        "steps": [
+            { "action": "clickCoordinates", "x": 120 }
+        ]
+    }))
+    .expect_err("clickCoordinates without y must be rejected");
+    assert!(missing_y.contains("clickCoordinates"));
+
+    let zero_coords = batch_payload(&json!({
+        "steps": [
+            { "action": "clickCoordinates", "x": 0, "y": 0 }
+        ]
+    }))
+    .expect("explicit zero coordinates must remain valid");
+    assert_eq!(zero_coords["steps"][0]["x"], 0.0);
+    assert_eq!(zero_coords["steps"][0]["y"], 0.0);
 }

@@ -1,3 +1,5 @@
+import { useContext } from 'react'
+import { IssueDescriptionLoadContext, IssueDescriptionLoadNotice } from './IssueDescriptionLoad'
 import { SelectField } from '../controls/SelectField'
 import { Button as ControlButton } from '../markdown/Button'
 import { Textarea as ControlTextarea } from '../controls/Textarea'
@@ -32,6 +34,7 @@ import { IssueCoordinationActions } from './IssueCoordinationActions'
 import { IssueTitleField, TodoAttachmentSection } from './IssueEditorControls'
 import type { IssueDetailViewModel } from './IssueDetailMainView'
 export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel }) {
+  const descriptionLoad = useContext(IssueDescriptionLoadContext)
   const {
     props,
     allItems,
@@ -42,6 +45,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     showAssignee,
     editProps,
     isCreate,
+    createModal,
     canStartWork,
     editable,
     workspacePanel,
@@ -127,6 +131,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     activityView,
     twoColumn,
     statusSelect,
+    prioritySelect,
     assigneeSelect,
     notificationSaveLabels,
     scheduleRangeControl,
@@ -144,10 +149,14 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     completedChildCount,
     workspaceProperties,
     fullScreenReadingColumn,
+    fullScreenSectionPadding,
     personalTaskAction,
     milestonePicker,
   } = model
+  const loadNotice = descriptionLoad?.issueId === item?.id ? descriptionLoad : null
   const draftForm = props.mode === 'create' ? props.draftForm : undefined
+  const showStandaloneTags = !twoColumn && (!draftForm || Boolean(project))
+  const showInlineCreateTags = isCreate && showStandaloneTags && !draftForm?.propertiesDisclosure
   return (
     <div
       ref={twoColumn ? detailScrollRef : undefined}
@@ -158,7 +167,9 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
           ? 'task-detail-left md:min-h-0'
           : draftForm?.renderParticipants
             ? 'min-w-0'
-            : 'px-14',
+            : isCreate
+              ? fullScreenSectionPadding
+              : 'px-14',
         workspacePanel && 'task-detail-workspace-panel'
       )}
     >
@@ -202,7 +213,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               aria-label={t('todo.issue_title', '任务标题')}
               aria-invalid={titleInvalid || undefined}
               aria-describedby={titleInvalid ? titleErrorId : undefined}
-              autoFocus={isCreate}
+              autoFocus={isCreate && !createModal}
               value={title}
               onChange={event => setTitle(event.target.value)}
               onBlur={() => void saveTitle()}
@@ -222,6 +233,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               placeholder={t('todo.issue_title_placeholder', '目标或事项标题')}
               className={cn(
                 twoColumn ? 'task-detail-title' : 'py-1.5 text-heading-lg',
+                isCreate && 'min-h-0 px-0 md:min-h-0',
                 readFirst && !editingContent && 'task-detail-content-readonly',
                 readFirst && editable && !editingContent && 'task-detail-content-clickable'
               )}
@@ -265,6 +277,10 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                     </Tooltip>
                   </dd>
                 </div>
+                <div className="task-detail-property">
+                  <dt>{t('todo.issue_priority', '优先级')}</dt>
+                  <dd>{prioritySelect}</dd>
+                </div>
                 {showAssignee ? (
                   <div className="task-detail-property">
                     <dt>{t('todo.assignee', '负责人')}</dt>
@@ -300,32 +316,34 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                 ) : null}
                 {railProps}
               </div>
-              <div className="task-detail-expanded-properties">
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  className="task-detail-workspace-properties-toggle"
-                  data-testid="cloud-todo-more-properties"
-                  aria-expanded={propertiesExpanded}
-                  aria-controls={propertiesId}
-                  onClick={() => setPropertiesExpanded(current => !current)}
-                >
-                  {t(propertiesExpanded ? 'todo.collapse_properties' : 'todo.expand_properties')}
-                  <ChevronDown
-                    className={cn('h-3.5 w-3.5', propertiesExpanded && 'rotate-180')}
-                    aria-hidden="true"
-                  />
-                </ControlButton>
-                <div
-                  id={propertiesId}
-                  role="region"
-                  aria-label={t('todo.more_properties', '更多信息')}
-                  data-testid="cloud-todo-more-properties-popover"
-                  hidden={!propertiesExpanded}
-                >
-                  {workspaceProperties}
+              {workspaceProperties ? (
+                <div className="task-detail-expanded-properties">
+                  <ControlButton
+                    variant="unstyled"
+                    type="button"
+                    className="task-detail-workspace-properties-toggle"
+                    data-testid="cloud-todo-more-properties"
+                    aria-expanded={propertiesExpanded}
+                    aria-controls={propertiesId}
+                    onClick={() => setPropertiesExpanded(current => !current)}
+                  >
+                    {t(propertiesExpanded ? 'todo.collapse_properties' : 'todo.expand_properties')}
+                    <ChevronDown
+                      className={cn('h-3.5 w-3.5', propertiesExpanded && 'rotate-180')}
+                      aria-hidden="true"
+                    />
+                  </ControlButton>
+                  <div
+                    id={propertiesId}
+                    role="region"
+                    aria-label={t('todo.more_properties', '更多信息')}
+                    data-testid="cloud-todo-more-properties-popover"
+                    hidden={!propertiesExpanded}
+                  >
+                    {workspaceProperties}
+                  </div>
                 </div>
-              </div>
+              ) : null}
               <div className="task-detail-property-secondary">
                 {item && project?.project_store === 'backend' && canManageIssueSecurity ? (
                   <Tooltip
@@ -405,9 +423,9 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                 </span>
               ) : null}
             </section>
-          ) : (
-            <div>{milestonePicker}</div>
-          )}
+          ) : !isCreate ? (
+            milestonePicker
+          ) : null}
         </div>
         {!workspacePanel && !draftForm?.propertiesDisclosure ? (
           <div
@@ -425,12 +443,16 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                 {tagControls}
               </>
             ) : (
-              propChips
+              <>
+                {propChips}
+                {isCreate ? milestonePicker : null}
+                {showInlineCreateTags ? tagControls : null}
+              </>
             )}
           </div>
         ) : null}
 
-        {!twoColumn && (!draftForm || project) ? (
+        {showStandaloneTags && !showInlineCreateTags ? (
           <div className="mt-2.5 flex items-center gap-2">
             <span className="flex shrink-0 select-none items-center gap-1.5 text-xs text-text-secondary">
               <Tag className="h-3.5 w-3.5" />
@@ -469,7 +491,14 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
 
         {draftForm?.beforeDescription}
         {props.detailActions}
-        {!isAITableEdit ? (
+        {loadNotice ? (
+          <IssueDescriptionLoadNotice
+            className="task-detail-workspace-description flex items-center gap-3 text-sm text-text-secondary"
+            translate={t}
+            retry={loadNotice.retry}
+          />
+        ) : null}
+        {!loadNotice?.bodyMissing && !isAITableEdit ? (
           <div
             onClick={event => {
               if (event.target instanceof Element && event.target.closest('button, a')) {
@@ -478,7 +507,8 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               beginContentEditing('description')
             }}
             className={cn(
-              twoColumn ? 'mt-0' : 'mt-3 min-h-[240px]',
+              !twoColumn && 'mt-3',
+              !twoColumn && !isCreate && 'min-h-[240px]',
               workspacePanel && 'task-detail-workspace-description',
               readFirst && !editingContent && 'task-detail-content-readonly',
               readFirst && editable && !editingContent && 'task-detail-content-clickable'
@@ -490,6 +520,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               data-repeated-heading={repeatedDescriptionHeading || undefined}
               data-overflowing={descriptionOverflowing ? 'true' : 'false'}
               className={cn(
+                isCreate && 'task-detail-create-description',
                 twoColumn && 'task-detail-desc',
                 twoColumn && !editingContent && !descriptionExpanded && 'is-collapsed'
               )}
@@ -538,7 +569,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                   }}
                   className={cn(
                     'w-full resize-y rounded-lg border border-border bg-transparent p-3 text-sm text-text-primary outline-none focus:border-text-muted',
-                    draftForm ? 'min-h-20' : 'min-h-[240px]',
+                    !isCreate && 'min-h-[240px]',
                     readFirst && !editingContent && 'task-detail-description-readonly'
                   )}
                 />
@@ -549,7 +580,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
             editingContent ||
             descriptionCanExpand ||
             descriptionExpanded ? (
-              <div className="task-detail-desc-footer">
+              <div className={cn('task-detail-desc-footer', isCreate && 'mt-1.5')}>
                 {twoColumn && !editingContent && (descriptionCanExpand || descriptionExpanded) ? (
                   <ControlButton
                     variant="unstyled"
@@ -634,7 +665,10 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               {draftForm.propertiesDisclosure.label}
             </CollapsibleTrigger>
             <CollapsiblePanel>
-              <div className="flex flex-wrap items-center gap-2 py-2">{propChips}</div>
+              <div className="flex flex-wrap items-center gap-2 py-2">
+                {propChips}
+                {milestonePicker}
+              </div>
             </CollapsiblePanel>
           </CollapsibleRoot>
         ) : null}

@@ -14,6 +14,7 @@ import {
 import { useContext, useMemo, useState } from 'react'
 
 import { ActionMenu, type ActionMenuItem } from '@/components/common/ActionMenu'
+import { SteppedDotSpinner } from '@/components/common/SteppedDotSpinner'
 
 import { TextInputDialog } from '@/components/common/TextInputDialog'
 
@@ -49,6 +50,7 @@ import type {
   RuntimeProjectWork,
   RuntimeTaskAddress,
   RuntimeTaskPinRequest,
+  UnifiedModel,
 } from '@/types/api'
 
 import type {
@@ -113,6 +115,7 @@ export function ProjectItem({
   runtimeProjectWork,
   currentRuntimeTask,
   splitGroupMemberships,
+  modelsByName,
   unreadTaskKeys,
   collapsedReadTaskKeys,
   imNotificationSettings,
@@ -145,6 +148,7 @@ export function ProjectItem({
   runtimeProjectWork?: RuntimeProjectWork
   currentRuntimeTask?: RuntimeTaskAddress | null
   splitGroupMemberships: Readonly<Record<string, WorkbenchSplitGroupMembership>>
+  modelsByName: ReadonlyMap<string, UnifiedModel[]>
   unreadTaskKeys: ReadonlySet<string>
   collapsedReadTaskKeys: ReadonlySet<string>
   imNotificationSettings?: RuntimeIMNotificationSettingsResponse | null
@@ -326,6 +330,7 @@ export function ProjectItem({
       ).length,
     [allRuntimeTaskItems, unreadTaskKeys]
   )
+  const projectRunningLabel = t('workbench.project_has_running_tasks')
   const toggleProjectPinned = async () => {
     const projectKey = projectSidebarStateKey
     if (!projectKey || !projectStateDeviceId || !onSetRuntimeProjectPinned) return
@@ -481,6 +486,17 @@ export function ProjectItem({
                 <span data-testid={`project-title-${project.id}`} className="min-w-0 truncate">
                   {project.name}
                 </span>
+                {!expanded && projectActiveTaskCount > 0 && (
+                  <span
+                    data-testid={`project-running-status-${project.id}`}
+                    role="status"
+                    aria-label={projectRunningLabel}
+                    title={projectRunningLabel}
+                    className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))]"
+                  >
+                    <SteppedDotSpinner className="h-4 w-4" />
+                  </span>
+                )}
                 <ChevronRight
                   data-testid={`project-collapsed-hover-indicator-${project.id}`}
                   className={cn(
@@ -705,6 +721,7 @@ export function ProjectItem({
                   renderItem={({ workspace, task }) => (
                     <RuntimeTaskRow
                       nowMs={nowMs}
+                      modelsByName={modelsByName}
                       workspace={workspace}
                       devices={devices}
                       task={task}

@@ -18,9 +18,8 @@ export function createStandInDingTalkFixture({ resultDir, uiTimeoutMs, workbench
   const authStatePath = join(root, 'dingtalk-auth-state')
   const operationsPath = join(root, 'dingtalk-operations')
   let codexHome
-  const rpc = (control, method, params) => requestExecutor(control, method, params, uiTimeoutMs)
-  const codex = (control, method, params) =>
-    rpc(control, 'runtime.codex.app_server.request', { method, params })
+  const rpc = (control, method, params, timeout = uiTimeoutMs) =>
+    requestExecutor(control, method, params, timeout)
   return {
     async prepareApp(context) {
       codexHome = context.codexHome
@@ -95,24 +94,36 @@ export function createStandInDingTalkFixture({ resultDir, uiTimeoutMs, workbench
     async operations() {
       return (await readFile(operationsPath, 'utf8')).trim().split('\n').filter(Boolean)
     },
-    async install(control) {
+    publish(cloud) {
+      return cloud.publishPluginRelease({
+        slug: 'dingtalk',
+        version: '1.0.0',
+        packageRoot: pluginRoot,
+        visibility: 'public',
+      })
+    },
+    async install(control, request = rpc, { desktop = true } = {}) {
       await writeFile(authStatePath, 'ready')
-      await waitForBundledMarketplaceRegistration(codexHome)
-      const added = await codex(control, 'marketplace/add', { source: root })
+      if (desktop) await waitForBundledMarketplaceRegistration(codexHome)
+      const added = await request(control, 'runtime.codex.app_server.request', {
+        method: 'marketplace/add',
+        params: { source: root },
+      })
       assert.equal(added.marketplaceName, 'wework')
-      await requestExecutor(
+      await request(
         control,
         'runtime.connections.dependencies.install',
         { providerId: PROVIDER, aliases: ['dingtalk'] },
         workbenchReadyTimeoutMs
       )
-      const catalog = await rpc(control, 'runtime.connections.catalog', {})
-      const provider = catalog.items.find(item => item.id === PROVIDER)
-      assert.equal(provider.availability.status, 'ready')
-      assert.deepEqual(provider.authTarget, {
-        pluginKey: 'dingtalk',
-        connectorSlug: 'dingtalk-local',
+      const catalog = await request(control, 'runtime.connections.catalog', {
+        providerId: PROVIDER,
+        catalogSource: 'device',
+        checkAccounts: false,
       })
+      const provider = catalog.items.find(item => item.id === PROVIDER)
+      assert.equal(provider.availability.status, 'unchecked')
+      assert.equal(provider.dependencies[0].status, 'ready')
     },
     // The desktop runner owns teardown of this isolated app and Codex home.
   }

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { accountCommandResult } from '../modules/account-auth-command.mjs'
+import { shellCommandPollResponse } from '../modules/shell-command-response.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import {
   assistantMessage,
@@ -89,8 +91,10 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, wor
     answer: ANSWER,
     runWorker(body) {
       const id = 'welcome-assigned-development-patch-and-test'
-      if (has(body, id)) {
-        assert.ok(readMcpToolOutput(body, id).includes(TESTED), 'The repository test must pass')
+      const result = accountCommandResult(body.input, id)
+      if (result?.sessionId) return shellCommandPollResponse(body, result.pollId, result.sessionId)
+      if (result) {
+        assert.ok(result.output.includes(TESTED), 'The repository test must pass')
         return undefined
       }
       const patch =

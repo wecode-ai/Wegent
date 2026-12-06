@@ -37,6 +37,13 @@ export function resolveRuntimePaneLifecycleAddress(
   return currentRuntimeTask ?? retainedTranscriptTask ?? null
 }
 
+export function isCreatingRuntimeTask(lifecycle: RuntimeTaskLifecycleSnapshot | null): boolean {
+  return (
+    lifecycle?.turn.phase === 'submitting' &&
+    (!lifecycle.task || lifecycle.task.status === 'creating')
+  )
+}
+
 export function deriveRuntimePaneStatus({
   messages,
   currentRuntimeTask,
@@ -46,16 +53,18 @@ export function deriveRuntimePaneStatus({
   currentRuntimeTask: RuntimeTaskAddress | null
   lifecycle: RuntimeTaskLifecycleSnapshot | null
 }): RuntimePaneStatus {
+  const tailMessage = !currentRuntimeTask && !lifecycle ? messages.at(-1) : undefined
+  const hasPendingDraftMessage = tailMessage?.role === 'user' && tailMessage.status === 'pending'
   const turnPhase = lifecycle?.turn.phase ?? 'idle'
   const sendPhase: RuntimePaneSendPhase =
-    turnPhase === 'submitting'
+    turnPhase === 'submitting' || hasPendingDraftMessage
       ? 'submitting'
       : turnPhase === 'awaiting'
         ? 'awaiting_assistant'
         : 'idle'
   const activeAssistantMessage =
     turnPhase === 'streaming' ? (findActiveAssistantMessage(messages) ?? null) : null
-  const isSubmitting = turnPhase === 'submitting'
+  const isSubmitting = turnPhase === 'submitting' || hasPendingDraftMessage
   const isAwaitingAssistant = turnPhase === 'awaiting'
   const isAssistantStreaming = turnPhase === 'streaming'
   const isResponseActive = lifecycle?.derived.isTurnActive ?? false
@@ -64,6 +73,13 @@ export function deriveRuntimePaneStatus({
   const continuable = lifecycle?.continuable ?? false
   const settledResponseAwaitingExecution =
     turnPhase === 'idle' && lifecycle?.turn.outcome != null && lifecycle.goalStatus !== 'active'
+  const taskStatus = lifecycle?.task?.status?.trim().toLowerCase() || null
+  // A pre-dispatch cancellation has no native task status for the attempted turn.
+  const cancelledIdleAdmission =
+    !running &&
+    !isBusy &&
+    (lifecycle?.sendCancelled || lifecycle?.turn.outcome === 'cancelled') &&
+    taskStatus !== 'archived'
 
   return {
     sendPhase,
@@ -75,10 +91,10 @@ export function deriveRuntimePaneStatus({
       known: lifecycle?.execution.known ?? false,
       running,
       continuable,
-      status: lifecycle?.task?.status?.trim().toLowerCase() || null,
+      status: cancelledIdleAdmission ? 'cancelled' : taskStatus,
     },
     isSubmitting,
-    isCreatingTask: isSubmitting && (!lifecycle?.task || lifecycle.task.status === 'creating'),
+    isCreatingTask: isCreatingRuntimeTask(lifecycle),
     isAwaitingAssistant,
     isAssistantStreaming,
     isResponseActive,

@@ -60,6 +60,8 @@ export interface ArchivedConversationsListRequest {
 
 export interface ArchivedConversationItem {
   id: string;
+  modelName?: string | null;
+  modelProvider?: string | null;
   taskId: string;
   threadId?: string | null;
   title: string;

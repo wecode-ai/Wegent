@@ -29,7 +29,7 @@ interface ViewportInput {
   searchMessageId?: string
   scrollElementRef?: RefObject<HTMLDivElement | null>
   measureRow(row: HTMLElement): void
-  measureRows(rows: HTMLElement[], onComplete?: () => void): void
+  measureRows(rows: HTMLElement[], onComplete?: () => void, onBeforeYield?: () => void): void
   onLayoutChange?(reason?: ConversationLayoutChangeReason): void
 }
 interface MeasurementSnapshot {
@@ -155,7 +155,7 @@ export function createMessageListViewportPort() {
     if (scrollHeight === undefined) return
     if (scrollHeight === previousScrollHeight) {
       // A placeholder can reveal the saved paragraph without changing the native range.
-      if (materialized && !chunk.firstElementChild?.matches('[data-markdown-window-placeholder]'))
+      if (materialized && !chunk.matches('[data-markdown-window-placeholder]'))
         input.onLayoutChange({ materializedChunk: chunk })
       return
     }
@@ -283,12 +283,19 @@ export function createMessageListViewportPort() {
             node.querySelectorAll<HTMLElement>('[data-message-row][data-index]')
           )
           if (resize !== null) {
-            next.measureRows(rows, () => {
-              if (pendingResize !== resize || !input?.ready || !attached()) return
-              pendingResize = null
-              capture()
-              input.onLayoutChange?.('resize')
-            })
+            next.measureRows(
+              rows,
+              () => {
+                if (pendingResize !== resize || !input?.ready || !attached()) return
+                pendingResize = null
+                capture()
+                input.onLayoutChange?.('resize')
+              },
+              () => {
+                if (pendingResize !== resize || !input?.ready || !attached()) return
+                input.onLayoutChange?.('resize')
+              }
+            )
           } else {
             next.virtualizer.measure()
             next.measureRows(rows)

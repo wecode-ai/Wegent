@@ -8,6 +8,24 @@ pub(crate) async fn verify_concurrent_initialization(
         "INSERT INTO users (id,user_name,password_hash,role,auth_source,preferences,is_active) VALUES (?,'personal-assistant-test','fixture','user','local','{}',true)",
         (user,),
     ).await?;
+    let full_access = StandInTaskPermissions {
+        permission_mode: wegent_protocol::StandInPermissionMode::FullAccess,
+        command_approval: Some(wegent_protocol::StandInCommandApproval::Ai),
+    };
+    let settings = json!({
+        "enabled": false,
+        "preferences": "Keep reports short",
+        "goalMode": true,
+        "selfLearningEnabled": true,
+        "collaborationPolicy": {"automatic":true,"askBeforeAct":true,"sessionStrategy":"reuse"},
+        "calendarPolicy": {"automatic":true,"askBeforeAct":false},
+        "model": {
+            "runtime":"claude_code","provider":"cloud","model_id":"sonnet","source":"cloud",
+            "cloud_model":{"name":"sonnet","type":"user","namespace":"default","resource_user_id":user}
+        },
+        "modelOptions":{"reasoning":"high","speed":"fast"},
+        "reviewModel":{"model":{"runtime":"codex","provider":"openai","model_id":"gpt-5"}}
+    });
     let request = |prompt: &str| Initialize {
         definitions: vec![
             Definition {
@@ -15,12 +33,16 @@ pub(crate) async fn verify_concurrent_initialization(
                 role_id: "@primary".into(),
                 name: "Assistant".into(),
                 prompt: prompt.into(),
+                task_permissions: Some(full_access),
+                settings: Some(serde_json::from_value(settings.clone()).unwrap()),
             },
             Definition {
                 execution_device_id: None,
                 role_id: "support".into(),
                 name: "Support".into(),
                 prompt: "Help".into(),
+                task_permissions: Some(full_access),
+                settings: None,
             },
         ],
     };
@@ -33,6 +55,17 @@ pub(crate) async fn verify_concurrent_initialization(
         first["assistant"]["definitions"].as_array().unwrap().len(),
         2
     );
+    for definition in first["assistant"]["definitions"].as_array().unwrap() {
+        assert_eq!(definition["taskPermissions"], json!(full_access));
+        for resource in ["bot", "ghost", "team"] {
+            assert!(
+                definition[resource]["spec"]
+                    .get("taskPermissions")
+                    .is_none()
+            );
+        }
+    }
+    assert_eq!(first["assistant"]["definitions"][0]["settings"], settings);
     let rows: Vec<Row> = mysql.fetch_all(SELECT, (user, NAMESPACE)).await?;
     assert_eq!(rows.len(), 7);
     let assistant = &first["assistant"];
@@ -58,6 +91,21 @@ pub(crate) async fn verify_concurrent_initialization(
         )
         .await?;
     mysql.execute("UPDATE kinds SET json=JSON_REMOVE(JSON_SET(json,'$.spec.identities[0].botRef',JSON_EXTRACT(json,'$.spec.identities[0].teamRef'),'$.spec.identities[1].botRef',JSON_EXTRACT(json,'$.spec.identities[1].teamRef')),'$.spec.identities[0].teamRef','$.spec.identities[1].teamRef','$.spec.defaultTeamRef') WHERE user_id=? AND namespace=? AND kind='PersonalAssistantSettings'", (user,NAMESPACE)).await?;
+    assert_eq!(
+        read_role_task_permissions(mysql, user, "@primary").await?,
+        Some(full_access)
+    );
+    assert_eq!(
+        read_role_task_permissions(mysql, user, "support").await?,
+        Some(full_access)
+    );
+    assert_eq!(
+        read_role_task_permissions(mysql, user, "Support").await?,
+        None
+    );
+    assert!(needs_migration(
+        &mysql.fetch_all(SELECT, (user, NAMESPACE)).await?
+    ));
     let (migrated, concurrent) = tokio::try_join!(
         initialize_for(mysql, user, request("unused")),
         initialize_for(mysql, user, request("unused"))
@@ -78,6 +126,17 @@ pub(crate) async fn verify_concurrent_initialization(
         .await?;
     let snapshot = view(&mysql.fetch_all(SELECT, (user, NAMESPACE)).await?)?;
     let revision = snapshot["assistant"]["revision"].as_str().unwrap();
+    assert_eq!(
+        revision,
+        crate::hex_sha256(
+            json!([
+                snapshot["assistant"]["definitions"],
+                snapshot["assistant"]["retiredRoleIds"]
+            ])
+            .to_string()
+            .as_bytes()
+        )
+    );
     let foreign = user + 1;
     mysql.execute(
         "INSERT INTO users (id,user_name,password_hash,role,auth_source,preferences,is_active) VALUES (?,'personal-assistant-foreign','fixture','user','local','{}',true)",
@@ -147,13 +206,25 @@ pub(crate) async fn verify_concurrent_initialization(
         multiple["assistant"]["stopIntents"],
         json!([{"deviceId":"device-2","requestId":request_id},{"deviceId":"device-3","requestId":"third"}])
     );
+    mysql.execute(
+        "INSERT INTO loop_items (id,resource_type,user_id,status,metadata,description,created_at,updated_at) VALUES
+         ('retired-support','project_assistant_roster',?,'active',JSON_OBJECT('role_id','support','endpoint_kind','cloud_device'),'',NOW(),NOW()),
+         ('retired-legacy','project_assistant_roster',?,'active',JSON_OBJECT('role_id','legacy','endpoint_kind','local_wework'),'',NOW(),NOW()),
+         ('retained-project-agent','project_assistant_roster',?,'active',JSON_OBJECT('role_id','support','endpoint_kind','wegent_agent'),'',NOW(),NOW()),
+         ('retained-foreign-support','project_assistant_roster',?,'active',JSON_OBJECT('role_id','support','endpoint_kind','cloud_device'),'',NOW(),NOW())",
+        (user, user, user, foreign),
+    ).await?;
     let changes = || {
         let mut desired = request("updated on the second device");
         desired.definitions[0].execution_device_id = Some("device-2".into());
+        desired.definitions[0].task_permissions = None;
+        desired.definitions[0].settings = None;
         desired.definitions[1].role_id = "operations".into();
+        desired.definitions[1].task_permissions = None;
         DefinitionChange {
             revision: revision.to_owned(),
             desired,
+            retire_role_id: Some("legacy".into()),
         }
     };
     let updated = replace_definitions(mysql, user, changes()).await?.unwrap();
@@ -161,7 +232,60 @@ pub(crate) async fn verify_concurrent_initialization(
         updated["assistant"]["definitions"][0]["bot"]["spec"]["execution_policy"],
         json!({"mode":"fixed","environment_id":"device-2"})
     );
-    assert_eq!(updated["assistant"]["retiredRoleIds"], json!(["support"]));
+    assert_eq!(
+        updated["assistant"]["retiredRoleIds"],
+        json!(["legacy", "support"])
+    );
+    assert_eq!(
+        updated["assistant"]["definitions"][0]["taskPermissions"],
+        json!(full_access)
+    );
+    assert!(
+        updated["assistant"]["definitions"][1]
+            .get("taskPermissions")
+            .is_none()
+    );
+    assert_eq!(updated["assistant"]["definitions"][0]["settings"], settings);
+    assert_eq!(
+        read_role_task_permissions(mysql, user, "support").await?,
+        None
+    );
+    assert_eq!(
+        read_role_task_permissions(mysql, user, "operations").await?,
+        None
+    );
+    assert_eq!(
+        read_role_task_permissions(mysql, foreign, "@primary").await?,
+        None
+    );
+    assert!(
+        updated["assistant"]["definitions"][1]
+            .get("settings")
+            .is_none()
+    );
+    let roster: Vec<(String, String, i64)> = mysql.fetch_all(
+        "SELECT id,status,version FROM loop_items WHERE id IN ('retired-support','retired-legacy','retained-project-agent','retained-foreign-support') ORDER BY id",
+        (),
+    ).await?;
+    assert_eq!(
+        roster,
+        vec![
+            ("retained-foreign-support".into(), "active".into(), 1),
+            ("retained-project-agent".into(), "active".into(), 1),
+            ("retired-legacy".into(), "disabled".into(), 2),
+            ("retired-support".into(), "disabled".into(), 2),
+        ]
+    );
+    assert!(
+        mysql
+            .with_transaction(async |tx| role_is_retired(tx, user, "legacy").await)
+            .await?
+    );
+    assert!(
+        !mysql
+            .with_transaction(async |tx| role_is_retired(tx, foreign, "support").await)
+            .await?
+    );
     assert_eq!(
         updated["assistant"]["definitions"][0]["team"]["spec"],
         advanced["spec"]
@@ -252,6 +376,68 @@ pub(crate) async fn verify_concurrent_initialization(
         final_account["assistant"]["revision"],
         updated["assistant"]["revision"]
     );
+    let change_permissions = |account: &Value, permissions| {
+        let mut desired = request("updated on the second device");
+        desired.definitions[0].execution_device_id = Some("device-2".into());
+        desired.definitions[0].task_permissions = Some(permissions);
+        desired.definitions[1].role_id = "operations".into();
+        desired.definitions[1].task_permissions = None;
+        DefinitionChange {
+            revision: account["assistant"]["revision"].as_str().unwrap().into(),
+            desired,
+            retire_role_id: None,
+        }
+    };
+    let read_only = StandInTaskPermissions::default();
+    let revoked = replace_definitions(mysql, user, change_permissions(&final_account, read_only))
+        .await?
+        .unwrap();
+    assert_ne!(
+        revoked["assistant"]["revision"],
+        final_account["assistant"]["revision"]
+    );
+    assert_eq!(
+        revoked["assistant"]["definitions"][0]["taskPermissions"],
+        json!({"permissionMode":"read-only"})
+    );
+    let granted = replace_definitions(mysql, user, change_permissions(&revoked, full_access))
+        .await?
+        .unwrap();
+    let revoked_again = replace_definitions(mysql, user, change_permissions(&granted, read_only))
+        .await?
+        .unwrap();
+    assert_eq!(
+        revoked_again["assistant"]["definitions"],
+        revoked["assistant"]["definitions"]
+    );
+    assert_ne!(
+        revoked_again["assistant"]["revision"],
+        revoked["assistant"]["revision"]
+    );
+    assert!(
+        replace_definitions(mysql, user, change_permissions(&revoked, full_access))
+            .await?
+            .is_none(),
+        "Replaying a grant after permissions return to the original value must conflict"
+    );
+    assert_eq!(read_account(mysql, user).await?, revoked_again);
+    assert_eq!(
+        read_role_task_permissions(mysql, user, "@primary").await?,
+        Some(read_only)
+    );
+    let mut clear_portable_settings = change_permissions(&revoked_again, read_only);
+    clear_portable_settings.desired.definitions[0].settings = Some(DefinitionSettings::default());
+    let cleared = replace_definitions(mysql, user, clear_portable_settings)
+        .await?
+        .unwrap();
+    assert_eq!(
+        cleared["assistant"]["definitions"][0]["settings"],
+        json!({})
+    );
+    assert_eq!(
+        cleared["assistant"]["definitions"][0]["taskPermissions"],
+        json!({"permissionMode":"read-only"})
+    );
     verify_legacy_stop_intent_migrates_account(mysql, user + 2).await?;
     Ok(())
 }
@@ -274,6 +460,8 @@ async fn verify_legacy_stop_intent_migrates_account(
             role_id: "@primary".into(),
             name: "Legacy assistant".into(),
             prompt: "Keep my original prompt".into(),
+            task_permissions: None,
+            settings: None,
         }],
     };
     let (_, [ghost, bot, _]) = definition_documents(request().definitions.remove(0));
@@ -317,7 +505,8 @@ async fn verify_legacy_stop_intent_migrates_account(
             user,
             DefinitionChange {
                 revision: "legacy".into(),
-                desired: request()
+                desired: request(),
+                retire_role_id: None,
             }
         )
         .await?
@@ -346,6 +535,24 @@ fn stop_intent_view(outcome: StopIntentOutcome) -> Value {
         StopIntentOutcome::Updated(view) => view,
         other => panic!("Stop intent update failed: {other:?}"),
     }
+}
+
+#[test]
+fn portable_settings_reject_device_state_and_provider_credentials() {
+    for value in [
+        json!({"workspace":{"projectKey":"local"}}),
+        json!({"lifecycle":{"status":"stopped"}}),
+        json!({"connections":[{"profile":"local"}]}),
+        json!({"model":{"runtime":"codex","provider":"custom","model_id":"test","apiKey":"invalid"}}),
+        json!({"calendarPolicy":{"automatic":true,"askBeforeAct":true,"boundary":"cursor"}}),
+    ] {
+        assert!(serde_json::from_value::<DefinitionSettings>(value).is_err());
+    }
+    let mismatched_model: DefinitionSettings = serde_json::from_value(json!({
+        "model":{"runtime":"codex","provider":"cloud","model_id":"test","source":"cloud"}
+    }))
+    .unwrap();
+    assert!(!mismatched_model.valid());
 }
 
 #[test]
@@ -428,4 +635,213 @@ fn stop_generation_preserves_confirmed_profile_version_until_replaced() {
     );
     assert_eq!(states[&device].request_id, "retry");
     assert_eq!(states[&device].expected_version, Some(5));
+}
+
+#[tokio::test]
+async fn personal_assistant_get_accepts_device_key_while_mutations_require_session() {
+    use crate::auth::AppAuthenticator;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as SqlValue};
+
+    let valid_key = Arc::new(AtomicBool::new(true));
+    let valid_key_flag = Arc::clone(&valid_key);
+    let fixture = MysqlRows::start_results(move |sql| {
+        if sql.contains("FROM api_keys") {
+            let schema = vec![
+                ("user_id", SqlValue::I32(0)),
+                ("key_type", SqlValue::Text("personal".into())),
+                ("expires_at", SqlValue::DateTime),
+            ];
+            let rows = if valid_key_flag.load(Ordering::SeqCst) {
+                vec![vec![
+                    ("user_id", SqlValue::I32(77)),
+                    ("key_type", SqlValue::Text("personal".into())),
+                    ("expires_at", SqlValue::Null),
+                ]]
+            } else {
+                vec![]
+            };
+            return (schema, rows);
+        }
+        if sql.contains("FROM users") {
+            let user = vec![
+                ("users_id", SqlValue::I32(77)),
+                ("users_user_name", SqlValue::Text("assistant-owner".into())),
+                ("users_password_hash", SqlValue::Text(String::new())),
+                ("users_email", SqlValue::Null),
+                ("users_git_info", SqlValue::Text("{}".into())),
+                ("users_is_active", SqlValue::I8(1)),
+                ("users_role", SqlValue::Text("user".into())),
+                ("users_auth_source", SqlValue::Text("local".into())),
+                ("users_preferences", SqlValue::Text("{}".into())),
+                ("users_created_at", SqlValue::DateTime),
+                ("users_updated_at", SqlValue::DateTime),
+            ];
+            return (user.clone(), vec![user]);
+        }
+        if sql.contains("AS task_permissions") {
+            return (
+                vec![("task_permissions", SqlValue::Text("{}".into()))],
+                vec![],
+            );
+        }
+        if sql.contains("FROM kinds") {
+            let schema = vec![
+                ("kind", SqlValue::Text(String::new())),
+                ("name", SqlValue::Text(String::new())),
+                ("document", SqlValue::Text("{}".into())),
+            ];
+            return (schema, vec![]);
+        }
+        panic!("unexpected query in personal-assistant auth test: {sql}");
+    })
+    .await;
+
+    let state = crate::app_test_support::app(fixture.mysql.clone());
+    let routes = brz_http_server::handlers!(state = state.clone()).unwrap();
+    let server = crate::http_server::Server::bind_with_authenticator(
+        "127.0.0.1:0".parse().unwrap(),
+        routes,
+        AppAuthenticator::new(state.authentication_services()),
+    )
+    .await
+    .unwrap();
+    let url = format!(
+        "http://{}/api/v1/personal-assistant",
+        server.local_addr().unwrap()
+    );
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let serving = tokio::spawn(async move {
+        server
+            .serve_until(async {
+                let _ = stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let client = brz_http::Client::new();
+    let device_key = "wg-personal-assistant-device-key";
+
+    // Valid device key succeeds on GET.
+    let response = client
+        .get(&url)
+        .unwrap()
+        .bearer_auth(device_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        json!({"assistant": null})
+    );
+
+    let projection = client
+        .get(format!("{url}?roleId=%40primary"))
+        .unwrap()
+        .bearer_auth(device_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(projection.status().as_u16(), 200);
+    assert_eq!(
+        projection.json::<Value>().await.unwrap(),
+        json!({"roleId":"@primary","taskPermissions":null})
+    );
+
+    let invalid_role = client
+        .get(format!("{url}?roleId=bad%20role"))
+        .unwrap()
+        .bearer_auth(device_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid_role.status().as_u16(), 422);
+
+    // Mutations stay strictly on SessionUser and reject device keys with 401.
+    let init_body = json!({
+        "definitions": [
+            {"roleId": "@primary", "name": "Assistant", "prompt": "Help"}
+        ]
+    });
+    let post_response = client
+        .post(&url)
+        .unwrap()
+        .bearer_auth(device_key)
+        .json(&init_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(post_response.status().as_u16(), 401);
+    assert_eq!(
+        post_response.json::<Value>().await.unwrap()["detail"],
+        "Could not validate credentials"
+    );
+
+    let patch_body = json!({
+        "stopIntent": {
+            "deviceId": "device-1",
+            "operation": "mark",
+            "requestId": "req-1",
+            "expectedRequestId": null
+        }
+    });
+    let patch_response = client
+        .request(brz_http::Method::PATCH, &url)
+        .unwrap()
+        .bearer_auth(device_key)
+        .json(&patch_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patch_response.status().as_u16(), 401);
+    assert_eq!(
+        patch_response.json::<Value>().await.unwrap()["detail"],
+        "Could not validate credentials"
+    );
+
+    // Invalid device key is rejected on GET with 401.
+    valid_key.store(false, Ordering::SeqCst);
+    let invalid_get = client
+        .get(&url)
+        .unwrap()
+        .bearer_auth("wg-unknown-device-key")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid_get.status().as_u16(), 401);
+    assert_eq!(
+        invalid_get.json::<Value>().await.unwrap()["detail"],
+        "Invalid or expired API key"
+    );
+
+    // Session JWT continues to work on GET.
+    let jwt = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &json!({
+            "sub": "assistant-owner",
+            "exp": chrono::Utc::now().timestamp() + 300,
+        }),
+        &jsonwebtoken::EncodingKey::from_secret(state.auth.jwt_key.as_bytes()),
+    )
+    .unwrap();
+    let jwt_get = client
+        .get(&url)
+        .unwrap()
+        .bearer_auth(&jwt)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(jwt_get.status().as_u16(), 200);
+    assert_eq!(
+        jwt_get.json::<Value>().await.unwrap(),
+        json!({"assistant": null})
+    );
+
+    let _ = stop.send(());
+    serving.await.unwrap();
 }

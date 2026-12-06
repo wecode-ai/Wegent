@@ -1,6 +1,24 @@
+import {
+  verifyCapacityBlockedQueueActions,
+  verifyQueuedWorktreeStartsWhenSlotOpens,
+  verifyRuntimeQueuePriority,
+  verifyQueueStaysBlockedAtCapacity,
+} from './runtime-queue-controls.mjs'
+import { assertProjectRunningStatus } from './workspace-flows.mjs'
+import { sep } from 'node:path'
 import { openBottomWorkspaceTerminal } from './conversation-layout.mjs'
+import { verifyWorkspaceFileDrag } from './path-attachment-flows.mjs'
 import { sendPrompt } from './conversation-navigation.mjs'
+import {
+  verifyCloudPermanentWorktree,
+  verifyCloudPermanentWorktreeFailure,
+} from './cloud-permanent-worktree-flow.mjs'
 import { assertMarkdownPreviewAndSource } from './markdown-file-preview.mjs'
+import {
+  assertIndependentConcurrencyLimits,
+  independentLimits,
+} from './runtime-concurrency-settings.mjs'
+import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
 
 import {
   ACTIVE_COMPOSER_SELECTOR,
@@ -37,6 +55,7 @@ const ACTIVE_WORKBENCH_SELECTOR =
   '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 const WORKTREE_QUEUE_SCENARIO = 'worktree_queue_hold'
 const WORKTREE_RESTART_SCENARIO = 'worktree_restart_hold'
+const WORKTREE_SLOT_SCENARIO = 'worktree_status_hold'
 const WORKTREE_QUEUE_PROMPT = 'WEWORK_DESKTOP_E2E_WORKTREE_QUEUE_HOLD'
 const WORKTREE_ARCHIVE_RESTORE_PROMPT = 'WEWORK_DESKTOP_E2E_WORKTREE_ARCHIVE_RESTORE_HOLD'
 
@@ -56,10 +75,6 @@ async function waitForCondition(predicate, timeoutMs, message) {
 
 async function readJson(path) {
   return JSON.parse(await readFile(path, 'utf8'))
-}
-
-function runtimeWorkPath(name) {
-  return join(resultDir, 'cloud-executor-home', 'runtime-work', name)
 }
 
 async function waitForNewTaskRow(control, knownRows, message) {
@@ -220,7 +235,7 @@ async function launchTask(
     taskId,
     'The active workbench did not expose the newly created cloud task'
   )
-  assert.equal(task.deviceId, CLOUD_DEVICE_ID, 'The Worktree task used the wrong device')
+  assert.equal(task.deviceId, context.deviceId, 'The Worktree task used the wrong device')
   assert.ok(task.workspacePath, 'The Worktree task did not expose a workspace path')
   return { ...task, rowTestId }
 }
@@ -289,7 +304,9 @@ async function cleanupCompletedWorktree(control, task) {
 }
 
 async function setRuntimeConcurrency(context, value) {
-  const settings = await context.cloudEnvironment.updateRuntimeSettings(value)
+  const settings = await context.cloudEnvironment.updateRuntimeSettings({
+    max_concurrent_tasks: value,
+  })
   assert.equal(
     settings.max_concurrent_tasks,
     value,
@@ -473,12 +490,230 @@ async function verifyCreate(context) {
   await deleteWorktreeFromSettings(context.control, second)
 }
 
-async function verifyQueuedCancel(context) {
-  const previousConcurrency = (await context.cloudEnvironment.runtimeSettings())
-    .max_concurrent_tasks
-  await setRuntimeConcurrency(context, 1)
-  context.control.holdScenarioResponse(WORKTREE_QUEUE_SCENARIO)
+export async function verifyQueuedWorktreeCancellation({
+  control,
+  workspacePath,
+  queued,
+  runtimeWorkDirectory,
+  readModelCount,
+  requestsBefore,
+}) {
+  await control.command('waitFor', `[data-testid="runtime-local-task-queued-${queued.taskId}"]`, {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.notEqual(
+    queued.workspacePath,
+    workspacePath,
+    'The queued Worktree task planned the base workspace path'
+  )
+  assert.equal(
+    await pathExists(queued.workspacePath),
+    false,
+    'The queued task created its Worktree before a runtime slot was available'
+  )
+  assert.equal(
+    await pathExists(dirname(queued.workspacePath)),
+    false,
+    'The queued task created its Worktree container before a runtime slot was available'
+  )
+  assert.equal(
+    readModelCount(),
+    requestsBefore,
+    'The queued Worktree reached the model before acquiring a runtime slot'
+  )
+
+  await archiveTask(control, queued, { expectWorktreeRemoval: false })
+  await waitForCondition(
+    async () => {
+      const index = await readJson(join(runtimeWorkDirectory, 'index.json'))
+      return index.tasks?.[queued.taskId]?.archived === true
+    },
+    WORKBENCH_READY_TIMEOUT_MS,
+    'The queued Worktree task was not archived after cancellation'
+  )
+  assert.equal(
+    await pathExists(queued.workspacePath),
+    false,
+    'Cancelling the queued task created its planned Worktree path'
+  )
+  assert.equal(
+    await pathExists(dirname(queued.workspacePath)),
+    false,
+    'Cancelling the queued task left a Worktree container'
+  )
+  assert.equal(readModelCount(), requestsBefore, 'The cancelled queued Worktree reached the model')
+}
+
+async function verifyCapacityBlockedFollowUps(context, task) {
+  const { control, composerSelector } = context
+  const scenario = WORKTREE_RESTART_SCENARIO
+  control.setScenario(scenario)
+  const count = scenarioRequestCount(control, scenario)
+  const cancelPrompt = 'Cancel this cloud follow-up while the device is full'
+  const forcePrompt = 'Run this follow-up on the occupied cloud device'
   try {
+    await verifyCapacityBlockedQueueActions({
+      control,
+      cancelPrompt,
+      forcePrompt,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      submit: prompt => sendPrompt(control, composerSelector, prompt),
+      async verifyCancelled(queue) {
+        await control.command('waitFor', queue, {
+          visible: false,
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        })
+        assert.equal(
+          scenarioRequestCount(control, scenario),
+          count,
+          'The cancelled follow-up reached the model'
+        )
+      },
+      beforeForce: () => control.holdScenarioResponse(scenario),
+      async verifyStarted(queue) {
+        await control.awaitScenarioRequestCount(scenario, count + 1, WORKBENCH_READY_TIMEOUT_MS)
+        await control.command('waitFor', queue, {
+          visible: false,
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        })
+        await control.command('waitFor', '[data-testid="message-user"]', {
+          text: forcePrompt,
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        })
+        const active = await waitForCurrentTask(
+          control,
+          task.taskId,
+          'Forced follow-up switched cloud tasks'
+        )
+        assert.equal(active.deviceId, context.deviceId)
+      },
+    })
+  } finally {
+    control.releaseScenarioResponse(scenario)
+  }
+  await control.command('waitFor', '[data-testid="pause-response-button"]', {
+    visible: false,
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
+}
+
+async function verifyCloudQueuePriority(
+  context,
+  waitingTask,
+  runningTask,
+  { waitingPrompt, expectedModelCount }
+) {
+  const { control } = context
+  const readModelCount = () => scenarioRequestCount(control, WORKTREE_SLOT_SCENARIO)
+  const priorityRequestsBefore = scenarioRequestCount(control, WORKTREE_RESTART_SCENARIO)
+  const verifyBlocked = remainingTaskId =>
+    withCloudRuntimeRequest(context.cloudEnvironment, request =>
+      verifyQueueStaysBlockedAtCapacity({
+        readCapacity: async () =>
+          (await request('runtime.capacity.get', {}, CLOUD_DEVICE_ID)).categories.personal,
+        readModelCount,
+        expectedModelCount,
+        remainingTaskId,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+    )
+  control.holdScenarioResponse(WORKTREE_RESTART_SCENARIO)
+  try {
+    await verifyBlocked(runningTask.taskId)
+    const priority = await launchTask(context, {
+      mode: 'current_workspace',
+      prompt: 'Run this cloud task ahead of the queued Worktree',
+      scenario: WORKTREE_RESTART_SCENARIO,
+      waitForModel: false,
+      waitForCompletion: false,
+    })
+    await verifyRuntimeQueuePriority({
+      control,
+      waiting: waitingTask,
+      priority,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      positionTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      observeForceStart: () =>
+        control.awaitScenarioRequestCount(
+          WORKTREE_RESTART_SCENARIO,
+          priorityRequestsBefore + 1,
+          WORKBENCH_READY_TIMEOUT_MS
+        ),
+    })
+    await control.command(
+      'waitFor',
+      `[data-testid="runtime-local-task-queue-position-${waitingTask.taskId}"]`,
+      { text: '1', timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+    )
+    await assertProjectRunningStatus(control, context.projectUiId, {
+      expanded: true,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+
+    control.releaseScenarioResponse(WORKTREE_QUEUE_SCENARIO)
+    await verifyBlocked(priority.taskId)
+    assert.equal(
+      scenarioRequestCount(control, WORKTREE_RESTART_SCENARIO),
+      priorityRequestsBefore + 1,
+      'The queued Worktree reached the model before the forced task released capacity'
+    )
+    control.setScenario(WORKTREE_SLOT_SCENARIO)
+    await verifyQueuedWorktreeStartsWhenSlotOpens({
+      releaseRunningTask: () => control.releaseScenarioResponse(WORKTREE_RESTART_SCENARIO),
+      async waitForQueuedModelRequest() {
+        await control.awaitScenarioRequestCount(
+          WORKTREE_SLOT_SCENARIO,
+          expectedModelCount + 1,
+          WORKBENCH_READY_TIMEOUT_MS
+        )
+        const requests = control.scenarioRequests.get(WORKTREE_SLOT_SCENARIO)
+        assert.ok(
+          JSON.stringify(requests[expectedModelCount].body).includes(waitingPrompt),
+          'The next model request did not belong to the reordered cloud Worktree'
+        )
+        await control.command(
+          'waitFor',
+          `[data-testid="runtime-local-task-running-${waitingTask.taskId}"]`,
+          { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+        )
+      },
+      worktreeExists: () => pathExists(waitingTask.workspacePath),
+    })
+    await control.command('waitFor', '[data-testid="message-assistant"]', {
+      text: `${WORKTREE_RESTART_SCENARIO.toUpperCase()}_COMPLETE`,
+      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+    })
+    await control.command('waitFor', '[data-testid="pause-response-button"]', {
+      visible: false,
+      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+    })
+    return priority
+  } finally {
+    control.releaseScenarioResponse(WORKTREE_RESTART_SCENARIO)
+  }
+}
+
+async function verifyQueuedCancel(context) {
+  const { cloudEnvironment } = context
+  const { max_concurrent_tasks, max_concurrent_stand_in_tasks, max_concurrent_agent_tasks } =
+    await cloudEnvironment.runtimeSettings()
+  try {
+    const updated = await cloudEnvironment.updateRuntimeSettings({
+      max_concurrent_tasks: independentLimits.maxConcurrentTasks,
+      max_concurrent_stand_in_tasks: independentLimits.maxConcurrentStandInTasks,
+      max_concurrent_agent_tasks: independentLimits.maxConcurrentAgentTasks,
+    })
+    assert.equal(
+      updated.max_concurrent_tasks,
+      independentLimits.maxConcurrentTasks,
+      'The cloud Runtime concurrency setting did not update to the requested limit'
+    )
+    await withCloudRuntimeRequest(cloudEnvironment, async request => {
+      const settings = await request('runtime.settings.get', {}, CLOUD_DEVICE_ID)
+      const capacity = await request('runtime.capacity.get', {}, CLOUD_DEVICE_ID)
+      assertIndependentConcurrencyLimits(settings, capacity)
+    })
+    context.control.holdScenarioResponse(WORKTREE_QUEUE_SCENARIO)
     const first = await launchTask(context, {
       mode: 'current_workspace',
       prompt: WORKTREE_QUEUE_PROMPT,
@@ -491,64 +726,93 @@ async function verifyQueuedCancel(context) {
       { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
     )
 
+    const projectButton = context.projectRowSelector + ' [data-testid="project-item-button"]'
+    for (const expanded of [true, false]) {
+      await assertProjectRunningStatus(context.control, context.projectUiId, {
+        expanded,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+      await context.control.command('click', projectButton)
+    }
+    await assertProjectRunningStatus(context.control, context.projectUiId, {
+      expanded: true,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+
     const queuedModelRequestsBefore = scenarioRequestCount(context.control, 'checkpoint_task')
     const queued = await launchTask(context, {
       prompt: `${CHECKPOINT_TASK_PROMPT} queued-worktree-cancel`,
       waitForModel: false,
       waitForCompletion: false,
     })
+    await verifyQueuedWorktreeCancellation({
+      control: context.control,
+      workspacePath: context.workspacePath,
+      queued,
+      runtimeWorkDirectory: context.runtimeWorkDirectory,
+      requestsBefore: queuedModelRequestsBefore,
+      readModelCount: () => scenarioRequestCount(context.control, 'checkpoint_task'),
+    })
+
+    const slotReleasePrompt = `${CHECKPOINT_TASK_PROMPT} drain after cloud task completion`
+    const expectedModelCount = scenarioRequestCount(context.control, WORKTREE_SLOT_SCENARIO)
+    context.control.holdScenarioResponse(WORKTREE_SLOT_SCENARIO)
+    const waitingForSlot = await launchTask(context, {
+      prompt: slotReleasePrompt,
+      scenario: WORKTREE_SLOT_SCENARIO,
+      waitForModel: false,
+      waitForCompletion: false,
+    })
+    assert.equal(await pathExists(waitingForSlot.workspacePath), false)
+    const priority = await verifyCloudQueuePriority(context, waitingForSlot, first, {
+      waitingPrompt: slotReleasePrompt,
+      expectedModelCount,
+    })
+    const activePriority = await waitForCurrentTask(
+      context.control,
+      priority.taskId,
+      'Forced cloud Worktree scheduling switched away from the priority conversation'
+    )
+    assert.equal(activePriority.deviceId, context.deviceId)
+    await verifyCapacityBlockedFollowUps(context, priority)
+
+    const drainPrompt = `${CHECKPOINT_TASK_PROMPT} drain on cloud capacity increase`
+    const pending = await launchTask(context, {
+      prompt: drainPrompt,
+      waitForModel: false,
+      waitForCompletion: false,
+    })
     await context.control.command(
       'waitFor',
-      `[data-testid="runtime-local-task-queued-${queued.taskId}"]`,
-      { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+      `[data-testid="runtime-local-task-queued-${pending.taskId}"]`,
+      {
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      }
     )
-    assert.notEqual(
-      queued.workspacePath,
-      context.workspacePath,
-      'The queued Worktree task planned the base workspace path'
+    assert.equal(await pathExists(pending.workspacePath), false)
+    await setRuntimeConcurrency(context, 2)
+    await context.control.awaitScenarioRequestCount(
+      'checkpoint_task',
+      queuedModelRequestsBefore + 1,
+      WORKBENCH_READY_TIMEOUT_MS
     )
-    assert.equal(
-      await pathExists(queued.workspacePath),
-      false,
-      'The queued task created its Worktree before a runtime slot was available'
-    )
-    assert.equal(
-      await pathExists(dirname(queued.workspacePath)),
-      false,
-      'The queued task created its Worktree container before a runtime slot was available'
-    )
-    assert.equal(
-      scenarioRequestCount(context.control, 'checkpoint_task'),
-      queuedModelRequestsBefore,
-      'The queued Worktree reached the model before acquiring a runtime slot'
-    )
+    await context.control.command('waitFor', '[data-testid="message-assistant"]', {
+      text: CHECKPOINT_TASK_COMPLETION_TEXT,
+      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+    })
+    await assertWorktreeCreated(pending, context.workspacePath)
 
-    await archiveTask(context.control, queued, { expectWorktreeRemoval: false })
-    await waitForCondition(
-      async () => {
-        const index = await readJson(runtimeWorkPath('index.json'))
-        return index.tasks?.[queued.taskId]?.archived === true
-      },
-      WORKBENCH_READY_TIMEOUT_MS,
-      'The queued Worktree task was not archived after cancellation'
+    await setRuntimeConcurrency(context, 1)
+    context.control.releaseScenarioResponse(WORKTREE_SLOT_SCENARIO)
+    await context.control.command('click', `[data-testid="${waitingForSlot.rowTestId}"]`)
+    await context.control.command(
+      'waitFor',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+      {
+        text: `${WORKTREE_SLOT_SCENARIO.toUpperCase()}_COMPLETE`,
+        timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+      }
     )
-    assert.equal(
-      await pathExists(queued.workspacePath),
-      false,
-      'Cancelling the queued task created its planned Worktree path'
-    )
-    assert.equal(
-      await pathExists(dirname(queued.workspacePath)),
-      false,
-      'Cancelling the queued task left a Worktree container'
-    )
-    assert.equal(
-      scenarioRequestCount(context.control, 'checkpoint_task'),
-      queuedModelRequestsBefore,
-      'The cancelled queued Worktree reached the model'
-    )
-
-    context.control.releaseScenarioResponse(WORKTREE_QUEUE_SCENARIO)
     await context.control.command('click', `[data-testid="${first.rowTestId}"]`)
     await context.control.command('waitFor', '[data-testid="message-assistant"]', {
       text: `${WORKTREE_QUEUE_SCENARIO.toUpperCase()}_COMPLETE`,
@@ -557,7 +821,7 @@ async function verifyQueuedCancel(context) {
     await archiveTask(context.control, first, { expectWorktreeRemoval: false })
     await waitForCondition(
       async () => {
-        const index = await readJson(runtimeWorkPath('index.json'))
+        const index = await readJson(join(context.runtimeWorkDirectory, 'index.json'))
         return index.tasks?.[first.taskId]?.archived === true
       },
       WORKBENCH_READY_TIMEOUT_MS,
@@ -565,7 +829,15 @@ async function verifyQueuedCancel(context) {
     )
   } finally {
     context.control.releaseScenarioResponse(WORKTREE_QUEUE_SCENARIO)
-    await setRuntimeConcurrency(context, previousConcurrency)
+    context.control.releaseScenarioResponse(WORKTREE_SLOT_SCENARIO)
+    const restored = await cloudEnvironment.updateRuntimeSettings({
+      max_concurrent_tasks,
+      max_concurrent_stand_in_tasks,
+      max_concurrent_agent_tasks,
+    })
+    assert.equal(restored.max_concurrent_tasks, max_concurrent_tasks)
+    assert.equal(restored.max_concurrent_stand_in_tasks, max_concurrent_stand_in_tasks)
+    assert.equal(restored.max_concurrent_agent_tasks, max_concurrent_agent_tasks)
   }
 }
 
@@ -582,6 +854,8 @@ async function verifyFilePanel(control, task, markerName, markerText) {
   await control.command('waitFor', '[data-testid="workspace-file-tree"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  await verifyWorkspaceFileDrag(control, ACTIVE_COMPOSER_SELECTOR, markerName)
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '' })
   await control.command('fill', '[data-testid="workspace-file-search-input"]', {
     value: markerName,
   })
@@ -597,6 +871,79 @@ async function verifyFilePanel(control, task, markerName, markerText) {
   await assertMarkdownPreviewAndSource(control, markerText, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+}
+
+async function verifyFileSidebarNavigation(control, firstName, firstText, secondName, secondText) {
+  const tabs = '[data-testid="right-workspace-tabs-viewport"] [role="tab"]'
+  const filesTab = '[data-testid="right-workspace-file-tab"]'
+  const activeFilesTab = `${filesTab}[aria-selected="true"]`
+  const activeFileTab =
+    '[data-testid^="right-workspace-file-tab-"][role="tab"][aria-selected="true"]'
+  const preview = '[data-testid="workspace-markdown-preview"]'
+  const selectFile = async (name, options = {}) => {
+    await control.command('fill', '[data-testid="workspace-file-search-input"]', { value: name })
+    const row = `[data-testid="workspace-file-tree"] button[data-type="item"][aria-label="${name}"]`
+    await control.command('waitFor', row, { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+    await control.command('click', row, options)
+  }
+  const tabCount = Number(await control.command('getElementCount', tabs))
+  await selectFile(secondName)
+  await control.command('waitFor', activeFilesTab, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await control.command('waitFor', preview, {
+    text: secondText,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(
+    Number(await control.command('getElementCount', tabs)),
+    tabCount,
+    'Single-clicking another file must reuse the current Files tab'
+  )
+
+  await selectFile(secondName, {
+    clickModifier: process.platform === 'darwin' ? 'Meta' : 'Control',
+  })
+  await control.command('waitFor', activeFileTab, {
+    text: secondName,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', preview, {
+    text: secondText,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(Number(await control.command('getElementCount', tabs)), tabCount + 1)
+  await selectFile(firstName)
+  await control.command('waitFor', activeFileTab, {
+    text: firstName,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', preview, { text: firstText, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  assert.equal(
+    Number(await control.command('getElementCount', tabs)),
+    tabCount + 1,
+    'Browsing from a document tab must update that tab without opening another one'
+  )
+  await control.command('click', filesTab)
+  await control.command('waitFor', preview, {
+    text: secondText,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await selectFile(firstName, {
+    clickModifier: process.platform === 'darwin' ? 'Meta' : 'Control',
+  })
+  await control.command('waitFor', activeFileTab, {
+    text: firstName,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', preview, { text: firstText, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  assert.equal(Number(await control.command('getElementCount', tabs)), tabCount + 1)
+  const openedTabId = await control.command('getAttribute', activeFileTab, { value: 'data-testid' })
+  await control.command('click', `[data-testid="${openedTabId}-close-button"]`)
+  await control.command('waitFor', activeFilesTab, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await control.command('waitFor', preview, {
+    text: secondText,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(Number(await control.command('getElementCount', tabs)), tabCount)
 }
 
 async function verifyGitPanel(control, markerName) {
@@ -652,7 +999,17 @@ async function verifyTools(context) {
   )
   assert.equal(terminalRecord.path, task.workspacePath)
 
+  const secondMarkerName = 'worktree-tools-second.md'
+  const secondMarkerText = 'Second worktree preview'
+  await writeFile(join(task.workspacePath, secondMarkerName), `# ${secondMarkerText}\n`)
   await verifyFilePanel(context.control, task, markerName, markerText)
+  await verifyFileSidebarNavigation(
+    context.control,
+    markerName,
+    markerText,
+    secondMarkerName,
+    secondMarkerText
+  )
   await verifyGitPanel(context.control, markerName)
 
   const ideSelector = '[data-testid="open-code-server-titlebar-button"]'
@@ -756,10 +1113,12 @@ async function verifyArchiveRestore(context) {
     context.control.releaseScenarioResponse(WORKTREE_RESTART_SCENARIO)
   }
 
+  // The executor stores worktree records under slash-separated path keys.
+  const recordKey = task.workspacePath.split(sep).join('/').replace(/\/+$/, '')
   const archivedRecord = await waitForCondition(
     async () => {
-      const archivedState = await readJson(runtimeWorkPath('worktrees.json'))
-      const record = archivedState.records?.[task.workspacePath]
+      const archivedState = await readJson(join(context.runtimeWorkDirectory, 'worktrees.json'))
+      const record = archivedState.records?.[recordKey]
       return record?.state === 'restorable' ? record : null
     },
     DEFAULT_STEP_TIMEOUT_MS,
@@ -801,9 +1160,9 @@ async function verifyArchiveRestore(context) {
     markerText,
     'The restored Worktree lost its archived file content'
   )
-  const restoredState = await readJson(runtimeWorkPath('worktrees.json'))
+  const restoredState = await readJson(join(context.runtimeWorkDirectory, 'worktrees.json'))
   assert.equal(
-    restoredState.records?.[task.workspacePath]?.state,
+    restoredState.records?.[recordKey]?.state,
     'active',
     'Restoring did not return the Worktree record to active state'
   )
@@ -825,15 +1184,19 @@ async function verifyCloudWorktreeCheckpoint({
   composerSelector,
   control,
   projectRowSelector,
+  projectUiId,
   setPhase,
   workspacePath,
 }) {
   const context = {
+    deviceId: CLOUD_DEVICE_ID,
+    runtimeWorkDirectory: join(resultDir, 'cloud-executor-home', 'runtime-work'),
     cloudEnvironment,
     composerSelector: composerSelector ?? ACTIVE_COMPOSER_SELECTOR,
     control,
     initialComposerAvailable: true,
     projectRowSelector,
+    projectUiId,
     workspacePath,
   }
   const checkpoints = checkpoint === 'cloud-git-worktree' ? WORKTREE_CHECKPOINTS : [checkpoint]
@@ -849,6 +1212,22 @@ async function verifyCloudWorktreeCheckpoint({
         break
       case 'cloud-worktree-create':
         await verifyCreate(context)
+        await control.command('navigate', 'body', { value: '/cloud-work' })
+        await control.command('waitFor', '[data-testid="cloud-work-page"]', { visible: true })
+        setPhase('cloud-permanent-worktree-registration-failure')
+        await verifyCloudPermanentWorktreeFailure({
+          control,
+          cloudEnvironment,
+          projectUiId,
+          sourcePath: workspacePath,
+        })
+        setPhase('cloud-permanent-worktree-registration')
+        await verifyCloudPermanentWorktree({
+          control,
+          cloudEnvironment,
+          projectUiId,
+          sourcePath: workspacePath,
+        })
         break
       case 'cloud-worktree-queued-cancel':
         await verifyQueuedCancel(context)
@@ -863,4 +1242,12 @@ async function verifyCloudWorktreeCheckpoint({
   }
 }
 
-export { WORKTREE_CHECKPOINTS, verifyCloudWorktreeCheckpoint }
+export {
+  WORKTREE_CHECKPOINTS,
+  createStartingRef,
+  selectExecutionMode,
+  verifyArchiveRestore,
+  verifyCloudWorktreeCheckpoint,
+  verifyFilePanel,
+  verifyGitPanel,
+}

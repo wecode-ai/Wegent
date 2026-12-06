@@ -1,7 +1,8 @@
 //! Durable source cursors, message deduplication and role-owned work associations.
-use super::personal_stand_in::{source_collection_namespace, source_namespace};
+use super::personal_stand_in::{source_collection_namespace, source_namespace, source_work_title};
 use super::*;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 fn stand_in_source_key(user: i64, source: &Value) -> String {
     stand_in_record_key(
@@ -209,6 +210,19 @@ mod git_operation_tests {
         assert!(!store
             .git_sent_event(8, "account", "git-canonical:sent")
             .unwrap());
+        let candidates = vec!["git-canonical:sent".into(), "git-canonical:edited".into()];
+        assert_eq!(
+            store.git_sent_events(7, "account", &candidates).unwrap(),
+            vec!["git-canonical:sent"]
+        );
+        assert!(store
+            .git_sent_events(8, "account", &candidates)
+            .unwrap()
+            .is_empty());
+        assert!(store
+            .git_sent_events(7, "another-account", &candidates)
+            .unwrap()
+            .is_empty());
     }
 }
 
@@ -260,7 +274,7 @@ fn find_message(
     immutable_only: bool,
 ) -> Result<Option<Value>, TaskRuntimeError> {
     let raw: Option<String> = connection.query_row(
-        "SELECT metadata FROM loop_items WHERE resource_type='stand_in_message'
+        "SELECT metadata FROM loop_items WHERE resource_type='stand_in_message' AND json_valid(metadata)
          AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.roleId')=?2
          AND json_extract(metadata,'$.source.profile')=?3 AND json_extract(metadata,'$.source.kind')=?4
          AND json_extract(metadata,'$.source.id')=?5 AND json_extract(metadata,'$.id')=?6
@@ -297,7 +311,7 @@ fn find_event_message(
         );
     }
     let raw: Option<String> = connection.query_row(
-        "SELECT metadata FROM loop_items WHERE resource_type='stand_in_message'
+        "SELECT metadata FROM loop_items WHERE resource_type='stand_in_message' AND json_valid(metadata)
          AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.roleId')=?2
          AND json_extract(metadata,'$.source.providerId')=?3 AND json_extract(metadata,'$.source.profile')=?4
          AND json_extract(metadata,'$.objectId')=?5 AND json_extract(metadata,'$.version')=?6
@@ -316,20 +330,49 @@ fn read_stand_in_messages(
     user: i64,
     work: &str,
 ) -> Result<Vec<Value>, TaskRuntimeError> {
-    let mut statement = connection.prepare("SELECT metadata FROM loop_items WHERE resource_type='stand_in_message' AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.workId')=?2 ORDER BY created_at,id")?;
+    let mut statement = connection.prepare_cached(
+        "SELECT metadata FROM loop_items INDEXED BY ix_stand_in_work_messages
+           WHERE resource_type='stand_in_message' AND json_valid(metadata)
+             AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.workId')=?2
+         ORDER BY created_at,id",
+    )?;
     let rows = statement.query_map(params![user, work], |row| row.get::<_, String>(0))?;
-    rows.map(|raw| {
-        serde_json::from_str(&raw?).map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
+    rows.map(|metadata| {
+        serde_json::from_str(&metadata?)
+            .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))
     })
     .collect()
 }
 
-fn refresh_work(connection: &Connection, work: &mut Value) -> Result<(), TaskRuntimeError> {
+fn check_sending_message_count(
+    work: &Value,
+    count: usize,
+    added: usize,
+) -> Result<(), TaskRuntimeError> {
+    // A missing row may represent an unresolved send. The durable count
+    // belongs to this work and is maintained in the same transaction.
+    if work["status"] == "sending"
+        && work["messageCount"]
+            .as_u64()
+            .and_then(|count| count.checked_add(added as u64))
+            != Some(count as u64)
+    {
+        return Err(TaskRuntimeError::StandInIncompleteDispatch);
+    }
+    Ok(())
+}
+
+fn refresh_work(
+    connection: &Connection,
+    work: &mut Value,
+    added: usize,
+) -> Result<(), TaskRuntimeError> {
     let messages = read_stand_in_messages(
         connection,
         work["userId"].as_i64().unwrap_or_default(),
         work["id"].as_str().unwrap_or_default(),
     )?;
+    check_sending_message_count(work, messages.len(), added)?;
     work["messageCount"] = json!(messages.len());
     work["latestMessage"] = messages.last().cloned().unwrap_or(Value::Null);
     let status = ["sending", "needs_grouping", "pending", "failed"]
@@ -385,7 +428,156 @@ pub(super) fn queue_removed_git_connections(
     Ok(())
 }
 
+pub fn temporary_assistant_packages(
+    settings: &Value,
+) -> BTreeMap<(String, String), (String, Value)> {
+    let mut packages = BTreeMap::new();
+    for role in super::personal_stand_in::stand_in_identities(settings) {
+        let Some(role_id) = role["id"].as_str() else {
+            continue;
+        };
+        for source in role["connections"].as_array().into_iter().flatten() {
+            let Some(provider) = source["providerId"]
+                .as_str()
+                .filter(|id| id.starts_with("temporary-connection:"))
+            else {
+                continue;
+            };
+            let Some((package, _)) = provider.split_once('/') else {
+                continue;
+            };
+            packages.insert(
+                (role_id.to_owned(), package.to_owned()),
+                (provider.to_owned(), role["executionDeviceId"].clone()),
+            );
+        }
+    }
+    packages
+}
+
+pub(super) fn queue_removed_temporary_connections(
+    connection: &Connection,
+    user: i64,
+    backend: Option<&str>,
+    previous: &Value,
+    saved: &Value,
+) -> Result<(), TaskRuntimeError> {
+    let previous = temporary_assistant_packages(previous);
+    if previous.is_empty() {
+        return Ok(());
+    }
+    let retained = temporary_assistant_packages(saved);
+    for ((role, package), (provider, device)) in previous {
+        if retained
+            .get(&(role.clone(), package.clone()))
+            .is_some_and(|(_, current)| *current == device)
+        {
+            continue;
+        }
+        let id = stand_in_record_key(
+            "temporary-connection-cleanup",
+            &json!([backend, user, role, package, device]),
+        );
+        write_record(
+            connection,
+            &id,
+            "stand_in_temporary_connection_cleanup",
+            &json!({"id":id,"userId":user,"backend":backend,"roleId":role,"package":package,"providerId":provider,"executionDeviceId":device}),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn temporary_cleanup_survives_reopen_and_is_bound_to_account_and_backend() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("tasks.sqlite");
+    let store = LocalTaskStore::open(&path).unwrap();
+    let backend = Some("https://backend.example");
+    let previous =
+        json!({"primary":{"connections":[{"providerId":"temporary-connection:package/provider"}]}});
+    {
+        let mut guard = store.connection().unwrap();
+        let transaction = guard.transaction().unwrap();
+        queue_removed_temporary_connections(&transaction, 7, backend, &previous, &json!({}))
+            .unwrap();
+        transaction.commit().unwrap();
+    }
+    drop(store);
+    let reopened = LocalTaskStore::open(&path).unwrap();
+    assert!(reopened
+        .pending_temporary_connection_cleanups(8, backend)
+        .unwrap()
+        .is_empty());
+    assert!(reopened
+        .pending_temporary_connection_cleanups(7, Some("https://other.example"))
+        .unwrap()
+        .is_empty());
+    let pending = reopened
+        .pending_temporary_connection_cleanups(7, backend)
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["roleId"], "@primary");
+    let id = pending[0]["id"].as_str().unwrap();
+    reopened
+        .record_temporary_connection_cleanup(id, false)
+        .unwrap();
+    assert_eq!(
+        reopened
+            .pending_temporary_connection_cleanups(7, backend)
+            .unwrap(),
+        pending
+    );
+    reopened
+        .record_temporary_connection_cleanup(id, true)
+        .unwrap();
+    assert!(reopened
+        .pending_temporary_connection_cleanups(7, backend)
+        .unwrap()
+        .is_empty());
+}
+
 impl LocalTaskStore {
+    pub fn pending_temporary_connection_cleanups(
+        &self,
+        user: i64,
+        backend: Option<&str>,
+    ) -> Result<Vec<Value>, TaskRuntimeError> {
+        let connection = self.connection()?;
+        let mut statement = connection.prepare(
+            "SELECT metadata FROM loop_items
+             WHERE resource_type='stand_in_temporary_connection_cleanup'
+             AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.backend') IS ?2
+             ORDER BY updated_at,id LIMIT 8",
+        )?;
+        let rows = statement.query_map(params![user, backend], |row| row.get::<_, String>(0))?;
+        rows.map(|row| {
+            serde_json::from_str(&row?).map_err(|e| TaskRuntimeError::Invalid(e.to_string()))
+        })
+        .collect()
+    }
+
+    pub fn record_temporary_connection_cleanup(
+        &self,
+        id: &str,
+        completed: bool,
+    ) -> Result<(), TaskRuntimeError> {
+        let connection = self.connection()?;
+        if completed {
+            connection.execute(
+                "DELETE FROM loop_items WHERE id=?1 AND resource_type='stand_in_temporary_connection_cleanup'",
+                params![id],
+            )?;
+        } else {
+            connection.execute(
+                "UPDATE loop_items SET updated_at=?2 WHERE id=?1 AND resource_type='stand_in_temporary_connection_cleanup'",
+                params![id, now()],
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn pending_git_disconnects(&self, user: i64) -> Result<Vec<Value>, TaskRuntimeError> {
         let connection = self.connection()?;
         super::stand_in_processing::rows(&connection, "stand_in_git_disconnect", user)
@@ -489,13 +681,17 @@ impl LocalTaskStore {
         id: &str,
         result: &Value,
     ) -> Result<(), TaskRuntimeError> {
-        let connection = self.connection()?;
+        let mut guard = self.connection()?;
+        let mut connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut row = read_record(&connection, id, "stand_in_git_operation")?
             .filter(|r| r["userId"] == user)
             .ok_or(TaskRuntimeError::TaskNotFound)?;
         row["status"] = json!("succeeded");
         row["result"] = result.clone();
-        write_record(&connection, id, "stand_in_git_operation", &row)
+        write_record(&connection, id, "stand_in_git_operation", &row)?;
+        super::stand_in_telemetry::git_comment_sent(&mut connection, user, &row["action"], result);
+        connection.commit()?;
+        Ok(())
     }
 
     pub fn fail_unsent_git_operation(&self, user: i64, id: &str) -> Result<(), TaskRuntimeError> {
@@ -515,6 +711,31 @@ impl LocalTaskStore {
         let connection = self.connection()?;
         let found:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM loop_items WHERE resource_type='stand_in_git_operation' AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.status')='succeeded' AND json_extract(metadata,'$.action.profile')=?2 AND json_extract(metadata,'$.result.canonicalEventId')=?3)",params![user,profile,event],|row|row.get(0))?;
         Ok(found)
+    }
+
+    pub fn git_sent_events(
+        &self,
+        user: i64,
+        profile: &str,
+        events: &[String],
+    ) -> Result<Vec<String>, TaskRuntimeError> {
+        if events.is_empty() {
+            return Ok(Vec::new());
+        }
+        let connection = self.connection()?;
+        let candidates = json!(events).to_string();
+        let mut statement = connection.prepare(
+            "SELECT DISTINCT json_extract(metadata,'$.result.canonicalEventId')
+             FROM loop_items
+             WHERE resource_type='stand_in_git_operation'
+               AND json_extract(metadata,'$.status')='succeeded'
+               AND json_extract(metadata,'$.userId')=?1
+               AND json_extract(metadata,'$.action.profile')=?2
+               AND json_extract(metadata,'$.result.canonicalEventId') IN (SELECT value FROM json_each(?3))"
+        )?;
+        let rows = statement.query_map(params![user, profile, candidates], |row| row.get(0))?;
+        rows.map(|row| row.map_err(TaskRuntimeError::from))
+            .collect()
     }
 
     pub fn stand_in_source_errors(&self, user: i64) -> Result<Vec<Value>, TaskRuntimeError> {
@@ -593,9 +814,37 @@ impl LocalTaskStore {
     }
 
     pub fn stand_in_messages(&self, user: i64, work: &str) -> Result<Vec<Value>, TaskRuntimeError> {
-        self.stand_in_work(user, work)?;
         let connection = self.connection()?;
-        read_stand_in_messages(&connection, user, work)
+        let snapshot = connection.unchecked_transaction()?;
+        let record = read_record(&snapshot, work, "stand_in_work")?
+            .filter(|record| record["userId"] == user)
+            .ok_or(TaskRuntimeError::TaskNotFound)?;
+        let messages = read_stand_in_messages(&snapshot, user, work)?;
+        check_sending_message_count(&record, messages.len(), 0)?;
+        snapshot.commit()?;
+        Ok(messages)
+    }
+
+    /// Authorization is projected by the caller from the complete history of
+    /// each candidate; settled work without pending messages cannot dispatch.
+    pub fn stand_in_dispatch_candidates(&self, user: i64) -> Result<Vec<Value>, TaskRuntimeError> {
+        super::stand_in_processing_queries::query_values(
+            &*self.connection()?,
+            "WITH candidates(id) AS (
+                SELECT id FROM loop_items WHERE resource_type='stand_in_work'
+                  AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.status')='sending' ELSE 0 END
+                  AND json_extract(metadata,'$.userId')=?1
+                UNION
+                SELECT json_extract(metadata,'$.workId') FROM loop_items WHERE resource_type='stand_in_message'
+                  AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.dispatchStatus')='pending' ELSE 0 END
+                  AND json_extract(metadata,'$.userId')=?1
+             )
+             SELECT work.metadata FROM candidates CROSS JOIN loop_items AS work ON work.id=candidates.id
+              WHERE work.resource_type='stand_in_work' AND json_valid(work.metadata)
+                AND json_extract(work.metadata,'$.userId')=?1
+              ORDER BY work.updated_at DESC",
+            [user],
+        )
     }
 
     pub fn known_stand_in_message(
@@ -671,7 +920,7 @@ impl LocalTaskStore {
             MessageGrouping::Uncertain(error) => (None, "needs_grouping", error),
         };
         let mut guard = self.connection()?;
-        let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::validate_connection_message_version(message)?;
         let key = if message.get("objectId").is_some() {
             stand_in_record_key(
@@ -712,7 +961,7 @@ impl LocalTaskStore {
                 .ok_or(TaskRuntimeError::TaskNotFound)?
         } else {
             let id = format!("stand-in-work-{}", Uuid::new_v4());
-            json!({"id":id,"userId":user,"roleId":role,"source":source,"title":message["text"].as_str().unwrap_or("DingTalk message").chars().take(80).collect::<String>(),"taskId":id,"messageCount":0,"status":"pending","createdAt":now()})
+            json!({"id":id,"userId":user,"roleId":role,"source":source,"title":source_work_title(source),"taskId":id,"messageCount":0,"status":"pending","createdAt":now()})
         };
         let mut record = message.clone();
         record["recordId"] = json!(key);
@@ -725,8 +974,21 @@ impl LocalTaskStore {
         if status == "needs_grouping" {
             work["error"] = json!(error);
         }
-        write_record(&connection, &key, "stand_in_message", &record)?;
-        refresh_work(&connection, &mut work)?;
+        // Preserve the identity of an unreadable duplicate. Replacing its row
+        // would allow an unresolved message to be dispatched as new work.
+        connection.execute(
+            "INSERT INTO loop_items(id,resource_type,metadata,created_at,updated_at)
+             VALUES (?1,'stand_in_message',?2,?3,?3)",
+            params![key, record.to_string(), now()],
+        )?;
+        super::stand_in_telemetry::connection_received(
+            &mut connection,
+            user,
+            role,
+            source,
+            message,
+        );
+        refresh_work(&connection, &mut work, 1)?;
         connection.commit()?;
         Ok(work)
     }
@@ -769,7 +1031,7 @@ impl LocalTaskStore {
             write_record(&connection, id, "stand_in_message", &message)?;
         }
         work["error"] = json!(error);
-        refresh_work(&connection, &mut work)?;
+        refresh_work(&connection, &mut work, 0)?;
         connection.commit()?;
         Ok(())
     }
@@ -824,7 +1086,7 @@ impl LocalTaskStore {
         } else {
             let id = format!("stand-in-work-{}", Uuid::new_v4());
             let message = &messages[0];
-            json!({"id":id,"taskId":id,"userId":user,"roleId":source["roleId"],"source":message["source"],"title":message["text"].as_str().unwrap_or_default().chars().take(80).collect::<String>(),"messageCount":0,"status":"pending","createdAt":now()})
+            json!({"id":id,"taskId":id,"userId":user,"roleId":source["roleId"],"source":message["source"],"title":source_work_title(&message["source"]),"messageCount":0,"status":"pending","createdAt":now()})
         };
         if source["status"] == "sending" || destination["status"] == "sending" {
             return Err(TaskRuntimeError::Invalid(
@@ -852,8 +1114,8 @@ impl LocalTaskStore {
             }
             write_record(&connection, id, "stand_in_message", message)?;
         }
-        refresh_work(&connection, &mut source)?;
-        refresh_work(&connection, &mut destination)?;
+        refresh_work(&connection, &mut source, 0)?;
+        refresh_work(&connection, &mut destination, 0)?;
         connection.commit()?;
         Ok(destination)
     }
@@ -878,6 +1140,147 @@ fn same_delegated_scope(left: &Value, right: &Value) -> bool {
 #[cfg(test)]
 mod organization_tests {
     use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn dispatch_candidates_skip_settled_history_and_tolerate_invalid_legacy_rows() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tasks.sqlite");
+        let store = LocalTaskStore::open(&path).unwrap();
+        let connection = store.connection().unwrap();
+        connection
+            .execute_batch(
+                "DROP INDEX ix_stand_in_work_messages;
+             DROP INDEX ix_stand_in_pending_messages;
+             DROP INDEX ix_stand_in_sending_work;
+             INSERT INTO loop_items(id,resource_type,metadata,created_at,updated_at)
+             VALUES ('broken-work','stand_in_work','{broken','1','1'),
+                    ('broken-message','stand_in_message','{broken','1','1');",
+            )
+            .unwrap();
+        for (id, user, work_status, message_status) in [
+            ("pending", 7, "needs_grouping", "pending"),
+            ("sending", 7, "sending", "sending"),
+            ("settled", 7, "sent", "sent"),
+            ("foreign", 8, "pending", "pending"),
+        ] {
+            write_record(
+                &connection,
+                id,
+                "stand_in_work",
+                &json!({
+                    "id":id,"userId":user,"status":work_status
+                }),
+            )
+            .unwrap();
+            write_record(
+                &connection,
+                &format!("{id}-message"),
+                "stand_in_message",
+                &json!({
+                    "workId":id,"userId":user,"dispatchStatus":message_status
+                }),
+            )
+            .unwrap();
+        }
+        drop(connection);
+        drop(store);
+
+        let store = LocalTaskStore::open(path).unwrap();
+        let candidates = store.stand_in_dispatch_candidates(7).unwrap();
+        let ids: BTreeSet<_> = candidates
+            .iter()
+            .filter_map(|work| work["id"].as_str())
+            .collect();
+        assert_eq!(ids, BTreeSet::from(["pending", "sending"]));
+        assert_eq!(store.stand_in_messages(7, "settled").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn unreadable_sending_message_blocks_pending_dispatch() {
+        let root = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+        let source = json!({"id":"group","profile":"owner","kind":"group"});
+        let first = json!({"id":"in-flight","text":"First"});
+        let work = store
+            .ingest_stand_in_message(7, "review", &source, &first, None)
+            .unwrap();
+        let work = work["id"].as_str().unwrap();
+        let first_id = store.stand_in_messages(7, work).unwrap()[0]["recordId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        store
+            .update_stand_in_dispatch(7, work, std::slice::from_ref(&first_id), "sending", None)
+            .unwrap();
+        store
+            .ingest_stand_in_message(7, "review", &source, &json!({"id":"next"}), Some(work))
+            .unwrap();
+        let pending_id = store
+            .known_stand_in_message(7, "review", &source, "next")
+            .unwrap()
+            .unwrap()["recordId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        for metadata in [Some("{broken"), None] {
+            store
+                .connection()
+                .unwrap()
+                .execute(
+                    "UPDATE loop_items SET metadata=?1 WHERE id=?2",
+                    params![metadata, first_id],
+                )
+                .unwrap();
+            assert!(matches!(
+                store.stand_in_messages(7, work),
+                Err(TaskRuntimeError::StandInIncompleteDispatch)
+            ));
+            assert!(matches!(
+                store.update_stand_in_dispatch(
+                    7,
+                    work,
+                    std::slice::from_ref(&pending_id),
+                    "sending",
+                    None
+                ),
+                Err(TaskRuntimeError::StandInIncompleteDispatch)
+            ));
+            assert!(store
+                .ingest_stand_in_message(7, "review", &source, &first, None)
+                .is_err());
+            assert!(matches!(
+                store.ingest_stand_in_message(
+                    7,
+                    "review",
+                    &source,
+                    &json!({"id":"another"}),
+                    Some(work)
+                ),
+                Err(TaskRuntimeError::StandInIncompleteDispatch)
+            ));
+            let pending = store
+                .known_stand_in_message(7, "review", &source, "next")
+                .unwrap()
+                .unwrap();
+            assert_eq!(pending["dispatchStatus"], "pending");
+        }
+        for user in [7, 8] {
+            let healthy = store
+                .ingest_stand_in_message(user, "review", &source, &json!({"id":"healthy"}), None)
+                .unwrap();
+            let healthy = healthy["id"].as_str().unwrap();
+            let messages = store.stand_in_messages(user, healthy).unwrap();
+            let id = messages[0]["recordId"].as_str().unwrap().to_owned();
+            store
+                .update_stand_in_dispatch(user, healthy, &[id], "sending", None)
+                .unwrap();
+            assert_eq!(
+                store.stand_in_messages(user, healthy).unwrap()[0]["dispatchStatus"],
+                "sending"
+            );
+        }
+    }
 
     #[test]
     fn dispatch_failures_survive_reopening_and_regrouping() {

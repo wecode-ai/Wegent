@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
 from app.api.endpoints.connector_oauth_page import connector_oauth_result_page
-from app.core.security import get_current_user
+from app.core.security import RuntimeAccount, get_current_user, get_runtime_account
 from app.models.user import User
 from app.schemas.connector import (
     ConnectorAppResponse,
@@ -26,12 +26,10 @@ router = APIRouter()
 
 @router.get("", response_model=list[ConnectorAppResponse])
 def list_connector_apps(
-    db: Session = Depends(get_db), user: User = Depends(get_current_user)
+    db: Session = Depends(get_db),
+    account: RuntimeAccount = Depends(get_runtime_account),
 ) -> list[ConnectorAppResponse]:
-    return [
-        connector_app_service.user_response(db, app, user)
-        for app in connector_app_service.list_visible_apps(db, user)
-    ]
+    return connector_app_service.list_user_responses(db, account.user)
 
 
 @router.post(

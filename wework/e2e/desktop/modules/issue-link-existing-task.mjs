@@ -11,6 +11,7 @@ export async function verifyLinkExistingTask({
   projectId,
   taskId,
   originalIssueId,
+  pickerDeviceId,
   uiTimeoutMs,
 }) {
   const originalBindings = await request(`/api/v1/loop-items/${originalIssueId}/tasks`)
@@ -40,7 +41,7 @@ export async function verifyLinkExistingTask({
   await control.command('waitFor', '[data-testid="issue-link-existing-task"]', { visible: true })
   await control.command('click', '[data-testid="issue-link-existing-task"]')
   await control.command('fill', '[data-testid="issue-existing-task-search"]', { value: taskId })
-  const candidate = `[data-testid="issue-existing-task-picker"] button[data-testid$="-${taskId}"]`
+  const candidate = `[data-testid="issue-existing-task-picker"] button[data-testid="issue-existing-task-${pickerDeviceId}-${taskId}"]`
   await control.command('waitFor', candidate, { visible: true })
   await verifyProjectFieldFocus(control, 'issue-existing-task-search', {
     includeParent: true,
@@ -55,6 +56,7 @@ export async function verifyLinkExistingTask({
   const bindings = await request(`/api/v1/loop-items/${issue.id}/tasks`)
   assert.equal(bindings.length, 1)
   assert.equal(bindings[0].task_id, taskId)
+  assert.equal(bindings[0].device_id, original.device_id)
   assert.equal((await request(`/api/v1/loop-items/${issue.id}`)).status, before.status)
   await control.command('click', '[data-testid="issue-link-existing-task"]')
   await control.command('fill', '[data-testid="issue-existing-task-search"]', { value: taskId })

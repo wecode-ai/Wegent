@@ -22,13 +22,13 @@ from app.schemas.installed_plugin import (
     PluginLocalAuthToolDefinition,
     PluginMCPComponent,
     PluginPathComponent,
-    PluginSkillComponent,
     PluginUploadInfo,
     WorkbenchDesktopSidecar,
     WorkbenchFrontendModule,
     WorkbenchPluginComponent,
 )
 from app.schemas.plugin_account_auth import PluginAccountAuthDefinition
+from app.services.plugin_skill_discovery import parse_plugin_skills
 
 MAX_PLUGIN_PACKAGE_SIZE_BYTES = 50 * 1024 * 1024
 MAX_INLINE_INTERFACE_ASSET_BYTES = 512 * 1024
@@ -45,6 +45,7 @@ INTERFACE_ASSET_MEDIA_TYPES = {
 CLAUDE_PLUGIN_MANIFEST_PATH = ".claude-plugin/plugin.json"
 CODEX_PLUGIN_MANIFEST_PATH = ".codex-plugin/plugin.json"
 WEWORK_PLUGIN_MANIFEST_PATH = ".wework-plugin/plugin.json"
+DSH_PACKAGE_MANIFEST_PATH = "package.json"
 PLUGIN_MANIFEST_PATHS = (
     CODEX_PLUGIN_MANIFEST_PATH,
     CLAUDE_PLUGIN_MANIFEST_PATH,
@@ -93,11 +94,12 @@ class PluginPackageParser:
                     archive,
                     f"{root}{WEWORK_PLUGIN_MANIFEST_PATH}",
                 )
-                components = self._parse_components(
-                    archive,
-                    root,
-                    manifest,
-                    workbench_manifest,
+                components = (
+                    InstalledPluginComponents()
+                    if manifest_relative_path == DSH_PACKAGE_MANIFEST_PATH
+                    else self._parse_components(
+                        archive, root, manifest, workbench_manifest
+                    )
                 )
                 for connector in components.connectors:
                     if connector.accountAuth is not None:
@@ -128,6 +130,7 @@ class PluginPackageParser:
             description=self._description(manifest),
             version=str(manifest.get("version")) if manifest.get("version") else None,
             author=self._format_author(manifest.get("author")),
+            connectionBundle=manifest_relative_path == DSH_PACKAGE_MANIFEST_PATH,
             manifest=manifest,
             components=components,
             interface=interface,
@@ -174,6 +177,8 @@ class PluginPackageParser:
             with zipfile.ZipFile(self._bytes_reader(package_bytes)) as archive:
                 self._validate_archive_paths(archive)
                 root, source_manifest_path = self._detect_plugin_root(archive)
+                if source_manifest_path == DSH_PACKAGE_MANIFEST_PATH:
+                    return package_bytes
                 manifests = self._read_root_manifests(archive, root)
                 self._validate_manifest_names(manifests)
                 source_manifest = manifests[source_manifest_path]
@@ -235,12 +240,28 @@ class PluginPackageParser:
                 )
 
     def _detect_plugin_root(self, archive: zipfile.ZipFile) -> tuple[str, str]:
+        names = set(archive.namelist())
         candidates = [
             (name, manifest_path)
-            for name in archive.namelist()
+            for name in names
             for manifest_path in PLUGIN_MANIFEST_PATHS
             if name.endswith(manifest_path)
         ]
+        if DSH_PACKAGE_MANIFEST_PATH in names and names.isdisjoint(
+            PLUGIN_MANIFEST_PATHS
+        ):
+            try:
+                manifest = self._read_json(archive, DSH_PACKAGE_MANIFEST_PATH)
+            except HTTPException as exc:
+                if not candidates or exc.status_code != 400:
+                    raise
+                manifest = {}
+            wework = manifest.get("wework")
+            if isinstance(wework, dict) and "connections" in wework:
+                self._validate_connection_package(
+                    wework["connections"], manifest, names
+                )
+                return "", DSH_PACKAGE_MANIFEST_PATH
         if not candidates:
             raise HTTPException(
                 status_code=400,
@@ -261,6 +282,39 @@ class PluginPackageParser:
             manifest_path[: -len(manifest_relative_path)],
             manifest_relative_path,
         )
+
+    def _validate_connection_package(
+        self,
+        connections: Any,
+        manifest: Dict[str, Any],
+        names: set[str],
+    ) -> None:
+        if (
+            not isinstance(connections, dict)
+            or connections.get("apiVersion") != 1
+            or not isinstance(connections.get("providers"), list)
+            or not connections["providers"]
+        ):
+            raise HTTPException(400, "Invalid DSH connection declaration")
+        dsh = manifest.get("dsh")
+        bundle = dsh.get("bundle") if isinstance(dsh, dict) else None
+        patch = bundle.get("patch") if isinstance(bundle, dict) else None
+        for path in (manifest.get("main"), patch):
+            if (
+                not isinstance(path, str)
+                or "\\" in path
+                or PurePosixPath(path).is_absolute()
+                or ".." in PurePosixPath(path).parts
+                or PurePosixPath(path).as_posix() not in names
+                or path.endswith("/")
+            ):
+                raise HTTPException(
+                    400, "DSH connection entry or bundle patch is missing"
+                )
+        if any(name in names for name in PLUGIN_MANIFEST_PATHS):
+            raise HTTPException(
+                400, "Use wework.codexPlugin for nested harness plugins"
+            )
 
     def _read_json(self, archive: zipfile.ZipFile, path: str) -> Dict[str, Any]:
         try:
@@ -395,7 +449,7 @@ class PluginPackageParser:
     ) -> InstalledPluginComponents:
         names = [name for name in archive.namelist() if not name.endswith("/")]
         return InstalledPluginComponents(
-            skills=self._parse_skills(archive, root, names),
+            skills=parse_plugin_skills(archive, root, manifest),
             commands=self._parse_markdown_files(root, names, "commands"),
             agents=self._parse_markdown_files(root, names, "agents"),
             hooks=self._parse_json_file_components(root, names, "hooks"),
@@ -694,31 +748,6 @@ class PluginPackageParser:
             return prompts[:3] or None
         return None
 
-    def _parse_skills(
-        self, archive: zipfile.ZipFile, root: str, names: Iterable[str]
-    ) -> list[PluginSkillComponent]:
-        skills: list[PluginSkillComponent] = []
-        prefix = f"{root}skills/"
-        for name in sorted(names):
-            if not name.startswith(prefix) or not name.endswith("/SKILL.md"):
-                continue
-            metadata = self._read_skill_frontmatter(archive, name)
-            relative_parent = self._relative_path(root, str(PurePosixPath(name).parent))
-            skill_name = metadata.get("name") or PurePosixPath(name).parent.name
-            skills.append(
-                PluginSkillComponent(
-                    name=skill_name,
-                    description=metadata.get("description", ""),
-                    path=relative_parent,
-                )
-            )
-        return skills
-
-    def _relative_path(self, root: str, path: str) -> str:
-        if not root:
-            return path
-        return str(PurePosixPath(path).relative_to(root.rstrip("/")))
-
     def _parse_markdown_files(
         self, root: str, names: Iterable[str], folder: str
     ) -> list[PluginPathComponent]:
@@ -980,28 +1009,6 @@ class PluginPackageParser:
             if exc.status_code == 400 and str(exc.detail).startswith("Missing"):
                 return None
             raise
-
-    def _read_skill_frontmatter(
-        self, archive: zipfile.ZipFile, path: str
-    ) -> dict[str, str]:
-        try:
-            with archive.open(path) as file:
-                lines = file.read().decode("utf-8").splitlines()
-        except Exception:
-            return {}
-        if not lines or lines[0].strip() != "---":
-            return {}
-        metadata: dict[str, str] = {}
-        for line in lines[1:]:
-            if line.strip() == "---":
-                break
-            key, separator, value = line.partition(":")
-            if not separator:
-                continue
-            normalized_key = key.strip()
-            if normalized_key in {"name", "description"}:
-                metadata[normalized_key] = value.strip().strip("\"'")
-        return metadata
 
 
 plugin_package_parser = PluginPackageParser()

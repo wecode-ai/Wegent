@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import {
   CHECKPOINT_RESOURCES,
+  CHECKPOINT_RESOURCE_BUDGETS,
   SCENARIO_ONLY_CHECKPOINTS,
   DESKTOP_CHECKPOINTS,
   DESKTOP_CHECKPOINT_GROUPS,
@@ -19,18 +20,29 @@ import {
 } from './checkpoint-scheduler.mjs'
 import { UPGRADE_DIAGNOSTIC_CHECKPOINTS, rejectFailedReleaseCheckpoint } from './upgrade-suite.mjs'
 import { checkpointScenarioEnv } from './checkpoint-scenario-env.mjs'
-import { rejectRecordedCheckpointFailure } from './checkpoint-result.mjs'
+import { readFailureSummary, rejectRecordedCheckpointFailure } from './checkpoint-result.mjs'
+import { stopProcessGroup } from './process-lifecycle.mjs'
 import { createXvfbDisplayAllocator, prepareXvfbSocketDirectory } from './xvfb-display.mjs'
+import {
+  consumeCheckpointProgress,
+  createCheckpointWatchdog,
+  validateCheckpointWatchdog,
+} from './checkpoint-watcher.mjs'
 import { resolveDesktopCodexBinary } from './modules/desktop-build-flows.mjs'
 import {
   compactInactiveDesktopE2EResults,
   resolveDesktopE2EResultRoot,
 } from './result-retention.mjs'
-import { prepareDesktopE2EBuild } from '../../scripts/lib/desktop-e2e-build.mjs'
+import {
+  prepareDesktopE2EBuild,
+  resolvePackagedDesktopE2EBuild,
+} from '../../scripts/lib/desktop-e2e-build.mjs'
 import { runCommandToLog } from '../../scripts/lib/command-log.mjs'
 import { prepareBundledRuntimeCache } from './modules/bundled-runtime-cache.mjs'
 
 const HEARTBEAT_INTERVAL_MS = 30_000
+const DEFAULT_CHECKPOINT_TIMEOUT_MS = 15 * 60_000
+const DEFAULT_OUTPUT_SILENCE_TIMEOUT_MS = 6 * 60_000
 const DEFAULT_PARALLEL_CHECKPOINTS = 1
 const COMPOSITE_CHECKPOINTS = DESKTOP_CHECKPOINT_GROUPS
 const DEFAULT_DESKTOP_CHECKPOINTS = DESKTOP_CHECKPOINTS.filter(
@@ -43,8 +55,42 @@ const isolatedXvfbPath = join(scriptDir, 'run-with-xvfb.sh')
 const openboxPath = join(scriptDir, 'run-with-openbox.sh')
 const keyringPath = join(scriptDir, 'run-with-keyring.sh')
 const cliArgs = process.argv.slice(2)
-const requestedArgs = cliArgs[0] === '--' ? cliArgs.slice(1) : cliArgs
+const args = cliArgs[0] === '--' ? cliArgs.slice(1) : cliArgs
+const requestedArgs = []
+const realModels = []
+for (let index = 0; index < args.length; index++) {
+  if (args[index] === '--real-model') {
+    const model = args[++index]?.trim()
+    if (!model || model.startsWith('--')) throw new Error('--real-model requires a model ID')
+    realModels.push(model)
+  } else {
+    requestedArgs.push(args[index])
+  }
+}
+if (
+  realModels.length &&
+  (requestedArgs.join(' ') !== '--segment model-compatibility' || process.env.CI)
+) {
+  throw new Error('Use --segment model-compatibility --real-model MODEL_ID on a local machine')
+}
 const allocateXvfbDisplay = createXvfbDisplayAllocator()
+let realModelInterrupted = false
+
+function readPositiveIntegerEnvironmentValue(name, fallbackMs) {
+  const configured = Number(process.env[name])
+  return Number.isSafeInteger(configured) && configured > 0 ? configured : fallbackMs
+}
+
+const checkpointWatchdogBudgets = validateCheckpointWatchdog({
+  totalTimeoutMs: readPositiveIntegerEnvironmentValue(
+    'WEWORK_E2E_CHECKPOINT_TIMEOUT_MS',
+    DEFAULT_CHECKPOINT_TIMEOUT_MS
+  ),
+  outputSilenceTimeoutMs: readPositiveIntegerEnvironmentValue(
+    'WEWORK_E2E_OUTPUT_SILENCE_TIMEOUT_MS',
+    DEFAULT_OUTPUT_SILENCE_TIMEOUT_MS
+  ),
+})
 
 function formatDuration(durationMs) {
   const totalSeconds = Math.max(0, Math.floor(durationMs / 1000))
@@ -53,48 +99,161 @@ function formatDuration(durationMs) {
   return minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`
 }
 
+function signalCheckpointProcess(child, signal) {
+  if (process.platform === 'win32') {
+    if (child.exitCode !== null || child.signalCode !== null) return
+    child.kill(signal)
+    return
+  }
+  if (!Number.isInteger(child.pid)) return
+  try {
+    process.kill(-child.pid, signal)
+  } catch (error) {
+    if (error?.code !== 'ESRCH') throw error
+  }
+}
+
 /** Run one checkpoint with an isolated display and retain fully drained failure evidence. */
-function runTaskFlow(args, env, label) {
+export function runTaskFlow(
+  args,
+  env,
+  label,
+  {
+    commandArgs = null,
+    stopGroup = stopProcessGroup,
+    watchdogBudgets = checkpointWatchdogBudgets,
+  } = {}
+) {
   return new Promise((resolvePromise, reject) => {
     const startedAt = Date.now()
     let lastOutputAt = startedAt
     let resultDir = null
     let outputTail = ''
     let stderrTail = ''
+    let stdoutProgressTail = ''
+    let stderrProgressTail = ''
     const isolateDisplay = process.platform === 'linux' && env.WEWORK_E2E_ISOLATED_XVFB === 'true'
-    const command = isolateDisplay ? 'sh' : process.execPath
-    const commandArgs = isolateDisplay
-      ? [
-          isolatedXvfbPath,
-          'dbus-run-session',
-          '--',
-          'sh',
-          keyringPath,
-          'sh',
-          openboxPath,
-          process.execPath,
-          taskFlowPath,
-          ...args,
-        ]
-      : [taskFlowPath, ...args]
-    const child = spawn(command, commandArgs, {
-      env: isolateDisplay
-        ? { ...env, WEWORK_E2E_XVFB_SERVER_NUM: String(allocateXvfbDisplay()) }
-        : env,
+    const childCommand = isolateDisplay ? 'sh' : process.execPath
+    const childCommandArgs = commandArgs ?? [
+      ...(isolateDisplay
+        ? [
+            isolatedXvfbPath,
+            'dbus-run-session',
+            '--',
+            'sh',
+            keyringPath,
+            'sh',
+            openboxPath,
+            process.execPath,
+          ]
+        : []),
+      taskFlowPath,
+      ...args,
+    ]
+    const childEnvironment = isolateDisplay
+      ? { ...env, WEWORK_E2E_XVFB_SERVER_NUM: String(allocateXvfbDisplay()) }
+      : env
+    const child = spawn(childCommand, childCommandArgs, {
+      env: childEnvironment,
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
     })
 
-    const forward = (chunk, destination, captureStderr = false) => {
-      lastOutputAt = Date.now()
+    let watchdogReason = null
+    let cleanupPromise = null
+    const startCleanup = () => {
+      cleanupPromise ??= stopGroup(child).catch(error => error)
+      return cleanupPromise
+    }
+    let finished = false
+    const finish = async ({ code = 1, signal = null } = {}) => {
+      if (finished) return
+      finished = true
+      clearInterval(heartbeat)
+      process.off('SIGINT', interrupt)
+      process.off('SIGTERM', interrupt)
+      watchdog.stop()
+      const cleanup = await startCleanup()
+      let cleanupError = null
+      if (cleanup instanceof Error) {
+        cleanupError = cleanup
+        console.error(
+          `[desktop-e2e] ${label} process group cleanup failed: ${cleanup.stack ?? cleanup}`
+        )
+      }
+      let result = {
+        code,
+        durationMs: Date.now() - startedAt,
+        resultDir,
+        signal,
+        stderrTail,
+        ...(watchdogReason
+          ? { watchdogError: `checkpoint watchdog expired: ${JSON.stringify(watchdogReason)}` }
+          : {}),
+      }
+      if (watchdogReason || cleanupError) {
+        result = {
+          ...result,
+          code: 1,
+          ...(cleanupError
+            ? { cleanupError: `process group cleanup failed: ${cleanupError.message}` }
+            : {}),
+        }
+      }
+      try {
+        resolvePromise(await rejectRecordedCheckpointFailure(result))
+      } catch (error) {
+        reject(error)
+      }
+    }
+    const watchdog = createCheckpointWatchdog({
+      label,
+      startedAt,
+      totalTimeoutMs: watchdogBudgets.totalTimeoutMs,
+      outputSilenceTimeoutMs: watchdogBudgets.outputSilenceTimeoutMs,
+      onExpired: reason => {
+        watchdogReason = reason
+        console.error(
+          `[desktop-e2e] ${label} watchdog expired: ${JSON.stringify(reason)}; terminating its process group`
+        )
+        startCleanup().then(() => finish())
+      },
+    })
+    const forward = (chunk, destination, streamName) => {
+      const observedAt = Date.now()
       const text = chunk.toString()
+      if (streamName === 'stderr') {
+        const consumed = consumeCheckpointProgress(stderrProgressTail, text)
+        stderrProgressTail = consumed.tail
+        if (consumed.progress) watchdog.observeProgress(observedAt)
+      } else {
+        const consumed = consumeCheckpointProgress(stdoutProgressTail, text)
+        stdoutProgressTail = consumed.tail
+        if (consumed.progress) watchdog.observeProgress(observedAt)
+      }
       destination.write(text)
       outputTail = `${outputTail}${text}`.slice(-12_000)
-      const resultDirMatch = outputTail.match(/\[desktop-e2e] result directory: ([^\r\n]+)/)
+      watchdog.observeOutput(observedAt)
+      lastOutputAt = observedAt
+      const resultDirMatch = outputTail.match(
+        /\[desktop-e2e] (?:temporary )?result directory: ([^\r\n]+)/
+      )
       if (resultDirMatch) resultDir = resultDirMatch[1].trim()
-      if (captureStderr) stderrTail = `${stderrTail}${text}`.slice(-12_000)
+      if (streamName === 'stderr') stderrTail = `${stderrTail}${text}`.slice(-12_000)
     }
+    const interrupt = signal => {
+      if (!realModels.length) {
+        process.off('SIGINT', interrupt)
+        process.off('SIGTERM', interrupt)
+      }
+      realModelInterrupted = true
+      signalCheckpointProcess(child, signal)
+      if (!realModels.length) process.kill(process.pid, signal)
+    }
+    process.on('SIGINT', interrupt)
+    process.on('SIGTERM', interrupt)
     child.stdout.on('data', chunk => forward(chunk, process.stdout))
-    child.stderr.on('data', chunk => forward(chunk, process.stderr, true))
+    child.stderr.on('data', chunk => forward(chunk, process.stderr, 'stderr'))
 
     const heartbeat = setInterval(() => {
       const now = Date.now()
@@ -105,39 +264,14 @@ function runTaskFlow(args, env, label) {
 
     child.once('error', error => {
       clearInterval(heartbeat)
+      watchdog.stop()
       reject(error)
     })
     // Drain startup stderr before capturing failure details; exit can precede it.
     child.once('close', (code, signal) => {
-      clearInterval(heartbeat)
-      rejectRecordedCheckpointFailure({
-        code: code ?? 1,
-        durationMs: Date.now() - startedAt,
-        resultDir,
-        signal,
-        stderrTail,
-      }).then(resolvePromise, reject)
+      finish({ code: code ?? 1, signal })
     })
   })
-}
-
-async function readFailureSummary(result) {
-  if (result.resultDir) {
-    try {
-      const failure = await readFile(join(result.resultDir, 'failure.txt'), 'utf8')
-      const firstLine = failure.split(/\r?\n/, 1)[0]?.trim()
-      if (firstLine) return firstLine
-    } catch {
-      // Fall back to captured stderr when failure evidence was not written.
-    }
-  }
-  return (
-    result.stderrTail
-      .split(/\r?\n/)
-      .map(line => line.trim())
-      .filter(Boolean)
-      .at(-1) ?? 'No failure details were emitted'
-  )
 }
 
 function annotateCheckpointFailure(checkpoint, failure) {
@@ -340,18 +474,35 @@ async function runParallelCheckpoints(checkpoints) {
   const sharedRuntimeDirectory = await mkdtemp(join(tmpdir(), 'wework-e2e-shared-'))
   try {
     const baseEnvironment = await sharedBuildEnvironment(process.env, checkpoints)
-    const sharedHarnessRuntime = checkpoints.every(checkpoint =>
-      UPGRADE_DIAGNOSTIC_CHECKPOINTS.includes(checkpoint)
-    )
-      ? null
-      : baseEnvironment.WEWORK_E2E_HARNESS_RUNTIME_ROOT?.trim() ||
-        (await prepareSharedHarnessRuntime(
-          baseEnvironment.WEWORK_E2E_APP_BIN,
-          sharedRuntimeDirectory
-        ))
+    const prepareBackend =
+      process.platform === 'linux' &&
+      baseEnvironment.CI === 'true' &&
+      ['core', 'cloud'].includes(baseEnvironment.WEWORK_E2E_PARALLEL_SCOPE) &&
+      checkpoints.filter(checkpoint => CHECKPOINT_RESOURCE_BUDGETS.get(checkpoint) !== 'local')
+        .length > 1
+    const prepared = await Promise.allSettled([
+      checkpoints.every(checkpoint => UPGRADE_DIAGNOSTIC_CHECKPOINTS.includes(checkpoint))
+        ? null
+        : baseEnvironment.WEWORK_E2E_HARNESS_RUNTIME_ROOT?.trim() ||
+          prepareSharedHarnessRuntime(baseEnvironment.WEWORK_E2E_APP_BIN, sharedRuntimeDirectory),
+      prepareBackend
+        ? runDesktopBuild({
+            command: 'uv',
+            args: ['sync', '--project', resolve(weworkDir, '..', 'backend'), '--locked'],
+            environment: baseEnvironment,
+            label: 'Shared Backend Python environment',
+            logPath: join(sharedRuntimeDirectory, 'backend-python.log'),
+          })
+        : null,
+    ])
+    for (const result of prepared) {
+      if (result.status === 'rejected') throw result.reason
+    }
+    const sharedHarnessRuntime = prepared[0].value
     const sharedEnv = {
       ...baseEnvironment,
       ...(sharedHarnessRuntime ? { WEWORK_E2E_HARNESS_RUNTIME_ROOT: sharedHarnessRuntime } : {}),
+      ...(prepareBackend ? { WEWORK_E2E_BACKEND_DEPENDENCIES_READY: 'true' } : {}),
       WEWORK_E2E_PORT_REGISTRY_DIR: sharedRuntimeDirectory,
     }
     const failures = []
@@ -430,8 +581,8 @@ async function runParallelCheckpoints(checkpoints) {
   }
 }
 
-async function runCheckpoints(checkpoints) {
-  const sharedEnv = await sharedBuildEnvironment(process.env, checkpoints)
+async function runCheckpoints(checkpoints, environment = process.env) {
+  const sharedEnv = await sharedBuildEnvironment(environment, checkpoints)
   const failures = []
 
   for (const checkpoint of checkpoints) {
@@ -473,19 +624,134 @@ async function runAllCheckpoints() {
   await runCheckpoints(DEFAULT_DESKTOP_CHECKPOINTS)
 }
 
-requirePrebuiltUpgradePair(
-  requestedParallelCheckpoints(requestedArgs) ?? requestedCheckpointRange(requestedArgs) ?? [],
-  process.env
-)
-const previousResults = await compactInactiveDesktopE2EResults(
-  resolveDesktopE2EResultRoot(weworkDir)
-)
-if (previousResults.compacted > 0) {
-  console.log(`[desktop-e2e] compacted ${previousResults.compacted} previous result directories`)
+const isMainModule =
+  process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+if (isMainModule) {
+  requirePrebuiltUpgradePair(
+    requestedParallelCheckpoints(requestedArgs) ?? requestedCheckpointRange(requestedArgs) ?? [],
+    process.env
+  )
+  const previousResults = await compactInactiveDesktopE2EResults(
+    resolveDesktopE2EResultRoot(weworkDir)
+  )
+  if (previousResults.compacted > 0) {
+    console.log(`[desktop-e2e] compacted ${previousResults.compacted} previous result directories`)
+  }
 }
 
-if (requestedArgs.length > 0) {
+function collectModelReportRows(report) {
+  const failures = []
+  const rows = report.map(({ failure, ...row }) => {
+    if (failure) {
+      const label = row.check ? row.model + ' / ' + row.check : row.model
+      failures.push(label + ': ' + failure.split('\n')[0])
+    }
+    return row
+  })
+  return { rows, failures }
+}
+
+function cacheHitPercent(inputTokens, cachedInputTokens) {
+  return inputTokens > 0 ? Number(((100 * cachedInputTokens) / inputTokens).toFixed(2)) : null
+}
+
+if (isMainModule && realModels.length) {
+  const resultRoot = await mkdtemp(join(tmpdir(), 'wework-model-compatibility-'))
+  const report = new Map()
+  const checkReport = []
+  try {
+    const environment = {
+      ...process.env,
+      WEWORK_E2E_REAL_MODEL_PROFILE: resolve(
+        process.env.WEWORK_USER_DATA_DIR ||
+          join(
+            process.env.WEGENT_WORKBENCH_HOME || join(homedir(), '.wegent', 'workbench'),
+            'wework',
+            'default',
+            'user-data'
+          )
+      ),
+      WEWORK_E2E_REAL_MODEL_CODEX_HOME: resolve(
+        process.env.WEGENT_NATIVE_CODEX_HOME || join(homedir(), '.codex')
+      ),
+      WEWORK_E2E_RESULT_ROOT: resultRoot,
+      WEWORK_E2E_BACKGROUND_WINDOW: '0',
+    }
+    if (!environment.WEWORK_E2E_APP_BIN && !environment.WEWORK_E2E_EXECUTOR_BIN) {
+      const { appBinary, executorBinary } = resolvePackagedDesktopE2EBuild(weworkDir)
+      const built = await Promise.all([access(appBinary), access(executorBinary)]).then(
+        () => true,
+        () => false
+      )
+      if (built)
+        Object.assign(environment, {
+          WEWORK_E2E_APP_BIN: appBinary,
+          WEWORK_E2E_EXECUTOR_BIN: executorBinary,
+        })
+    }
+    const checkpoint = 'model-compatibility'
+    const shared = await sharedBuildEnvironment(environment, [checkpoint])
+    for (const model of new Set(realModels)) {
+      const env = checkpointScenarioEnv({ ...shared, WEWORK_E2E_REAL_MODEL: model }, checkpoint)
+      const result = await runTaskFlow(desktopCheckpointArgs(checkpoint), env, model)
+      let inputTokens = 0
+      let cachedInputTokens = 0
+      let measuredTurns = 0
+      let totalTokens = 0
+      if (result.resultDir) {
+        const checks = await readFile(
+          join(result.resultDir, 'model-compatibility-checks.json'),
+          'utf8'
+        ).then(JSON.parse, error => {
+          if (error.code !== 'ENOENT') throw error
+          return []
+        })
+        for (const { usage, ...check } of checks) {
+          if (usage) {
+            inputTokens += usage.input_tokens
+            cachedInputTokens += usage.cached_input_tokens
+            measuredTurns++
+            totalTokens += usage.total_tokens
+          }
+          checkReport.push({
+            model,
+            ...check,
+            ...usage,
+            cacheHitPercent: cacheHitPercent(usage?.input_tokens, usage?.cached_input_tokens),
+          })
+        }
+      }
+      report.set(model, {
+        model,
+        status: result.code === 0 ? 'passed' : 'failed',
+        seconds: Math.round(result.durationMs / 1000),
+        measuredTurns,
+        inputTokens,
+        cachedInputTokens,
+        totalTokens,
+        cacheHitPercent: cacheHitPercent(inputTokens, cachedInputTokens),
+        ...(result.code === 0 ? {} : { failure: await readFailureSummary(result) }),
+      })
+      if (realModelInterrupted || result.signal) break
+    }
+  } catch (error) {
+    for (const model of realModels) {
+      if (!report.has(model))
+        report.set(model, { model, status: 'blocked', failure: String(error) })
+    }
+  } finally {
+    for (const model of realModels) {
+      if (!report.has(model)) report.set(model, { model, status: 'cancelled' })
+    }
+    const { rows, failures } = collectModelReportRows([...checkReport, ...report.values()])
+    if (checkReport.length) console.table(rows.slice(0, checkReport.length))
+    console.table(rows.slice(checkReport.length))
+    if (failures.length) console.error(failures.join('\n'))
+    if ([...report.values()].some(entry => entry.status !== 'passed')) process.exitCode = 1
+    await rm(resultRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+} else if (isMainModule && requestedArgs.length > 0) {
   await runRequestedArgs()
-} else {
+} else if (isMainModule) {
   await runAllCheckpoints()
 }

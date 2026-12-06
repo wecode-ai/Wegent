@@ -1,10 +1,11 @@
 import { STAND_IN_DINGTALK_PROVIDER, type StandInRole } from '@/api/personalStandIn'
 import type { ConnectionProviderDescriptor, StandInExecutorApi } from '@/api/standIn'
+import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { SettingsRow, SettingsSwitch } from '@/components/settings/settings-ui'
 import {
-  AutomationsPage,
+  EmbeddedAutomations,
   type AutomationNavigationHandle,
-} from '@/features/automations/AutomationsPage'
+} from '@/features/dsh-runtime/EmbeddedAutomations'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
@@ -42,6 +43,7 @@ export interface StandInConnectionNavigationHandle extends AutomationNavigationH
   /** True means the source editor already confirmed discarding unsaved changes. */
   requestLeave(action: (discarded?: boolean) => void): void
   back(): void
+  discardScope(): void
   returnToScopeList(): void
 }
 
@@ -159,6 +161,7 @@ export function StandInConnectionSettings({
   const projectRef = useRef<StandInProjectNavigationHandle>(null)
   const scopeList = useRef<(() => void) | null>(null)
   const wizardStart = useRef<{ view: string; role: StandInRole } | null>(null)
+  const [pendingBackDiscard, setPendingBackDiscard] = useState<'scope' | 'provider' | null>(null)
   const scopeNavigation = {
     list: scopeList,
     setTitle(title: string | null) {
@@ -181,10 +184,32 @@ export function StandInConnectionSettings({
     else if (editor) editor.requestLeave(() => action(false))
     else action(false)
   }
+  const leaveScopeWizard = () => {
+    scopeList.current?.()
+  }
+  const leaveProviderView = () => {
+    requestLeave(() => {
+      if (view && savedConfiguration && hasConnectionDraft(role, savedConfiguration, view)) {
+        onChange({ ...role, ...connectionConfigurationChanges(role, savedConfiguration, view) })
+      }
+      setView(null)
+    })
+  }
   useImperativeHandle(ref, () => ({
     returnToScopeList() {
       wizardStart.current = null
       scopeList.current?.()
+    },
+    discardScope() {
+      if (scheduleEditorOpen && calendarRef.current?.returnToList) {
+        calendarRef.current.returnToList()
+        return
+      }
+      if (scopeList.current) {
+        leaveScopeWizard()
+        return
+      }
+      leaveProviderView()
     },
     back() {
       if (scheduleEditorOpen && calendarRef.current?.returnToList) {
@@ -192,15 +217,28 @@ export function StandInConnectionSettings({
         return
       }
       if (scopeList.current) {
-        scopeList.current()
+        const start = wizardStart.current
+        const dirtyScope =
+          Boolean(start && hasConnectionDraft(role, start.role, start.view)) ||
+          Boolean(tagDraft?.getDirtySnapshot())
+        if (dirtyScope) {
+          setPendingBackDiscard('scope')
+          return
+        }
+        leaveScopeWizard()
         return
       }
-      requestLeave(() => {
-        if (view && savedConfiguration && hasConnectionDraft(role, savedConfiguration, view)) {
-          onChange({ ...role, ...connectionConfigurationChanges(role, savedConfiguration, view) })
-        }
-        setView(null)
-      })
+      if (
+        !projectRef.current &&
+        !emailRef.current &&
+        view &&
+        savedConfiguration &&
+        hasConnectionDraft(role, savedConfiguration, view)
+      ) {
+        setPendingBackDiscard('provider')
+        return
+      }
+      leaveProviderView()
     },
     requestLeave(action) {
       requestLeave(action)
@@ -210,7 +248,7 @@ export function StandInConnectionSettings({
   const providers = matches ? state.providers : []
   const loading = view !== 'time' && (matches ? state.loading : Boolean(api))
   const visibleError = matches ? state.error : null
-  const provider = providers.find(item => item.id === view)
+  const provider = matches ? state.provider : undefined
   const collaboration = effectiveProjectSource(role.collaboration)
   const calendarPolicy = role.calendar?.policy
   const updatesCurrentScope = hasConnectionDraft(role, savedConfiguration, view)
@@ -299,10 +337,9 @@ export function StandInConnectionSettings({
                           {t('standIn.workspace.connection_schedule_title')}
                         </h4>
                       )}
-                      <AutomationsPage
+                      <EmbeddedAutomations
                         ref={calendarRef}
                         onNavigate={onNavigate}
-                        embedded
                         standInOwner={scheduling}
                         standInDeviceId={deviceId}
                         onEditorChange={scheduleEditorChanged}
@@ -385,12 +422,34 @@ export function StandInConnectionSettings({
               />
             ) : provider && api ? (
               <>
+                {matches &&
+                  state.installed &&
+                  !['ready', 'auth_required'].includes(provider.availability.status) && (
+                    <p
+                      role="status"
+                      data-testid="stand-in-connection-installed"
+                      className="px-2 text-xs text-text-secondary"
+                    >
+                      {t('standIn.workspace.connection_dependency_installed')}
+                    </p>
+                  )}
+                {matches && state.accountLoading && (
+                  <p
+                    role="status"
+                    data-testid="stand-in-connection-account-checking"
+                    className="px-2 text-xs text-text-secondary"
+                  >
+                    {t('standIn.workspace.connection_checking_account')}
+                  </p>
+                )}
                 <ConnectionProviderStatus
                   provider={provider}
                   disabled={disabled || loading}
                   onInstall={() => void install(provider)}
                 />
-                {provider.id === EMAIL_PROVIDER ? (
+                {state.detailResolved &&
+                ['unchecked', 'ready', 'auth_required'].includes(provider.availability.status) &&
+                provider.id === EMAIL_PROVIDER ? (
                   <StandInEmailConnections
                     ownerApi={api}
                     userId={scheduling?.userId}
@@ -404,7 +463,9 @@ export function StandInConnectionSettings({
                     disabled={disabled || loading}
                     onChange={onChange}
                   />
-                ) : provider.id.startsWith(GIT_CONNECTION_PREFIX) ? (
+                ) : state.detailResolved &&
+                  ['unchecked', 'ready', 'auth_required'].includes(provider.availability.status) &&
+                  provider.id.startsWith(GIT_CONNECTION_PREFIX) ? (
                   <StandInGitConnections
                     userId={scheduling?.userId}
                     key={`${deviceId}:${role.id}:${provider.id}`}
@@ -501,6 +562,25 @@ export function StandInConnectionSettings({
             </ControlButton>
           </div>
         )}
+        <ConfirmDialog
+          open={pendingBackDiscard !== null}
+          destructive
+          title={t('standIn.personal.discard_help')}
+          description={t('standIn.personal.discard_description')}
+          cancelLabel={t('standIn.personal.keep_editing')}
+          confirmLabel={t('standIn.personal.discard')}
+          confirmDisabled={disabled}
+          confirmTestId="stand-in-scope-discard"
+          cancelTestId="stand-in-scope-keep-editing"
+          onClose={() => setPendingBackDiscard(null)}
+          onConfirm={() => {
+            if (disabled) return
+            const target = pendingBackDiscard
+            setPendingBackDiscard(null)
+            if (target === 'scope') leaveScopeWizard()
+            else if (target === 'provider') leaveProviderView()
+          }}
+        />
       </section>
     </ConnectionScopeNavigation>
   )
@@ -518,7 +598,7 @@ function ConnectionProviderStatus({
   const { t } = useTranslation('common')
   return (
     <>
-      {!['ready', 'auth_required'].includes(provider.availability.status) && (
+      {!['unchecked', 'ready', 'auth_required'].includes(provider.availability.status) && (
         <p className="px-2 text-xs text-text-secondary">
           {provider.availability.code
             ? getStandInErrorMessage({ code: provider.availability.code })

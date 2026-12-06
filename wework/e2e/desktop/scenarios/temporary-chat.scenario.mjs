@@ -309,7 +309,7 @@ async function assertProjectMenuAttached(control) {
   return menus[0].height
 }
 
-async function verifyProjectMenuAttachment(control, timeoutMs) {
+export async function verifyProjectMenuAttachment(control, timeoutMs) {
   const triggerSelector = `${ACTIVE_SURFACE} [data-testid="project-work-button"]`
   await control.command('click', triggerSelector)
   await control.command('waitFor', '[data-testid="project-work-menu"]', {
@@ -504,17 +504,7 @@ export function createDesktopScenario({
       if (handleEmptyReplyPrediction(body, response)) return true
       const input = latestModelInputText(body)
       const responseId = `wework-temporary-chat-${Date.now()}`
-      if (filePreview.matchesRequest(body)) {
-        response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
-        response.end(
-          sse([
-            responseCreated(responseId),
-            ...filePreview.responseEvents(body),
-            responseCompleted(responseId),
-          ])
-        )
-        return true
-      }
+      if (filePreview.respond(body, response)) return true
       const match = [
         [RECOVERY_PROMPT, RECOVERY_COMPLETION],
         [LEGACY_PROMPT, LEGACY_COMPLETION],
@@ -603,6 +593,22 @@ export function createDesktopScenario({
       await control.command('waitFor', SIDE_COMPOSER, { timeoutMs: uiTimeoutMs })
       await assertComposerBottomSpacing(control, uiTimeoutMs)
       await selectSideChatModel(control)
+      const sideModelButton = `${SIDE_CHAT} [data-testid="model-selector-button"]`
+      const pickerFocus =
+        '[data-model-selector-layer="true"]:focus, [data-model-selector-layer="true"] :focus'
+      await control.command('nativePress', SIDE_COMPOSER, { key: 'Control+Shift+M' })
+      await control.command('waitFor', `${sideModelButton}[aria-expanded="true"]`, {
+        timeoutMs: 5_000,
+      })
+      assert.equal(
+        await control.command('getAttribute', MAIN_MODEL_SELECTOR, { value: 'aria-expanded' }),
+        'false'
+      )
+      await control.command('waitFor', pickerFocus, { visible: true, timeoutMs: 5_000 })
+      await control.command('nativePress', pickerFocus, { key: 'Control+Shift+M' })
+      await control.command('waitFor', `${sideModelButton}[aria-expanded="false"]`, {
+        timeoutMs: 5_000,
+      })
       const executorLogPath = join(resultDir, 'executor.log')
       const executorLogOffset = (await readFile(executorLogPath, 'utf8').catch(() => '')).length
       await control.command('dropFile', SIDE_COMPOSER, {

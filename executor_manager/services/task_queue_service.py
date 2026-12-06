@@ -17,6 +17,7 @@ import os
 import time
 from typing import Any, Dict, List, Optional
 
+from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import WatchError
 
 from executor_manager.common.redis_factory import RedisClientFactory
@@ -191,29 +192,26 @@ class TaskQueueService:
             timeout: Seconds to wait for task (0 for indefinite)
 
         Returns:
-            Task dictionary if available, None otherwise
+            Task dictionary if available, or None when the blocking wait expires.
         """
-        if not self.redis_client:
-            logger.warning("[TaskQueue] Redis client not available for dequeue")
+        client = self.redis_client
+        if client is None:
+            raise RedisConnectionError("Redis client not available for dequeue")
+
+        result = client.brpop(self.queue_key, timeout=timeout)
+        if result is None:
             return None
 
-        try:
-            result = self.redis_client.brpop(self.queue_key, timeout=timeout)
-            if result:
-                _, task_json = result
-                task = json.loads(task_json)
-                task_id, subtask_id = self._get_task_ids(task)
-                pending = self.mark_dequeued(task)
-                if pending is not None:
-                    task = self._attach_queue_timing(task, pending)
-                logger.debug(
-                    f"[TaskQueue] Dequeued task {task_id}/{subtask_id} from {self.queue_key}"
-                )
-                return task
-            return None
-        except Exception as e:
-            logger.error(f"[TaskQueue] Failed to dequeue task: {e}")
-            return None
+        _, task_json = result
+        task = json.loads(task_json)
+        task_id, subtask_id = self._get_task_ids(task)
+        pending = self.mark_dequeued(task)
+        if pending is not None:
+            task = self._attach_queue_timing(task, pending)
+        logger.debug(
+            f"[TaskQueue] Dequeued task {task_id}/{subtask_id} from {self.queue_key}"
+        )
+        return task
 
     def mark_pending(self, task: Dict[str, Any]) -> None:
         """Record a task as enqueued so a stalled dispatch can be detected."""

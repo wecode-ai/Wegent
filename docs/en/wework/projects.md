@@ -49,7 +49,7 @@ Groups collapse and expand independently. Only the project region scrolls; perso
 
 For remote projects, **Choose a group** initially selects **Personal group**, or you can choose an existing group. The first use creates an independent personal group, which later requests reuse. Existing business groups and their projects are not adopted or moved. The add-folder button beside Projects creates a group. Switching groups preserves the project name and description and clears the previous group's member, agent, and template selections; configure these again in the target group before creating.
 
-When creating a cloud project, open **Project collaborators → Add collaborators** to select group members, or enter a name or email in **Search people, Agents or groups** to find other existing users. Selected people appear in the collaborator list and can be removed before creation. Clicking **Create project** adds them with the Developer role in the project without adding them to its group. Search failures display an error; change the query to retry.
+When creating a cloud project, open **Project collaborators → Add collaborators** to select group members, or enter a name or email in **Search people, Agents or groups** to find other existing users. After you select someone, the picker stays open so you can choose another result or start typing the next name. Selected people appear in the collaborator list and can be removed before creation. Clicking **Create project** grants project membership only, with the Developer role. Search failures display an error. Change the query to retry.
 
 Start with the project name, then confirm its group, visibility and collaborators. Template discovery, member configuration and Team responsibilities use views within the same creation window. **Back to project** or Escape returns to the previous configuration level while preserving the project draft. After selecting a template, the main form shows a template and role-count summary; use **Configure members** to adjust roles. Missing members are identified beside their fields. Complete and confirm the configuration before creating the project.
 
@@ -122,6 +122,8 @@ Record an issue directly at the top of **Collaboration → My work**; choose the
 
 ### Personal collaboration home
 
+In a wide desktop window, drag the edge between the left Collaboration navigation and the content area to resize the navigation. Switching to Tasks uses the same width. Tab to the divider, use the Left and Right Arrow keys to resize, or use Home and End to reach the current minimum and maximum. Narrower windows reserve space for the content and restore the preferred width when space becomes available. Drag the divider toward the left edge to hide the navigation, select **Expand sidebar** in the content area to restore it, or use the configured sidebar shortcut (Command+B by default on macOS) to toggle it.
+
 In a narrow window, select **Collaboration navigation** above the page to reveal the complete Issue, project and management navigation. Selecting a destination closes it; select the entry again or press Escape to return to the content. The navigation temporarily occupies the content area while drafts remain intact. The top workspace strip reveals its current tab after switching or resizing. Arrow keys, Home and End move tab focus; Enter or Space activates it.
 
 With no projects yet, the home starts with **Start with your first issue**. **New issue** opens the existing independent-Issue form without requiring a project. Independent Issues belong to the signed-in account; if disconnected, complete the existing sign-in flow first. Project association remains optional. To create or import a project, open **Projects → Personal group → Create project** in the sidebar; blank projects, local folders and existing projects remain available.
@@ -169,6 +171,8 @@ Type **#** and select a matching Issue from this project. After switching projec
 ## Manage milestones
 
 Open **Milestones** in the project. The Issue-detail selector only associates existing milestones and is not the management page.
+
+Open a milestone to see the priority of each linked Issue. Use the dropdown arrow next to **Status**, **Assignments**, or **Tags** to filter linked Issues. Select **All** to clear that filter. **New Issue** preselects the current milestone. Add tags in the properties under the title and enter the description in the body field.
 
 | Feature         | Steps                                                                                                                                                                  |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -468,9 +472,9 @@ all tags; switching projects or views resets it. Filtering does not change share
 
 ## Edit Issue properties
 
-An empty editable Issue shows “Add a description with background, goals, or requirements…”; click the description area to start writing. Read-only Issues show “No description yet”. Hints are never saved as description content.
+The description area shows a loading message while it fetches the body. If loading fails, select “Retry” to fetch the body again. An editable Issue with a confirmed empty description shows “Add a description with background, goals, or requirements…”; click the description area to start writing. Read-only Issues show “No description yet”. Hints are never saved as description content.
 
-Issue details show status, assignee, milestone (when supported), date range, tags, and participants below the title. Add or remove tags and participants directly; read-only Issues display existing values with editing disabled. Choose **Show more properties** in the same area to view the parent, priority, and assignment details. Select **Parent issue** to search for a parent; choose **No parent issue** to remove the association. Choose **Show fewer properties** to collapse these controls and remove them from the Tab sequence. Tags and participants remain visible. The top-right **Actions** menu provides archival when permitted. Narrow windows prioritize the detail dialog; closing it restores project navigation.
+Issue details show status, priority, assignee, milestone (when supported), date range, creator, tags, and participants below the title. Add or remove tags and participants directly; read-only Issues display existing values with editing disabled. Choose **Show more properties** in the same area to view the parent and assignment details. Select **Parent issue** to search for a parent; choose **No parent issue** to remove the association. Choose **Show fewer properties** to collapse these controls and remove them from the Tab sequence. Tags and participants remain visible. The top-right **Actions** menu provides archival when permitted. Narrow windows prioritize the detail dialog; closing it restores project navigation.
 
 Tags, status, priority, assignee, parent, date range, and milestone save immediately
 for existing Issues. Press Enter or leave the title field to save a title change.
@@ -504,7 +508,7 @@ Use the project-space header to switch among **Board**, **Calendar**, **Gantt**,
 
 - **Calendar** displays tasks by month, week, or day. Multi-day tasks use continuous bars; when a task crosses a week boundary, each row keeps its outer spacing and continues on the next row. Dragging any segment moves the whole task and highlights the destination dates. Calendar does not expose separate start or end resize handles.
 - **Gantt** displays a week, month, quarter, or year timeline. Drag the whole bar to reschedule a task while preserving its duration. Hover the bar and drag either edge to change only the start or end date. Unscheduled tasks appear below the timeline and can be dragged onto a date.
-- **Table** shows title, status, assignee, tags, start date, end date, execution state, and updated time by default. Issue IDs and assignment sources are hidden by default. Select a sortable header to toggle ascending and descending order; status, assignee, and tag headers provide filters. Selecting multiple rows enables bulk status changes and bulk archive, while a single-row archive uses an icon action.
+- **Table** shows title, status, priority, assignee, tags, start date, end date, execution state, and updated time by default. Issue IDs and assignment sources are hidden by default. Select a sortable header to toggle ascending and descending order; status, assignee, and tag headers provide filters. Selecting multiple rows enables bulk status changes and bulk archive, while a single-row archive uses an icon action.
 
 Calendar and Gantt filters, grouping, and sorting are first stored as personal settings on the current device. Choose **Restore project settings** to discard personal changes. Members with project-management permission can choose **Save as project settings** so other members open the project with the same defaults.
 
@@ -563,6 +567,8 @@ In Issue activity, click an attachment link or embedded image to preview it and 
 <a id="issue-resource-preview"></a>
 
 ### Attachment and document previews
+
+Open an image in the Issue’s **Attachments** section. When there are multiple images, use the left and right arrows in the preview to cycle through them in attachment order, skipping other files.
 
 Open **Collaboration → project board → Issue → a file link or image in activity**. Markdown attachments render as documents, with embedded images and file links resolved from the same Issue's uploaded attachments. Ordinary web links still open the webpage. Text, code and HTML attachments display source; download other formats to obtain the original file.
 
@@ -712,7 +718,7 @@ If the connection fails during saving, the current form keeps its contents and r
 
 In Issue details, the creator can invite colleagues from **Participants → +** and revoke direct invitations from the participant list. Invited people can read, edit, comment and work on the Issue. Managing invitations and deleting the Issue require the creator. Revoking a direct invitation also clears the person's assignment if they are the assignee. Any access they have through an invited team remains valid. Every subsequent read and write checks the current invitations. Assignees must be the creator or an invited participant.
 
-Independent and project Issues share the list, its **Load more** action, and the detail panel. In an independent Issue, select **Show more properties** for priority and creator, edit the title, description and status in the detail, and post comments in **Activity**.
+Independent and project Issues share the list, its **Load more** action, and the detail panel. In an independent Issue, the creator and priority appear below the title. Edit the title, description, status, and priority in the detail, and post comments in **Activity**.
 
 Open an Issue to discuss, edit or archive it. **Show archived independent issues** lists archived records for restoration. Only the creator can confirm deletion. Saves require the observed version; a concurrent change preserves the draft and reports a conflict so the current content can be reviewed before resubmitting.
 
@@ -733,6 +739,8 @@ If an edit encounters a version conflict, the local draft is retained. **Reload 
 In the Issue comment composer toolbar, use the **Assignment mode** branch icon and select **Create child Issue**, write a comment, choose an assignee, and select **Send and create child Issue**. The original comment is saved before the child is created. The selected assignee owns the child; the parent assignment remains unchanged. A failed creation or assignment keeps an actionable error, and retry reuses a child already created. Creation uses a stable operation identifier, so concurrent requests or a lost response do not create duplicate children.
 
 In Issue details, the action row beneath each top-level comment places **Create child Issue** beside **Reply**; replies within a thread retain their own **Create child Issue** action. Use the action on any existing visible comment, including comments with or without mentions. Confirming the assignee also adds a discussion reply linking to the new child. Current Issue edit and comment permissions apply; mentions grant no additional access. Children retain the stricter of parent visibility and the project default so copied comments do not become project-public.
+
+The action row beneath an assistant reply provides **Copy** in the same row as **Create child Issue** and other comment actions. It copies the reply's original Markdown before rendering, preserving headings, lists, code blocks, and links for pasting into another task, conversation, or AI agent. The action briefly shows **Copied** after success. If copying fails, it shows **Copy failed**, and clicking again retries. User comments and execution events do not show this action.
 
 In cloud projects, maintainers can choose **Project settings → AI configuration → Collaboration groups → Adopt my assistant team**. Select your team and map each role, including the lead, to a distinct project Agent running the corresponding Team. The form preselects unique account Team matches using resource ownership, namespace, name and the project binding. On save, the device exports the portable execution definitions, including Bot prompts, for server-side verification. Add and authorize any missing Agent in project settings first. Return to this entry to bind new source roles. After saving, you can assign Issues to the group. Adopting the same team again reuses the project group. The project operates through its virtual members. Personal connections, device routes and conversations stay with the personal assistant.
 

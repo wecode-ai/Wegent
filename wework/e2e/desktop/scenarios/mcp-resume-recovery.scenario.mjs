@@ -4,7 +4,14 @@ import { copyFile, mkdir, readFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
-import { DEFAULT_MODEL_ID, MODEL_PROVIDER_ID } from '../modules/shared.mjs'
+import {
+  ACTIVE_COMPOSER_SELECTOR,
+  ACTIVE_WORKBENCH_SELECTOR,
+  DEFAULT_MODEL_ID,
+  MODEL_PROVIDER_ID,
+  fetchJson,
+  selectE2EModel,
+} from '../modules/shared.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { programmaticExecTools } from '../modules/model-tool-catalog.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
@@ -31,17 +38,24 @@ export function createDesktopScenario({
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
   modelResponseTimeoutMs,
+  cloudProject,
 }) {
   const root = join(resultDir, 'mcp-resume-recovery')
-  const log = join(resultDir, 'executor.log')
+  const log = cloudProject?.executorLogPath ?? join(resultDir, 'executor.log')
+  const executorBinary = cloudProject?.executorBinary ?? process.env.WEWORK_E2E_EXECUTOR_BIN
   const completed = new Set()
   const retainedProcesses = new Map()
   const executable = name =>
     join(root, 'bin', `${name}${process.platform === 'win32' ? '.exe' : ''}`)
   let phase = 'initial'
+  let taskId = 'mcp-resume-recovery'
+  let localUserId
   let threadId
   let modelFailure
-  const rpc = (control, method, params) => requestExecutor(control, method, params, uiTimeoutMs)
+  const rpc = (control, method, params) =>
+    cloudProject
+      ? cloudProject.rpc(method, params)
+      : requestExecutor(control, method, params, uiTimeoutMs)
   const processId = async () =>
     [
       ...(await readFile(log, 'utf8')).matchAll(
@@ -90,28 +104,48 @@ export function createDesktopScenario({
   async function run(control, next, create = false) {
     phase = next
     const prompt = `${PREFIX}_${phase}`
-    const result = await rpc(control, create ? 'runtime.tasks.create' : 'runtime.tasks.send', {
-      taskId: 'mcp-resume-recovery',
-      title: PREFIX,
-      runtime: 'codex',
-      workspacePath,
-      message: prompt,
-      ...(!create ? { threadId } : {}),
-      executionRequest: {
-        task_id: 'mcp-resume-recovery',
-        subtask_id: `mcp-resume-recovery-${phase}`,
-        prompt,
-        project_workspace_path: workspacePath,
-        new_session: create,
-        bot: [{ shell_type: 'Codex', name: 'MCP recovery verification' }],
-        model_config: { model_id: DEFAULT_MODEL_ID, model_provider: MODEL_PROVIDER_ID },
-      },
-    })
-    assert.equal(result.accepted, true)
+    if (cloudProject) {
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })
+      await control.command(
+        'clickWhenEnabled',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
+      )
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+        {
+          text: `${prompt}_done`,
+          timeoutMs: modelResponseTimeoutMs,
+        }
+      )
+      const address = await cloudProject.readTaskAddress()
+      if (create) taskId = address.taskId
+      else assert.equal(address.taskId, taskId, 'MCP recovery opened a different cloud task')
+    } else {
+      const result = await rpc(control, create ? 'runtime.tasks.create' : 'runtime.tasks.send', {
+        taskId,
+        title: PREFIX,
+        runtime: 'codex',
+        workspacePath,
+        message: prompt,
+        ...(!create ? { threadId } : {}),
+        executionRequest: {
+          task_id: taskId,
+          subtask_id: `mcp-resume-recovery-${phase}`,
+          user_id: localUserId,
+          prompt,
+          project_workspace_path: workspacePath,
+          new_session: create,
+          bot: [{ shell_type: 'Codex', name: 'MCP recovery verification' }],
+          model_config: { model_id: DEFAULT_MODEL_ID, model_provider: MODEL_PROVIDER_ID },
+        },
+      })
+      assert.equal(result.accepted, true)
+    }
     const task = await waitForValue(
       async () => {
         if (modelFailure) throw modelFailure
-        return (await rpc(control, 'runtime.tasks.get', { taskId: 'mcp-resume-recovery' })).task
+        return (await rpc(control, 'runtime.tasks.get', { taskId })).task
       },
       value =>
         completed.has(phase) && value?.status === 'done' && typeof value.threadId === 'string',
@@ -132,21 +166,34 @@ export function createDesktopScenario({
       })
       // Prediction forks can start these same MCP binaries before the parent
       // thread recovers. Only the parent should populate the lifecycle logs.
+      assert.ok(executorBinary, 'MCP recovery requires the real Executor binary')
       const preferences = JSON.parse(
         await control.command('setAppPreferences', 'body', {
           value: JSON.stringify({ replyPredictionsEnabled: false }),
         })
       )
       assert.equal(preferences.replyPredictionsEnabled, false)
-      await waitForValue(
-        async () => JSON.parse(await control.command('getBundledPluginUpdates', 'body')),
-        value => {
-          const names = value.marketplace?.defaultPluginNames ?? []
-          return names.length > 0 && names.every(name => value.states[name]?.status === 'ready')
-        },
-        'Bundled synchronization did not settle before MCP recovery verification',
-        workbenchReadyTimeoutMs
-      )
+      if (cloudProject) {
+        await cloudProject.open()
+        await selectE2EModel(control)
+      } else {
+        // The normal IPC payload carries the same signed-in user on every turn.
+        // A different project-space principal legitimately tears down the thread.
+        const user = await fetchJson(new URL('/api/users/me', control.url), {
+          signal: AbortSignal.timeout(uiTimeoutMs),
+        })
+        assert.ok(Number.isSafeInteger(user?.id) && user.id > 0, 'The IPC fixture needs its owner')
+        localUserId = user.id
+        await waitForValue(
+          async () => JSON.parse(await control.command('getBundledPluginUpdates', 'body')),
+          value => {
+            const names = value.marketplace?.defaultPluginNames ?? []
+            return names.length > 0 && names.every(name => value.states[name]?.status === 'ready')
+          },
+          'Bundled synchronization did not settle before MCP recovery verification',
+          workbenchReadyTimeoutMs
+        )
+      }
       await mkdir(join(root, 'bin'), { recursive: true })
       for (const name of NAMES) {
         await mkdir(join(root, name), { recursive: true })
@@ -155,7 +202,7 @@ export function createDesktopScenario({
           params: {
             keyPath: `mcp_servers.${name}`,
             value: {
-              command: name === NAMES[0] ? process.env.WEWORK_E2E_EXECUTOR_BIN : executable(name),
+              command: name === NAMES[0] ? executorBinary : executable(name),
               args: ['browser-mcp-server'],
               env: { WEGENT_EXECUTOR_LOG_DIR: join(root, name) },
               required: name === NAMES[0],
@@ -178,11 +225,7 @@ export function createDesktopScenario({
         )
 
       for (const name of NAMES.slice(1, 3)) {
-        await copyFile(
-          process.env.WEWORK_E2E_EXECUTOR_BIN,
-          `${executable(name)}.ready`,
-          constants.COPYFILE_FICLONE
-        )
+        await copyFile(executorBinary, `${executable(name)}.ready`, constants.COPYFILE_FICLONE)
         await rename(`${executable(name)}.ready`, executable(name))
       }
       await run(control, 'recovered')
@@ -240,11 +283,7 @@ export function createDesktopScenario({
         4,
         'Each admitted execution must reconcile once without looping on persistent failure'
       )
-      await copyFile(
-        process.env.WEWORK_E2E_EXECUTOR_BIN,
-        `${executable(NAMES[3])}.ready`,
-        constants.COPYFILE_FICLONE
-      )
+      await copyFile(executorBinary, `${executable(NAMES[3])}.ready`, constants.COPYFILE_FICLONE)
       await rename(`${executable(NAMES[3])}.ready`, executable(NAMES[3]))
       await run(control, 'late-recovered')
       await run(control, 'late-stable')
@@ -291,7 +330,7 @@ export function createDesktopScenario({
               name: tools[0].name,
               codeMode: {
                 ...tools[0],
-                input: `const names = ${JSON.stringify(NAMES)}; const expected = ${JSON.stringify(expected)}; const actual = names.map(name => ALL_TOOLS.some(tool => tool.name.includes(name + '__'))); if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('MCP catalogs differ: ' + JSON.stringify({actual, expected})); text('RECOVERY_CATALOG_OK')`,
+                input: `const names = ${JSON.stringify(NAMES)}; const expected = ${JSON.stringify(expected)}; const actual = names.map(name => { const tools = ALL_TOOLS.filter(tool => tool.name.includes(name + '__')).map(tool => tool.name); if (new Set(tools).size !== tools.length) throw new Error('Duplicate MCP tools: ' + name); return tools.length > 0 }); if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('MCP catalogs differ: ' + JSON.stringify({actual, expected})); text('RECOVERY_CATALOG_OK')`,
               },
             }),
             responseCompleted(id),

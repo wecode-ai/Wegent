@@ -53,6 +53,22 @@ pub(super) fn resolve_registered_request(
     configuration: &Value,
     codex_home: &Path,
 ) -> Result<(PathBuf, LocalAuthSpec), AppIpcError> {
+    let (root, market) = resolve_registered_plugin_root(payload, configuration, codex_home)?;
+    let (plugin_key, _) = request_identity(payload)?;
+    selected_auth(
+        &root,
+        &plugin_key,
+        payload,
+        "installed_configuration",
+        Some(&market),
+    )
+}
+
+fn resolve_registered_plugin_root(
+    payload: &Value,
+    configuration: &Value,
+    codex_home: &Path,
+) -> Result<(PathBuf, String), AppIpcError> {
     let (plugin_key, marketplace) = request_identity(payload)?;
     let entries = configuration["config"]["plugins"].as_object();
     let selected = if let Some(market) = marketplace.as_deref() {
@@ -85,13 +101,19 @@ pub(super) fn resolve_registered_request(
     };
     let (root, market) =
         selected.ok_or_else(|| unavailable("The requested plugin is not currently installed"))?;
-    selected_auth(
-        &root,
-        &plugin_key,
-        payload,
-        "installed_configuration",
-        Some(market),
-    )
+    Ok((root, market.to_owned()))
+}
+
+pub(crate) fn resolve_installed_plugin_root(
+    payload: &Value,
+    configuration: &Value,
+    codex_home: &Path,
+) -> Result<PathBuf, AppIpcError> {
+    let (root, marketplace) = resolve_registered_plugin_root(payload, configuration, codex_home)?;
+    let (plugin_key, _) = request_identity(payload)?;
+    let root = canonical_plugin_root(&root)?;
+    selected_manifest(&root, &plugin_key, Some(&marketplace))?;
+    Ok(root)
 }
 
 fn configured_root(
@@ -116,16 +138,7 @@ fn selected_auth(
 ) -> Result<(PathBuf, LocalAuthSpec), AppIpcError> {
     let root = canonical_plugin_root(root)?;
     let result = (|| {
-        let manifest = read_plugin_manifest(&root)?;
-        if marketplace == Some("wework-personal")
-            && !manifest["name"].as_str().is_some_and(|name| {
-                crate::local::capabilities::personal_manifest_name_matches_slug(name, plugin_key)
-            })
-        {
-            return Err(unavailable(
-                "The installed plugin manifest identity does not match",
-            ));
-        }
+        let manifest = selected_manifest(&root, plugin_key, marketplace)?;
         let slug = string_field(payload, "connectorSlug")
             .or_else(|| string_field(payload, "connector_slug"))
             .or_else(|| string_field(payload, "slug"));
@@ -138,6 +151,24 @@ fn selected_auth(
         "error_code": result.as_ref().err().map(|error| error.code.as_str()),
     }));
     result.map(|spec| (root, spec))
+}
+
+fn selected_manifest(
+    root: &Path,
+    plugin_key: &str,
+    marketplace: Option<&str>,
+) -> Result<Value, AppIpcError> {
+    let manifest = read_plugin_manifest(root)?;
+    if marketplace == Some("wework-personal")
+        && !manifest["name"].as_str().is_some_and(|name| {
+            crate::local::capabilities::personal_manifest_name_matches_slug(name, plugin_key)
+        })
+    {
+        return Err(unavailable(
+            "The installed plugin manifest identity does not match",
+        ));
+    }
+    Ok(manifest)
 }
 
 fn unavailable(message: &str) -> AppIpcError {

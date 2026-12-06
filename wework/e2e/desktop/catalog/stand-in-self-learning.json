@@ -1,14 +1,33 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 884,
+      "max": 1326
+    },
+    "mysqlRowsExamined": {
+      "expected": 276,
+      "max": 414
+    },
+    "redisCommands": {
+      "expected": 10762,
+      "max": 16143
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 35600,
   "scenario": "./scenarios/stand-in-self-learning.scenario.mjs",
   "scenarioOnly": true,
   "paths": [
     "wework/e2e/desktop/modules/stand-in-self-learning-model.mjs",
+    "wework/e2e/desktop/modules/stand-in-historical-regression.mjs",
     "wework/dsh/connection-dingtalk/provider.js",
     "executor/src/runtime_work/handler/stand_in_training*.rs",
     "executor/src/runtime_work/handler/stand_in_ghost_evaluation.rs",
     "executor/crates/task-store/src/task_runtime/stand_in_ghost_proposals.rs",
     "executor/crates/task-store/src/task_runtime/stand_in_training_cases.rs",
+    "executor/src/runtime_work/handler/stand_in_ghost_samples.rs",
+    "executor/crates/task-store/src/task_runtime/stand_in_ghost_sampling.rs",
     "wework/src/features/todo/StandInSelfLearningSetting.tsx",
     "wework/src/features/todo/StandInGhostRevisionPanel.tsx",
     "wework/src/features/todo/StandInLearningDimensions.tsx",
@@ -16,9 +35,9 @@
     "wework/src/features/todo/StandInGhostEvidence.tsx"
   ],
   "ci": {
-    "core": {
+    "cloud": {
       "order": 40600,
-      "shard": 3,
+      "shard": 4,
       "position": 11600
     }
   }

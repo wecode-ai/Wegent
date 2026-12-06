@@ -80,10 +80,7 @@ fn acquire_process_home(
             super::super::provider_migration::migrate(home)?;
             if managed {
                 let mode = requested.unwrap_or(CodexAuthMode::WeworkRouter);
-                super::prepare_wework_codex_home_with_auth(
-                    home,
-                    mode == CodexAuthMode::LocalSubscription,
-                )?;
+                super::prepare_wework_codex_home(home)?;
                 write_mode(&mut users.0, mode)?;
             }
             // Every contender holds the startup gate, so this conversion cannot

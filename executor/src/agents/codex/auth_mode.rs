@@ -87,8 +87,12 @@ impl CodexAppServerClient {
     ) -> Result<(Value, u64), String> {
         let method = "account/login/start";
         let params = json!({"type":login_type});
+        let launch = CodexLaunchConfig {
+            auth_mode: Some(CodexAuthMode::default()),
+            ..CodexLaunchConfig::default()
+        };
         let (request_id, handle, response_rx) = self
-            .prepare_request_with_process(true, None, method, &params)
+            .prepare_request_with_process(true, Some(&launch), method, &params)
             .await?;
         let generation = handle.notifications.process_generation;
         // Login is a mutation; never replay it after an uncertain transport outcome.
@@ -99,13 +103,14 @@ impl CodexAppServerClient {
             request_id,
             handle,
             response_rx,
+            None,
         )
         .await?;
         Ok((result, generation))
     }
 }
 
-fn request_is_read_only(method: &str) -> bool {
+pub(super) fn request_is_read_only(method: &str) -> bool {
     matches!(
         method,
         "account/read"

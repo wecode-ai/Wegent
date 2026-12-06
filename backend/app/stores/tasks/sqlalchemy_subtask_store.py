@@ -5,9 +5,9 @@
 from datetime import datetime
 from typing import Any, Literal, Optional, Sequence
 
-from sqlalchemy import String, cast, func, or_, select
-from sqlalchemy.orm import Session, subqueryload, undefer
-from sqlalchemy.orm.attributes import flag_modified
+from sqlalchemy import String, case, cast, func, inspect, or_, select
+from sqlalchemy.orm import Session, defer, undefer
+from sqlalchemy.orm.attributes import flag_modified, set_committed_value
 
 from app.models.subtask import SenderType, Subtask, SubtaskRole, SubtaskStatus
 from app.models.subtask_context import SubtaskContext
@@ -19,7 +19,11 @@ from app.stores.tasks.executor_sessions import (
     session_evidence_predicate,
 )
 from app.stores.tasks.history_checkpoint import summary_checkpoint_predicate
-from app.stores.tasks.history_window import HistoryTaskWindow, load_history_window
+from app.stores.tasks.history_window import (
+    HistoryTaskWindow,
+    filter_history_window,
+    load_history_window,
+)
 from app.stores.tasks.interfaces import (
     ExecutorReference,
     FailedSubtaskDetail,
@@ -338,13 +342,12 @@ class SqlAlchemySubtaskStore(SubtaskRuntimeReads):
     def get_by_id(
         self, db: Session, *, subtask_id: int, owner_user_id: Optional[int] = None
     ) -> Optional[Subtask]:
-        query = (
-            db.query(Subtask)
-            .options(subqueryload(Subtask.contexts))
-            .filter(Subtask.id == subtask_id)
-        )
+        query = db.query(Subtask).filter(Subtask.id == subtask_id)
         query = self._filter_owner_user_id(query, owner_user_id=owner_user_id)
-        return query.first()
+        subtask = query.first()
+        if subtask is not None:
+            self._attach_contexts(db, [subtask])
+        return subtask
 
     def get_basic_by_id(
         self, db: Session, *, subtask_id: int, owner_user_id: Optional[int] = None
@@ -431,11 +434,11 @@ class SqlAlchemySubtaskStore(SubtaskRuntimeReads):
     ) -> Optional[Subtask]:
         subtask = (
             db.query(Subtask)
-            .options(subqueryload(Subtask.contexts))
             .filter(Subtask.id == subtask_id, Subtask.user_id == user_id)
             .first()
         )
         if subtask is not None:
+            self._attach_contexts(db, [subtask])
             return subtask
 
         subtask = self.get_by_id(db, subtask_id=subtask_id)
@@ -536,11 +539,7 @@ class SqlAlchemySubtaskStore(SubtaskRuntimeReads):
         last_subtask_id: Optional[int] = None,
         since: Optional[datetime] = None,
     ) -> list[Subtask]:
-        query = (
-            db.query(Subtask)
-            .options(subqueryload(Subtask.contexts))
-            .filter(Subtask.task_id == task_id)
-        )
+        query = db.query(Subtask).filter(Subtask.task_id == task_id)
         query = self._filter_owner_user_id(query, owner_user_id=owner_user_id)
         if last_subtask_id:
             query = query.filter(Subtask.id > last_subtask_id)
@@ -550,6 +549,7 @@ class SqlAlchemySubtaskStore(SubtaskRuntimeReads):
         subtasks = query.order_by(
             Subtask.message_id.asc(), Subtask.created_at.asc()
         ).all()
+        self._attach_contexts(db, subtasks)
         self._attach_sender_user_names(db, subtasks)
         return subtasks
 
@@ -627,15 +627,30 @@ class SqlAlchemySubtaskStore(SubtaskRuntimeReads):
     ) -> Optional[Subtask]:
         if not statuses:
             return None
-        query = db.query(Subtask).filter(
+        query = db.query(Subtask.id).filter(
             Subtask.task_id == task_id,
             Subtask.role == SubtaskRole.ASSISTANT,
             Subtask.status.in_(statuses),
         )
         query = self._filter_owner_user_id(query, owner_user_id=owner_user_id)
+        query = query.order_by(Subtask.message_id.desc(), Subtask.id.desc())
         if for_update:
-            query = query.populate_existing().with_for_update()
-        return query.order_by(Subtask.message_id.desc(), Subtask.id.desc()).first()
+            row = query.with_for_update().first()
+            if row is None:
+                return None
+            subtasks = self._load_ordered(
+                db, [row[0]], include_contexts=False, for_update=True
+            )
+            return subtasks[0] if subtasks else None
+
+        # LIMIT prevents MySQL from merging the narrow sort into the payload
+        # query. The join reads both from the same statement snapshot.
+        latest_id = query.limit(1).subquery()
+        return (
+            db.query(Subtask)
+            .join(latest_id, Subtask.id == latest_id.c.id)
+            .one_or_none()
+        )
 
     def get_latest_running_assistant_by_task(
         self, db: Session, *, task_id: int, owner_user_id: Optional[int] = None
@@ -673,9 +688,13 @@ class SqlAlchemySubtaskStore(SubtaskRuntimeReads):
     def list_by_task_desc(
         self, db: Session, *, task_id: int, owner_user_id: Optional[int] = None
     ) -> list[Subtask]:
-        query = db.query(Subtask).filter(Subtask.task_id == task_id)
+        query = db.query(Subtask, Subtask.message_id).filter(Subtask.task_id == task_id)
         query = self._filter_owner_user_id(query, owner_user_id=owner_user_id)
-        return query.order_by(Subtask.message_id.desc(), Subtask.id.desc()).all()
+        # This list is unbounded. Sort snapshot keys in Python so MySQL does
+        # not filesort the payload, even when ORM objects are already cached.
+        rows = query.all()
+        rows.sort(key=lambda row: (row.message_id, row.Subtask.id), reverse=True)
+        return [subtask for subtask, _ in rows]
 
     def list_completed_before_message_id(
         self,
@@ -717,17 +736,16 @@ class SqlAlchemySubtaskStore(SubtaskRuntimeReads):
         message_id: int,
         owner_user_id: Optional[int] = None,
     ) -> Optional[Subtask]:
-        query = (
-            db.query(Subtask)
-            .options(subqueryload(Subtask.contexts))
-            .filter(
-                Subtask.task_id == task_id,
-                Subtask.message_id == message_id,
-                Subtask.role == SubtaskRole.USER,
-            )
+        subtask = self.get_by_task_message_id_and_role(
+            db,
+            task_id=task_id,
+            message_id=message_id,
+            role=SubtaskRole.USER,
+            owner_user_id=owner_user_id,
         )
-        query = self._filter_owner_user_id(query, owner_user_id=owner_user_id)
-        return query.first()
+        if subtask is not None:
+            self._attach_contexts(db, [subtask])
+        return subtask
 
     def get_user_by_task_source_message(
         self,
@@ -948,9 +966,7 @@ class SqlAlchemySubtaskStore(SubtaskRuntimeReads):
                 db.query(Subtask.id).filter(Subtask.task_id == task.task_id),
                 owner_user_id=task.owner_user_id,
             )
-            if task.before_message_id is not None:
-                query = query.filter(Subtask.message_id < task.before_message_id)
-            queries.append((Subtask, query))
+            queries.append((Subtask, filter_history_window(query, Subtask, task)))
         subtasks = load_history_window(
             db,
             queries=queries,
@@ -1628,7 +1644,12 @@ class SqlAlchemySubtaskStore(SubtaskRuntimeReads):
         return self._delete_subtasks(db, subtasks)
 
     def _load_ordered(
-        self, db: Session, subtask_ids: list[int], *, include_contexts: bool = True
+        self,
+        db: Session,
+        subtask_ids: list[int],
+        *,
+        include_contexts: bool = True,
+        for_update: bool = False,
     ) -> list[Subtask]:
         if not subtask_ids:
             return []
@@ -1637,15 +1658,54 @@ class SqlAlchemySubtaskStore(SubtaskRuntimeReads):
             undefer(Subtask.result),
             undefer(Subtask.error_message),
         )
-        if include_contexts:
-            query = query.options(subqueryload(Subtask.contexts))
+        if for_update:
+            query = query.populate_existing().with_for_update()
         subtasks = query.filter(Subtask.id.in_(subtask_ids)).all()
+        if include_contexts:
+            self._attach_contexts(db, subtasks)
         id_to_subtask = {subtask.id: subtask for subtask in subtasks}
         return [
             id_to_subtask[subtask_id]
             for subtask_id in subtask_ids
             if subtask_id in id_to_subtask
         ]
+
+    def _attach_contexts(self, db: Session, subtasks: list[Subtask]) -> None:
+        if not subtasks:
+            return
+
+        # Ordinary attachments are also consumed by DOCX export. Fetch their
+        # bytes in the same batch and leave snapshot bodies unloaded.
+        attachment_data = case(
+            (
+                SubtaskContext.context_type
+                == ContextType.REMOTE_WORKSPACE_ARTIFACT.value,
+                None,
+            ),
+            else_=SubtaskContext.binary_data,
+        ).label("attachment_data")
+        rows = (
+            db.query(SubtaskContext, attachment_data)
+            .options(defer(SubtaskContext.binary_data))
+            .filter(SubtaskContext.subtask_id.in_([subtask.id for subtask in subtasks]))
+        )
+        contexts_by_subtask_id: dict[int, list[SubtaskContext]] = {}
+        for context, data in rows:
+            # Keep any value already loaded or modified in this session.
+            if data is not None and "binary_data" in inspect(context).unloaded:
+                set_committed_value(context, "binary_data", data)
+            contexts_by_subtask_id.setdefault(context.subtask_id, []).append(context)
+
+        for subtask in subtasks:
+            # Preserve context order without asking MySQL to sort binary rows.
+            contexts = sorted(
+                contexts_by_subtask_id.get(subtask.id, []),
+                key=lambda context: context.id,
+            )
+            if isinstance(subtask, Subtask):
+                set_committed_value(subtask, "contexts", contexts)
+            else:
+                subtask.contexts = contexts
 
     def _delete_subtasks(self, db: Session, subtasks: list[Subtask]) -> int:
         if not subtasks:

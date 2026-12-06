@@ -110,7 +110,7 @@ describe('development data isolation', () => {
     expect(second.LOCAL_WORKSPACE_ROOT).not.toBe(first.LOCAL_WORKSPACE_ROOT)
   })
 
-  test('shares native Codex authentication without migrating release data, including after restart', async () => {
+  test('keeps native Codex credentials separate from development data across restart', async () => {
     const home = join(fixture, 'home')
     const auth = join(home, '.codex', 'auth.json')
     await mkdir(dirname(auth), { recursive: true })
@@ -128,17 +128,13 @@ describe('development data isolation', () => {
       dataDirectory: environment.WEWORK_USER_DATA_DIR!,
     })
     const target = join(managed.CODEX_HOME!, 'auth.json')
-    expect(await readFile(target, 'utf8')).toBe('synthetic-auth')
-    if (process.platform !== 'win32') {
-      expect((await lstat(target)).isSymbolicLink()).toBe(true)
-      expect(await readlink(target)).toBe(auth)
-    }
+    await expect(lstat(target)).rejects.toMatchObject({ code: 'ENOENT' })
     isolateDevelopmentEnvironment(environment, options())
     prepareManagedExecutorEnvironment({
       environment,
       dataDirectory: environment.WEWORK_USER_DATA_DIR!,
     })
-    expect(await readFile(target, 'utf8')).toBe('synthetic-auth')
+    await expect(lstat(target)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await readFile(auth, 'utf8')).toBe('synthetic-auth')
     await expect(readFile(join(home, '.wework', 'codex', 'auth.json'))).rejects.toMatchObject({
       code: 'ENOENT',

@@ -48,9 +48,9 @@ import {
   resolveProjectWorkPreferenceScope,
 } from './projectWorkPreferences'
 import { findModelForSelection, modelSelectionFromRuntimeHandle } from './runtimeContextUsage'
-import { runtimeConversationKey } from './runtimeConversationCache'
 import { defaultNewChatModelSelection } from './runtimeModelSelection'
 import { RuntimeTaskLifecycleStore, useRuntimeTaskSummaryResolver } from './runtimeTaskLifecycle'
+import { useBlankPaneModelSelection } from './useBlankPaneModelSelection'
 import { useRuntimeTaskModelSelection } from './useRuntimeTaskModelSelection'
 import { useWorkbenchAttachments } from './useWorkbenchAttachments'
 import {
@@ -194,7 +194,6 @@ export function OwnedWorkbenchProvider({
     projectWorkPreferenceMutationQueueRef,
     modelSelectionMutationQueueRef,
     projectSelectionStartedRef,
-    localSkillsCacheRef,
     localAppsInflightRef,
     localAppsLoadGenerationRef,
     localAppsRequestedRef,
@@ -256,14 +255,18 @@ export function OwnedWorkbenchProvider({
       return listLocalApps
     },
   })
-  const { state, contextUsageByRuntimeTask, projectExecutionMode, projectWorktreeBranch } =
-    useSyncExternalStore(observation.subscribe, stateSource.getSnapshot, stateSource.getSnapshot)
+  const { state, currentContextUsage, projectExecutionMode, projectWorktreeBranch } =
+    useSyncExternalStore(
+      observation.subscribe,
+      stateSource.getRenderSnapshot,
+      stateSource.getRenderSnapshot
+    )
   const dispatch = stateSource.dispatch
   useDOMEvent('window', PLUGIN_TRIAL_QUEUED_EVENT, session.consumeQueuedPluginTrial, {
     enabled: consumePluginTrials,
   })
   useDOMEvent('window', WORKBENCH_NEW_CHAT_REQUEST_EVENT, session.startRequestedChat)
-  useDOMEvent('window', LOCAL_PLUGIN_SKILLS_CHANGED_EVENT, session.invalidatePluginCatalog)
+  useDOMEvent('window', LOCAL_PLUGIN_SKILLS_CHANGED_EVENT, session.invalidatePluginApps)
   const resolveRuntimeTaskSummary = useRuntimeTaskSummaryResolver(
     state.runtimeWork,
     sharedLifecycleStore
@@ -276,10 +279,6 @@ export function OwnedWorkbenchProvider({
   const { localPluginApi, cloudPluginApi } = useWorkbenchPluginApis(cloudConnection)
 
   const isOptionsLocked = Boolean(state.currentRuntimeTask)
-
-  const currentContextUsage = state.currentRuntimeTask
-    ? contextUsageByRuntimeTask[runtimeConversationKey(state.currentRuntimeTask)]
-    : undefined
 
   const currentUser = state.user ?? user
   const activeProject = state.currentProject
@@ -504,6 +503,20 @@ export function OwnedWorkbenchProvider({
     modelStore: modelSelection,
     resolveActiveTaskSelectionReady,
   })
+  const {
+    resolveBlankPaneModelSelection,
+    setBlankPaneSelectedModel,
+    setBlankPaneSelectedModelAndOptions,
+    setBlankPaneSelectedModelOption,
+  } = useBlankPaneModelSelection({
+    userId: currentUser.id,
+    currentUser,
+    runtimeWork: state.runtimeWork,
+    isBootstrapping: state.isBootstrapping,
+    activeBlankModelSelectionScopeKey: state.currentRuntimeTask ? null : modelSelectionScopeKey,
+    activeBlankProjectId: state.currentRuntimeTask ? null : (state.currentProject?.id ?? null),
+    modelStore: modelSelection,
+  })
   const conversationModels = modelSelection.models
   const skillSelection = useWorkbenchSkills({
     api: resolvedServices.skillApi,
@@ -553,6 +566,8 @@ export function OwnedWorkbenchProvider({
   const markRuntimeTasksArchived = useMarkRuntimeTasksArchived({
     sharedLifecycleStore,
     markRuntimeTasksArchivedInView,
+    userId: currentUser.id,
+    services: resolvedServices,
   })
 
   const enqueueRemoteProjectStateMutation = useEnqueueRemoteProjectStateMutation({
@@ -674,7 +689,6 @@ export function OwnedWorkbenchProvider({
     null
   const listLocalSkills = useListLocalSkills({
     localSkillsWorkspacePath,
-    localSkillsCacheRef,
     localPluginApi,
   })
 
@@ -853,6 +867,10 @@ export function OwnedWorkbenchProvider({
     setRuntimeTaskSelectedModel,
     setRuntimeTaskSelectedModelAndOptions,
     setRuntimeTaskSelectedModelOption,
+    resolveBlankPaneModelSelection,
+    setBlankPaneSelectedModel,
+    setBlankPaneSelectedModelAndOptions,
+    setBlankPaneSelectedModelOption,
     onBlockedModelSelect: handleBlockedModelSelect,
     setInput: setDraftInput,
     setInputForScope: setDraftInputForScope,

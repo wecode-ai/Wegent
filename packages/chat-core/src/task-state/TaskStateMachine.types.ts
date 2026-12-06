@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ChatErrorInfo, TaskDetail, TaskStatus as ApiTaskStatus } from '../api-types'
-import type { ContextMetricsSnapshot } from '../api-types'
+import type { ContextMetricsSnapshot, TaskHistoryCursor } from '../api-types'
 import type { MessageBlock } from '../message-blocks'
 import type { TaskRuntimePhase } from './taskStatusClassifier'
 
@@ -63,6 +63,7 @@ export interface UnifiedMessage {
   contexts?: unknown[]
   timestamp: number
   subtaskId?: number
+  inherited?: boolean
   messageId?: number
   error?: string
   errorType?: string
@@ -206,6 +207,7 @@ export interface TaskStateSnapshot {
   taskId: number
   phase: TaskStatus
   messages: Map<string, UnifiedMessage>
+  historyBefore?: TaskHistoryCursor | null
   error: string | null
   isStopping: boolean
   runtime: TaskRuntimeState

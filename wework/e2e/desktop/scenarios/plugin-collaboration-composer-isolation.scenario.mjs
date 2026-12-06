@@ -1,3 +1,5 @@
+import { openCloudPluginProject, verifyCloudPluginTask } from '../modules/cloud-plugin-command.mjs'
+import { inputUserMessageTexts, requestContainsSkillLocator } from '../modules/desktop-server.mjs'
 import assert from 'node:assert/strict'
 import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -5,6 +7,7 @@ import { join } from 'node:path'
 import {
   ACTIVE_COMPOSER_SELECTOR,
   BlockingNetworkProxy,
+  CLOUD_DEVICE_ID,
   createSingleRootLocalProject,
   selectE2EModel,
 } from '../modules/shared.mjs'
@@ -63,6 +66,7 @@ export async function createDesktopScenario({
   let environment
   let cloudProxy
   let blockingNetworkProxy
+  let cloudSkillPath
   let fixture
   let boundTask
   let project
@@ -82,15 +86,27 @@ export async function createDesktopScenario({
     return text ? JSON.parse(text) : null
   }
 
-  async function createBoundTask(control) {
+  async function createBoundTask(control, remote = false) {
     await control.command('click', testId('workspace-tab-select-fixed-task'))
-    await createSingleRootLocalProject(
-      control,
-      workspacePath,
-      'collaboration-plugin-isolation',
-      workbenchReadyTimeoutMs
-    )
-    await selectE2EModel(control)
+    if (remote) {
+      const path = await openCloudPluginProject(
+        control,
+        environment,
+        fixture,
+        '1.0.0',
+        workspacePath,
+        workbenchReadyTimeoutMs
+      )
+      cloudSkillPath = join(path, 'skills', fixture.slug, 'SKILL.md')
+    } else {
+      await createSingleRootLocalProject(
+        control,
+        workspacePath,
+        'collaboration-plugin-isolation',
+        workbenchReadyTimeoutMs
+      )
+      await selectE2EModel(control)
+    }
     await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, {
       timeoutMs: workbenchReadyTimeoutMs,
       visible: true,
@@ -105,19 +121,22 @@ export async function createDesktopScenario({
     const debug = await waitForWorkbenchDebugState(
       control,
       snapshot => Boolean(currentRuntimeTaskFromDebugSnapshot(snapshot)?.taskId),
-      'The local collaboration fixture did not create a runtime task',
+      'The collaboration fixture did not create a runtime task',
       workbenchReadyTimeoutMs
     )
     const address = currentRuntimeTaskFromDebugSnapshot(debug)
     assert.ok(address?.deviceId && address.workspacePath)
-    const runtime = await environment.waitForConnectedAppDevice()
-    assert.ok(runtime.execution_target_id)
+    const deviceId = remote
+      ? CLOUD_DEVICE_ID
+      : (await environment.waitForConnectedAppDevice()).execution_target_id
+    assert.ok(deviceId)
+    if (remote) await verifyCloudPluginTask(control, environment, workspacePath)
     const workspace = await request('/api/v1/workspaces', {
       name: `Plugin isolation ${process.pid}`,
     })
     project = await request(`/api/v1/workspaces/${workspace.id}/projects`, {
       name: 'Plugin isolation project',
-      project_key: `PLUGINISO${process.pid}`,
+      project_key: `PLUGINISO${remote ? 'C' : 'L'}${process.pid}`,
       task_provider: 'local',
       visibility: 'private',
     })
@@ -126,7 +145,7 @@ export async function createDesktopScenario({
       title: issueTitle,
     })
     await request(`/api/v1/loop-items/${issue.id}/tasks`, {
-      deviceId: runtime.execution_target_id,
+      deviceId,
       taskId: address.taskId,
       taskTitle: issueTitle,
       executionContext: { runtime: 'codex', workspacePath: address.workspacePath },
@@ -206,13 +225,20 @@ export async function createDesktopScenario({
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
-      await readRequestBody(request)
+      const body = await readRequestBody(request)
+      const selectedPlugin = inputUserMessageTexts(body).find(text =>
+        text.includes('VERIFY_REMOTE_ISSUE_PLUGIN')
+      )
+      if (selectedPlugin) {
+        assert.ok(selectedPlugin.includes('@' + fixture.slug))
+        assert.ok(requestContainsSkillLocator(body, cloudSkillPath, fixture.slug))
+      }
       const responseId = `plugin-collaboration-composer-${process.pid}`
       response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
       response.end(
         createSse([
           responseCreated(responseId),
-          assistantMessage(COMPLETION),
+          assistantMessage(selectedPlugin ? 'REMOTE_ISSUE_PLUGIN_READY' : COMPLETION),
           responseCompleted(responseId),
         ])
       )
@@ -227,6 +253,23 @@ export async function createDesktopScenario({
         local.device_id,
         workbenchReadyTimeoutMs
       )
+      await createBoundTask(control, true)
+      await openBoundTask(control)
+      const editor = `${TASK_PANEL} [contenteditable="true"]`
+      await control.command('fill', editor, { value: 'VERIFY_REMOTE_ISSUE_PLUGIN' })
+      await assertPickerPlugin(control)
+      await control.command(
+        'clickWhenEnabled',
+        testId(`composer-plugin-picker-item-plugin:${fixture.slug}`)
+      )
+      await control.command('press', editor, { key: 'Enter' })
+      await control.command('waitFor', `${TASK_PANEL} [data-testid="message-assistant"]`, {
+        text: 'REMOTE_ISSUE_PLUGIN_READY',
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      assert.equal(boundTask.device_id, CLOUD_DEVICE_ID)
+      await environment.waitForRuntimeTask({ taskId: boundTask.task_id, workspacePath })
+      await control.command('click', testId('ai-chat-modal-close'))
       await createBoundTask(control)
       await openBoundTask(control)
       await assertPickerPlugin(control)

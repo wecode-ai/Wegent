@@ -377,7 +377,12 @@ async fn open_and_consume<R: Redis, L: LocalEmit, H: ExecutionLifecycle>(
                 continue;
             };
             let parsed = if image_stream {
-                Some(parse_image_event(&event, request, ctx.start_data)?)
+                Some(parse_image_event(
+                    &event,
+                    request.task_id,
+                    request.subtask_id,
+                    ctx.start_data,
+                )?)
             } else {
                 parser::shared()
                     .parse(
@@ -463,7 +468,7 @@ async fn open_and_consume<R: Redis, L: LocalEmit, H: ExecutionLifecycle>(
 }
 
 /// Only send the fields ImageAgent consumes across the private runtime boundary.
-fn image_request_body(request: &ExecutionRequest) -> Value {
+pub(crate) fn image_request_body(request: &ExecutionRequest) -> Value {
     serde_json::json!({
         "task_id": request.task_id,
         "subtask_id": request.subtask_id,
@@ -476,13 +481,14 @@ fn image_request_body(request: &ExecutionRequest) -> Value {
     })
 }
 
-fn parse_image_event(
+pub(crate) fn parse_image_event(
     payload: &Value,
-    request: &ExecutionRequest,
+    task_id: i64,
+    subtask_id: i64,
     start_data: &Value,
 ) -> Result<ExecutionEvent, Failure> {
     let mut event = ExecutionEvent::from_value(payload);
-    if event.task_id != request.task_id || event.subtask_id != request.subtask_id {
+    if event.task_id != task_id || event.subtask_id != subtask_id {
         return Err(Failure::persisted(
             "Image execution returned an event for a different turn".to_owned(),
         ));
@@ -496,7 +502,7 @@ fn parse_image_event(
 }
 
 /// Keep the placeholder and final snapshot available to reconnecting clients.
-async fn persist_image_blocks<R: Redis>(redis: &R, event: &ExecutionEvent) {
+pub(crate) async fn persist_image_blocks<R: Redis>(redis: &R, event: &ExecutionEvent) {
     let Some(blocks) = event
         .result
         .as_ref()
@@ -591,16 +597,21 @@ mod tests {
         let events = frames.push(
             b"data: {\"type\":\"done\",\"task_id\":5,\"subtask_id\":6,\"message_id\":2,\"result\":{\"blocks\":[{\"type\":\"image\",\"image_attachment_ids\":[41]}]}}\n\n",
         );
-        let event = parse_image_event(&events[0], &request, &Value::Null)
-            .ok()
-            .expect("valid ImageAgent event");
+        let event = parse_image_event(
+            &events[0],
+            request.task_id,
+            request.subtask_id,
+            &Value::Null,
+        )
+        .ok()
+        .expect("valid ImageAgent event");
         assert_eq!(terminal_status(&event.event_type), Some("COMPLETED"));
         assert_eq!(event.message_id, Some(2));
         assert_eq!(
             event.result.unwrap()["blocks"][0]["image_attachment_ids"][0],
             41
         );
-        assert!(parse_image_event(&events[0], &ExecutionRequest::default(), &Value::Null).is_err());
+        assert!(parse_image_event(&events[0], 0, 0, &Value::Null).is_err());
     }
 
     #[test]

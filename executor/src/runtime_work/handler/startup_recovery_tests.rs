@@ -200,3 +200,121 @@ async fn failed_start_recovers_native_sessions_without_replaying_unconfirmed_com
         );
     }
 }
+
+#[tokio::test]
+async fn restart_requeues_only_issue_input_that_has_not_crossed_native_binding() {
+    use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
+    let (root, handler, mut payload) = fixture();
+    payload["taskId"] = json!("fresh-issue");
+    payload["executionRequest"]["task_id"] = json!("fresh-issue");
+    payload["workspacePath"] = json!(root.path());
+    payload["origin"] = payload["executionRequest"]["origin"].clone();
+    handler
+        .dispatch_stand_in_conversation(payload, false)
+        .await
+        .unwrap();
+    let input = handler.turn_scheduler.lock().unwrap().queued_turns[0].clone();
+    let command = RuntimeCommand::from_turn(&input, CommandState::RecoveryRequired)
+        .unwrap()
+        .unwrap();
+    let key = command.key();
+    let interrupted = || turns::RuntimeTurnQueueState {
+        commands: [(key.clone(), command.clone())].into(),
+        ..Default::default()
+    };
+    let reopened = || RuntimeWorkStore::new(root.path().join("runtime.json"));
+    let stored = reopened().get_task("fresh-issue").unwrap();
+    assert_eq!(stored.runtime_handle[PENDING_ISSUE_START], command.id);
+    let mut state = interrupted();
+    command_journal::restore_interrupted_turns(&reopened(), &mut state, &handler.device_id);
+    command_journal::restore_interrupted_turns(&reopened(), &mut state, &handler.device_id);
+    assert_eq!(state.queued_turns.len(), 1);
+    assert_eq!(state.commands[&key].state, CommandState::Queued);
+    assert_eq!(state.queued_turns[0].request.prompt, input.request.prompt);
+    assert!(handler.record_local_task_thread("fresh-issue", "native-thread"));
+    assert!(
+        reopened().get_task("fresh-issue").unwrap().runtime_handle[PENDING_ISSUE_START].is_null()
+    );
+    let mut state = interrupted();
+    command_journal::restore_interrupted_turns(&reopened(), &mut state, &handler.device_id);
+    assert!(state.queued_turns.is_empty());
+    assert_eq!(state.commands[&key].state, CommandState::RecoveryRequired);
+}
+
+#[tokio::test]
+async fn restart_indexes_legacy_owner_input_after_restoring_missing_native_binding() {
+    let (root, handler, mut payload) = fixture();
+    let legacy = "remote-command-a936ac16-883f-450d-9683-e1e84addf62d";
+    let task = "failed-issue";
+    payload["commandId"] = json!(legacy);
+    let mut request = execution_request(&payload).unwrap();
+    apply_runtime_payload_metadata(&mut request, &payload);
+    let turn = SpawnTurnRequest::new(task.into(), "codex".into(), request);
+    let command = RuntimeCommand::from_turn(&turn, CommandState::RecoveryRequired)
+        .unwrap()
+        .unwrap();
+    let key = command.key();
+    handler.store.update_task(task, |link| {
+        link.thread_id = Some("native-thread".into());
+        link.runtime_handle["executionRequest"]["runtime_command_id"] = json!(legacy);
+        link.runtime_handle["origin"] =
+            json!({"type":"stand_in_identity","userId":7,"deviceId":handler.device_id});
+        link.runtime_handle["turnIdsBySubtask"] = json!({"retry-subtask":"native-turn"});
+        link.runtime_handle["userMessagePresentations"] =
+            json!([{"turnId":"native-turn","clientUserMessageId":"owner-message"}]);
+    });
+    let mut state = turns::RuntimeTurnQueueState {
+        commands: [(key.clone(), command)].into(),
+        ..Default::default()
+    };
+    let store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+    let index = command_journal::restore_interrupted_turns(&store, &mut state, &handler.device_id);
+
+    assert_eq!(state.commands[&key].state, CommandState::Queued);
+    assert_eq!(state.queued_turns.len(), 1);
+    assert_eq!(
+        index.get(&(task.into(), 7, "owner-message".into())),
+        Some(&[(state.commands[&key].fingerprint.clone(), legacy.into())].into())
+    );
+}
+
+#[tokio::test]
+async fn legacy_unconfirmed_issue_start_is_visible_without_polling_the_command_receipt() {
+    let (root, handler, payload) = fixture();
+    let mut request = execution_request(&payload).unwrap();
+    apply_runtime_payload_metadata(&mut request, &payload);
+    let input = SpawnTurnRequest::new("failed-issue".into(), "codex".into(), request);
+    let command = RuntimeCommand::from_turn(&input, CommandState::RecoveryRequired)
+        .unwrap()
+        .unwrap();
+    handler.store.update_task("failed-issue", |link| {
+        link.status = "active".into();
+        link.running = false;
+        link.completed_at = None;
+        link.runtime_handle
+            .as_object_mut()
+            .unwrap()
+            .remove("startupFailure");
+        link.runtime_handle["executionRequest"]["runtime_command_id"] = json!(command.id);
+    });
+    handler
+        .command_journal
+        .lock()
+        .unwrap()
+        .insert(command.key(), command);
+    handler.reconcile_command_recovery();
+    let link = RuntimeWorkStore::new(root.path().join("runtime.json"))
+        .get_task("failed-issue")
+        .unwrap();
+    assert_eq!(link.status, "failed");
+    assert_eq!(
+        link.runtime_handle["startupFailure"]["code"],
+        "command_recovery_required"
+    );
+    assert!(handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .queued_turns
+        .is_empty());
+}

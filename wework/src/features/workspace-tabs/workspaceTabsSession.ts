@@ -5,8 +5,8 @@ import { projectSpaceRouteRequestsDefaultProject } from '@/features/todo/project
 import {
   COLLABORATION_EXP_TAB_ID,
   isCollaborationExpPath,
-} from '@/features/collaboration-exp/collaborationExpFeature'
-import { restoreCollaborationTabRoute } from '@/features/collaboration-exp/integration/deepLinks'
+  restoreCollaborationTabRoute,
+} from '../../../dsh/ui-collaboration-exp/routing'
 import {
   closeWorkspaceTab,
   createWorkspaceTab,

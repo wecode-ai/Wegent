@@ -17,6 +17,8 @@ import type {
   KnowledgeDocument,
 } from '@/types/knowledge'
 import type { InteractiveFormAnswerPayload } from '@/types/api'
+import { correctionApis } from '@/apis/correction'
+import { adminApis, type UserConnectorApp } from '@/apis/admin'
 
 const messageBubbleRenderSpy = jest.fn()
 const saveToKnowledgeDialogRenderSpy = jest.fn()
@@ -169,8 +171,8 @@ jest.mock('@/features/tasks/components/share/TaskShareModal', () => ({
 
 jest.mock('@/features/tasks/components/share/ExportSelectModal', () => ({
   __esModule: true,
-  default: ({ open }: { open: boolean }) =>
-    open ? <div role="dialog" aria-label="Export messages" /> : null,
+  default: ({ open, hasOlderHistory }: { open: boolean; hasOlderHistory: boolean }) =>
+    open ? <div role="dialog" aria-label="Export messages" data-partial={hasOlderHistory} /> : null,
 }))
 
 jest.mock('@/features/tasks/components/group-chat', () => ({
@@ -275,6 +277,57 @@ describe('MessagesArea memoization', () => {
     }
   })
 
+  it.each([false, true])(
+    'keeps authorization actionable in correction mode (saved correction: %s)',
+    hasSavedCorrection => {
+      const correctResponse = jest
+        .spyOn(correctionApis, 'correctResponse')
+        .mockImplementation(() => new Promise(() => {}))
+      mockTaskSession.selectedTaskDetail = { id: 707, title: 'Task 707', status: 'COMPLETED' }
+      mockMessages[1] = {
+        ...mockMessages[1],
+        content: '[Authorize Docs](wegent://modal/connector-oauth?slug=docs)',
+        result: {
+          termination_reason: 'connector_auth_required',
+          ...(hasSavedCorrection
+            ? {
+                correction: {
+                  model_id: 'review-model',
+                  scores: { accuracy: 0, logic: 0, completeness: 0 },
+                  corrections: [],
+                  summary: '',
+                  improved_answer: 'Old correction',
+                  is_correct: false,
+                },
+              }
+            : {}),
+        },
+      }
+
+      try {
+        render(
+          <MessagesArea
+            enableCorrectionMode
+            correctionModelId="review-model"
+            selectedModel={{ name: 'chat', provider: 'test', modelId: 'chat' }}
+            onSendMessageWithModel={jest.fn()}
+          />
+        )
+
+        expect(correctResponse).not.toHaveBeenCalled()
+        expect(messageBubbleRenderSpy).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            msg: expect.objectContaining({ content: expect.stringContaining('[Authorize Docs]') }),
+            isLastAiMessage: true,
+            onContinueConnectorRequest: expect.any(Function),
+          })
+        )
+      } finally {
+        correctResponse.mockRestore()
+      }
+    }
+  )
+
   it('does not re-render message bubbles when parent re-renders with identical props', () => {
     const props = {
       selectedTeam: null,
@@ -289,6 +342,107 @@ describe('MessagesArea memoization', () => {
     rerender(<MessagesArea {...props} />)
 
     expect(messageBubbleRenderSpy).toHaveBeenCalledTimes(firstRenderCount)
+  })
+
+  it('ignores an authorization check started before leaving and returning to a task', async () => {
+    const connectedApp: UserConnectorApp = {
+      id: 1,
+      slug: 'docs',
+      name: 'Docs',
+      description: '',
+      icon_url: null,
+      auth_type: 'oauth2',
+      tool_loading_mode: 'lazy',
+      connection: { status: 'connected' },
+    }
+    let resolveOriginal!: (apps: UserConnectorApp[]) => void
+    const getApps = jest
+      .spyOn(adminApis, 'getUserConnectorApps')
+      .mockReturnValueOnce(new Promise(resolve => (resolveOriginal = resolve)))
+      .mockResolvedValue([connectedApp])
+    const task = { id: 707, title: 'Task 707', status: 'COMPLETED' }
+    mockTaskSession.selectedTaskDetail = task
+    const storedAttachment = {
+      id: 24,
+      filename: 'original.txt',
+      file_size: 120,
+      mime_type: 'text/plain',
+      status: 'ready' as const,
+      file_extension: 'txt',
+      created_at: '2026-01-01T00:00:00Z',
+    }
+    const existingContext = {
+      id: 25,
+      context_type: 'attachment' as const,
+      name: 'new-format.txt',
+      status: 'ready' as const,
+    }
+    mockMessages[0] = {
+      ...mockMessages[0],
+      attachments: [storedAttachment, { ...storedAttachment, id: 25 }],
+      contexts: [existingContext],
+    }
+    mockMessages[1] = {
+      ...mockMessages[1],
+      content: 'connector_auth_required connectorSlug=docs',
+      result: { termination_reason: 'connector_auth_required' },
+    }
+    const selectedModel = { name: 'chat', provider: 'test', modelId: 'chat' }
+    const onSendMessageWithModel = jest.fn()
+    const area = (hasMessages = false) => (
+      <MessagesArea
+        currentTaskId={mockTaskSession.selectedTaskDetail?.id}
+        hasMessages={hasMessages}
+        selectedModel={selectedModel}
+        onSendMessageWithModel={onSendMessageWithModel}
+      />
+    )
+    const continueLastMessage = () =>
+      messageBubbleRenderSpy.mock.lastCall?.[0].onContinueConnectorRequest?.(1)
+
+    try {
+      const { rerender } = render(area())
+      const originalCheck = continueLastMessage()
+      expect(getApps).toHaveBeenCalledTimes(1)
+
+      mockTaskSession.selectedTaskDetail = { ...task, id: 708 }
+      rerender(area())
+      mockTaskSession.selectedTaskDetail = task
+      rerender(area())
+      resolveOriginal([connectedApp])
+      await originalCheck
+      expect(onSendMessageWithModel).not.toHaveBeenCalled()
+
+      await continueLastMessage()
+      expect(onSendMessageWithModel).toHaveBeenCalledWith(
+        'hello',
+        selectedModel,
+        [
+          existingContext,
+          expect.objectContaining({ id: 24, context_type: 'attachment', name: 'original.txt' }),
+        ],
+        { preserveDraft: true }
+      )
+
+      const nextQuestion: DisplayMessage = {
+        id: 'user-new',
+        type: 'user',
+        content: 'new question',
+        timestamp: Date.now(),
+        status: 'pending',
+      }
+      mockMessages = [...mockMessages, nextQuestion]
+      messageBubbleRenderSpy.mockClear()
+      rerender(area(true))
+      expect(messageBubbleRenderSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          msg: expect.objectContaining({ subtaskId: 2 }),
+          onContinueConnectorRequest: undefined,
+        })
+      )
+    } finally {
+      getApps.mockRestore()
+    }
   })
 
   it('clears externally rendered actions when the messages area unmounts', () => {
@@ -328,6 +482,9 @@ describe('MessagesArea memoization', () => {
 
   it.each([403, 404])('removes stale actions on %s and restores working export', async status => {
     mockTaskSession.selectedTaskDetail = { id: 707, title: 'Task 707', status: 'COMPLETED' }
+    mockTaskSession.taskState = createTaskStateSnapshot({
+      historyBefore: { id: 1, message_id: 50, created_at: '2026-01-01T00:00:00' },
+    })
     const user = userEvent.setup()
     function ChatHost({ error }: { error: number | null }) {
       const [actions, setActions] = React.useState<React.ReactNode>(null)
@@ -337,7 +494,10 @@ describe('MessagesArea memoization', () => {
           {error ? (
             <div role="alert">Task error {error}</div>
           ) : (
-            <MessagesArea onShareButtonRender={setActions} />
+            <MessagesArea
+              onShareButtonRender={setActions}
+              currentTaskId={mockTaskSession.selectedTaskDetail?.id}
+            />
           )}
         </>
       )
@@ -345,7 +505,14 @@ describe('MessagesArea memoization', () => {
     const { rerender } = render(<ChatHost error={null} />)
     await user.click(screen.getByTestId('message-export-menu'))
     await user.click(screen.getByRole('menuitem', { name: 'chat:export.export_pdf' }))
-    expect(screen.getByRole('dialog', { name: 'Export messages' })).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Export messages' })).toHaveAttribute(
+      'data-partial',
+      'true'
+    )
+
+    mockTaskSession.selectedTaskDetail = { id: 708, title: 'Task 708', status: 'COMPLETED' }
+    rerender(<ChatHost error={null} />)
+    expect(screen.queryByRole('dialog', { name: 'Export messages' })).not.toBeInTheDocument()
 
     mockTaskSession.selectedTaskDetail = null
     rerender(<ChatHost error={status} />)

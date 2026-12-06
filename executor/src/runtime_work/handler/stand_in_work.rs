@@ -16,6 +16,18 @@ use sha2::{Digest, Sha256};
 const CONFIRM_CONNECTION_WORK_ONCE: &str = "The owner requested native confirmation for this run only. Continue only the unfinished operation in this original work. Read its existing source context and execution history first. Do not resend anything already sent, do not replay all received messages, and never retry an unknown delivery. Prepare the exact recipient and complete contents and invoke the tool so the owner can confirm that specific operation. This does not change the source's persistent authorization.";
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn read_reconciled_stand_in_messages(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        work: &mut Value,
+    ) -> Result<Vec<Value>, AppIpcError> {
+        self.reconcile_connection_dispatch(store, user, work)?;
+        store
+            .stand_in_messages(user, work["id"].as_str().unwrap_or_default())
+            .map_err(settings_error)
+    }
+
     pub(super) fn reconcile_connection_dispatch(
         &self,
         store: &LocalTaskStore,
@@ -306,17 +318,16 @@ impl RuntimeWorkRpcHandler {
         let settings = store
             .personal_stand_in(user, &self.device_id)
             .map_err(settings_error)?;
-        let mut items = store
+        let items = store
             .list_stand_in_work(user, payload["roleId"].as_str())
             .map_err(settings_error)?;
-        for work in &mut items {
-            self.reconcile_connection_dispatch(&store, user, work)?;
-        }
         let mut visible_items: Vec<VisibleWork> = Vec::with_capacity(items.len());
-        for work in items {
-            let messages = store
-                .stand_in_messages(user, work["id"].as_str().unwrap_or_default())
-                .map_err(settings_error)?;
+        for mut work in items {
+            let messages = match self.read_reconciled_stand_in_messages(&store, user, &mut work) {
+                Ok(messages) => messages,
+                Err(error) if error.code == "stand_in_incomplete_dispatch" => continue,
+                Err(error) => return Err(error),
+            };
             if let Some(visible) = project_visible_work(&settings, work, messages) {
                 visible_items.push(visible);
             }
@@ -600,12 +611,6 @@ impl RuntimeWorkRpcHandler {
             .map(|message| json!({"recordId":message["recordId"],"source":message["source"]}))
             .collect::<Vec<_>>());
         set_connection_message_presentation(&mut payload, &pending);
-        if let Some(instructions) = instructions {
-            payload["message"] = json!(format!(
-                "{}\n\n{instructions}",
-                payload["message"].as_str().unwrap_or_default()
-            ));
-        }
         store
             .update_stand_in_dispatch(user, work_id, &ids, "sending", None)
             .map_err(settings_error)?;
@@ -945,7 +950,7 @@ mod tests {
         assert_eq!(visible.messages, vec![email_message]);
         assert_eq!(visible.work["latestMessage"]["recordId"], "mail-record");
         assert_eq!(visible.work["messageCount"], 1);
-        assert_eq!(visible.work["title"], "email content");
+        assert_eq!(visible.work["title"], "Connected work");
         assert!(!visible.work.to_string().contains("old-account"));
 
         let hidden = json!({
@@ -1005,7 +1010,7 @@ mod tests {
             .list_connection_stand_in_work(json!({"userId":7}))
             .unwrap();
         let task = &result["items"][0]["task"];
-        assert_eq!(task["title"], "current mailbox content");
+        assert_eq!(task["title"], "Mailbox");
         assert_eq!(task["runtimeHandle"]["origin"]["workId"], work["id"]);
         assert!(task["runtimeHandle"].get("executionRequest").is_none());
         assert!(task.get("executionState").is_none());
@@ -1076,7 +1081,7 @@ mod tests {
             .ingest_stand_in_message(
                 7,
                 "review",
-                &json!({"id":"group","kind":"group","profile":"corp:user"}),
+                &json!({"id":"group","kind":"group","profile":"corp:user","name":"Review group"}),
                 &json!({"id":"one","text":"Review"}),
                 None,
             )
@@ -1096,7 +1101,7 @@ mod tests {
             reads,
             "Polling must not clone the full task history"
         );
-        assert_eq!(result["items"][0]["task"]["title"], "Review");
+        assert_eq!(result["items"][0]["task"]["title"], "Review group");
         assert_eq!(
             result["items"][0]["task"]["runtimeHandle"]["origin"]["standInId"],
             "review"

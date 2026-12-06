@@ -147,7 +147,7 @@ class TaskRequestBuilder:
         # to avoid repeated database queries while keeping per-shell isolation.
         self._cached_shell_info: dict[tuple[int, str, str], dict] = {}
         self._cached_ghost_chains: dict[
-            tuple[int, str, str], list[tuple[Kind, Ghost]]
+            tuple[int, str, str, bool], list[tuple[Kind, Ghost]]
         ] = {}
         self._cached_ghost_capabilities: dict[
             tuple[int, str, str], MergedGhostCapabilities
@@ -157,11 +157,18 @@ class TaskRequestBuilder:
         self,
         bot: Kind,
         team: Kind,
+        *,
+        allow_invalid_base: bool = False,
     ) -> list[tuple[Kind, Ghost]]:
         """Return base Ghost first and the bot's own Ghost last."""
         bot_crd = Bot.model_validate(bot.json)
         ghost_ref = bot_crd.spec.ghostRef
-        cache_key = (team.user_id, ghost_ref.namespace, ghost_ref.name)
+        cache_key = (
+            team.user_id,
+            ghost_ref.namespace,
+            ghost_ref.name,
+            allow_invalid_base,
+        )
         ghost_cache = getattr(self, "_cached_ghost_chains", None)
         if ghost_cache is None:
             ghost_cache = {}
@@ -174,6 +181,7 @@ class TaskRequestBuilder:
             self.db,
             owner_user_id=team.user_id,
             ghost_ref=ghost_ref,
+            allow_invalid_base=allow_invalid_base,
         )
         ghost_cache[cache_key] = chain
         return chain
@@ -238,6 +246,7 @@ class TaskRequestBuilder:
         use_secondary_model_for_generation_chat: Optional[bool] = None,
         team_member_prompt: Optional[str] = None,
         web_runtime_guidance: bool = False,
+        include_runner_policies: bool = False,
         user_generation: Optional[dict[str, Any]] = None,
     ) -> ExecutionRequest:
         """Build ExecutionRequest from database models.
@@ -276,6 +285,7 @@ class TaskRequestBuilder:
                 while Chat mode uses the secondary model.
             team_member_prompt: Optional additional prompt from team member
             web_runtime_guidance: Whether to inject Wegent web UI runtime guidance
+            include_runner_policies: Return lead Bot routing for executor materialization
 
         Returns:
             ExecutionRequest ready for dispatch
@@ -446,6 +456,7 @@ class TaskRequestBuilder:
                 if model_resolution.get("used_secondary_model")
                 else runtime_model_config
             ),
+            **({"include_runner_policies": True} if include_runner_policies else {}),
             **({"stage_member": stage_member} if stage_member else {}),
         )
 
@@ -457,6 +468,12 @@ class TaskRequestBuilder:
             and bot_config
             and bot_config[0].get("shell_type") in {"ClaudeCode", "Codex"}
         )
+        leader_config = bot_config[0] if bot_config else {}
+        leader_refs = leader_config.get("skill_refs") or {}
+        configured_leader_skills = {
+            name: (leader_refs.get(name) or {}).get("skill_id")
+            for name in leader_config.get("skills") or []
+        }
         self._merge_runtime_skills(
             bot_configs=bot_config[:1] if native_coordinate else bot_config,
             resolved_skills=resolved_skills,
@@ -531,6 +548,15 @@ class TaskRequestBuilder:
         if bot_config:
             shell_type = bot_config[0].get("shell_type", "")
             if shell_type in {"ClaudeCode", "Codex"}:
+                manual_codex_team = (
+                    shell_type == "Codex"
+                    and native_coordinate
+                    and len(bot_config) > 1
+                    and any(
+                        config.get("capability_mode") != "follow_device"
+                        for config in bot_config
+                    )
+                )
                 if native_coordinate:
                     bot_config[0]["native_capability_scope"] = "bot"
                     for member in bot_config[1:]:
@@ -544,9 +570,29 @@ class TaskRequestBuilder:
                             user=user,
                         )
                         self._sync_skill_refs_to_bot_configs([member], member_refs)
+                        if manual_codex_team and not has_local_device:
+                            self._attach_selected_connector_skill_servers(
+                                [
+                                    skill
+                                    for skill in member_skills
+                                    if "mcpServers" not in skill
+                                ],
+                                list(member_refs),
+                            )
                         self._prepare_mcp_for_coding_executor(member, member_skills)
+                if manual_codex_team and not has_local_device:
+                    self._attach_selected_connector_skill_servers(
+                        [
+                            skill
+                            for skill in resolved_skills
+                            if "mcpServers" not in skill
+                            and configured_leader_skills.get(skill["name"])
+                            in (None, skill.get("skill_id"))
+                        ],
+                        list(configured_leader_skills),
+                    )
                 self._prepare_mcp_for_coding_executor(bot_config[0], resolved_skills)
-                if not has_local_device:
+                if not has_local_device and not manual_codex_team:
                     self._attach_connector_mcp_for_coding_shell(
                         bot_config[0],
                         user=user,
@@ -1065,6 +1111,18 @@ class TaskRequestBuilder:
             return request
 
         bot_config = request.bot[0]
+        if (
+            request.collaboration_model == "coordinate"
+            and len(request.bot) > 1
+            and bot_config.get("shell_type") == "Codex"
+            and bot.json.get("spec", {}).get("ghostRef")
+        ):
+            latest = self._get_bot_ghost_capabilities(bot, team).exclusive_resources
+            if latest:
+                # Initial MCP grants are still present alongside the new Skills.
+                bot_config["exclusive_resources"] = list(
+                    dict.fromkeys([*bot_config.get("exclusive_resources", []), *latest])
+                )
         existing_bot_skills = set(bot_config.get("skills", []))
         for skill_name in missing_skill_names:
             if skill_name not in existing_bot_skills:
@@ -2177,7 +2235,7 @@ class TaskRequestBuilder:
                 # configuration working instead of forcing a re-authorization.
                 configured_server = None
                 connector_connected = False
-                skill_data["connector_slug"] = str(service["connector_slug"])
+                slug = str(service["connector_slug"])
                 if user:
                     configured_server = user_mcp_service.get_enabled_mcp_server(
                         getattr(user, "preferences", None),
@@ -2187,13 +2245,18 @@ class TaskRequestBuilder:
                 user_id = getattr(user, "id", None)
                 if user_id is not None:
                     from app.services.connector_apps import connector_app_service
+                    from app.services.connector_builtin_apps import (
+                        resolve_builtin_connector_slug,
+                    )
 
-                    available, _ = connector_app_service.split_by_availability(
+                    available, pending = connector_app_service.split_by_availability(
                         self.db, user
                     )
-                    connector_connected = any(
-                        app.slug == str(service["connector_slug"]) for app in available
+                    slug = resolve_builtin_connector_slug(
+                        self.db, slug, [*available, *pending]
                     )
+                    connector_connected = any(app.slug == slug for app in available)
+                skill_data["connector_slug"] = slug
                 skill_data["connector_available"] = connector_connected
                 # Once the connector app is authorized it owns the tool surface;
                 # keeping both paths would expose every tool twice.
@@ -2345,6 +2408,7 @@ class TaskRequestBuilder:
         user_name: str = "",
         task_id: int | None = None,
         stage_member: TeamMember | None = None,
+        include_runner_policies: bool = False,
     ) -> list[dict]:
         """Build bot configuration list.
 
@@ -2416,23 +2480,42 @@ class TaskRequestBuilder:
             ghost_skills = []
             ghost_skill_refs = {}
             ghost_plugins = []
+            ghost_exclusive_resources = []
+            ghost_preload_skills = []
 
-            if (
-                bot_spec
-                and bot_spec.ghostRef
-                and bot_spec.capability_mode != "follow_device"
-            ):
-                merged = self._get_bot_ghost_capabilities(bot, team)
-                ghost_skill_refs = {
-                    name: ref.model_dump() for name, ref in merged.skill_refs.items()
-                }
-
-                ghost_mcp_servers = [
-                    {"name": name, **config}
-                    for name, config in merged.mcp_servers.items()
-                ]
-                ghost_skills = list(merged.skills)
-                ghost_plugins = list(merged.plugins)
+            if bot_spec.ghostRef:
+                if bot_spec.capability_mode == "follow_device":
+                    try:
+                        chain = self._get_bot_ghost_chain(
+                            bot, team, allow_invalid_base=True
+                        )
+                    except ValueError:
+                        logger.warning(
+                            "Could not load Ghost resource declarations for follow-device bot=%s",
+                            bot.name,
+                        )
+                    else:
+                        ghost_exclusive_resources = list(
+                            dict.fromkeys(
+                                resource
+                                for _, ghost in chain
+                                for resource in ghost.spec.exclusive_resources
+                            )
+                        )
+                else:
+                    merged = self._get_bot_ghost_capabilities(bot, team)
+                    ghost_exclusive_resources = merged.exclusive_resources
+                    ghost_skill_refs = {
+                        name: ref.model_dump()
+                        for name, ref in merged.skill_refs.items()
+                    }
+                    ghost_mcp_servers = [
+                        {"name": name, **config}
+                        for name, config in merged.mcp_servers.items()
+                    ]
+                    ghost_skills = list(merged.skills)
+                    ghost_plugins = list(merged.plugins)
+                    ghost_preload_skills = list(merged.preload_skills)
 
             # Resolve agent_config from model binding
             if runtime_model_config:
@@ -2479,13 +2562,20 @@ class TaskRequestBuilder:
                 ),
                 "mcp_servers": ghost_mcp_servers,
                 "plugins": ghost_plugins,
+                "exclusive_resources": ghost_exclusive_resources,
                 "skills": ghost_skills,
                 "skill_refs": ghost_skill_refs,
-                "preload_skills": (list(merged.preload_skills) if ghost_skills else []),
+                "preload_skills": ghost_preload_skills if ghost_skills else [],
                 "capability_mode": bot_spec.capability_mode,
                 "role": member.role if member and member.role else "worker",
                 "base_image": base_image,
             }
+            if include_runner_policies and not bot_configs:
+                # The coordinator resolves routing from the lead Bot on the selected executor.
+                for key in ("execution_policy", "model_policy"):
+                    policy = getattr(bot_spec, key)
+                    if policy is not None:
+                        bot_config[key] = policy.model_dump(exclude_none=True)
             bot_configs.append(bot_config)
 
         # If no members, create default bot config
@@ -2870,6 +2960,7 @@ class TaskRequestBuilder:
             return [], [], []
         from app.services.execution.connector_guidance import (
             connector_authorization_link,
+            connector_keywords_match,
         )
 
         skill_apps = self._authorized_lazy_connector_apps(user)
@@ -2889,7 +2980,7 @@ class TaskRequestBuilder:
             if app.description:
                 description = f"{description} {app.description}"
             authorization_link = connector_authorization_link(app.slug)
-            matched = self._connector_keywords_match(prompt_text, app.keywords)
+            matched = connector_keywords_match(app, prompt_text)
             config = {
                 "name": skill_name,
                 "sandbox_deploy": False,
@@ -3035,6 +3126,8 @@ class TaskRequestBuilder:
         Placeholders match the runtime Skill pattern, so the executor resolves
         the backend URL and task token for its own network position.
         """
+        from app.services.execution.connector_guidance import connector_keywords_match
+
         headers = {"Authorization": "Bearer ${{task_token}}"}
         # Compact lazy discovery belongs to the Rust-owned public MCP route,
         # not the Python internal alias, which exposes direct tools only.
@@ -3066,7 +3159,7 @@ class TaskRequestBuilder:
                 }
             )
         for app in lazy_apps:
-            matched = self._connector_keywords_match(prompt_text, app.keywords)
+            matched = connector_keywords_match(app, prompt_text)
             if shell_type == "ClaudeCode" and not matched:
                 continue
             app_headers = {**headers, "X-Connector-App": app.slug}
@@ -3084,15 +3177,6 @@ class TaskRequestBuilder:
                 }
             )
         return servers
-
-    @staticmethod
-    def _connector_keywords_match(text: str, keywords: list[str]) -> bool:
-        """Match one keyword phrase; spaces require every term to be present."""
-        for keyword in keywords or []:
-            terms = [term for term in keyword.casefold().split() if term]
-            if terms and all(term in text for term in terms):
-                return True
-        return False
 
     @staticmethod
     def _extract_prompt_text(message: Union[str, list]) -> str:

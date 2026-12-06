@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { lstat, mkdir, readFile, readlink, rm, writeFile } from 'node:fs/promises'
+import { lstat, readFile, readlink, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { rejectModelWebSocketUpgrade } from './reject-model-upgrade.mjs'
@@ -40,7 +40,7 @@ async function authFileMetadata(path) {
 export function createCloudConfigModelService({ readUsage } = {}) {
   let server
   let codexHome
-  let nativeHome
+  const homes = new Map()
   let unavailable = false
   let bootstrapBundles = 0
   let bundleFailures = 0
@@ -53,24 +53,34 @@ export function createCloudConfigModelService({ readUsage } = {}) {
   const releases = new Set()
 
   return {
-    plan(marker, responses = [{}]) {
-      const rounds = responses.map(response => {
-        let release
-        const held = response.hold
-          ? new Promise(resolve => {
-              release = resolve
-              releases.add(resolve)
+    plan(marker, responses = [{}], target = 'local') {
+      const rounds =
+        typeof responses === 'function'
+          ? []
+          : responses.map(response => {
+              let release
+              const held = response.hold
+                ? new Promise(resolve => {
+                    release = resolve
+                    releases.add(resolve)
+                  })
+                : null
+              return { ...response, held, release }
             })
-          : null
-        return { ...response, held, release }
-      })
-      const plan = { marker, rounds, count: 0, calls: [] }
+      const plan = {
+        marker,
+        rounds,
+        count: 0,
+        calls: [],
+        target,
+        respond: typeof responses === 'function' ? responses : undefined,
+      }
       plans.set(marker, plan)
       return plan
     },
-    async prepareApp({ appEnvironment, codexHome: home, control }) {
-      codexHome = home
-      server = createServer(async (request, response) => {
+    async prepareApp({ appEnvironment, codexHome: home, control, target = 'local' }) {
+      if (target === 'local') codexHome = home
+      server ??= createServer(async (request, response) => {
         if (request.method === 'POST' && request.url === '/oauth/token') {
           const body = await readRequestBody(request)
           assert.equal(body.grant_type, 'refresh_token')
@@ -127,11 +137,12 @@ export function createCloudConfigModelService({ readUsage } = {}) {
         response.writeHead(200, { 'content-type': 'application/json' })
         response.end('{}')
       })
-      server.listen(0, '127.0.0.1')
-      await once(server, 'listening')
+      if (!server.listening) {
+        server.listen(0, '127.0.0.1')
+        await once(server, 'listening')
+      }
 
-      nativeHome = join(appEnvironment.HOME, '.codex')
-      await mkdir(nativeHome, { recursive: true })
+      homes.set(target, { home, nativeHome: join(appEnvironment.HOME, '.codex') })
       const claims = Buffer.from(
         JSON.stringify({
           email: 'cloud-config-recovery@example.test',
@@ -144,8 +155,9 @@ export function createCloudConfigModelService({ readUsage } = {}) {
           },
         })
       ).toString('base64url')
+      // The scenario starts with a subscription already signed in to Wework.
       await writeFile(
-        join(nativeHome, 'auth.json'),
+        join(home, 'auth.json'),
         JSON.stringify({
           auth_mode: 'chatgpt',
           tokens: {
@@ -157,18 +169,14 @@ export function createCloudConfigModelService({ readUsage } = {}) {
           last_refresh: new Date().toISOString(),
         })
       )
-      // Let production create and own the managed link/copy on every platform.
-      await rm(join(codexHome, 'auth.json'), { force: true })
-      appEnvironment.CODEX_HOME = nativeHome
-      appEnvironment.WEWORK_E2E_NATIVE_CODEX_HOME = nativeHome
       appEnvironment.CODEX_REFRESH_TOKEN_URL_OVERRIDE = `http://127.0.0.1:${server.address().port}/oauth/token`
       // This checkpoint selects its configured native provider through real RPC.
       // Avoid unrelated custom catalog reconciliation: its restart endpoint must
       // preflight model/list, which would consume the failure before thread/resume.
       appEnvironment.WEWORK_E2E_SEED_LOCAL_MODELS = 'false'
       delete appEnvironment.OPENAI_API_KEY
-      const configPath = join(codexHome, 'config.toml')
-      const config = await readFile(configPath, 'utf8')
+      const configPath = join(home, 'config.toml')
+      const config = (await readFile(configPath, 'utf8')).replace(/^chatgpt_base_url = .*\n/m, '')
       await writeFile(
         configPath,
         `openai_base_url = "${control.url}/backend-api/codex"\nchatgpt_base_url = "http://127.0.0.1:${server.address().port}/backend-api/"\n${config}`
@@ -204,18 +212,26 @@ export function createCloudConfigModelService({ readUsage } = {}) {
         return true
       }
       const serialized = JSON.stringify(body)
-      const plan = [...plans.values()].reverse().find(value => serialized.includes(value.marker))
+      const plan = [...plans.values()]
+        .reverse()
+        .find(
+          value =>
+            (value.promptCacheKey === undefined || value.promptCacheKey === body.prompt_cache_key) &&
+            serialized.includes(value.marker)
+        )
       assert.ok(plan, 'A foreground model request did not belong to the recovery fixture')
-      const round = plan.rounds[plan.count++]
+      const round = plan.respond ? { events: plan.respond(body) } : plan.rounds[plan.count]
+      plan.count += 1
       assert.ok(round, `Unexpected model continuation for ${plan.marker}: ${plan.count}`)
       plan.calls.push({ body, at: Date.now() })
       const subscription = url.pathname === '/backend-api/codex/responses'
       if (subscription) {
+        const { home, nativeHome } = homes.get(plan.target)
         const [nativeAuth, managedAuth, nativeMarker, managedMarker] = await Promise.all([
           authFileMetadata(join(nativeHome, 'auth.json')),
-          authFileMetadata(join(codexHome, 'auth.json')),
+          authFileMetadata(join(home, 'auth.json')),
           authFileMetadata(join(nativeHome, '.wework-managed-auth')),
-          authFileMetadata(join(codexHome, '.wework-managed-auth')),
+          authFileMetadata(join(home, '.wework-managed-auth')),
         ])
         const snapshot = {
           marker: plan.marker,
@@ -256,12 +272,13 @@ export function createCloudConfigModelService({ readUsage } = {}) {
       await round.beforeComplete?.()
       response.end(
         createSse([
-          ...(round.tool
-            ? selectedToolCall(
-                `${id}-tool`,
-                selectTool(body, round.tool.name, round.tool.arguments)
-              )
-            : [assistantMessage(round.text ?? `${plan.marker}_COMPLETE`)]),
+          ...(round.events ??
+            (round.tool
+              ? selectedToolCall(
+                  `${id}-tool`,
+                  selectTool(body, round.tool.name, round.tool.arguments)
+                )
+              : [assistantMessage(round.text ?? `${plan.marker}_COMPLETE`)])),
           responseCompleted(id),
         ])
       )

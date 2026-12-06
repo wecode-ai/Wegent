@@ -4,8 +4,7 @@
 
 use super::*;
 use crate::runtime_work::response::{
-    local_task_json, RuntimeSupervisorCompletionReview, RuntimeSupervisorState,
-    RuntimeSupervisorSuggestion,
+    RuntimeSupervisorCompletionReview, RuntimeSupervisorState, RuntimeSupervisorSuggestion,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -178,7 +177,10 @@ impl RuntimeWorkRpcHandler {
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
-                for link in handler.local_task_links(false) {
+                for link in handler
+                    .store
+                    .list_filtered_task_summaries(false, |task| task.supervisor.is_some())
+                {
                     if supervisor_needs_scheduled_check(
                         &link,
                         handler.is_busy_local_task(&link.local_task_id),
@@ -460,10 +462,10 @@ impl RuntimeWorkRpcHandler {
             .timeout(SUPERVISOR_EVALUATION_TIMEOUT)
             .build()
             .map_err(|error| error.to_string())?
-            .post(format!(
-                "{}/api/model-runtime/responses",
-                connection.backend_url.trim_end_matches('/')
-            ))
+            .post(crate::agents::runtime_capabilities::api_url(
+                &connection.backend_url,
+                "/api/model-runtime/responses",
+            )?)
             .bearer_auth(connection.auth_token)
             .json(&json!({
                 "model": model_ref["name"],
@@ -598,6 +600,7 @@ impl RuntimeWorkRpcHandler {
         );
         let ephemeral = runtime_task_uses_ephemeral_codex_thread(link);
         self.spawn_turn(SpawnTurnRequest {
+            scoped_followup: None,
             platform_command: None,
             task_kind: None,
             local_task_id: local_task_id.to_owned(),
@@ -641,7 +644,7 @@ impl RuntimeWorkRpcHandler {
             "runtime.supervisor.updated",
             local_task_id,
             &request,
-            json!({"supervisor": link.supervisor.clone(), "task": local_task_json(link)}),
+            json!({"supervisor": link.supervisor.clone(), "task": self.local_task_json_with_permissions(link)}),
         );
     }
 }
@@ -1055,6 +1058,7 @@ fn truncate_visible_tail(value: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime_work::response::local_task_json;
 
     #[test]
     fn correction_request_preserves_the_original_execution_route_and_capabilities() {

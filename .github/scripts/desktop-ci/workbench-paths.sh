@@ -1,69 +1,60 @@
+select_stand_in_work_checkpoints() {
+  select_target "cloud:stand-in-identities"
+  select_target "cloud:stand-in-connections"
+  select_target "cloud:stand-in-git"
+  select_target "cloud:stand-in-mcp"
+  select_target "cloud:stand-in-cli"
+  select_target "cloud:stand-in-plugin-bridge"
+  select_target "cloud:stand-in-alternate-source"
+  select_target "cloud:stand-in-action-confirmation"
+  select_target "cloud:stand-in-email"
+  select_target "cloud:stand-in-list-confirmation"
+  select_target "cloud:stand-in-profile"
+  select_target "cloud:stand-in-telemetry"
+  select_target "cloud:stand-in"
+  select_target "cloud:stand-in-workspace"
+}
+
 classify_workbench_path() {
   local path="$1"
 
   case "$path" in
     wework/e2e/desktop/scenarios/stand-in-email.scenario.mjs|wework/e2e/desktop/modules/real-mail-server.mjs|wework/src/features/todo/StandInEmailConnections*|wework/dsh/connection-runtime/email*)
-      select_target "core:stand-in-email"
+      select_target "cloud:stand-in-email"
       return
       ;;
     wework/e2e/desktop/scenarios/stand-in-identities.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-action-confirmation.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-list-confirmation.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-profile.scenario.mjs|wework/src/features/todo/StandInConnectionSettings*|wework/src/features/todo/StandInDeviceSelect*|wework/src/features/todo/StandInMemory*|wework/src/features/todo/StandInConversation*|wework/src/features/todo/StandInWork*|wework/src/features/todo/StandInPrimaryProfile*|wework/src/features/todo/StandInProposal*|wework/src/features/todo/StandInDingTalkConnections*|wework/src/features/todo/StandInSourceConnections*|wework/e2e/desktop/scenarios/stand-in-connections.scenario.mjs|wework/dsh/connection-*/*|wework/dsh/plugin-runtime/connections*|wework/dsh/plugin-runtime/connection-dependencies*|wework/dsh/plugin-runtime/connection-tools*|executor/src/runtime_work/connection_cli.rs|executor/src/runtime_work/connection_dependencies.rs|wework/e2e/desktop/scenarios/stand-in-cli.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-plugin-bridge.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-alternate-source.scenario.mjs|wework/e2e/desktop/fixtures/connection-source/*|executor/src/agents/codex/connection_mcp.rs|executor/src/runtime_work/connection_mcp*|wework/e2e/desktop/scenarios/stand-in-mcp.scenario.mjs|executor/src/runtime_work/connection_host.rs|executor/src/runtime_work/handler/connections.rs|wework/src/features/todo/useStandInInbox*|executor/src/runtime_work/handler/stand_in_conversations.rs|executor/src/runtime_work/handler/stand_in_dingtalk_work.rs|executor/src/runtime_work/handler/stand_in_work.rs|executor/src/runtime_work/handler/stand_in_ingress.rs|executor/src/task_runtime/stand_in_memories.rs|executor/src/runtime_work/handler/stand_in_memory.rs|executor/src/task_runtime/stand_in_inbox.rs|executor/src/task_runtime/stand_in_proposals.rs)
-      select_target "core:stand-in-identities"
-      select_target "core:stand-in-connections"
-      select_target "core:stand-in-git"
-      select_target "core:stand-in-mcp"
-      select_target "core:stand-in-cli"
-      select_target "core:stand-in-plugin-bridge"
-      select_target "core:stand-in-alternate-source"
-      select_target "core:stand-in-action-confirmation"
-      select_target "core:stand-in-email"
-      select_target "core:stand-in-list-confirmation"
-      select_target "core:stand-in-profile"
-      select_target "core:stand-in-telemetry"
-      select_target "core:stand-in"
-      select_target "core:stand-in-workspace"
+      select_stand_in_work_checkpoints
       return
       ;;
-    wework/e2e/desktop/scenarios/stand-in-automation-assignment.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-assignment-notifications.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-assignment-suite.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-assignment-recovery.scenario.mjs|wework/e2e/desktop/modules/stand-in-round-assignment.mjs|wework/e2e/desktop/modules/stand-in-workspace-recovery.mjs)
-      select_target "core:stand-in-assignment-notifications"
+    wework/e2e/desktop/scenarios/stand-in-automation-assignment.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-assignment-notifications.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-assignment-suite.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-assignment-recovery.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-issue-conversations.scenario.mjs|wework/e2e/desktop/modules/stand-in-round-assignment.mjs|wework/e2e/desktop/modules/stand-in-workspace-recovery.mjs|wework/src/features/todo/StandInRoutineIssueDelegationSettings*|wework/src/features/todo/StandInIssueDelegatedWork*)
+      select_target "cloud:stand-in-assignment-notifications"
       return
       ;;
     wework/e2e/desktop/scenarios/stand-in-personal-task.scenario.mjs)
-      select_target "core:stand-in-personal-task"
+      select_target "cloud:stand-in-personal-task"
       return
       ;;
 
     wework/e2e/desktop/scenarios/telemetry-policy.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-telemetry.scenario.mjs)
-      select_target "core:stand-in-telemetry"
+      select_target "cloud:stand-in-telemetry"
       return
       ;;
     wework/e2e/desktop/scenarios/stand-in-permissions.scenario.mjs)
-      select_target "core:stand-in-permissions"
+      select_target "cloud:stand-in-permissions"
       return
       ;;
     wework/e2e/desktop/scenarios/stand-in-project-enable.scenario.mjs|wework/src/features/todo/StandInOverviewPage*|wework/src/features/todo/StandInProjectSetup*|wework/src/features/todo/usePersonalStandIn*|wework/src/api/personalStandIn.ts|wework/e2e/desktop/scenarios/stand-in-controls.scenario.mjs|wework/e2e/desktop/scenarios/stand-in.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-cloud.scenario.mjs|wework/e2e/desktop/scenarios/stand-in-workspace.scenario.mjs|wework/src/features/todo/StandInComposer*|wework/src/features/todo/StandInSettingsPage*|wework/src/features/todo/useStandInModels*|wework/src/features/todo/IssueStandInControl*|wework/src/features/todo/StandInIcon.tsx|wework/src/features/todo/useStandInProjects.ts|wework/src/features/todo/useStandInProjects.test.tsx|wework/src/features/todo/StandInPopover.tsx|wework/src/features/todo/StandInPopover.test.tsx|wework/src/api/standIn.ts|wework/src/api/standIn.test.ts|executor/src/runtime_work/handler/stand_in.rs|executor/src/task_runtime/stand_in.rs)
-      select_target "core:stand-in"
-      select_target "core:stand-in-identities"
-      select_target "core:stand-in-connections"
-      select_target "core:stand-in-git"
-      select_target "core:stand-in-mcp"
-      select_target "core:stand-in-cli"
-      select_target "core:stand-in-plugin-bridge"
-      select_target "core:stand-in-alternate-source"
-      select_target "core:stand-in-action-confirmation"
-      select_target "core:stand-in-email"
-      select_target "core:stand-in-list-confirmation"
-      select_target "core:stand-in-profile"
-      select_target "core:stand-in-telemetry"
-      select_target "core:stand-in-workspace"
-      select_target "core:stand-in-controls"
-      select_target "core:stand-in"
-      select_target "core:stand-in-cloud"
-      select_target "core:stand-in-assignment-notifications"
-      select_target "core:stand-in-personal-task"
-      select_target "core:stand-in-permissions"
+      select_stand_in_work_checkpoints
+      select_target "cloud:stand-in-controls"
+      select_target "cloud:stand-in-cloud"
+      select_target "cloud:stand-in-assignment-notifications"
+      select_target "cloud:stand-in-personal-task"
+      select_target "cloud:stand-in-permissions"
       return
       ;;
-    wework/e2e/desktop/modules/workspace-agent-setup.mjs)
+    wework/e2e/desktop/modules/workspace-agent-setup.mjs | \
+      wework/e2e/desktop/modules/issue-execution-activity-order.mjs)
       select_target "core:collaboration-local-agent-dispatch"
       select_target "core:collaboration-remote-agent-dispatch"
       return
@@ -75,6 +66,7 @@ classify_workbench_path() {
       return
       ;;
     wework/e2e/desktop/scenarios/collaboration-remote-agent-dispatch.scenario.mjs | \
+      wework/e2e/desktop/modules/queued-issue-delegation-revocation.mjs | \
       wework/e2e/desktop/modules/unconfigured-issue-archive.mjs | \
       wework/e2e/desktop/modules/dispatch-issue-boundary.mjs)
       select_target "core:collaboration-remote-agent-dispatch"
@@ -94,10 +86,6 @@ classify_workbench_path() {
       ;;
     wework/e2e/desktop/scenarios/collaboration-local-group-cancellation.scenario.mjs)
       select_target "core:collaboration-local-group-cancellation"
-      return
-      ;;
-    wework/src/components/layout/DesktopWorkbenchLayout.tsx)
-      select_all_desktop_suites
       return
       ;;
     # Issue comment/reply mention wiring lives in the shared composers and in
@@ -146,7 +134,7 @@ classify_workbench_path() {
       return
       ;;
     wework/src/pages/AutomationsPage* | \
-      wework/src/features/automations/* | \
+      wework/dsh/ui-automations/src/* | \
       wework/src/types/automation.ts)
       select_target "core:project-automation"
       return
@@ -229,7 +217,7 @@ classify_workbench_path() {
       wework/src/components/chat/composer/ProjectWorkBar* | \
       wework/src/components/chat/composer/project-work-bar-utils* | \
       wework/src/components/layout/useWorkbenchPaneEnvironment* | \
-      wework/src/components/settings/WorktreesSettingsPage* | \
+      wework/dsh/ui-git/src/WorktreesSettingsPage* | \
       wework/src/features/workbench/WorkbenchProvider* | \
       wework/src/features/workbench/projectWorkPreferences* | \
       wework/src/features/workbench/useWorkbenchRuntimeTasks* | \
@@ -248,7 +236,7 @@ classify_workbench_path() {
         select_target "core:local-harness"
       fi
       if [[ "$path" == wework/src/api/hybrid/hybridServices* ]]; then
-        select_target "core:stand-in-assignment-notifications"
+        select_target "cloud:stand-in-assignment-notifications"
       fi
       if [[ "$path" == wework/src/features/workbench/WorkbenchProvider* ]]; then
         select_target "core:core-task-flow"
@@ -322,11 +310,13 @@ classify_workbench_path() {
       return
       ;;
     wework/e2e/desktop/scenarios/runtime-input-answer-persistence.scenario.mjs | \
+      wework/e2e/desktop/modules/runtime-input-answer-transport.mjs | \
       wework/e2e/desktop/scenarios/consecutive-questions.scenario.mjs | \
       wework/e2e/desktop/modules/interaction-draft-windows.mjs | \
       wework/e2e/desktop/modules/native-reply-recovery.mjs | \
       wework/e2e/desktop/modules/pending-interactions-tab.mjs)
       select_target "core:runtime-input-answer-persistence"
+      select_target "cloud:conversation-state"
       return
       ;;
 
@@ -381,7 +371,7 @@ classify_workbench_path() {
 
     # Computer use spans the settings UI, Electron-native CUA bridge, and Codex MCP routing.
     wework/electron/src/host/computer-use-service* | \
-      wework/src/components/settings/ComputerUseSettingsPage* | \
+      wework/dsh/ui-core-settings/src/ComputerUseSettingsPage* | \
       wework/src/desktop/computerUse* | \
       wework/src/features/computer-use/* | \
       wework/e2e/desktop/scenarios/computer-use.scenario.mjs | \
@@ -439,7 +429,7 @@ classify_workbench_path() {
       wework/src/components/layout/CentralHarnessTerminal* | \
       wework/src/components/layout/WorkbenchHarnessSelector* | \
       wework/src/components/layout/localHarnessWorkbench* | \
-      wework/src/components/settings/HarnessSettingsPage* | \
+      wework/dsh/ui-core-settings/src/HarnessSettingsPage* | \
       wework/e2e/desktop/scenarios/claude-runtime.scenario.mjs | \
       wework/e2e/desktop/scenarios/local-terminal.scenario.mjs)
       select_target "core:claude-runtime"
@@ -471,13 +461,8 @@ classify_workbench_path() {
       return
       ;;
 
-    # Runtime queue orchestration has an independently bootstrapped checkpoint.
     wework/e2e/desktop/scenarios/workbench-control.scenario.mjs)
       select_catalog_path_targets "$path"
-      return
-      ;;
-    wework/e2e/desktop/scenarios/runtime-task-queue.scenario.mjs)
-      select_target "core:runtime-task-queue"
       return
       ;;
     wework/e2e/desktop/scenarios/codex-invalid-launch-cwd.scenario.mjs | \
@@ -522,7 +507,7 @@ classify_workbench_path() {
     # Git hosting preferences and explicit device synchronization share one
     # independently bootstrapped desktop checkpoint.
     wework/src/api/devices* | \
-      wework/src/components/settings/GitHostingSettingsPage* | \
+      wework/dsh/ui-git/src/GitHostingSettingsPage* | \
       wework/src/types/gitCredentials.ts | \
       wework/e2e/desktop/scenarios/change-request-status.scenario.mjs)
       select_target "core:core-task-flow"
@@ -536,10 +521,10 @@ classify_workbench_path() {
       return
       ;;
     wework/e2e/desktop/scenarios/model-settings.scenario.mjs | \
-      wework/src/components/settings/ProviderSettingsSection* | \
-      wework/src/components/settings/ProviderEditor* | \
-      wework/src/components/settings/ProviderModelFields* | \
-      wework/src/components/settings/ModelSettingsPage* | \
+      wework/dsh/ui-core-settings/src/ProviderSettingsSection* | \
+      wework/dsh/ui-core-settings/src/ProviderEditor* | \
+      wework/dsh/ui-core-settings/src/ProviderModelFields* | \
+      wework/dsh/ui-core-settings/src/ModelSettingsPage* | \
       wework/src/features/model-settings/provider*)
       select_target "core:model-routing"
       return
@@ -571,6 +556,18 @@ classify_workbench_path() {
         "$path" == wework/src/components/chat/composer/ComposerTextarea* || \
         "$path" == wework/src/components/chat/composer/CompactChatComposer* ]]; then
         select_target "core:task-attachments"
+      fi
+      return
+      ;;
+
+    # DSH UI composition verifies that Wework starts empty and gains each
+    # application, route, settings page, and navigation item from plugins.
+    wework/dsh/app-wework/* | \
+      wework/dsh/examples/ui-extension-demo/* | \
+      wework/dsh/ui-*/* | \
+      wework/src/features/dsh-runtime/*)
+      if [[ "$path" != wework/dsh/ui-*/src/* ]] || ! select_catalog_path_targets "$path"; then
+        select_target "plugins:core-dsh-ui-plugin-composition"
       fi
       return
       ;;

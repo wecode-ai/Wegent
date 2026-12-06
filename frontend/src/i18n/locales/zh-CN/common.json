@@ -210,6 +210,8 @@
     "light_mode": "浅色模式",
     "dark_mode": "深色模式",
     "collapse": "缩起侧边栏",
+    "resize": "调整侧边栏宽度",
+    "width_pixels": "{{width}} 像素",
     "expand": "展开侧边栏"
   },
   "theme": {
@@ -596,6 +598,7 @@
     "select_leader": "选择领导者",
     "candidates": "候选人",
     "in_team": "智能体成员",
+    "member_shell_mismatch": "以下成员的执行类型与领导者不同：{{members}}。请选择相同的执行类型，或移除这些成员。",
     "no_data": "没有数据",
     "bot_prompt": "追加提示词",
     "input_bot_prompt": "追加提示词",

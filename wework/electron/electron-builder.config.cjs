@@ -3,6 +3,9 @@ const path = require('node:path')
 const { resolveBuildIdentity } = require('./scripts/build-identity.cjs')
 const macosAppIcon = require('./scripts/macos-app-icon.cjs')
 const bundledComponentLayout = require('./scripts/bundled-component-layout.cjs')
+const {
+  verifyWindowsMigrationExecutorChecksum,
+} = require('./scripts/verify-windows-migration-lock.cjs')
 
 const updateBaseUrl =
   process.env.WEWORK_UPDATE_BASE_URL ||
@@ -32,7 +35,7 @@ module.exports = {
   executableName: identity.executableName,
   compression: 'normal',
   beforePack: macosAppIcon.prepare,
-  afterPack: require('./scripts/verify-windows-migration-lock.cjs'),
+  afterPack: verifyWindowsMigrationExecutorChecksum,
   extraMetadata: {
     weworkCredentialStorageVersion: 3,
     weworkCredentialStorageMode: 'isolated-copy-once',
@@ -112,6 +115,7 @@ module.exports = {
     target: ['nsis'],
   },
   nsis: {
+    ...(!onlineUpdateBuild ? { include: path.resolve(__dirname, 'installer.nsh') } : {}),
     oneClick: false,
     allowElevation: false,
     allowToChangeInstallationDirectory: false,

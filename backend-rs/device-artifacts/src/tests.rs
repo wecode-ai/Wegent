@@ -33,6 +33,109 @@ fn request() -> Value {
 }
 
 #[test]
+fn subscription_snapshot_must_match_declared_size_and_hash() {
+    use sha2::{Digest, Sha256};
+
+    let mut request = request();
+    let report = b"report";
+    request["file_size"] = json!(report.len());
+    request["sha256"] = json!(format!("{:x}", Sha256::digest(report)));
+    let request = models::DeclareRequest::validated(request).unwrap();
+    assert!(files::verify_snapshot(&request, report).is_ok());
+    for changed in [b"other!".as_slice(), b"short"] {
+        assert_eq!(
+            files::verify_snapshot(&request, changed)
+                .unwrap_err()
+                .status(),
+            StatusCode::CONFLICT,
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL 8"]
+async fn subscription_snapshot_is_persisted_atomically_and_owner_scoped() {
+    use brz_mysql::MysqlService;
+    use sha2::{Digest, Sha256};
+
+    let address: std::net::SocketAddr = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")
+        .expect("disposable MySQL address")
+        .parse()
+        .unwrap();
+    assert!(address.ip().is_loopback());
+    let admin = MysqlService::connect(&format!("mysql://root@{address}/mysql?ssl-mode=disabled"))
+        .await
+        .unwrap();
+    let database = format!("artifact_snapshot_{}", std::process::id());
+    admin
+        .execute(format!("CREATE DATABASE {database}"), ())
+        .await
+        .unwrap();
+    let mysql = MysqlService::connect(&format!(
+        "mysql://root@{address}/{database}?ssl-mode=disabled"
+    ))
+    .await
+    .unwrap();
+    for statement in [
+        "CREATE TABLE users (id INT PRIMARY KEY)",
+        "INSERT INTO users VALUES (3)",
+        "CREATE TABLE subtask_contexts (
+            id INT PRIMARY KEY AUTO_INCREMENT, subtask_id BIGINT, user_id INT, context_type VARCHAR(50),
+            name VARCHAR(255), status VARCHAR(20), binary_data LONGBLOB, image_base64 LONGTEXT,
+            extracted_text LONGTEXT, text_length INT, error_message TEXT, type_data JSON,
+            created_at DATETIME, updated_at DATETIME
+        )",
+    ] {
+        mysql.execute(statement, ()).await.unwrap();
+    }
+    let source = models::Source {
+        executor_name: "subscription-executor".to_owned(),
+        executor_namespace: String::new(),
+        workspace_root: "/workspace/original".to_owned(),
+        workspace_binding_id: "a".repeat(64),
+    };
+    let mut id = None;
+    for report in [b"first report".as_slice(), b"updated report"] {
+        let mut request = request();
+        request["file_size"] = json!(report.len());
+        request["sha256"] = json!(format!("{:x}", Sha256::digest(report)));
+        let declaration = repository::declare(
+            &mysql,
+            7,
+            42,
+            3,
+            source.clone(),
+            models::DeclareRequest::validated(request).unwrap(),
+            Some(report.to_vec()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(*id.get_or_insert(declaration.id), declaration.id);
+        let persisted = repository::context(&mysql, declaration.id, 3)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(persisted.type_data.0.stored_snapshot);
+        assert_eq!(
+            persisted.type_data.0.sha256,
+            format!("{:x}", Sha256::digest(report))
+        );
+        assert_eq!(persisted.binary_data, report);
+        assert!(
+            repository::context(&mysql, declaration.id, 9)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    drop(mysql);
+    admin
+        .execute(format!("DROP DATABASE {database}"), ())
+        .await
+        .unwrap();
+}
+
+#[test]
 fn declaration_requires_exact_task_and_user_and_positive_assistant_identity() {
     for (field, value) in [
         ("type", json!("session")),

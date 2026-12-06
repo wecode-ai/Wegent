@@ -64,9 +64,7 @@ it.each(['message-item', null] as const)('restores same-height anchor for %s', i
       <div data-message-id="reply">
         <div data-runtime-item-id="message-item">
           <div data-markdown-chunk-index="2"><p data-scroll-anchor>Other paragraph</p></div>
-          <div data-markdown-chunk-index="3">
-            <div data-markdown-window-placeholder>Saved paragraph</div>
-          </div>
+          <div data-markdown-chunk-index="3" data-markdown-window-placeholder>Saved paragraph</div>
         </div>
         <div data-runtime-item-id="other-item">
           <div data-markdown-chunk-index="3"><p data-scroll-anchor>Other item</p></div>
@@ -147,6 +145,7 @@ it.each(['message-item', null] as const)('restores same-height anchor for %s', i
     scope.onChunkLayout(chunk, true)
     expect(onLayoutChange).not.toHaveBeenCalled()
 
+    chunk.removeAttribute('data-markdown-window-placeholder')
     chunk.innerHTML = '<p data-scroll-anchor>Saved paragraph</p>'
     const paragraph = chunk.querySelector<HTMLElement>('[data-scroll-anchor]')!
     paragraph.getBoundingClientRect = () => new DOMRect(0, 50 + 1880 - viewport.scrollTop, 600, 24)
@@ -251,17 +250,20 @@ it.each(['done', 'streaming'] as const)('restores the visible %s tail in the sam
 })
 
 it('retargets native follow on layout changes and ignores earlier scrollend events', () => {
-  const requestFrame = vi.fn((_callback: FrameRequestCallback) => 1)
+  let nextFrameId = 0
+  const requestFrame = vi.fn((_callback: FrameRequestCallback) => ++nextFrameId)
+  const cancelFrame = vi.fn()
   vi.stubGlobal('requestAnimationFrame', requestFrame)
-  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  vi.stubGlobal('cancelAnimationFrame', cancelFrame)
   const viewport = document.createElement('div')
   let scrollHeight = 640
+  const readScrollHeight = vi.fn(() => scrollHeight)
   const scrollTo = vi.fn(({ top, behavior }: ScrollToOptions) => {
     if (behavior !== 'smooth') viewport.scrollTop = top ?? 0
   })
   Object.defineProperties(viewport, {
     clientHeight: { value: 640 },
-    scrollHeight: { get: () => scrollHeight },
+    scrollHeight: { get: readScrollHeight },
     scrollTo: { value: scrollTo },
   })
   const message = {
@@ -288,7 +290,16 @@ it('retargets native follow on layout changes and ignores earlier scrollend even
     { ...input, messages: [{ ...message, content: 'Start and continue', status: 'streaming' }] },
     ports
   )
-  state.handleContentLayoutChange()
+  expect(requestFrame).toHaveBeenCalledOnce()
+  readScrollHeight.mockClear()
+  // Native scroll and row measurement can arrive before the queued stream layout.
+  state.scroll()
+  state.handleVirtualLayoutChange()
+  expect(readScrollHeight).not.toHaveBeenCalled()
+  expect(scrollTo).not.toHaveBeenCalled()
+  expect(requestFrame).toHaveBeenCalledOnce()
+  requestFrame.mock.lastCall?.[0](16)
+  expect(readScrollHeight).toHaveBeenCalledOnce()
   expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ top: 1360, behavior: 'smooth' })
   expect(state.getSnapshot().virtualAnchorToEnd).toBe(false)
 
@@ -304,9 +315,13 @@ it('retargets native follow on layout changes and ignores earlier scrollend even
   expect(state.getSnapshot().showScrollButton).toBe(false)
 
   scrollHeight += 200
-  state.handleContentLayoutChange()
+  // Without a queued layout, native scroll keeps following immediately.
+  state.scroll()
   expect(scrollTo).toHaveBeenLastCalledWith({ top: 1660, behavior: 'smooth' })
+  state.handleVirtualLayoutChange()
+  const pendingFrameId = nextFrameId
   state.markInput(new WheelEvent('wheel', { deltaY: -40 }))
+  expect(cancelFrame).toHaveBeenCalledWith(pendingFrameId)
   expect(scrollTo).toHaveBeenLastCalledWith({ top: 1460, behavior: 'instant' })
   expect(state.getSnapshot().mode).toBe('read')
   dispose()
@@ -366,6 +381,9 @@ it('restores the bottom immediately after width changes even while streaming', (
 
   scrollHeight = 2000
   state.update({ ...input, messages: [{ ...message, content: 'Start and continue' }] }, ports)
+  state.handleVirtualLayoutChange()
+  expect(requestFrame).not.toHaveBeenCalled()
+  notifyResize()
   requestFrame.mock.lastCall?.[0](16)
   expect(scrollTo).toHaveBeenLastCalledWith({ top: 1360, behavior: 'smooth' })
 
@@ -398,6 +416,8 @@ it('restores the bottom immediately after width changes even while streaming', (
     },
     ports
   )
+  expect(requestFrame).toHaveBeenCalledTimes(previousFrameCount)
+  notifyResize()
   expect(requestFrame).toHaveBeenCalledTimes(previousFrameCount + 1)
   requestFrame.mock.calls[previousFrameCount][0](32)
   expect(scrollTo).toHaveBeenLastCalledWith({ top: 2960, behavior: 'smooth' })

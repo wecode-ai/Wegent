@@ -17,6 +17,7 @@ interface OverviewObservation {
   active: boolean
   saved: PersonalStandInSettings | null | undefined
   settingsRequestKey?: string
+  onSettingsRequestOpened?(key: string): void
   initialProfileId?: string
   entryRequestKey?: number
   entryRoute: string
@@ -30,6 +31,7 @@ interface OverviewObservation {
   closeReview(): void
   closeDetails(): void
   clearConversationSelection(): void
+  openCreateChooser(): void
 }
 interface OverviewSnapshot {
   roleId?: string
@@ -74,14 +76,13 @@ export function createStandInOverviewSource(initial: {
   }
   const listeners = new Set<() => void>()
   let observation: OverviewObservation | undefined
-  let settingsRequest = initial.settingsRequestKey
+  let settingsRequest: string | undefined
   let entryRequest = initial.entryRequestKey
   let generation = 0
   let operation = 0
   let scopeRevision = 0
   const retries = new Map<string, number>()
   let exampleSequence = 0
-  let pressedInPanel = false
   let timer: ReturnType<typeof setTimeout> | undefined
   let releaseSettings: (() => void) | undefined
   let feed:
@@ -178,7 +179,18 @@ export function createStandInOverviewSource(initial: {
         const proposal = await next.api!.proposal(next.userId, next.deviceId!, next.roleId)
         if (generation === revision && listeners.size)
           publish({
-            proposal: proposal && !settled.has(proposal.id) ? proposal : null,
+            proposal:
+              proposal && !settled.has(proposal.id)
+                ? {
+                    ...proposal,
+                    createdAt:
+                      proposal.createdAt ??
+                      (snapshot.proposal?.id === proposal.id
+                        ? snapshot.proposal.createdAt
+                        : undefined) ??
+                      new Date().toISOString(),
+                  }
+                : null,
             proposalError: null,
           })
       } catch (cause) {
@@ -246,24 +258,39 @@ export function createStandInOverviewSource(initial: {
         observation!.rememberProfileTrigger()
         setProfile(snapshot.roleId ? 'role' : 'primary')
       })
+    } else if (new URLSearchParams(search).get('view') === 'create') {
+      owner.requestLeave(() => {
+        if (!ownsScope(owner)) return
+        const current = observation!
+        current.clearConversationSelection()
+        current.closeDetails()
+        setCalendarRequest(0)
+        setRoleId(undefined)
+        setProfile(null)
+        current.openCreateChooser()
+      })
     }
   }
   const consumeRequests = () => {
     const owner = observation!
-    if (settingsRequest !== owner.settingsRequestKey) {
-      settingsRequest = owner.settingsRequestKey
-      if (settingsRequest) {
+    const request = owner.settingsRequestKey
+    if (settingsRequest !== request) {
+      settingsRequest = request
+      if (request) {
         const roleId = owner.initialProfileId === '@primary' ? undefined : owner.initialProfileId
         const profile = owner.initialProfileId === '@primary' ? 'primary' : 'role'
         if (snapshot.profile === profile && snapshot.roleId === roleId) {
-          owner.clearConversationSelection()
+          if (request !== initial.settingsRequestKey) owner.clearConversationSelection()
+          owner.onSettingsRequestOpened?.(request)
         } else {
           owner.requestLeave(() => {
-            if (!ownsScope(owner)) return
-            observation!.clearConversationSelection()
+            const current = observation!
+            if (!ownsScope(owner) || current.settingsRequestKey !== request) return
+            current.clearConversationSelection()
             setRoleId(roleId)
-            observation!.rememberProfileTrigger()
+            current.rememberProfileTrigger()
             setProfile(profile)
+            current.onSettingsRequestOpened?.(request)
           })
         }
       }
@@ -403,14 +430,6 @@ export function createStandInOverviewSource(initial: {
     },
     draftExample: (text: string) =>
       publish({ exampleDraft: { id: ++exampleSequence, text, roleId: snapshot.roleId } }),
-    pressPanel: (inside: boolean) => {
-      pressedInPanel = inside
-    },
-    consumeBackdropClick: () => {
-      const inside = pressedInPanel
-      pressedInPanel = false
-      return !inside
-    },
   }
 }
 

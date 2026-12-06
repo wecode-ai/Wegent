@@ -1,7 +1,13 @@
+import { useStableEvent } from '@/features/workbench/useStableEvent'
+import {
+  useComposerMessageSequence,
+  type ComposerMessageSequenceTarget,
+} from './composer/useComposerMessageSequence'
 import type { CloudProject } from '@/api/deliveries'
 import { Button } from '@/components/ui/button'
 import { X } from 'lucide-react'
 import type { QuickPhrase } from '@/desktop/appPreferences'
+import type { QuickPhraseGroup } from '@wegent/chat-core/composer-quick-phrases'
 import { buildRefinedPluginPrompt, buildTrialTemplatePrompt } from '@/features/plugins/pluginTrial'
 import type { PluginTrialRefinementRequest } from '@/features/plugins/usePluginTrialPromptRefinement'
 import { ReplyPredictionProvider } from '@/features/reply-predictions/ReplyPredictionProvider'
@@ -47,9 +53,13 @@ import { PluginTrialSelectionContext } from '@wegent/collaboration/composer/Plug
 import { PluginTrialTemplateStrip } from '@wegent/collaboration/composer/PluginTrialTemplateStrip'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import type { ProjectWorkBarProps } from '@wegent/collaboration/controls/ProjectWorkBar'
-import type { ModelSelectorCloseReason } from '@wegent/collaboration/controls/model-selector-types'
+import type {
+  ModelSelectorCloseReason,
+  ParallelModelSelection,
+} from '@wegent/collaboration/controls/model-selector-types'
 import {
   forwardRef,
+  useCallback,
   useContext,
   useImperativeHandle,
   useMemo,
@@ -104,6 +114,7 @@ export interface ProjectChatControls {
   errors: Map<string, string>
   contextUsage?: RuntimeContextUsage
   isOptionsLocked: boolean
+  parallelSelection?: ParallelModelSelection
   modelSelectorOpenSignal?: number
   onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
   setSelectedModel: (model: UnifiedModel | null) => void
@@ -123,6 +134,7 @@ export interface ProjectChatControls {
   toggleSkill: (skill: SkillRef) => void
   handleFileSelect: (files: File | File[]) => Promise<void>
   removeAttachment: (attachmentId: number) => Promise<void>
+  releaseAttachmentForScope?: (scope: string, attachmentId: number) => void
   dismissAttachmentError?: (filename: string) => void
   listLocalSkills: () => Promise<LocalDeviceSkill[]>
   listLocalApps?: () => Promise<LocalDeviceApp[]>
@@ -197,8 +209,14 @@ export interface ChatInputProps {
   collapseWhenIdle?: boolean
   alwaysShowComposerToolbar?: boolean
   projectPhrases?: QuickPhrase[]
+  onSelectQuickPhraseGroup?: (group: QuickPhraseGroup) => void
+  messageSequenceTarget?: ComposerMessageSequenceTarget
   projectChat?: ProjectChatControls
   projectWork?: ProjectWorkControls
+  conversationMentionSource?: {
+    runtimeWork: RuntimeWorkListResponse | null
+    currentTask?: RuntimeTaskAddress | null
+  }
   showProjectWorkBar?: boolean
   projectWorkBar?: ReactNode
   showModelSelector?: boolean
@@ -236,6 +254,7 @@ export interface ChatInputProps {
   onPause?: () => void
   showWorkspaceMenu?: boolean
   contextHeader?: ReactNode
+  allowContextHeaderCollapse?: boolean
   inputLeadingContext?: ReactNode
   onDismissInputLeadingContext?: () => void
   toolbarLeadingContext?: ReactNode
@@ -342,6 +361,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     collapseWhenIdle = false,
     alwaysShowComposerToolbar = false,
     projectPhrases,
+    onSelectQuickPhraseGroup,
+    messageSequenceTarget,
     projectChat,
     projectWork,
     showProjectWorkBar = true,
@@ -368,6 +389,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     cloudMentionCandidates,
     externalMentionCandidates,
     mentionScope,
+    conversationMentionSource,
     cloudProjectCandidates,
     cloudSpaceEnabled,
     onSelectExternalMention,
@@ -377,6 +399,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onPause,
     showWorkspaceMenu,
     contextHeader,
+    allowContextHeaderCollapse,
     inputLeadingContext,
     onDismissInputLeadingContext,
     toolbarLeadingContext,
@@ -451,6 +474,10 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   }
 
   const displayedGoal = visibleRuntimeGoal(goal)
+  const hasEventSubscriptions = useMemo(
+    () => connectionEventSubscriptions(eventSubscriptions).length > 0,
+    [eventSubscriptions]
+  )
   const inputPlaceholder = goalDraftActive
     ? t('workbench.goal_input_placeholder', 'WeWork 应该往哪个方向努力?')
     : (placeholder ?? t('workbench.input_placeholder', '随心输入'))
@@ -478,6 +505,28 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     listLocalSkills: async () => [],
     listLocalApps: async () => [],
   }
+  const planModeActive = controls.selectedModelOptions.collaborationMode === 'plan'
+  const clearSequenceDraft = useStableEvent(
+    (scope: string, expected: string, ids: number[], revision: number) => {
+      if (
+        messageSequenceTarget?.scope !== scope ||
+        messageSequenceTarget.draftOwner.read(scope).revision !== revision ||
+        (composerRef.current?.getValue() ?? value) !== expected
+      )
+        return
+      for (const id of ids) controls.releaseAttachmentForScope?.(scope, id)
+      composerRef.current?.setValue('', 0)
+      onChange('')
+    }
+  )
+  const messageSequence = useComposerMessageSequence({
+    target: variant === 'desktop' ? messageSequenceTarget : undefined,
+    disabled,
+    readDraft: () => composerRef.current?.getValue() ?? value,
+    clearDraft: clearSequenceDraft,
+    mode: goalDraftActive ? 'goal' : planModeActive ? 'plan' : 'normal',
+    attachments: controls.attachments,
+  })
   const currentRuntimeProject = projectWork?.runtimeWork?.projects.find(
     item => runtimeProjectUiId(item.project) === projectWork.currentProject?.id
   )?.project
@@ -494,16 +543,20 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onChange(next)
     editor.focus()
   }
-  const conversationMentionCandidates = useMemo(
+  const mentionWork = conversationMentionSource
+    ? conversationMentionSource.runtimeWork
+    : projectWork?.runtimeWork
+  const mentionCurrentTask = conversationMentionSource
+    ? conversationMentionSource.currentTask
+    : projectWork?.currentRuntimeTask
+  const getConversationMentionCandidates = useCallback(
     () =>
-      buildConversationMentionCandidates(
-        projectWork?.runtimeWork,
-        projectWork?.currentRuntimeTask
-      ).map(candidate => conversationMentionCandidate(candidate, t)),
-    [projectWork?.currentRuntimeTask, projectWork?.runtimeWork, t]
+      buildConversationMentionCandidates(mentionWork, mentionCurrentTask).map(candidate =>
+        conversationMentionCandidate(candidate, t)
+      ),
+    [mentionWork, mentionCurrentTask, t]
   )
 
-  const planModeActive = controls.selectedModelOptions.collaborationMode === 'plan'
   const handleSetPlanMode = () => {
     if (goalDraftActive) {
       onCancelGoalDraft?.()
@@ -513,13 +566,9 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   const handleClearPlanMode = () => {
     controls.setSelectedModelOption('collaborationMode', 'default')
   }
-  const handleCompactContext = () => {
-    if (onCompactContext) {
-      void onCompactContext()
-      return
-    }
+  const handleCompactContext = useCallback(() => {
     void onSubmit('/compact')
-  }
+  }, [onSubmit])
 
   const applyModelSelection = (model: UnifiedModel | null, options?: ModelOptions) => {
     if (options && model && controls.setSelectedModelAndOptions) {
@@ -587,6 +636,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   }
 
   const handleSubmit = (valueOverride?: string, options?: ChatSubmitOptions) => {
+    if (messageSequence?.draftOpen) return
     const submittedValue = (valueOverride ?? value).trim()
     if (queuePaused && queuedMessages.length > 0 && submittedValue) {
       setPendingQueuedSend({ valueOverride, options })
@@ -626,7 +676,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onCompositionEnd,
     onSubmit: handleSubmit,
     disabled,
-    submitDisabled,
+    submitDisabled: messageSequence?.draftOpen || (submitDisabled && !messageSequence?.pending),
     requireText,
     allowEmptySubmit,
     disabledReason,
@@ -635,7 +685,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     nativeEmptyCaret,
     submitButtonTestId,
     submitLabel,
-    showSubmitButton,
+    showSubmitButton: messageSequence?.draftOpen ? false : showSubmitButton,
     showAttachmentActions,
     onOpenSkillFile,
     workspaceTarget,
@@ -643,7 +693,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     cloudMentionCandidates,
     externalMentionCandidates,
     mentionScope,
-    conversationMentionCandidates,
+    getConversationMentionCandidates,
     cloudProjectCandidates,
     cloudSpaceEnabled,
     onSelectExternalMention,
@@ -726,6 +776,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   ) : null
 
   if (variant === 'desktop') {
+    const hasExecutionContext = hasEventSubscriptions || Boolean(displayedGoal && !goalDraftActive)
     return (
       <PluginTrialSelectionContext.Provider value={controls.showTrialGuide}>
         <div className="w-full min-w-0">
@@ -767,6 +818,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             activeModel={controls.activeModel}
             selectedModelOptions={controls.selectedModelOptions}
             permissionControls={controls.permissionControls}
+            parallelSelection={controls.parallelSelection}
             modelSelectorOpenSignal={controls.modelSelectorOpenSignal}
             onModelSelectorOpenChange={controls.onModelSelectorOpenChange}
             isModelSelectionReady={controls.isModelSelectionReady ?? true}
@@ -788,7 +840,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             onConfigureSupervisor={onConfigureSupervisor}
             supervisorEnabled={supervisorEnabled}
             supervisorPending={supervisorPending}
-            onCompactContext={handleCompactContext}
+            onCompactContext={onCompactContext ?? handleCompactContext}
             goalDraftActive={goalDraftActive}
             onCancelGoalDraft={onCancelGoalDraft}
             onRemoveAttachment={attachmentId => {
@@ -816,6 +868,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
               }
             }
             projectPhrases={projectQuickPhrases}
+            onSelectQuickPhraseGroup={onSelectQuickPhraseGroup ?? messageSequence?.onSelectGroup}
             showProjectWorkBar={showProjectWorkBar}
             showExecutionTools={showExecutionTools}
             showModelSelector={showModelSelector}
@@ -832,11 +885,9 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             showWorkspaceMenu={showWorkspaceMenu}
             collapseWhenIdle={collapseWhenIdle}
             alwaysShowComposerToolbar={alwaysShowComposerToolbar || isMobile}
+            allowContextHeaderCollapse={allowContextHeaderCollapse && !hasExecutionContext}
             contextHeader={
-              (contextHeader ||
-                onCancelEventSubscription ||
-                connectionEventSubscriptions(eventSubscriptions).length > 0 ||
-                (displayedGoal && !goalDraftActive)) && (
+              (contextHeader || onCancelEventSubscription || hasExecutionContext) && (
                 <div
                   data-testid="composer-context-rail"
                   className={[
@@ -868,9 +919,20 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
                 </div>
               )
             }
-            inputLeadingContext={inputLeadingContext}
+            inputLeadingContext={
+              messageSequence?.panel || messageSequence?.pending ? (
+                <div className="w-full min-w-0 space-y-1">
+                  {inputLeadingContext}
+                  {messageSequence.panel}
+                  {messageSequence.pending}
+                </div>
+              ) : (
+                inputLeadingContext
+              )
+            }
             onDismissInputLeadingContext={onDismissInputLeadingContext}
             toolbarLeadingContext={toolbarLeadingContext}
+            messageSequenceAction={messageSequence?.action}
           />
           {queueResumeDialog}
           {modelSwitchWarningDialog}
@@ -960,6 +1022,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           showPauseButton={showPauseButton}
           onPause={onPause}
           projectPhrases={projectQuickPhrases}
+          onSelectQuickPhraseGroup={onSelectQuickPhraseGroup ?? messageSequence?.onSelectGroup}
         />
         {queueResumeDialog}
         {modelSwitchWarningDialog}

@@ -100,7 +100,8 @@ export function createDesktopScenario({
       `/api/v1/cloud-projects/${project.id}/execution-environment/initialize`,
       { device_id: device.id, version: project.version }
     )
-    assert.equal(project.execution_environment.devices[device.execution_target_id].status, 'ready')
+    const preparation = project.execution_environment.devices[device.execution_target_id]
+    assert.equal(preparation.status, 'ready', preparation.error)
     const issue = await request(`/api/v1/cloud-projects/${project.id}/loop-items`, { title: label })
     const assigned = await request(`/api/v1/loop-items/${issue.id}/assignments`, {
       target_type: 'human',

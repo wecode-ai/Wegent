@@ -175,10 +175,14 @@ test('Linux balancing isolates history without changing coverage, runners or exc
   const step = workflow.jobs.changes.steps.find(
     (step) => step.id === 'linux-matrix',
   )
-  assert.match(step.run, /order-wework-linux-e2e.mjs --balance-core/)
+  assert.match(step.run, /order-wework-linux-e2e.mjs --balance-linux/)
   assert.equal(
     workflow.jobs.changes.outputs.wework_desktop_core_e2e_matrix,
-    '${{ steps.linux-matrix.outputs.matrix }}',
+    '${{ steps.linux-matrix.outputs.core }}',
+  )
+  assert.equal(
+    workflow.jobs.changes.outputs.wework_desktop_cloud_e2e_matrix,
+    '${{ steps.linux-matrix.outputs.cloud }}',
   )
   const windows = workflow.jobs.changes.steps.find(
     (step) => step.id === 'windows-matrix',
@@ -414,6 +418,33 @@ test('balancing distributes the four-worker tail across existing Core runners', 
       .sort(),
   )
   assert.deepEqual(balanceLinuxCoreMatrix(balanced, seconds), balanced)
+})
+
+test('Cloud balancing fills idle workers beside one long checkpoint', () => {
+  const seconds = {
+    'conversation-state': 680,
+    'model-routing': 350,
+    'stand-in-assignment-notifications': 320,
+    'stand-in-plugin-bridge': 300,
+    'workspace-attachments': 260,
+    'stand-in': 220,
+    'stand-in-email': 220,
+    'stand-in-mcp': 100,
+  }
+  const checkpoints = Object.keys(seconds)
+  const matrix = {
+    include: [
+      { id: 'cloud-1', segments: checkpoints.slice(0, 4).join(',') },
+      { id: 'cloud-2', segments: checkpoints.slice(4).join(',') },
+    ],
+  }
+  const balanced = balanceLinuxCoreMatrix(matrix, seconds, 1, 'cloud')
+  const assignments = balanced.include.map((entry) => entry.segments.split(','))
+  assert.deepEqual(assignments.flat().sort(), checkpoints.sort())
+  for (const selected of assignments) {
+    assert.equal(selected.length, measurements.workers)
+    assert.equal(selected.filter((checkpoint) => seconds[checkpoint] >= 280).length, 2)
+  }
 })
 
 test('ordering preserves every selected checkpoint in its existing shard and runner budget', () => {

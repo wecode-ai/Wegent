@@ -17,12 +17,18 @@ afterEach(async () => {
 describe('FeedbackBundleManager', () => {
   test('resolves and submits through the same configured feedback endpoint', async () => {
     const root = await temporaryDirectory('wework-feedback-')
+    const logs = join(root, 'logs')
+    await mkdir(logs)
+    await writeFile(
+      join(logs, 'executor.log'),
+      'Authorization: Bearer ai-test-secret\nstatus=401\n'
+    )
     const configuredUrl = 'https://feedback.example.test/api/v1/feedback'
     const manager = new FeedbackBundleManager({
       appVersion: () => '1.2.3',
       cacheDirectory: join(root, 'cache'),
       downloadsDirectory: () => join(root, 'downloads'),
-      logDirectories: [],
+      logDirectories: [logs],
       feedbackUrl: configuredUrl,
     })
     const preview = await manager.preview(createRequest({ note: 'A problem to submit' }))
@@ -32,13 +38,20 @@ describe('FeedbackBundleManager', () => {
       item_id: 'FB-1',
       duplicate: false,
     }
+    const uploadedArchive = join(root, 'uploaded.zip')
     const transport = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(Response.json({ state: 'configured', project_id: '42' }))
       .mockResolvedValueOnce(Response.json({ state: 'unconfigured' }))
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
       .mockResolvedValueOnce(Response.json(response, { status: 201 }))
-      .mockResolvedValueOnce(Response.json({ ...response, report_id: 'WF-AI' }, { status: 201 }))
+      .mockImplementationOnce(async (_url, request) => {
+        const bundle = (request?.body as FormData).get('bundle')
+        expect(bundle).toBeInstanceOf(File)
+        expect((bundle as File).name).toBe('wework-feedback-WF-AI.zip')
+        await writeFile(uploadedArchive, Buffer.from(await (bundle as File).arrayBuffer()))
+        return Response.json({ ...response, report_id: 'WF-AI' }, { status: 201 })
+      })
     try {
       await expect(manager.destination()).resolves.toEqual({
         state: 'configured',
@@ -67,7 +80,18 @@ describe('FeedbackBundleManager', () => {
       expect(String(reportUrl)).toBe(configuredUrl)
       const reportForm = report?.body as FormData
       expect(reportForm.get('expected_project_id')).toBe('42')
-      expect(reportForm.get('bundle')).toBeNull()
+      expect(reportForm.get('report_id')).toBe('WF-AI')
+      const extracted = join(root, 'uploaded')
+      await extractSmartAppArchive(uploadedArchive, extracted)
+      const log = await readFile(join(extracted, 'logs', 'executor', 'executor.log'), 'utf8')
+      expect(log).toBe('Authorization: Bearer [REDACTED]\nstatus=401\n')
+      const environment = JSON.parse(await readFile(join(extracted, 'environment.json'), 'utf8'))
+      expect(environment).toMatchObject({ weworkVersion: '1.2.3', os: process.platform })
+      const manifest = JSON.parse(await readFile(join(extracted, 'manifest.json'), 'utf8'))
+      expect(manifest).toMatchObject({
+        reportId: 'WF-AI',
+        included: ['runtimeLogs', 'systemInfo'],
+      })
     } finally {
       transport.mockRestore()
     }

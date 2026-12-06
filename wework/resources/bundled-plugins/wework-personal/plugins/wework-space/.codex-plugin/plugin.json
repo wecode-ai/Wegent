@@ -1,6 +1,6 @@
 {
   "name": "wework-space",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Provides project-space, Issue, attachment, and delivery tools to Wework Agent sessions.",
   "author": {
     "name": "Wework"
@@ -11,8 +11,11 @@
     "shortDescription": "Read and update Wework projects and Issues.",
     "longDescription": "Connects Codex to the Wework-managed local project-space capability. Local projects remain available offline; cloud projects use the authenticated Backend provider when connected.",
     "developerName": "Wework",
-    "category": "Productivity",
+    "category": "Built-in Plugins",
     "capabilities": ["Read", "Write"],
-    "defaultPrompt": "Use the current Wework project-space context."
+    "defaultPrompt": "Use the current Wework project-space context.",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png",
+    "brandColor": "#6653D8"
   }
 }

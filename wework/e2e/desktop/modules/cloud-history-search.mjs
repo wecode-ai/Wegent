@@ -5,7 +5,10 @@ import { DatabaseSync } from 'node:sqlite'
 import { Readable } from 'node:stream'
 
 import { TransportFaultProxy } from './transport-fault-proxy.mjs'
+import { waitForValue, withTimeout } from './wait.mjs'
 import { createCachedHistoryTask, verifyCachedHistorySearch } from './cached-history-search.mjs'
+import { verifyLateBoundIssueTools } from './late-bound-issue-flow.mjs'
+import { ensureTaskRowVisible } from './memory-tool-flows.mjs'
 import { ensureExperimentalFeaturesEnabled } from './preferences-automation-flows.mjs'
 import {
   TERMINAL_HISTORY_SEARCH_CASES,
@@ -21,6 +24,7 @@ import {
   waitForHighlightedHistoryMatch,
 } from './terminal-history-search.mjs'
 import {
+  ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_DEVICE_ID,
   CLOUD_PUBLIC_MODEL_NAME,
@@ -35,6 +39,7 @@ import {
 const SEARCH_PATH = '/api/runtime-work/transcript/search'
 const TRANSCRIPT_PATH = '/api/runtime-work/transcript'
 const QUERY = 'CLOUD_HISTORY_SEARCH_TARGET'
+const RESPONSIVENESS_TIMEOUT_MS = 3_000
 const MATCH_TURNS = [10, 30]
 const FIND = '[data-testid="conversation-find-input"]'
 const FIND_RETRY = '[data-testid="conversation-find-retry"]'
@@ -50,6 +55,50 @@ const prompt = index =>
     MATCH_TURNS.includes(index) ? `${QUERY} ${index}` : `Cloud history question ${index}`
   )
 const answer = index => `Cloud history answer ${index}`
+
+async function bindLateCloudIssue(request, task, projectId, issue) {
+  const { address, readThreadId } = task
+  const query = new URLSearchParams({ device_id: address.deviceId, task_id: address.taskId })
+  await request(`/api/v1/runtime-tasks/loop-item?${query}`, undefined, undefined, 404)
+  const threadId = await readThreadId()
+  assert.ok(threadId, 'The late-bound task must already have a native thread')
+  const binding = await request(`/api/v1/loop-items/${issue.id}/tasks`, {
+    ...address,
+    executionContext: { runtime: 'codex', workspacePath: address.workspacePath, threadId },
+  })
+  assert.equal(binding.task_id, address.taskId)
+  assert.equal(binding.device_id, address.deviceId)
+  return { address, projectId, issue, readThreadId, threadId }
+}
+
+async function verifyLateCloudIssue(control, { address, projectId, issue, readThreadId, threadId }) {
+  const rowTestId = `runtime-local-task-row-${address.taskId}`
+  await ensureTaskRowVisible(control, rowTestId)
+  await control.command('clickWhenEnabled', `[data-testid="${rowTestId}"]`, {
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
+  await waitForPane(
+    control,
+    pane =>
+      pane?.currentRuntimeTask?.taskId === address.taskId &&
+      pane.currentRuntimeTask.deviceId === address.deviceId &&
+      !pane.transcript.loading,
+    'The late-bound Cloud task did not restore after the desktop restart',
+    WORKBENCH_READY_TIMEOUT_MS
+  )
+  await control.command(
+    'waitFor',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="work-item-guide-summary-title"]`,
+    { text: issue.title, visible: true, timeoutMs: WORKBENCH_READY_TIMEOUT_MS }
+  )
+  assert.equal(await readThreadId(), threadId)
+  await verifyLateBoundIssueTools(control, ACTIVE_COMPOSER_SELECTOR, {
+    projectId,
+    itemId: issue.id,
+  })
+  assert.equal(await readThreadId(), threadId)
+  return { deviceId: address.deviceId, taskId: address.taskId, threadId, issueId: issue.id }
+}
 
 /** Buffer only the two bounded read APIs; forward their original bytes exactly once. */
 class HistorySearchFaultProxy extends TransportFaultProxy {
@@ -216,10 +265,10 @@ export function createCloudHistorySearchVerification() {
         const selected = fault
         fault = undefined
         selected.request = entry
-        return 'drop-response'
+        return selected.action
       }
     },
-    async verify({ cloudEnvironment: cloud, control, restartDesktopApp, workspacePath }) {
+    async verify({ cloudEnvironment: cloud, control, restartDesktopApp, workspacePath, lateBound }) {
       const request = async (path, body, token = cloud.authToken, expectedStatus) => {
         const response = await fetch(`${cloud.backendUrl}${path}`, {
           ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
@@ -281,9 +330,7 @@ export function createCloudHistorySearchVerification() {
         })
         const issuePath = `/api/v1/cloud-projects/${project.id}/loop-items`
         const issue = await request(issuePath, { title: 'Find old cloud messages' })
-        const otherIssue = await request(issuePath, {
-          title: 'Unbound cloud session must be denied',
-        })
+        const otherIssue = await request(issuePath, { title: 'Late-bound cloud task' })
         scope = { projectId: String(project.id), issueId: issue.id }
         await request(`/api/v1/loop-items/${issue.id}/tasks`, {
           ...address,
@@ -327,6 +374,7 @@ export function createCloudHistorySearchVerification() {
         const login = await request('/api/auth/login', { user_name: userName, password })
         await request(SEARCH_PATH, search, login.access_token, 404)
         evidence.push({ authorization: 'wrong-binding and non-member rejected with 404' })
+        const lateBinding = await bindLateCloudIssue(request, lateBound, project.id, otherIssue)
 
         await restartDesktopApp()
         await ensureExperimentalFeaturesEnabled(control)
@@ -355,9 +403,9 @@ export function createCloudHistorySearchVerification() {
           await control.command('getText', ANSWERS),
           /interrupted|TERMINAL_ERROR_BODY/
         )
-        const arm = (name, matches) => {
+        const arm = (name, matches, action = 'drop-response') => {
           assert.equal(fault, undefined, 'A previous cloud search fault was not consumed')
-          const next = { name, matches }
+          const next = { name, matches, action }
           fault = next
           return next
         }
@@ -421,8 +469,35 @@ export function createCloudHistorySearchVerification() {
         const error = `${ACTIVE_WORKBENCH_SELECTOR} [role="alert"]`
         await control.command('waitFor', error, { text: '历史加载失败' })
         assertFault(contextFault)
-        // Clicking the same retained cursor is the explicit context retry.
+        // Keep the real retry response pending while the user can still inspect search.
+        const pendingPage = arm('pending context pagination', contextFault.matches, 'hold-response')
         await control.command('clickWhenEnabled', OLDER)
+        const held = await waitForValue(
+          () => pendingPage.request,
+          entry => entry?.committedResponseHeld,
+          'The cloud history retry did not reach the real Backend',
+          DEFAULT_STEP_TIMEOUT_MS
+        )
+        assert.equal(held.status, 200)
+        try {
+          const [searchResults, activeQuery] = await Promise.all([
+            withTimeout(
+              request(SEARCH_PATH, search),
+              RESPONSIVENESS_TIMEOUT_MS,
+              'The pending cloud history page blocked a concurrent search'
+            ),
+            control.command('getValue', FIND, { timeoutMs: RESPONSIVENESS_TIMEOUT_MS }),
+          ])
+          assert.equal(activeQuery, QUERY, 'The pending history page displaced the current search')
+          assert.deepEqual(
+            searchResults.matches.map(match => match.turnId),
+            results.matches.map(match => match.turnId)
+          )
+          assert.equal(held.responseCompleted, undefined, 'The page completed before the checks')
+        } finally {
+          assert.equal(await held.release(), true, 'The real history page was not delivered')
+        }
+        evidence.push({ stage: pendingPage.name, ...held })
         await control.command('waitFor', error, { visible: false })
         await control.command('waitFor', USERS, { text: prompt(MATCH_TURNS[1] - 2) })
         await control.command('waitFor', USERS, { text: prompt(MATCH_TURNS[1]) })
@@ -537,6 +612,7 @@ export function createCloudHistorySearchVerification() {
           'Native matches must load through the real project-bound cloud routes'
         )
         evidence.push({ nativeHistory: 'project-bound search, deduplication and restoration' })
+        evidence.push({ lateBinding: await verifyLateCloudIssue(control, lateBinding) })
       } finally {
         fault = undefined
         proxy.rule = () => null

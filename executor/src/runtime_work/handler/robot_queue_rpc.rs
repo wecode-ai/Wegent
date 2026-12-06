@@ -8,7 +8,7 @@ use crate::runtime_work::util::infer_worktree_id;
 
 static LAST_RUNTIME_STATUS_OBSERVATION: AtomicU64 = AtomicU64::new(0);
 
-fn next_runtime_status_observation() -> i64 {
+pub(super) fn next_runtime_status_observation() -> i64 {
     let wall_clock = now_ms().max(1) as u64;
     let mut previous = LAST_RUNTIME_STATUS_OBSERVATION.load(Ordering::Relaxed);
     loop {
@@ -81,7 +81,7 @@ impl RuntimeWorkRpcHandler {
                 return;
             }
 
-            let store = match LocalTaskStore::open(self.task_store_path.as_ref()) {
+            let store = match self.issue_store_pool.open(&self.task_store_path) {
                 Ok(store) => store,
                 Err(error) => {
                     log_executor_event(
@@ -266,7 +266,7 @@ impl RuntimeWorkRpcHandler {
                 )
                 .collect::<Vec<_>>()
         };
-        let Ok(store) = LocalTaskStore::open(self.task_store_path.as_ref()) else {
+        let Ok(store) = self.issue_store_pool.open(&self.task_store_path) else {
             return;
         };
         for runtime_task_id in runtime_task_ids {
@@ -341,39 +341,28 @@ impl RuntimeWorkRpcHandler {
         }))
     }
 
-    pub(crate) async fn reconcile_bound_task_statuses(&self) {
-        if !self.task_store_path.exists() {
-            return;
-        }
-        let store = LocalTaskStore::open(self.task_store_path.as_ref());
-        let (store, bound_ids) = match store.and_then(|store| {
-            let ids = store.bound_runtime_task_ids(&self.device_id)?;
-            Ok((store, ids))
-        }) {
-            Ok(result) => result,
-            Err(error) => {
-                log_executor_event(
-                    "runtime task Issue status reconciliation unavailable",
-                    &[("error", error.to_string())],
-                );
-                return;
-            }
-        };
-        if bound_ids.is_empty() {
-            return;
-        }
-        for link in self.collect_links(false).await {
-            if bound_ids.contains(&link.local_task_id) {
-                if let Some(status) = self.runtime_link_issue_execution_status(&link) {
-                    self.project_bound_task_status_in(
-                        &store,
-                        &link.local_task_id,
-                        status,
-                        next_runtime_status_observation(),
-                    );
-                }
-            }
-        }
+    pub(super) async fn collect_bound_task_statuses(
+        &self,
+        bound_ids: &HashSet<String>,
+    ) -> Vec<wegent_execution_contracts::ipc::BoundTaskStatus> {
+        let (links, _) = self
+            .collect_links_catalog(false, Some(CODEX_THREAD_LIST_MAX_ITEMS), |link| {
+                bound_ids.contains(&link.local_task_id)
+            })
+            .await;
+        links
+            .into_iter()
+            .filter_map(|link| {
+                self.runtime_link_issue_execution_status(&link)
+                    .map(|status| {
+                        (
+                            link.local_task_id,
+                            status,
+                            next_runtime_status_observation(),
+                        )
+                    })
+            })
+            .collect()
     }
 
     pub(super) fn project_bound_task_status(
@@ -385,7 +374,7 @@ impl RuntimeWorkRpcHandler {
         if !self.task_store_path.exists() {
             return;
         }
-        let store = match LocalTaskStore::open(self.task_store_path.as_ref()) {
+        let store = match self.issue_store_pool.open(&self.task_store_path) {
             Ok(store) => store,
             Err(error) => {
                 log_executor_event(
@@ -444,7 +433,11 @@ impl RuntimeWorkRpcHandler {
         self.project_runtime_link_status_at(link, next_runtime_status_observation());
     }
 
-    fn project_runtime_link_status_at(&self, link: &RuntimeTaskLink, observed_at_ms: i64) {
+    pub(super) fn project_runtime_link_status_at(
+        &self,
+        link: &RuntimeTaskLink,
+        observed_at_ms: i64,
+    ) {
         if let Some(status) = self.runtime_link_issue_execution_status(link) {
             self.project_bound_task_status(&link.local_task_id, status, observed_at_ms);
         }
@@ -514,7 +507,9 @@ impl RuntimeWorkRpcHandler {
         {
             return;
         }
-        if let Err(error) = LocalTaskStore::open(self.task_store_path.as_ref())
+        if let Err(error) = self
+            .issue_store_pool
+            .open(&self.task_store_path)
             .and_then(|store| store.update_execution_progress(local_task_id, content))
         {
             log_executor_event(
@@ -531,7 +526,9 @@ impl RuntimeWorkRpcHandler {
         if super::super::util::is_private_discussion(request) {
             return;
         }
-        if let Err(error) = LocalTaskStore::open(self.task_store_path.as_ref())
+        if let Err(error) = self
+            .issue_store_pool
+            .open(&self.task_store_path)
             .and_then(|store| store.mark_runtime_running(local_task_id))
         {
             log_executor_event(
@@ -561,7 +558,7 @@ impl RuntimeWorkRpcHandler {
             return;
         }
         let result = (|| {
-            let store = LocalTaskStore::open(self.task_store_path.as_ref())?;
+            let store = self.issue_store_pool.open(&self.task_store_path)?;
             let result_text = result_content.unwrap_or_default();
             let error_text = error.unwrap_or_else(|| "Local runtime run failed".to_owned());
             let (comment_status, comment_content) = match status {

@@ -1,0 +1,39 @@
+{
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 2165,
+      "max": 3248
+    },
+    "mysqlRowsExamined": {
+      "expected": 420,
+      "max": 630
+    },
+    "redisCommands": {
+      "expected": 24818,
+      "max": 37227
+    },
+    "reason": "Initial cloud estimate from the measured Goal lifecycle checkpoint, including background work. The Core variant uses no cloud services."
+  },
+  "order": 149200,
+  "scenario": "./scenarios/message-sequence.scenario.mjs",
+  "scenarioOnly": true,
+  "ci": {
+    "core": {
+      "order": 92200,
+      "shard": 1,
+      "position": 7200
+    },
+    "cloud": {
+      "order": 19100,
+      "shard": 2,
+      "position": 2100
+    }
+  },
+  "paths": [
+    "executor/src/runtime_work/handler/message_sequences.rs",
+    "executor/src/runtime_work/handler/message_sequence_store.rs",
+    "wework/src/components/chat/composer/ComposerMessageSequenceEditor.tsx",
+    "wework/src/api/runtimeMessageSequence.ts"
+  ]
+}

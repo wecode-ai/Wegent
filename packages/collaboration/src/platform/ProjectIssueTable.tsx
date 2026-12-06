@@ -6,6 +6,7 @@ import { Button as ControlButton } from '../markdown/Button'
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { SelectTrigger as UiSelectTrigger } from '@ui-sdk/react/select'
 import { Archive, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, Search } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 
@@ -13,7 +14,7 @@ import { IssueListTitle } from '../issue-card/IssueListTitle'
 import { IssueOpenControl } from '../issue-card/IssueOpenControl'
 import { formatIssueTimestamp } from '../issue-detail/issueTimestamp'
 import { canEditCollaborationIssue } from '../permissions'
-import type { CollaborationAssignment, CollaborationIssue } from '../types'
+import type { CollaborationAssignment, CollaborationIssue, CollaborationPriority } from '../types'
 import type { IssueStatusFailure } from './bulkIssueStatus'
 
 type IssueTableSortKey =
@@ -48,6 +49,7 @@ type ProjectIssueTableProps<Issue extends CollaborationIssue> = {
   emptyLabel: string
   issueLabel: string
   statusLabel: string
+  priorityColumn?: { label: string; values: Record<CollaborationPriority, string> }
   assignmentsLabel: string
   executionLabel?: string
   updatedLabel: string
@@ -73,7 +75,6 @@ type ProjectIssueTableProps<Issue extends CollaborationIssue> = {
   availableStatuses?: readonly string[]
   statusName?(status: string): string
   onCreate?(): void
-  canDelete?(issue: CollaborationIssue): boolean
   onDelete?(issue: CollaborationIssue): void
   renderBulkActions?(issues: CollaborationIssue[]): ReactNode
   toolbarAction?: ReactNode
@@ -89,12 +90,46 @@ export function ProjectIssueTable<Issue extends CollaborationIssue>(
   return <ProjectIssueTableContent key={props.projectKey} {...props} />
 }
 
+function IssueTableFilter({
+  label,
+  testId,
+  value,
+  onChange,
+  children,
+}: {
+  label: string
+  testId: string
+  value: string
+  onChange(value: string): void
+  children: ReactNode
+}) {
+  return (
+    <SelectRoot
+      value={value}
+      onValueChange={selectedValue => {
+        if (selectedValue !== null) onChange(selectedValue)
+      }}
+    >
+      <UiSelectTrigger
+        aria-label={label}
+        className="collaboration-issue-table-header-filter"
+        data-testid={testId}
+        data-filter-active={value ? true : undefined}
+      >
+        <ChevronDown aria-hidden="true" />
+      </UiSelectTrigger>
+      <SelectContent>{children}</SelectContent>
+    </SelectRoot>
+  )
+}
+
 function ProjectIssueTableContent<Issue extends CollaborationIssue>({
   issues,
   assignmentsByIssueId = noAssignments,
   emptyLabel,
   issueLabel,
   statusLabel,
+  priorityColumn,
   assignmentsLabel,
   executionLabel,
   updatedLabel,
@@ -120,7 +155,6 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
   availableStatuses,
   statusName = status => status,
   onCreate,
-  canDelete = () => true,
   onDelete,
   renderBulkActions,
   toolbarAction,
@@ -246,8 +280,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
     tagFilter,
   ])
   const selectableVisibleIssues = visibleIssues.filter(issue => canEditCollaborationIssue(issue))
-  const selectedIssues = visibleIssues.filter(issue => selectedIssueIds.has(issue.id))
-  const archivableSelectedIssues = selectedIssues.filter(issue => canDelete(issue))
+  const selectedIssues = selectableVisibleIssues.filter(issue => selectedIssueIds.has(issue.id))
   const allVisibleSelected =
     selectableVisibleIssues.length > 0 &&
     selectableVisibleIssues.every(issue => selectedIssueIds.has(issue.id))
@@ -409,8 +442,8 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                   variant="unstyled"
                   type="button"
                   data-testid="collaboration-issue-table-batch-delete"
-                  disabled={batchBusy || archivableSelectedIssues.length === 0}
-                  onClick={() => onBulkDelete(archivableSelectedIssues)}
+                  disabled={batchBusy || selectedIssues.length === 0}
+                  onClick={() => onBulkDelete(selectedIssues)}
                 >
                   {batchDeleteLabel}
                 </ControlButton>
@@ -446,6 +479,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
             {selectable && <col className="collaboration-issue-table-col-select" />}
             <col className="collaboration-issue-table-col-title" />
             <col className="collaboration-issue-table-col-status" />
+            {priorityColumn && <col className="collaboration-issue-table-col-priority" />}
             <col className="collaboration-issue-table-col-assignee" />
             <col className="collaboration-issue-table-col-tags collaboration-issue-table-secondary" />
             <col className="collaboration-issue-table-col-start collaboration-issue-table-secondary" />
@@ -478,103 +512,62 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                 <th aria-sort={ariaSort('status')}>
                   <div className="collaboration-issue-table-header-controls">
                     {sortButton('status', statusLabel)}
-                    <label
-                      className={`collaboration-issue-table-header-filter ${
-                        statusFilter ? 'is-active' : ''
-                      }`}
+                    <IssueTableFilter
+                      label={statusLabel}
+                      testId="collaboration-issue-table-status-filter"
+                      value={statusFilter}
+                      onChange={setStatusFilter}
                     >
-                      <ChevronDown aria-hidden="true" />
-                      <SelectRoot
-                        value={String(statusFilter)}
-                        onValueChange={selectedValue => {
-                          if (selectedValue === null) return
-                          return setStatusFilter(selectedValue)
-                        }}
-                      >
-                        <SelectTrigger
-                          aria-label={statusLabel}
-                          data-testid="collaboration-issue-table-status-filter"
-                        />
-                        <SelectContent>
-                          <SelectItem value="">
-                            {allLabel} {statusLabel}
-                          </SelectItem>
-                          {filterOptions.statuses.map(status => (
-                            <SelectItem key={status} value={String(status)}>
-                              {statusName(status)}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </SelectRoot>
-                    </label>
+                      <SelectItem value="">
+                        {allLabel} {statusLabel}
+                      </SelectItem>
+                      {filterOptions.statuses.map(status => (
+                        <SelectItem key={status} value={String(status)}>
+                          {statusName(status)}
+                        </SelectItem>
+                      ))}
+                    </IssueTableFilter>
                   </div>
                 </th>
+                {priorityColumn && <th scope="col">{priorityColumn.label}</th>}
                 <th aria-sort={ariaSort('assignee')}>
                   <div className="collaboration-issue-table-header-controls">
                     {sortButton('assignee', assignmentsLabel)}
-                    <label
-                      className={`collaboration-issue-table-header-filter ${
-                        assigneeFilter ? 'is-active' : ''
-                      }`}
+                    <IssueTableFilter
+                      label={assignmentsLabel}
+                      testId="collaboration-issue-table-assignee-filter"
+                      value={assigneeFilter}
+                      onChange={setAssigneeFilter}
                     >
-                      <ChevronDown aria-hidden="true" />
-                      <SelectRoot
-                        value={String(assigneeFilter)}
-                        onValueChange={selectedValue => {
-                          if (selectedValue === null) return
-                          return setAssigneeFilter(selectedValue)
-                        }}
-                      >
-                        <SelectTrigger
-                          aria-label={assignmentsLabel}
-                          data-testid="collaboration-issue-table-assignee-filter"
-                        />
-                        <SelectContent>
-                          <SelectItem value="">
-                            {allLabel} {assignmentsLabel}
-                          </SelectItem>
-                          {filterOptions.assignees.map(([id, name]) => (
-                            <SelectItem key={id} value={String(id)}>
-                              {name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </SelectRoot>
-                    </label>
+                      <SelectItem value="">
+                        {allLabel} {assignmentsLabel}
+                      </SelectItem>
+                      {filterOptions.assignees.map(([id, name]) => (
+                        <SelectItem key={id} value={String(id)}>
+                          {name}
+                        </SelectItem>
+                      ))}
+                    </IssueTableFilter>
                   </div>
                 </th>
                 <th className="collaboration-issue-table-secondary" aria-sort={ariaSort('tags')}>
                   <div className="collaboration-issue-table-header-controls">
                     {sortButton('tags', tagLabel)}
-                    <label
-                      className={`collaboration-issue-table-header-filter ${
-                        tagFilter ? 'is-active' : ''
-                      }`}
+                    <IssueTableFilter
+                      label={tagLabel}
+                      testId="collaboration-issue-table-tag-filter"
+                      value={tagFilter}
+                      onChange={setTagFilter}
                     >
-                      <ChevronDown aria-hidden="true" />
-                      <SelectRoot
-                        value={String(tagFilter)}
-                        onValueChange={selectedValue => {
-                          if (selectedValue === null) return
-                          return setTagFilter(selectedValue)
-                        }}
-                      >
-                        <SelectTrigger
-                          aria-label={tagLabel}
-                          data-testid="collaboration-issue-table-tag-filter"
-                        />
-                        <SelectContent>
-                          <SelectItem value="">
-                            {allLabel} {tagLabel}
-                          </SelectItem>
-                          {filterOptions.tags.map(tag => (
-                            <SelectItem key={tag} value={String(tag)}>
-                              {tag}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </SelectRoot>
-                    </label>
+                      <SelectItem value="">
+                        {allLabel} {tagLabel}
+                      </SelectItem>
+                      {filterOptions.tags.map(tag => (
+                        <SelectItem key={tag} value={String(tag)}>
+                          {tag}
+                        </SelectItem>
+                      ))}
+                    </IssueTableFilter>
                   </div>
                 </th>
                 <th
@@ -643,6 +636,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                       <td className="collaboration-issue-table-status">
                         {statusName(issue.status)}
                       </td>
+                      {priorityColumn && <td>{priorityColumn.values[issue.priority]}</td>}
                       <td className="collaboration-issue-table-assignee">
                         {assignee ? (
                           <span data-testid={`cloud-todo-card-assignee-${issue.id}`}>
@@ -677,7 +671,7 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                       </td>
                       {onDelete ? (
                         <td className="collaboration-issue-table-actions">
-                          {canEditCollaborationIssue(issue) && canDelete(issue) ? (
+                          {canEditCollaborationIssue(issue) ? (
                             <ControlButton
                               variant="unstyled"
                               aria-label={deleteLabel}

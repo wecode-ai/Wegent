@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawn, execFile } from 'node:child_process'
+import { once } from 'node:events'
 import { promisify } from 'node:util'
 import { createWriteStream } from 'node:fs'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import { createServer, connect } from 'node:net'
+import { until } from './plugin-regression-fixture.mjs'
 import { reservePort } from '../port-reservation.mjs'
 
 const run = promisify(execFile)
 // GreenMail 2.1.15 fixes APPEND noon timestamps being parsed as midnight.
 const VERSION = '2.1.15'
+const SMTP_STARTUP_TIMEOUT_MS = 15_000
 const SHA256 = '91d58798698cac357f015365240383b936ced2f2a1a9f7db37d9e3e1a31391b1'
 
 async function startImapProxy(port, targetPort) {
@@ -114,22 +117,21 @@ export async function startRealMailServer(directory, runtimeRoot) {
   const ca = await readFile(certificate)
   const imapPort = await reservePort()
   const smtpPort = await reservePort(undefined, { excludedPorts: [imapPort] })
-  const apiPort = await reservePort(undefined, { excludedPorts: [imapPort, smtpPort] })
-  const proxyPort = await reservePort(undefined, { excludedPorts: [imapPort, smtpPort, apiPort] })
+  const proxyPort = await reservePort(undefined, { excludedPorts: [imapPort, smtpPort] })
   const proxy = await startImapProxy(proxyPort, imapPort)
-  const log = createWriteStream(join(directory, 'greenmail.log'))
+  // Keep the process log next to failure.txt so CI retains it after pruning the fixture.
+  const log = createWriteStream(join(dirname(directory), 'greenmail.log'))
   const child = spawn(
     'java',
     [
       '-Xms16m',
       '-Xmx128m',
-      '-Dgreenmail.hostname=127.0.0.1',
+      `-Dgreenmail.startup.timeout=${SMTP_STARTUP_TIMEOUT_MS}`,
       '-Dgreenmail.imaps.hostname=127.0.0.1',
       `-Dgreenmail.imaps.port=${imapPort}`,
       '-Dgreenmail.smtps.hostname=127.0.0.1',
       `-Dgreenmail.smtps.port=${smtpPort}`,
       '-Dgreenmail.users=owner:isolated-mail-test@example.com,sender:isolated-mail-test@example.com',
-      `-Dgreenmail.api.port=${apiPort}`,
       `-Dgreenmail.tls.keystore.file=${keystore}`,
       `-Dgreenmail.tls.keystore.password=${fixturePassword}`,
       '-jar',
@@ -139,13 +141,6 @@ export async function startRealMailServer(directory, runtimeRoot) {
   )
   child.stdout.pipe(log)
   child.stderr.pipe(log, { end: false })
-  let output = ''
-  child.stdout.on('data', chunk => {
-    output += chunk.toString()
-  })
-  child.stderr.on('data', chunk => {
-    output += chunk.toString()
-  })
   const config = {
     email: 'owner@example.com',
     username: 'owner',
@@ -171,29 +166,6 @@ export async function startRealMailServer(directory, runtimeRoot) {
       client.close()
     }
   }
-  const ready = new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error('GreenMail did not announce IMAPS/SMTPS readiness')),
-      15000
-    )
-    const observe = () => {
-      if (output.includes(`Starting GreenMail API server at http://127.0.0.1:${apiPort}/`)) {
-        clearTimeout(timer)
-        resolve()
-      }
-    }
-    child.stdout.on('data', observe)
-    child.stderr.on('data', observe)
-    child.once('error', error => {
-      clearTimeout(timer)
-      reject(error)
-    })
-    child.once('exit', code => {
-      clearTimeout(timer)
-      reject(new Error(`GreenMail exited ${code}`))
-    })
-    observe()
-  })
   const stop = async () => {
     await proxy.close()
     if (child.pid && child.exitCode === null && child.signalCode === null) {
@@ -203,8 +175,47 @@ export async function startRealMailServer(directory, runtimeRoot) {
     }
     log.end()
   }
+  const senderTransport = () =>
+    nodemailer.createTransport({
+      ...config.smtp,
+      tls: { ca },
+      auth: { user: 'sender', pass: fixturePassword },
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 10000,
+    })
   try {
-    await ready
+    await once(child, 'spawn')
+    // Authentication becomes available after GreenMail provisions the users.
+    const smtp = senderTransport()
+    let lastFailure
+    try {
+      await until(
+        async () => {
+          if (child.exitCode !== null || child.signalCode !== null) {
+            throw new Error(
+              `GreenMail exited before fixture readiness: ${child.exitCode ?? child.signalCode}`
+            )
+          }
+          try {
+            return await smtp.verify()
+          } catch (error) {
+            if ((error.originalCode ?? error.code) !== 'ECONNREFUSED' && error.responseCode !== 535)
+              throw error
+            lastFailure = error
+            return false
+          }
+        },
+        Boolean,
+        'GreenMail did not accept an authenticated SMTPS connection',
+        SMTP_STARTUP_TIMEOUT_MS
+      )
+    } catch (error) {
+      if (lastFailure && !error.cause) error.cause = lastFailure
+      throw error
+    } finally {
+      smtp.close()
+    }
     await imap('owner', () => {})
   } catch (error) {
     await stop()
@@ -243,11 +254,7 @@ export async function startRealMailServer(directory, runtimeRoot) {
       })
     },
     async deliver(subject, text, messageId) {
-      const smtp = nodemailer.createTransport({
-        ...config.smtp,
-        tls: { ca },
-        auth: { user: 'sender', pass: fixturePassword },
-      })
+      const smtp = senderTransport()
       try {
         const result = await smtp.sendMail({
           from: 'sender@example.com',

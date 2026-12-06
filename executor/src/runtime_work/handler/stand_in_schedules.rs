@@ -183,6 +183,7 @@ impl RuntimeWorkRpcHandler {
         task_id: &str,
         error: String,
     ) {
+        let owner = ReservationOwner::from_request(request);
         let schedule = &request.extra["standInSchedule"];
         if let Some(run) = schedule["runId"].as_str() {
             let _ = self.automation_store.settle_coordinated_run(
@@ -196,16 +197,18 @@ impl RuntimeWorkRpcHandler {
             self.emit_automation_runs_changed(id, run);
         }
         if schedule["continuation"] != true {
-            self.store.update_task(task_id, |link| {
-                link.status = "failed".into();
-                link.turn_status = Some("failed".into());
-                link.runtime_handle["lastError"] = json!(error);
+            let _ = self.with_reservation_owner(task_id, owner, || {
+                self.store.update_task(task_id, |link| {
+                    link.status = "failed".into();
+                    link.turn_status = Some("failed".into());
+                    link.runtime_handle["lastError"] = json!(error);
+                });
             });
         }
         let handler = self.clone();
         let id = task_id.to_owned();
         tokio::spawn(async move {
-            handler.finish_scheduled_turn(&id).await;
+            handler.finish_owned_scheduled_turn(&id, owner).await;
         });
     }
 

@@ -15,6 +15,7 @@ mod codex;
 #[cfg(test)]
 pub(crate) use codex::turn_context_for_test;
 pub(crate) use codex::{codex_error_type, codex_guidance_input, CodexTurnConnection};
+pub(crate) use codex::{existing_rollout_path, is_rollout_path, read_rollout_header};
 pub(crate) use codex::{
     managed_mcp_keeps_native_policy, prepare_provider_migration, provider_state_is_current,
     redact_diagnostic_text,
@@ -24,11 +25,13 @@ mod completed_file_changes;
 pub(crate) use codex::LaunchEnvironment as CodexLaunchEnvironment;
 mod codex_log_db;
 pub use codex::CodexInputAdmission;
+pub(crate) use codex::CodexScopedInputAdmission;
 pub use codex::EventGoalAdmission;
 pub(crate) use codex::ModelActionRegistration;
 pub(crate) const AUTOMATIC_INPUT_WAITING_FOR_HUMAN: &str = "automatic_input_waiting_for_human";
 mod dify;
 pub(crate) use wegent_workspace::environment_setup;
+mod coordinate_dispatch;
 pub(crate) mod git_auth;
 pub(crate) mod git_workspace;
 mod image_validator;
@@ -61,9 +64,9 @@ use claude_code::{
 };
 pub use claude_options::{extract_claude_options, ClaudeOptions};
 pub(crate) use codex::{
-    codex_notification_requires_user_input, codex_request_inherits_wework_default,
-    codex_runtime_approval_policy, completed_native_codex_turn,
-    configured_inference_model_provider, executor_home,
+    codex_auto_approve_commands, codex_notification_requires_user_input,
+    codex_request_inherits_wework_default, codex_runtime_approval_policy,
+    completed_native_codex_turn, configured_inference_model_provider, executor_home,
     mcp_server_elicitation_request_user_input_params, normalize_reasoning_effort_alias,
     prepare_codex_runtime_notification, reload_skill_configuration, replace_config,
     restrict_stand_in_approval, same_goal_configuration, select_wework_codex_user_instructions,
@@ -88,8 +91,8 @@ pub(crate) use instance_home::{
 /// Terminates every agent process owned by this executor.
 ///
 /// Call this when the executor's owner goes away, so the agents it was driving
-/// cannot outlive it. Returns the number of terminated agents.
-pub async fn terminate_agent_processes() -> usize {
+/// cannot outlive it. Returns the number of confirmed terminations.
+pub async fn terminate_agent_processes() -> Result<usize, String> {
     codex::terminate_shared_codex_app_servers().await
 }
 
@@ -318,7 +321,7 @@ impl AgentEngine for AgentProcessEngine {
                 AgentKind::Dify => DifyEngine::new().run(request).await,
                 AgentKind::ImageValidator => ImageValidatorEngine.run(request).await,
                 _ => {
-                    let request = if agent_kind == AgentKind::ClaudeCode {
+                    let mut request = if agent_kind == AgentKind::ClaudeCode {
                         let request =
                             runtime_capabilities::prepare_claude_execution_request(request).await;
                         match git_workspace::prepare_git_workspace(request).await {
@@ -335,6 +338,14 @@ impl AgentEngine for AgentProcessEngine {
                         }
                     } else {
                         request
+                    };
+                    let warnings = if agent_kind == AgentKind::ClaudeCode {
+                        match coordinate_dispatch::prepare(&mut request) {
+                            Ok(warnings) => warnings,
+                            Err(message) => return ExecutionOutcome::Failed { message },
+                        }
+                    } else {
+                        Vec::new()
                     };
                     if let Err(message) =
                         environment_setup::prepare_execution_environment(&request).await
@@ -404,7 +415,10 @@ impl AgentEngine for AgentProcessEngine {
                             }
                             drop(capability_lease);
                             match request_process_engine(&request, &agent_kind, spec) {
-                                Ok(engine) => engine.run(request).await,
+                                Ok(engine) => coordinate_dispatch::summarize(
+                                    engine.run(request).await,
+                                    warnings,
+                                ),
                                 Err(message) => ExecutionOutcome::Failed { message },
                             }
                         }
@@ -494,7 +508,7 @@ impl AgentEngine for AgentProcessEngine {
                 AgentKind::Dify => DifyEngine::new().run(request).await,
                 AgentKind::ImageValidator => ImageValidatorEngine.run(request).await,
                 _ => {
-                    let request = if agent_kind == AgentKind::ClaudeCode {
+                    let mut request = if agent_kind == AgentKind::ClaudeCode {
                         let request =
                             runtime_capabilities::prepare_claude_execution_request(request).await;
                         match git_workspace::prepare_git_workspace(request).await {
@@ -511,6 +525,14 @@ impl AgentEngine for AgentProcessEngine {
                         }
                     } else {
                         request
+                    };
+                    let warnings = if agent_kind == AgentKind::ClaudeCode {
+                        match coordinate_dispatch::prepare(&mut request) {
+                            Ok(warnings) => warnings,
+                            Err(message) => return ExecutionOutcome::Failed { message },
+                        }
+                    } else {
+                        Vec::new()
                     };
                     if let Err(message) =
                         environment_setup::prepare_execution_environment(&request).await
@@ -584,13 +606,14 @@ impl AgentEngine for AgentProcessEngine {
                                 Ok(engine) => engine,
                                 Err(message) => return ExecutionOutcome::Failed { message },
                             };
-                            completed_file_changes::capture_completed_file_changes(
+                            let outcome = completed_file_changes::capture_completed_file_changes(
                                 &request,
                                 workspace,
                                 &builder,
                                 || engine.run_with_events(request.clone(), sink, builder.clone()),
                             )
-                            .await
+                            .await;
+                            coordinate_dispatch::summarize(outcome, warnings)
                         }
                         Err(message) => {
                             let mut failed_fields = fields;

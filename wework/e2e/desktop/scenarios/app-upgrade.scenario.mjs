@@ -17,6 +17,7 @@ import { promisify } from 'node:util'
 import { hashReleaseAsset } from '../../../scripts/lib/portable-desktop-release.mjs'
 import { compareVersions } from '../../../electron/src/runtime/upgrade-policy.mjs'
 import { createSingleRootLocalProject } from '../modules/shared.mjs'
+import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 import { createUpgradeConversationContinuity } from '../modules/upgrade-conversation-continuity.mjs'
 import { createUpgradeGoalContinuity } from '../modules/upgrade-goal-continuity.mjs'
 import { createUpgradeAuxiliaryHistory } from '../modules/upgrade-auxiliary-history.mjs'
@@ -28,7 +29,10 @@ import { waitForUpdatePreparation } from '../modules/update-preparation-progress
 import { createUpgradeUpdateServer } from '../modules/upgrade-update-server.mjs'
 import { startRefreshedAppUpdate } from '../modules/app-update-refresh.mjs'
 import { finishFailedUpgradeRetry } from '../modules/failed-upgrade-retry.mjs'
-import { prepareReleaseProcess } from '../../../electron/src/runtime/release-preparation-progress.mjs'
+import {
+  prepareReleaseProcess,
+  preparationPhaseProgress,
+} from '../../../electron/src/runtime/release-preparation-progress.mjs'
 import {
   stopProcessGroup,
   stopRecoveryProcess,
@@ -180,7 +184,12 @@ export async function createDesktopScenario(options) {
   let passed = false
   let modelRequests = 0
   const continuity = createUpgradeConversationContinuity(() => control, workbenchReadyTimeoutMs)
-  const goalContinuity = createUpgradeGoalContinuity(pair, () => control, workbenchReadyTimeoutMs)
+  const goalContinuity = createUpgradeGoalContinuity(
+    pair,
+    () => control,
+    workbenchReadyTimeoutMs,
+    executorHome
+  )
   const team =
     checkpoint === 'app-rollback' &&
     pair.to.teamAssignmentProtocol === 1 &&
@@ -345,11 +354,20 @@ export async function createDesktopScenario(options) {
             version: pair.from.version,
             releaseId: 'source-preparation',
             stop: stopProcessGroup,
+            onProgress: ({ phase }) => {
+              console.log(preparationPhaseProgress('source preparation', phase))
+            },
           }
         )
         try {
-          await preparation
+          await Promise.race([
+            preparation,
+            control.fatalErrorPromise.then(() => {
+              throw new Error('Source preparation interrupted before completion')
+            }),
+          ])
         } catch (error) {
+          if (preparation.child?.pid) await stopProcessGroup(preparation.child).catch(() => {})
           await writeFile(
             join(resultDir, 'source-preparation.log'),
             `${error.stdout ?? ''}\n${error.stderr ?? ''}`
@@ -527,6 +545,7 @@ export async function createDesktopScenario(options) {
           )
           preparationPhase = progress.phase
           phaseStarted = now
+          console.log(preparationPhaseProgress('target preparation', preparationPhase))
         }
         return progress
       })
@@ -596,9 +615,13 @@ export async function createDesktopScenario(options) {
       }
       const readyCount = control.readyCount
       await writerWait.beforeRestart(workspace)
-      goalContinuity.beforeRestart()
+      const captureStoppedQueue = await goalContinuity.beforeRestart()
       await control.command('click', '[data-testid="app-update-restart-confirm"]')
-      await writerWait.afterRestart(root, () => goalContinuity.assertStopped())
+      await writerWait.afterRestart(
+        root,
+        () => goalContinuity.assertStopped(),
+        verifiesFailedActivation ? undefined : captureStoppedQueue
+      )
       if (verifiesFailedActivation && !pair.from.readableDataSchemas.includes(pair.to.dataSchema))
         await confirmUpgradeRecovery(root, workbenchReadyTimeoutMs)
       await control.awaitReadyAfter(readyCount, workbenchReadyTimeoutMs)
@@ -687,7 +710,7 @@ export async function createDesktopScenario(options) {
         timeoutMs: workbenchReadyTimeoutMs,
       })
       const beforeRequests = modelRequests
-      await goalContinuity.verifyResumed('upgrade')
+      await goalContinuity.verifyResumed('upgrade', preparedTarget.resources)
       if (checkpoint === 'app-rollback')
         await assertPackagedTeamProtocol(preparedTarget.resources, pair.to.teamAssignmentProtocol)
       if (team) await team.upgrade()
@@ -695,6 +718,40 @@ export async function createDesktopScenario(options) {
       await send(`${PROMPT} continue after upgrade`)
       await continuity.assertThread()
       await assertSelectedComposition(pair.to.version)
+      if (process.platform === 'win32') {
+        const markers = await waitForValue(
+          async () => {
+            try {
+              const confirmed = JSON.parse(
+                await readFile(join(root, 'last-activation.json'), 'utf8')
+              )
+              const [healthy, active, previousHealthy] = await Promise.all([
+                readFile(join(root, 'healthy'), 'utf8'),
+                readFile(join(root, 'active'), 'utf8'),
+                readFile(join(root, 'previousHealthy'), 'utf8'),
+              ])
+              return {
+                confirmed,
+                healthy: healthy.trim(),
+                active: active.trim(),
+                previousHealthy: previousHealthy.trim(),
+              }
+            } catch (error) {
+              if (error?.code === 'ENOENT' || error instanceof SyntaxError) return null
+              throw error
+            }
+          },
+          state =>
+            Boolean(state) &&
+            state.confirmed.to === targetReleaseId &&
+            state.healthy === state.confirmed.token &&
+            state.active === state.confirmed.to &&
+            state.previousHealthy === state.confirmed.from,
+          'Windows release confirmation markers did not reach the confirmed target state',
+          workbenchReadyTimeoutMs
+        )
+        assert.equal(markers.confirmed.to, targetReleaseId)
+      }
       assert.ok(
         modelRequests > beforeRequests,
         'The restored task did not execute through the real runtime'

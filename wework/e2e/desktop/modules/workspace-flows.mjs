@@ -900,6 +900,20 @@ async function verifyWorkspaceDocumentTabs(control) {
     `[data-testid="workspace-tab-content-board-${addedBoardTabSuffix}"]`,
     DEFAULT_STEP_TIMEOUT_MS
   )
+  const primary = process.platform === 'darwin' ? 'Meta' : 'Control'
+  const addedTab = `[data-testid="workspace-tab-select-board-${addedBoardTabSuffix}"]`
+  const firstTab = '[data-testid="workspace-tab-strip"] > :first-child [role="tab"]'
+  for (const [from, key, to] of [
+    [addedTab, '1', firstTab],
+    [firstTab, '[', addedTab],
+    [addedTab, ']', firstTab],
+    [firstTab, '[', addedTab],
+  ]) {
+    await control.command('nativePress', from, { key: `${primary}+Shift+${key}` })
+    await control.command('waitFor', `${to}[aria-selected="true"]`, {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+  }
   await captureVerificationScreenshot(control, 'workspace-tabs-01-project-spaces-active.png')
 
   const initialTaskTabId = workspaceTabIds(initialSnapshot, 'task')[0]?.slice(
@@ -1765,4 +1779,32 @@ export {
   openProjectWorkspaceTab,
   allWorkspaceTabIds,
   waitForAttribute,
+}
+
+export async function assertProjectRunningStatus(control, projectId, { expanded, timeoutMs }) {
+  const projectButton =
+    '[data-testid="project-row-' + projectId + '"] [data-testid="project-item-button"]'
+  await control.command('waitFor', projectButton + '[aria-expanded="' + expanded + '"]', {
+    timeoutMs,
+  })
+  const runningStatus = '[data-testid="project-running-status-' + projectId + '"]'
+  await control.command('waitFor', runningStatus, { visible: !expanded, timeoutMs })
+  if (!expanded) {
+    const spinner = runningStatus + ' [data-stepped-dot-spinner]'
+    assert.equal(
+      await control.command('getElementCount', spinner),
+      '1',
+      'The collapsed project should show one running spinner'
+    )
+    assert.equal(
+      await control.command('getElementCount', spinner + ' [data-stepped-dot]'),
+      '4',
+      'The running spinner should contain four dots'
+    )
+    assert.equal(
+      await control.command('getText', runningStatus),
+      '',
+      'The collapsed project should show no running task count'
+    )
+  }
 }

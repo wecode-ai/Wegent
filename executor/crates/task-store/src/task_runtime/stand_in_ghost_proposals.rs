@@ -2,8 +2,8 @@
 use super::personal_stand_in::read_personal;
 use super::stand_in_memories::training_cases_on;
 use super::*;
+use sampling::{evidence_refs, fingerprint};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 
 fn invalid(message: &str) -> TaskRuntimeError {
     TaskRuntimeError::Invalid(message.into())
@@ -17,9 +17,14 @@ fn prompt_digest(prompt: &Value) -> String {
     format!("{:x}", Sha256::digest(prompt.as_str().unwrap_or_default()))
 }
 
+#[path = "stand_in_ghost_sampling.rs"]
+mod sampling;
+pub use sampling::GhostSampling;
+
 struct EvaluationRow {
     id: String,
     iteration: Option<i64>,
+    version: i64,
     status: String,
     evaluated_at: String,
     metadata: String,
@@ -31,12 +36,13 @@ fn latest_evaluation(
 ) -> Result<Option<EvaluationRow>, TaskRuntimeError> {
     Ok(db
         .query_row(
-            "SELECT sequence_number,status,created_at,metadata,id FROM loop_items
+            "SELECT sequence_number,status,created_at,metadata,id,version FROM loop_items
          WHERE resource_type='ghost_evaluation' AND name=?1 ORDER BY rowid DESC LIMIT 1",
             [owner],
             |row| {
                 Ok(EvaluationRow {
                     id: row.get(4)?,
+                    version: row.get(5)?,
                     iteration: row.get(0)?,
                     status: row.get(1)?,
                     evaluated_at: row.get(2)?,
@@ -176,36 +182,6 @@ fn comparison(rows: &[Value]) -> Option<Value> {
     )
 }
 
-fn evidence_refs(evidence: &Value) -> Result<BTreeMap<&str, i64>, TaskRuntimeError> {
-    let entries = evidence
-        .as_array()
-        .filter(|entries| entries.len() >= 2)
-        .ok_or_else(|| {
-            invalid("Ghost evaluation requires training and independent evaluation evidence")
-        })?;
-    let mut refs = BTreeMap::new();
-    for row in entries {
-        let id = row["id"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| invalid("Missing training case id"))?;
-        let version = row["version"]
-            .as_i64()
-            .filter(|v| *v > 0)
-            .ok_or_else(|| invalid("Missing training case version"))?;
-        if refs.insert(id, version).is_some() {
-            return Err(invalid("Repeated training case"));
-        }
-    }
-    Ok(refs)
-}
-
-fn fingerprint(evidence: &Value) -> Result<String, TaskRuntimeError> {
-    let bytes =
-        serde_json::to_vec(&evidence_refs(evidence)?).map_err(|_| invalid("Invalid evidence"))?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
-}
-
 fn decided(
     connection: &Connection,
     owner: &str,
@@ -256,6 +232,7 @@ fn visible_cases(
         role.unwrap_or("@primary"),
         Some(evidence),
     )?
+    .0
     .into_iter()
     .filter(|case| {
         case["id"]
@@ -275,7 +252,7 @@ pub(super) fn forget_evidence(
     connection.execute(
         "UPDATE loop_items
         SET status=CASE WHEN status='pending' THEN 'obsolete' ELSE status END,
-            metadata=CASE WHEN status='pending' THEN json_object('roleId',json_extract(metadata,'$.roleId'))
+            metadata=CASE WHEN status='pending' THEN json_object('roleId',json_extract(metadata,'$.roleId'),'sampling',json_extract(metadata,'$.sampling'))
                 ELSE json_remove(metadata,'$.judgments','$.evidence') END,updated_at=?3
         WHERE resource_type='ghost_evaluation' AND user_id=?1
             AND (status='pending' OR (status='unchanged' AND json_type(metadata,'$.judgments')='array'))
@@ -292,7 +269,7 @@ pub(super) fn retire_stale_candidates(
     user: i64,
     version: &Value,
 ) -> Result<(), TaskRuntimeError> {
-    connection.execute("UPDATE loop_items SET status='obsolete',metadata=json_object('roleId',json_extract(metadata,'$.roleId')),updated_at=?3 WHERE
+    connection.execute("UPDATE loop_items SET status='obsolete',metadata=json_object('roleId',json_extract(metadata,'$.roleId'),'sampling',json_extract(metadata,'$.sampling')),updated_at=?3 WHERE
         resource_type='ghost_evaluation' AND user_id=?1 AND status='pending' AND version<>?2",
         params![user,version.as_i64(),now()])?;
     Ok(())
@@ -368,10 +345,11 @@ impl LocalTaskStore {
         evidence: &Value,
         tied_samples: Option<usize>,
         judgments: &[Value],
+        sampling: &GhostSampling,
     ) -> Result<(), TaskRuntimeError> {
         let comparison = tied_samples
             .map(|count| json!({"sampleCount":count,"baselineScore":50.0,"candidateScore":50.0}));
-        let mut data = json!({"comparison":comparison});
+        let mut data = json!({"comparison":comparison,"sampling":sampling});
         if !judgments.is_empty() {
             data["judgments"] = json!(judgments);
             data["evidence"] = evidence.clone();
@@ -391,6 +369,7 @@ impl LocalTaskStore {
         summary: &str,
         evidence: &Value,
         evaluation: &Value,
+        sampling: &GhostSampling,
     ) -> Result<bool, TaskRuntimeError> {
         let refs = evidence_refs(evidence)?;
         let comparisons = evaluation
@@ -413,7 +392,7 @@ impl LocalTaskStore {
             return Err(invalid("Invalid evaluated Ghost proposal"));
         }
         let data = json!({"prompt":candidate_prompt,"summary":summary,"evaluation":evaluation,
-            "evidence":evidence,"comparison":comparison(comparisons)});
+            "evidence":evidence,"comparison":comparison(comparisons),"sampling":sampling});
         self.record_ghost_evaluation(user, device, role, base_version, evidence, data)
     }
 
@@ -458,6 +437,7 @@ impl LocalTaskStore {
             data["comparison"]["baselinePrompt"] = json!(prompt_digest(&profile["prompt"]));
             data["comparison"]["candidatePrompt"] = json!(candidate_digest);
         }
+        sampling::mark_replayed(&tx, device, &data)?;
         data["roleId"] = json!(role);
         // The optional learning service owns these indexes; first use does not affect desktop startup.
         tx.execute_batch("CREATE INDEX IF NOT EXISTS ix_ghost_evaluation_owner
@@ -550,7 +530,7 @@ impl LocalTaskStore {
             return Ok(manual);
         }
         let mut statement = tx.prepare(
-            "SELECT id,metadata FROM loop_items WHERE resource_type='ghost_evaluation'
+            "SELECT id,metadata,created_at FROM loop_items WHERE resource_type='ghost_evaluation'
              AND name=?1 AND status='pending' AND version=(
                  SELECT json_extract(metadata,'$.version') FROM loop_items WHERE id=?2 AND resource_type='personal_stand_in'
              ) ORDER BY created_at,id",
@@ -586,6 +566,7 @@ impl LocalTaskStore {
                 .collect();
             return Ok(json!({
                 "id": id,
+                "createdAt": row.get::<_, String>(2)?,
                 "userId": user,
                 "roleId": role,
                 "status": "pending",
@@ -661,7 +642,8 @@ impl LocalTaskStore {
         if !role_device_matches(&settings, role, device) {
             return Err(TaskRuntimeError::VersionConflict);
         }
-        let mut retained = json!({"roleId":role,"comparison":data["comparison"]});
+        let mut retained =
+            json!({"roleId":role,"comparison":data["comparison"],"sampling":data["sampling"]});
         let new_status =
             if let Some(reviewed_version) = undo_version {
                 let latest: Option<String> = tx.query_row(
@@ -731,7 +713,7 @@ impl LocalTaskStore {
 mod tests {
     use super::*;
 
-    fn training_fixture() -> (tempfile::TempDir, LocalTaskStore, Value, Value) {
+    pub(super) fn training_fixture() -> (tempfile::TempDir, LocalTaskStore, Value, Value) {
         let root = tempfile::tempdir().unwrap();
         let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
         let mut settings = store.personal_stand_in(7, "mac").unwrap();
@@ -751,7 +733,7 @@ mod tests {
 
     fn draft(store: &LocalTaskStore, settings: &Value, evidence: &Value) -> bool {
         store.propose_trained_ghost(7,"mac",None,settings["version"].as_i64().unwrap(),"new","Learn from corrections",evidence,
-            &json!([{"caseId":evidence[1]["id"],"baseline":"Infer","candidate":"Ask first","reason":"Uses the evidence"}])).unwrap()
+            &json!([{"caseId":evidence[1]["id"],"baseline":"Infer","candidate":"Ask first","reason":"Uses the evidence"}]), &GhostSampling::from_cases(now(),evidence.as_array().unwrap())).unwrap()
     }
 
     #[test]
@@ -773,6 +755,7 @@ mod tests {
                     "actionability":{"score":"notApplicable"},"clarity":{"score":2}}
             })
         };
+        let sampling = GhostSampling::from_cases(now(), evidence.as_array().unwrap());
         let comparisons = json!([
             {"caseId":evidence[1]["id"],"baseline":"Infer","candidate":"Ask","reason":"Clarifies","candidateWon":true,
                 "dimensionRounds":[round(1),round(2)]},
@@ -789,6 +772,7 @@ mod tests {
                 "Clarify",
                 &evidence,
                 &comparisons,
+                &sampling,
             )
             .unwrap();
         assert_eq!(get()["latest"]["currentScore"], 25.0);
@@ -830,6 +814,7 @@ mod tests {
                 &json!([evidence[0], extra]),
                 None,
                 &judgments,
+                &sampling,
             )
             .unwrap();
         let report = get();
@@ -892,8 +877,9 @@ mod tests {
                 settings["version"].as_i64().unwrap(),
                 "ask",
                 "clarify",
-                &json!(evidence),
+                &json!(&evidence),
                 &evaluation,
+                &GhostSampling::from_cases(now(), &evidence),
             )
             .unwrap();
         let ghost = store

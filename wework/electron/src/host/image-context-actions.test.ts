@@ -1,7 +1,9 @@
-import { readFile, rm } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { mkdir, mkdtemp, readFile, rm, stat, utimes } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import type { WebContents } from 'electron'
+import { contentTracing, type WebContents } from 'electron'
+import { startE2EFilesystemTrace } from './e2e-filesystem-trace.js'
 import {
   cleanupStaleTemporaryImages,
   materializeTemporaryImage,
@@ -10,7 +12,7 @@ import {
 } from './image-context-actions.js'
 
 // These helpers use injected WebContents and real files, without native Electron APIs.
-vi.mock('electron', () => ({}))
+vi.mock('electron', () => ({ contentTracing: { startRecording: vi.fn(), stopRecording: vi.fn() } }))
 
 const temporaryDirectories: string[] = []
 
@@ -127,18 +129,39 @@ describe('materializeTemporaryImage', () => {
   })
 
   test('removes stale managed temporary image directories', async () => {
-    const contents = {
-      executeJavaScript: vi.fn(async () => 'data:image/png;base64,aW1hZ2U='),
-    } as unknown as WebContents
-    const path = await materializeTemporaryImage(contents, {
-      filename: 'remote.png',
-      localPath: null,
-      sourceUrl: 'blob:remote',
-    })
-    temporaryDirectories.push(dirname(path))
+    const root = await mkdtemp(join(tmpdir(), 'wework-cleanup-test-'))
+    temporaryDirectories.push(root)
+    const directory = join(root, 'wework-image-preview-expired')
+    await mkdir(directory)
+    await utimes(directory, 0, 0)
 
-    await cleanupStaleTemporaryImages(0, Date.now() + 1_000)
+    await cleanupStaleTemporaryImages(root)
 
-    await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(stat(directory)).rejects.toMatchObject({ code: 'ENOENT' })
   })
+})
+
+test('repeated traced cleanup stays inside the fixture root after recording stops', async () => {
+  const result = await mkdtemp(join(tmpdir(), 'wework-trace-test-'))
+  temporaryDirectories.push(result)
+  const root = join(result, 'image-cleanup-fixtures')
+  const tracePath = join(result, 'trace.json')
+  await mkdir(root)
+  for (const key of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(key, result)
+  vi.stubEnv('VITE_WEWORK_E2E', 'true')
+  vi.stubEnv('WEWORK_E2E_CONTROL_URL', 'http://localhost')
+  vi.stubEnv('WEWORK_E2E_FILESYSTEM_TRACE', tracePath)
+  try {
+    const cleanup = await startE2EFilesystemTrace()
+    for (const name of ['wework-image-preview-first', 'wework-image-preview-second']) {
+      const fixture = join(root, name)
+      await mkdir(fixture)
+      await utimes(fixture, 0, 0)
+      await cleanup()
+      await expect(stat(fixture)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+    expect(contentTracing.stopRecording).toHaveBeenCalledExactlyOnceWith(tracePath)
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })

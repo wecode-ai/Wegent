@@ -263,7 +263,12 @@ test.describe('Collaboration group Executor coordination', () => {
       expect(modelRequestText(modelBodies)).toContain('ALL_TOOLS.filter')
       expect(modelToolNames(modelBodies).some(isSubmitWorkflowPlan)).toBe(false)
       expect(modelToolNames(modelBodies).some(isUpdateIssueStatus)).toBe(false)
-      expect(modelToolNames(modelBodies).some(isNativeSubagentTool)).toBe(false)
+      expect(modelToolNames(modelBodies)).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/spawn_agent$/),
+          expect.stringMatching(/wait_agent$/),
+        ])
+      )
 
       await page.reload()
       await expect(page.getByTestId('cloud-todo-detail-status')).toHaveAttribute(

@@ -37,6 +37,7 @@ use crate::{
     runtime_instance_matches,
 };
 
+use super::mcp_app_ownership;
 use super::runtime_rpc_policy::{self, STAND_IN_ROLE_START_METHOD, TaskGrant};
 
 /// `DEFAULT_RUNTIME_RPC_TIMEOUT_SECONDS`.
@@ -239,6 +240,32 @@ pub async fn call(
     allow_app_device_task_reading: bool,
     authenticated_login: Option<(&str, i64)>,
 ) -> Result<Value, CallFailure> {
+    call_with_device_read(
+        app,
+        user_id,
+        submitted_device_id,
+        method,
+        payload,
+        timeout_seconds,
+        allow_app_device_task_reading,
+        authenticated_login,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::result_large_err, clippy::too_many_arguments)]
+pub(super) async fn call_with_device_read(
+    app: &RuntimeRequestServices<'_>,
+    user_id: i64,
+    submitted_device_id: &str,
+    method: &str,
+    payload: Value,
+    timeout_seconds: i64,
+    allow_app_device_task_reading: bool,
+    authenticated_login: Option<(&str, i64)>,
+    personal_device_read: Option<i64>,
+) -> Result<Value, CallFailure> {
     let normalized_timeout = normalize_timeout(timeout_seconds);
     let route = resolve_route(app, user_id, submitted_device_id).await?;
     if method == "runtime.tasks.permissions.set" && payload["userId"].as_i64() != Some(user_id) {
@@ -318,10 +345,41 @@ pub async fn call(
     } else {
         None
     };
+    let mut payload = payload;
+    if personal_runtime_token.is_some() && method == RUNTIME_TASK_CREATE_METHOD {
+        bind_personal_create_command(&mut payload, user_id);
+    }
+    let accepts_null_result = accepts_null_result(method, &payload);
     let mut request = runtime_request_envelope(method, payload, user_id, &route.runtime_device_id)
         .map_err(|message| CallFailure::Rpc(rpc_error("bad_request", message)))?;
+    if matches!(
+        method,
+        "runtime.connections.temporary.approval.list"
+            | "runtime.connections.temporary.approval.resolve"
+    ) {
+        if !authenticated_login.is_some_and(|(_, expiry)| expiry > chrono::Utc::now().timestamp())
+            || !REMOTE_RUNTIME_DEVICE_TYPES.contains(&route.device_type)
+        {
+            return Err(CallFailure::Rpc(rpc_error(
+                "permission_denied",
+                "A signed-in owner must confirm the remote package",
+            )));
+        }
+        request["connectionApprovalOwnerId"] = json!(user_id);
+    }
     if let Some(token) = personal_runtime_token {
         request["personalRuntimeToken"] = Value::String(token);
+    }
+    if let Some(owner) = personal_device_read {
+        let guarded_method = match method {
+            "runtime.tasks.transcript" => Some("runtime.device_read.transcript"),
+            "runtime.tasks.transcript.search" => Some("runtime.device_read.transcript.search"),
+            _ => None,
+        };
+        if let Some(guarded_method) = guarded_method {
+            request["method"] = json!(guarded_method);
+            request["personalDeviceReadUserId"] = json!(owner);
+        }
     }
     match grant {
         TaskGrant::ProjectRead => request["appTaskAccessScope"] = json!("project-session"),
@@ -358,8 +416,32 @@ pub async fn call(
         method,
         route.response_device_id(),
         &route.logical_device_id,
+        accepts_null_result,
     )
     .map_err(|error| CallFailure::Rpc(*error))
+}
+
+/// Forward a scheduling hint received on an authenticated device session.
+/// Ordinary account Runtime requests cannot invoke this method.
+pub async fn relay_role_result_ready(
+    app: &RuntimeRequestServices<'_>,
+    user: i64,
+    sender: [&str; 2],
+    source_route: &str,
+    task: &str,
+    attempt: u64,
+) {
+    let Ok(route) = resolve_route(app, user, source_route).await else {
+        return;
+    };
+    let payload = json!({"taskId": task, "userId": user, "attempt": attempt, "sender": sender});
+    let method = runtime_rpc_policy::STAND_IN_ROLE_RESULT_READY_METHOD;
+    let Ok(mut request) = runtime_request_envelope(method, payload, user, &route.runtime_device_id)
+    else {
+        return;
+    };
+    request["appTaskAccessScope"] = json!("stand-in-role-result-ready");
+    let _ = call_runtime_method_envelope(app.transport, user, &route.socket_id, request, 3).await;
 }
 
 fn stand_in_owner_payload(method: &str, user_id: i64, payload: &Value) -> bool {
@@ -377,14 +459,22 @@ fn stand_in_owner_payload(method: &str, user_id: i64, payload: &Value) -> bool {
     }
 }
 
+fn accepts_null_result(method: &str, payload: &Value) -> bool {
+    // Optional reads return null when there is no suggestion or no MCP App
+    // associated with the source invocation.
+    method == "runtime.stand_in.proposal.get"
+        || (method == mcp_app_ownership::METHOD
+            && (payload["method"].is_null() || payload["method"] == "discover"))
+}
+
 fn project_runtime_result(
     result: Value,
     method: &str,
     runtime_device_id: &str,
     logical_device_id: &str,
+    accepts_null_result: bool,
 ) -> Result<Value, Box<RuntimeRpcError>> {
-    // A proposal read returns null when the assistant has no pending suggestion.
-    if result.is_null() && method == "runtime.stand_in.proposal.get" {
+    if result.is_null() && accepts_null_result {
         return Ok(result);
     }
     let result = result.as_object().ok_or_else(|| {
@@ -457,6 +547,42 @@ fn can_issue_personal_runtime_token(
         .all(|key| payload[*key].is_null())
 }
 
+fn bind_personal_create_command(payload: &mut Value, user_id: i64) {
+    if payload.get("commandId").is_some()
+        || payload["schemaVersion"] != 2
+        || payload["runtime"] != "codex"
+        || payload["ephemeral"] == true
+        || !payload["initialGoal"].is_null()
+        || !payload["initialSupervisor"].is_null()
+        || !payload["taskId"].as_str().is_some_and(|id| !id.is_empty())
+    {
+        return;
+    }
+    let Some(command_id) = payload["clientUserMessageId"]
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 256 && id.trim() == *id)
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    let request_key = if payload.get("executionRequest").is_some() {
+        "executionRequest"
+    } else {
+        "execution_request"
+    };
+    let Some(request) = payload[request_key].as_object_mut() else {
+        return;
+    };
+    if request
+        .get("automation_info")
+        .is_some_and(|value| !value.is_null())
+    {
+        return;
+    }
+    request.insert("user_id".into(), json!(user_id));
+    payload["commandId"] = json!(command_id);
+}
+
 fn runtime_request_envelope(
     method: &str,
     mut payload: Value,
@@ -507,7 +633,9 @@ fn runtime_request_envelope(
             task_id = Some(id);
         }
     }
-    let command_id = identifier(&payload, "commandId")
+    let client_command = identifier(&payload, "commandId");
+    let generated_command = client_command.is_none();
+    let command_id = client_command
         .unwrap_or_else(|| format!("remote-command-{}", super::runtime_request::uuid4()));
     payload["commandId"] = json!(command_id);
     Ok(json!({
@@ -515,6 +643,7 @@ fn runtime_request_envelope(
         "modelBinding":{
             "kind":"submitted_interface", "actorUserId":user_id, "deviceId":runtime_device_id,
             "taskId":task_id, "commandId":command_id, "modelConfig":config,
+            "generatedCommandId":generated_command,
         },
     }))
 }

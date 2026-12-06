@@ -14,7 +14,11 @@ use wegent_protocol::assistant_share::{
     AssistantShareDefinition as Definition, AssistantShareSnapshot, VersionedShareDefinition,
 };
 
-use crate::{auth::SessionUser, http_compat::FastApiError, state::AppState};
+use crate::{
+    auth::{RuntimeAccount, SessionUser},
+    http_compat::FastApiError,
+    state::AppState,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -146,9 +150,9 @@ fn authorized_share() -> String {
 #[brz_http_server::get("/api/v1/assistant-shares")]
 async fn list_shares(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
 ) -> Result<ShareList, FastApiError> {
-    let id = user.0.id;
+    let id = user.id;
     let select = share_list_select();
     let team_copy_access = storage::team_copy_access("c.entity_id", true);
     state.mysql.with_transaction(async |tx| {
@@ -221,10 +225,10 @@ async fn list_shares(
 #[brz_http_server::post("/api/v1/assistant-shares")]
 async fn publish_share(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     body: PublishShare,
 ) -> Result<SharePreview, FastApiError> {
-    let owner = user.0.id;
+    let owner = user.id;
     if !body.valid(owner) {
         return Err(FastApiError::detail(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -356,13 +360,13 @@ struct DirectUse {
 #[brz_http_server::patch("/api/v1/assistant-shares/:owner/:kind/:source")]
 async fn set_direct_use(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     owner: i32,
     kind: &str,
     source: &str,
     body: DirectUse,
 ) -> Result<SharePreview, FastApiError> {
-    let recipient = user.0.id;
+    let recipient = user.id;
     let row: Option<DefinitionRow> = state
         .mysql
         .with_transaction(async |tx| {
@@ -394,12 +398,12 @@ async fn set_direct_use(
 #[brz_http_server::delete("/api/v1/assistant-shares/:kind/:source/recipients/:recipient")]
 async fn revoke_share(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     kind: &str,
     source: &str,
     recipient: i32,
 ) -> Result<serde_json::Value, FastApiError> {
-    let owner = user.0.id;
+    let owner = user.id;
     state.mysql.with_transaction(async |tx| {
         if !storage::lock_publisher(tx, owner).await? { return Ok(()); }
         if let Some(root) = storage::publication(tx, owner, kind, source).await? {
@@ -458,13 +462,13 @@ impl DefinitionRow {
 #[brz_http_server::get("/api/v1/assistant-shares/:owner/:kind/:source/snapshot/:mode")]
 async fn get_snapshot(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     owner: i32,
     kind: &str,
     source: &str,
     mode: &str,
 ) -> Result<AssistantShareSnapshot, FastApiError> {
-    let recipient = user.0.id;
+    let recipient = user.id;
     let team_copy_access = storage::team_copy_access("c.entity_id", true);
     let snapshot = state.mysql.with_transaction(async |tx| {
         let root: Option<DefinitionRow> = tx.fetch_optional(
@@ -518,12 +522,12 @@ struct ShareSource {
 #[brz_http_server::get("/api/v1/assistant-shares/owner-sync")]
 async fn owned_share_sources(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
 ) -> Result<Vec<ShareSource>, FastApiError> {
     let active_definition = storage::active_definition();
     state.mysql.fetch_all(
         format!("SELECT d.resource_kind AS kind,d.source_id AS source,d.revision,(d.resource_kind='team' AND NOT EXISTS(SELECT 1 FROM resource_members g WHERE g.resource_type='{SHARE}' AND g.resource_id=d.id AND g.entity_type='user' AND g.status='approved')) AS roster_only FROM {PUBLICATIONS} d WHERE d.owner_user_id=? AND {active_definition}"),
-        (user.0.id,),
+        (user.id,),
     ).await.map_err(internal)
 }
 
@@ -539,11 +543,11 @@ struct SyncDefinition {
 #[brz_http_server::put("/api/v1/assistant-shares/owner-sync")]
 async fn sync_definition(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     body: SyncDefinition,
 ) -> Result<serde_json::Value, FastApiError> {
     use crate::background_jobs::project::notifications;
-    let owner = user.0.id;
+    let owner = user.id;
     let (kind, source) = body.root.key();
     let valid_assistants = body.assistants.iter().all(|entry|
         matches!(entry, Definition::Assistant(_)) && valid_definition(entry)
@@ -680,7 +684,7 @@ struct CopyReceipt {
 #[brz_http_server::post("/api/v1/assistant-shares/:owner/:kind/:source/copied")]
 async fn record_copy(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     owner: i32,
     kind: &str,
     source: &str,
@@ -689,7 +693,7 @@ async fn record_copy(
     if !matches!(kind, "assistant" | "team") || !valid_id(source) || body.revision == 0 {
         return Err(missing());
     }
-    let recipient = user.0.id;
+    let recipient = user.id;
     let team_copy_access = storage::team_copy_access("?", false);
     let accepted = state.mysql.with_transaction(async |tx| {
         if !storage::lock_publisher(tx, owner).await? { return Ok(false); }

@@ -17,9 +17,9 @@ mod engineio_poll_client;
 use std::sync::Arc;
 use std::time::Duration;
 
-use brz_socket_io::extract::{Data, SocketRef};
+use brz_socket_io::extract::{AckSender, Data, SocketRef};
 use brz_socket_io::handler::ConnectHandler;
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 use tokio::net::TcpListener;
 use wegent_terminal::RoomBinding as _;
 
@@ -152,7 +152,18 @@ impl WireServer {
                 // Match the private room installed by `brz-socket-io` admission.
                 socket.join(socket.id);
             });
-        server.io().ns("/wework-runtime", async |_: SocketRef| {});
+        server
+            .io()
+            .ns("/wework-runtime", async |socket: SocketRef| {
+                socket.on(
+                    "runtime:request",
+                    async |Data((data,)): Data<(Box<RawValue>,)>, ack: AckSender| {
+                        let decoded: Value =
+                            serde_json::from_str(data.get()).expect("runtime JSON");
+                        ack.send(&decoded).expect("runtime request ACK");
+                    },
+                );
+            });
         // `/terminal`: the browser relay's connect takes the stored session.
         server
             .io()
@@ -335,6 +346,43 @@ async fn runtime_rpc_keeps_the_local_clients_real_ack() {
     .await
     .expect("the local RPC completes");
     assert_eq!(result.expect("successful ACK"), ack);
+
+    let _ = server.stop.send(());
+    server.handle.await.expect("server stopped");
+}
+
+#[tokio::test]
+async fn runtime_request_reads_escaped_workspace_identity() {
+    let server = WireServer::start().await;
+    let client = PollClient::connect(&server.addr, "/wework-runtime", "{}")
+        .await
+        .expect("runtime browser");
+    let scope_identity = "[\"project-id\",\"task-id\",\"cloud-question-files-async-http\"]";
+    let payload = json!({
+        "method": "runtime.tasks.transcript",
+        "params": {
+            "runtimeHandle": {
+                "workspaceBindings": { (scope_identity): { "workspace": "/tmp/question-files" } }
+            }
+        }
+    });
+    let event = json!(["runtime:request", payload]);
+    client
+        .post(&format!("42/wework-runtime,7{event}"))
+        .await
+        .expect("runtime request");
+    let packets = tokio::time::timeout(Duration::from_secs(2), client.poll_packets())
+        .await
+        .expect("request acknowledgement deadline")
+        .expect("poll request acknowledgement");
+    let ack = packets
+        .iter()
+        .find_map(|packet| packet.strip_prefix("43/wework-runtime,7"))
+        .expect("runtime request ACK");
+    assert_eq!(
+        serde_json::from_str::<Value>(ack).unwrap(),
+        json!([payload])
+    );
 
     let _ = server.stop.send(());
     server.handle.await.expect("server stopped");
@@ -617,6 +665,14 @@ fn install_capability_callbacks(
     rpc_jobs: tokio::sync::mpsc::Receiver<super::runtime::RuntimeRpcCall>,
     emitters: Arc<SocketEmitters>,
 ) -> Arc<AsyncMutex<Vec<SequencedCallback>>> {
+    install_rpc_callbacks(rpc_jobs, emitters, InFlightRegistry::shared())
+}
+
+fn install_rpc_callbacks(
+    rpc_jobs: tokio::sync::mpsc::Receiver<super::runtime::RuntimeRpcCall>,
+    emitters: Arc<SocketEmitters>,
+    registry: Arc<InFlightRegistry>,
+) -> Arc<AsyncMutex<Vec<SequencedCallback>>> {
     let published: Arc<AsyncMutex<Vec<SequencedCallback>>> = Arc::default();
     let recorder = Arc::clone(&published);
     let publish: PublishSink = Arc::new(move |callback| {
@@ -625,11 +681,7 @@ fn install_capability_callbacks(
             recorder.lock().await.push(callback);
         })
     });
-    let sequencer = CallbackSequencer::with_idle_timeout(
-        publish,
-        InFlightRegistry::shared(),
-        Duration::from_secs(1),
-    );
+    let sequencer = CallbackSequencer::with_idle_timeout(publish, registry, Duration::from_secs(1));
     tokio::spawn(run_rpc_worker(
         Arc::new(AsyncMutex::new(rpc_jobs)),
         emitters,
@@ -637,6 +689,49 @@ fn install_capability_callbacks(
         DEVICE_COMMAND_ACK_LIMITS,
     ));
     published
+}
+
+#[tokio::test]
+async fn role_verification_ack_reaches_the_source_while_a_role_start_is_pending() {
+    let server = WireServer::start().await;
+    let client = PollClient::connect(&server.addr, EXECUTOR_NAMESPACE, "{}")
+        .await
+        .expect("local executor");
+    let sid = client.socket_id();
+    let (runtime, workers) = SocketRuntime::new();
+    let registry = InFlightRegistry::shared();
+    runtime.install_in_flight(Arc::clone(&registry));
+    let sink = runtime.adapter_emit_sink(Arc::clone(&server.emitters));
+    let published = install_rpc_callbacks(
+        workers.rpc_jobs,
+        Arc::clone(&server.emitters),
+        Arc::clone(&registry),
+    );
+    registry.register(
+        "remote-host",
+        EXECUTOR_NAMESPACE,
+        sid,
+        6,
+        tokio::time::Instant::now() + Duration::from_secs(30),
+    );
+
+    let verification = json!({"method": "runtime.stand_in.role_task.verify", "payload": {}});
+    let ack = json!({"verified": true});
+    let mut frame = runtime_rpc_frame(sid);
+    frame["data"] = json!([verification]);
+    sink(frame);
+    tokio::join!(
+        answer_executor_call(&client, "runtime:rpc", &verification, &ack),
+        wait_published(&published, 1),
+    );
+    let callbacks = published.lock().await;
+    assert_eq!(callbacks.len(), 1);
+    assert_eq!(callbacks[0].id, 7);
+    assert_eq!(callbacks[0].ack, ack);
+    assert!(registry.pending("remote-host", EXECUTOR_NAMESPACE, sid, 6));
+    assert!(!registry.pending("remote-host", EXECUTOR_NAMESPACE, sid, 7));
+    let _ = server.stop.send(());
+    server.handle.await.expect("server stopped");
 }
 
 #[tokio::test]
@@ -752,7 +847,10 @@ async fn two_publishers_with_callback_id_one_do_not_overwrite_each_other() {
 
     for (host, ack) in [
         ("host-a", json!({"success": true, "source": "a"})),
-        ("host-b", json!({"success": true, "source": "b"})),
+        (
+            crate::socketio_emit::host_id(),
+            json!({"success": true, "source": "b"}),
+        ),
     ] {
         let payload = json!({"mode": "replace", "plugins": [], "host": host});
         sink(capability_sync_frame(&sid, host, 1, &payload));
@@ -768,7 +866,7 @@ async fn two_publishers_with_callback_id_one_do_not_overwrite_each_other() {
     assert_eq!(callbacks[0].host_id, "host-a");
     assert_eq!(callbacks[0].id, 1);
     assert_eq!(callbacks[0].ack, json!({"success": true, "source": "a"}));
-    assert_eq!(callbacks[1].host_id, "host-b");
+    assert_eq!(callbacks[1].host_id, crate::socketio_emit::host_id());
     assert_eq!(callbacks[1].id, 1);
     assert_eq!(callbacks[1].ack, json!({"success": true, "source": "b"}));
 
@@ -776,8 +874,7 @@ async fn two_publishers_with_callback_id_one_do_not_overwrite_each_other() {
     let _ = server.handle.await;
 }
 
-/// This process's own published capability-sync frame is an echo, not a second
-/// delivery: it never reaches the local socket and publishes no callback.
+/// Registration already dispatches directly to the local socket.
 #[tokio::test]
 async fn a_capability_sync_self_echo_is_skipped() {
     let server = WireServer::start().await;
@@ -790,7 +887,14 @@ async fn a_capability_sync_self_echo_is_skipped() {
     let sink = runtime.adapter_emit_sink(Arc::clone(&server.emitters));
 
     let payload = json!({"mode": "replace", "plugins": []});
-    let own = capability_sync_frame(&sid, crate::socketio_emit::host_id(), 1, &payload);
+    let own = crate::socketio_emit::emit_message_after_local_dispatch(
+        "device:sync_capabilities",
+        &json!([payload]).to_string(),
+        EXECUTOR_NAMESPACE,
+        &sid,
+        1,
+    );
+    let own = serde_json::from_str(&own).unwrap();
     sink(own);
     assert!(
         matches!(

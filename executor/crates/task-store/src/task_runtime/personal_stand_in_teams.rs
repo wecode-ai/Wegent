@@ -36,6 +36,25 @@ pub fn supports_role_delegation(origin: &Value) -> bool {
             || team_scope_id(&origin["conversationScope"]).is_some())
 }
 
+pub fn supports_issue_role_delegation(origin: &Value) -> bool {
+    origin["type"] == "issue_dispatch"
+        && origin["initiatedBy"] == "stand_in"
+        && origin["publicConversation"] == true
+        && origin["runtimeTaskId"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+        && origin["loopItemId"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty())
+        && match origin["projectStore"].as_str() {
+            Some("independent") => origin["cloudProjectId"].is_null(),
+            Some("local" | "cloud") => origin["cloudProjectId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()),
+            _ => false,
+        }
+}
+
 pub fn stand_in_team(settings: &Value, id: &str) -> Option<StandInTeam> {
     let row = settings["teams"]
         .as_array()?

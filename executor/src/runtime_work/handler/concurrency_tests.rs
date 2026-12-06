@@ -2,6 +2,7 @@ use super::*;
 
 fn turn(id: &str, origin: Value) -> SpawnTurnRequest {
     SpawnTurnRequest {
+        scoped_followup: None,
         platform_command: None,
         task_kind: None,
         local_task_id: id.into(),
@@ -76,6 +77,15 @@ fn execution_owner_classifies_triggers_and_survives_queue_serialization() {
             serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap();
         assert_eq!(request.task_kind(), expected);
         assert_eq!(restored.task_kind(), expected);
+        let mut scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(1), VecDeque::new());
+        let active = scheduler.enqueue_forced(request);
+        let owner = active.reservation_owner().unwrap();
+        scheduler.enqueue_queued(active);
+        assert_eq!(scheduler.queued_turns[0].reservation_owner(), None);
+        let resumed = scheduler.finish("task");
+        assert_eq!(resumed.len(), 1);
+        assert_ne!(resumed[0].reservation_owner(), Some(owner));
+        assert_eq!(resumed[0].task_kind(), expected);
     }
 }
 

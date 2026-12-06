@@ -448,6 +448,16 @@ fn extract_archive(bytes: &[u8], target: &Path, kind: PackageKind) -> Result<(),
         }
         entries.push((path, content, mode));
     }
+    if matches!(kind, PackageKind::Plugin)
+        && !roots.contains(Path::new(""))
+        && entries.iter().any(|(path, content, _)| {
+            path == Path::new("package.json")
+                && serde_json::from_slice::<serde_json::Value>(content)
+                    .is_ok_and(|value| value["wework"]["connections"].is_object())
+        })
+    {
+        roots.insert(PathBuf::new());
+    }
     let depth = roots
         .iter()
         .map(|path| path.components().count())

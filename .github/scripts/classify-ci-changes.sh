@@ -9,6 +9,7 @@ declare -A changed=(
   [executor_manager]=false
   [shared]=false
   [knowledge_engine]=false
+  [knowledge_doc_converter]=false
   [frontend]=false
   [wework]=false
   [wegent_cli]=false
@@ -140,12 +141,15 @@ classify_path() {
       changed[executor]=true
       changed[platform_e2e]=true
       ;;
+    .github/scripts/wework-core-e2e-transport.*)
+      changed[platform_e2e]=true
+      changed[wework_e2e]=true
+      ;;
     .github/workflows/wework-e2e.yml | docker/wework-e2e/* | \
       .github/ci/wework-linux-checkpoint-durations.json | \
       .github/scripts/order-wework-linux-e2e.* | \
       .github/scripts/core-runner-slots.* | \
       .github/scripts/archive-wework-core-e2e-build.sh | \
-      .github/scripts/wework-core-e2e-transport.* | \
       .github/scripts/classify-wework-desktop-e2e.sh | \
       .github/scripts/desktop-ci/* | \
       .github/scripts/restore-oci-runtime-binary.sh | \
@@ -217,6 +221,10 @@ classify_path() {
       changed[knowledge_engine]=true
       changed[platform_e2e]=true
       ;;
+    knowledge_doc_converter/*)
+      changed[knowledge_doc_converter]=true
+      changed[platform_e2e]=true
+      ;;
     frontend/*)
       changed[frontend]=true
       changed[platform_e2e]=true
@@ -282,6 +290,6 @@ else
 fi
 
 output_file="${GITHUB_OUTPUT:-/dev/stdout}"
-for key in backend backend_rs executor executor_manager shared knowledge_engine frontend wework wegent_cli platform_e2e wework_e2e; do
+for key in backend backend_rs executor executor_manager shared knowledge_engine knowledge_doc_converter frontend wework wegent_cli platform_e2e wework_e2e; do
   printf '%s=%s\n' "$key" "${changed[$key]}" >> "$output_file"
 done

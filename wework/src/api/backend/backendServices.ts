@@ -1,3 +1,4 @@
+import type { TemporaryConnectionApproval } from './temporaryConnectionApproval'
 import { createStandInExecutorApi } from '@/api/standIn'
 import { createIssueHumanRequestsApi } from '@/api/issueHumanRequests'
 import {
@@ -11,7 +12,6 @@ import { createAttachmentApi } from '@/api/attachments'
 import { createDeviceApi } from '@/api/devices'
 import { createDeliveryApi } from '@/api/deliveries'
 import { createExecutorClientFromApis, type ExecutorTransportKind } from '@/api/executorAccess'
-import { createFeedbackApi } from '@/api/feedback'
 import { createGitApi } from '@/api/git'
 import { createHttpClient } from '@/api/http'
 import { createImSessionApi } from '@/api/imSessions'
@@ -52,7 +52,6 @@ export const WEWORK_CLIENT_ORIGIN = 'wework'
 
 export interface BackendWorkbenchServicesOptions {
   apiBaseUrl: string
-  feedbackUrl: string
   socketBaseUrl: string
   socketPath: string
   getToken: () => string | null
@@ -66,7 +65,6 @@ export function createBackendWorkbenchServices(
 ): WorkbenchServices {
   const runtimeConfig = getRuntimeConfig()
   const apiBaseUrl = options.apiBaseUrl ?? runtimeConfig.apiBaseUrl
-  const feedbackUrl = options.feedbackUrl ?? runtimeConfig.feedbackUrl
   const socketBaseUrl = options.socketBaseUrl ?? runtimeConfig.socketBaseUrl
   const socketPath = options.socketPath ?? runtimeConfig.socketPath
   const resolveToken = options.getToken ?? getToken
@@ -209,7 +207,6 @@ export function createBackendWorkbenchServices(
     deliveryApi,
     sharedWorkspaceApi,
     workspaceRuntimePort,
-    feedbackApi: feedbackUrl ? createFeedbackApi() : undefined,
     projectSpaceApis: {
       cloud: deliveryApi,
       defaultLocation: 'cloud',
@@ -230,6 +227,20 @@ export function createBackendWorkbenchServices(
     },
     imSessionApi: createImSessionApi(client),
     runtimeWorkApi,
+    temporaryConnectionApprovalApi: {
+      async list(deviceId, taskId) {
+        const { items } = await composerRuntimeIpc.request<{
+          items: TemporaryConnectionApproval[]
+        }>('runtime.connections.temporary.approval.list', { taskId }, deviceId)
+        return items
+      },
+      resolve: (deviceId, taskId, { approvalId, version, sha256, scope }, approved) =>
+        composerRuntimeIpc.request(
+          'runtime.connections.temporary.approval.resolve',
+          { taskId, approvalId, version, sha256, scope, approved },
+          deviceId
+        ),
+    },
     personalAssistantAccountApi: createPersonalAssistantAccountApi(client),
     standInApi: createStandInExecutorApi(
       (method, payload, deviceId) => composerRuntimeIpc.request(method, payload, deviceId),

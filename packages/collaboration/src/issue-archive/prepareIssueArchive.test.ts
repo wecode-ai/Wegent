@@ -1,9 +1,21 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { CollaborationIssue } from '../types'
-import { prepareIssueArchiveSubtree } from './prepareIssueArchive'
+import { createIssueArchivePreparation, issueArchiveRoots } from './prepareIssueArchive'
 
 const issue = (id: string, parent_id: string | null, can_view_detail = true) =>
   ({ id, parent_id, can_view_detail }) as CollaborationIssue
+
+it('archives a selected descendant through its selected ancestor only', () => {
+  const root = issue('root', null)
+  const parent = issue('parent', root.id)
+  const child = issue('child', parent.id)
+  const unrelated = issue('other', null)
+
+  expect(issueArchiveRoots([root, parent, child, unrelated], [child, unrelated, root])).toEqual([
+    unrelated,
+    root,
+  ])
+})
 
 describe('archive subtree execution preparation', () => {
   it('prepares readable descendants without requesting restricted bindings', async () => {
@@ -16,11 +28,7 @@ describe('archive subtree execution preparation', () => {
         throw new Error('404: private Issue')
     })
 
-    await prepareIssueArchiveSubtree(
-      [root, hidden, child, unrelated],
-      root,
-      prepare,
-    )
+    await createIssueArchivePreparation([root, hidden, child, unrelated], prepare)(root)
 
     expect(prepare.mock.calls.map(([target]) => target.id)).toEqual([
       'root',
@@ -37,7 +45,7 @@ describe('archive subtree execution preparation', () => {
     })
 
     await expect(
-      prepareIssueArchiveSubtree([root, child, later], root, prepare),
+      createIssueArchivePreparation([root, child, later], prepare)(root),
     ).rejects.toThrow('Stop acknowledgement missing')
     expect(prepare.mock.calls.map(([target]) => target.id)).toEqual([
       'root',
@@ -47,7 +55,7 @@ describe('archive subtree execution preparation', () => {
   it('prepares the selected root even when the snapshot has not loaded it', async () => {
     const prepare = vi.fn().mockResolvedValue(undefined)
     const root = issue('root', null)
-    await prepareIssueArchiveSubtree([], root, prepare)
+    await createIssueArchivePreparation([], prepare)(root)
     expect(prepare).toHaveBeenCalledExactlyOnceWith(root)
   })
 })

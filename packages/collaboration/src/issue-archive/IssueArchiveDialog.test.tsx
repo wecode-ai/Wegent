@@ -94,7 +94,8 @@ describe("IssueArchiveDialog", () => {
     expect(container.textContent).toContain("正在执行的 AI 运行会被停止");
 
     await renderDialog({ count: 3 });
-    expect(container.textContent).toContain("归档 3 个已完成任务");
+    expect(container.textContent).toContain("归档所选任务？");
+    expect(container.textContent).toContain("将归档 3 个任务及其子任务。");
   });
 
   it("focuses Cancel and restores focus when the confirmation closes", async () => {

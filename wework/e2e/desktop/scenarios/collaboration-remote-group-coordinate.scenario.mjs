@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createRemoteManagerCancellation } from '../modules/remote-manager-cancellation.mjs'
 
 import {
   assistantMessage,
@@ -293,11 +294,11 @@ async function createCoordinateGroup(control, request, projectId, timeoutMs) {
   }
 }
 
-async function createIssue(control, request, projectId, timeoutMs) {
+async function createIssue(control, request, projectId, timeoutMs, title = ISSUE) {
   await selectCollaborationProjectView(control, CONTENT, 'board')
   await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-issue-create"]'))
   await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), {
-    value: ISSUE,
+    value: title,
   })
   await control.command('fill', scoped('[data-testid="cloud-todo-detail-description"]'), {
     value: `${MARKER}。给用户隐私设置增加一个开关。请整理可验收的隐私规则和证据，独立复核风险，并随 Issue 提交交付。`,
@@ -306,12 +307,12 @@ async function createIssue(control, request, projectId, timeoutMs) {
     timeoutMs,
   })
   await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'), {
-    text: ISSUE,
+    text: title,
     timeoutMs,
   })
   return waitForValue(
     async () => (await request(`/api/v1/cloud-projects/${projectId}/loop-items`)).items,
-    items => items.find(item => item.title === ISSUE),
+    items => items.find(item => item.title === title),
     'Wework UI did not persist the collaboration Issue',
     timeoutMs
   )
@@ -349,6 +350,7 @@ export async function createDesktopScenario({
   let managerRuns = 0
   let managerReplyRequests = 0
   let managerRootCommentPosted = false
+  const cancellation = createRemoteManagerCancellation()
   const guidedReplies = createGuidedReplies({
     marker: MARKER,
     firstQuestion: MEMBER_REPLY,
@@ -420,6 +422,10 @@ export async function createDesktopScenario({
 
       const requestRole = collaborationRequestRole(body)
       assert.ok(requestRole, '协作调度请求没有携带明确的 manager/member 请求上下文')
+      if (requestRole === 'manager' && requestText.includes(cancellation.title)) {
+        cancellation.hold(request, response)
+        return true
+      }
       if (requestRole === 'member') {
         if (requestText.includes(MEMBER_REPLY)) {
           assert.ok(requestText.includes(FIRST_TASK), '成员回复丢失了原分配任务上下文')
@@ -896,6 +902,10 @@ export async function createDesktopScenario({
       const memberExecutions = followups.filter(row => row.runtimeTaskId !== initialManagerTaskId)
       assert.equal(memberExecutions.length, 2)
       assert.ok(memberExecutions.every(row => row.status === 'completed'))
+      for (const row of followups) {
+        assert.equal(runtimeDeviceId(row), REMOTE_DOCKER_DEVICE_ID)
+        assert.ok(row.runtimeTaskId, 'The delegated execution did not bind a runtime task')
+      }
       assert.deepEqual(
         memberExecutions.map(row => String(row.agentId)).sort(),
         [String(collector.id), String(reviewer.id)].sort()
@@ -1089,9 +1099,29 @@ export async function createDesktopScenario({
         uiTimeoutMs
       )
       await captureScreenshot(control, 'remote-group-coordinate-06-member-reply.png', 'body')
+
+      await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
+      const stopIssue = await createIssue(
+        control,
+        request,
+        project.id,
+        uiTimeoutMs,
+        cancellation.title
+      )
+      await assignStoryGroup(control, scoped, group.id, GROUP, uiTimeoutMs)
+      await cancellation.verify({
+        control,
+        scoped,
+        request,
+        projectId: project.id,
+        issueId: stopIssue.id,
+        deviceId: REMOTE_DOCKER_DEVICE_ID,
+        timeoutMs: modelResponseTimeoutMs,
+      })
     },
 
     async cleanup() {
+      cancellation.cleanup()
       releaseManagerPlanning()
       releaseFirstChild()
       releaseSecondChild()

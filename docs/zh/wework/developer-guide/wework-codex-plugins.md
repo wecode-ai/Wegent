@@ -45,7 +45,7 @@ Renderer 通过白名单 Electron capability 调用列举、安装、更新、�
 
 ### 桌面内置插件升级与恢复
 
-macOS 和 Windows 在启动就绪后异步检查 `wework-space`、`smart-app-builder` 和 `wework-plugin-developer`，不会等待插件升级才进入工作台。检查同时比较版本和完整文件内容，因此相同版本号下的脚本修正也能同步到安装缓存。已是最新且配置存在的插件在其他任务运行时仍可使用；需要修改缓存或配置时才等待所有活动任务和 Codex 请求结束。
+macOS 和 Windows 在启动就绪后，按内置市场的默认安装策略异步检查插件，包括 `wework-space`、`smart-app-builder`、`wework-plugin-developer` 和 `wework-image-generation-builtin`，不会等待插件升级才进入工作台。检查同时比较版本和完整文件内容，因此相同版本号下的脚本修正也能同步到安装缓存。已是最新且配置存在的插件在其他任务运行时仍可使用；需要修改缓存或配置时才等待所有活动任务和 Codex 请求结束。
 
 升级先复制并校验暂存目录，旧缓存保留到配置提交成功；失败时恢复旧缓存，并保留已有插件的禁用状态。插件详情展示更新状态和失败重试入口。手动卸载会停止当前窗口的后台同步并等待已发出的同步请求结束；主动重新安装后恢复同步。
 
@@ -98,21 +98,19 @@ Codex 安装成功但 `plugin/installed` 尚未确认时，安装回执保留原
 
 Wework 使用独立的 Codex home，避免直接污染用户命令行 Codex 的配置目录。默认路径来自 executor home 下的 `codex` 子目录，也可以通过 `WEGENT_CODEX_HOME` 显式覆盖。
 
-为了复用用户已有登录态，Wework Codex home 会软链用户 `~/.codex/auth.json`。如果目标位置存在失效软链，会先移除再重新创建；如果不是 Unix 系统，则复制 auth 文件。插件、市场缓存和 Wework 运行时配置继续存放在 Wework 自己的 Codex home 中。
+Wework 首次启动时使用自己的 Codex home。启动和配置导入均跳过原生 Codex 登录凭据。
 
-本机没有可复用的 Codex 登录态时，用户可以在“设置 → 模型设置 → Codex 设置 → 认证信息”中选择“登录”。Wework 通过本机 Executor 调用 Codex app-server 的 ChatGPT 浏览器登录协议，在系统浏览器中打开授权页，并按 `auth.json` 的摘要变化判断登录是否完成；登录成功后，认证仍由独立的 Wework Codex home 保存。登录回调使用 Codex app-server 的本地成功页，不会跳转到 Codex 应用。取消、超时、页面离开或浏览器打开失败都会取消对应登录会话，前端不会读取或展示 token、认证文件路径和文件摘要。
+在“设置 → 个人 → 模型 → Codex 订阅 → 管理账号”中选择“登录”。Wework 通过本机 Executor 调用 Codex app-server 的 ChatGPT 浏览器登录协议，在系统浏览器中打开授权页，并按 `auth.json` 的摘要变化判断登录是否完成；登录成功后，认证仍由独立的 Wework Codex home 保存。登录回调使用 Codex app-server 的本地成功页，不会跳转到 Codex 应用。取消、超时、页面离开或浏览器打开失败都会取消对应登录会话，前端不会读取或展示 token、认证文件路径和文件摘要。
+
+当 Codex 云配置故障影响本地或云端自定义模型时，执行器重启为路由模式，使用进程内凭据存储。已保存的账号仍留在 Wework，恢复订阅时可继续使用。
 
 登录后，认证信息区域展示当前设备保存的 Codex 账号列表。选择“添加账号”会先保存当前 `auth.json` 的私有快照，再开始新的浏览器登录；新登录完成后，列表同时保留原账号和新账号。选择列表中的“切换”只原子替换当前 `auth.json` 并重启 Codex app-server 进程，不会创建、恢复或切换 Wework 会话，也不会修改任务保存的 Codex thread ID。为避免正在运行的请求跨账号继续执行，存在活跃 turn 或待处理 app-server 请求时切换会被拒绝，任务结束后可重试。
 
 账号元数据直接从 `auth.json` 的非敏感 JWT 声明读取，不依赖 `account/read`，因为自定义模型 provider 下该 RPC 可能不返回账号。账号索引和认证快照保存在 Wework Codex home 的 `wework-account-profiles` 目录；Unix 上文件权限为 `0600`。如果 Wework Codex home 的 `auth.json` 是指向用户原生 Codex home 的软链，切换会更新软链目标文件并保留软链本身。
 
-首次启动时，如果 Wework Codex home 还没有初始化，而本机存在原生 `~/.codex`，应用启动阶段会显示迁移选择。用户可以选择：
+桌面应用可从“设置 → 通用 → 从其他 AI 应用导入工作内容 → 导入”手动导入 Codex 配置、插件和技能。选择 Codex 后，可在同一对话框进入模型设置登录。
 
-- 创建新的 Wework Codex home，只复用 auth 链接。
-- 从原生 Codex home 迁移配置到 Wework Codex home。
-- 是否启用 Codex 远端 apps 拉取。这个开关只控制远端 app 初始化，不代表特定内置能力。
-
-首次迁移和后续手动导入 Codex 配置时，会移除源配置中的顶层 `model` 字段，让目标运行时的模型目录决定默认模型；不会修改原生 Codex 的源配置文件。
+导入 Codex 配置时，会移除源配置中的顶层 `model` 字段，让目标运行时的模型目录决定默认模型；不会修改原生 Codex 的源配置文件。
 
 迁移完成后状态写入 Wework Codex home，插件页面和对话运行时都继续从同一个 Codex app-server 读取插件状态。设置页也暴露远端 apps 开关，便于用户后续修改自己的 Wework Codex 配置。
 
@@ -148,13 +146,15 @@ Wework Composer 为本地 Codex 任务提供三种权限模式，并把选择保
 | -------- | ------------------------ | --------------- | ---------------------------------------------------------------------- |
 | 只读     | `:read-only`             | `on-request`    | 允许读取工作区；写文件、运行超出权限边界的命令或请求额外权限时需要审批 |
 | 工作区   | `:workspace`             | `on-request`    | 允许在工作区内读写；访问工作区之外或扩大权限时需要审批                 |
-| 完整访问 | `:danger-full-access`    | granular        | 高危命令可选人工确认、AI 审核或自动执行，MCP 业务表单仍可请求用户输入 |
+| 完整访问 | `:danger-full-access`    | granular        | 高危命令可选人工确认、AI 审核或自动执行，MCP 业务表单仍可请求用户输入  |
 
 前端在每次本地运行时请求中发送 `runtime_permission_profile`。Executor 在 `thread/start`、`thread/resume`、`thread/fork` 和 `turn/start` 上同时设置对应的 `permissions` 与 `approvalPolicy`；从任务运行句柄恢复或继续会话时，也必须从保存的权限模式重建相同配置，不能回退为更高权限。
 
 明确指定完整访问的请求使用 granular approval policy，启用 `sandbox_approval` 和 `mcp_elicitations`，关闭 `rules`、`skill_approval` 和 `request_permissions`。MCP elicitation 是插件主动发起的业务交互，不属于命令、文件或权限提升等执行安全审批，因此不能通过 `approvalPolicy: "never"` 一并关闭。
 
 高危命令的处理方式保存在任务的 `modelSelection.options.commandApproval`。默认使用 Codex 原生 `auto_review` 审核高危命令。自动执行只会单次批准 Codex 风险检测产生的命令请求，规则限制和额外授权请求仍由原有审批策略处理。
+
+桌面共享 Codex 会话由 Executor 的通知路由统一处理命令审批，覆盖主线程、原生子代理和 Goal 续跑。审批回复绑定到发出请求的 Codex 进程和具体请求。
 
 Wework 的 Claude Code 普通对话通过非交互子进程运行，无法展示或完成 Claude CLI 自带的审批提示。因此，Claude Code 设置中的 `default` 在这条执行路径上会映射为 `bypassPermissions`；用户明确选择的 `acceptEdits`、`plan`、`auto` 或 `bypassPermissions` 仍会原样传递。交互式本地终端不经过这项映射。
 
@@ -195,6 +195,22 @@ Wework 会把当前模型类别写入本地运行时请求。Codex 官方模型�
 未被用户选择的插件不会自动注入普通对话。已安装插件只是让 Codex app-server 能发现其 skill/app；是否启用仍由 Codex app-server 的插件状态和用户在对话中的选择共同决定。
 
 从插件详情或市场列表点击“在对话中试用”时，Wework 会按 Codex 协议写入单条 plugin mention，而不是同时写入 plugin 和 skill 两条 mention。试用内容会进入新对话草稿，相关模板会显示在输入框上方；用户发送后，消息气泡继续把 `plugin://` mention 渲染成 badge，避免把协议字符串作为普通文本展示。
+
+### 内置联网搜索成功链路回归
+
+内置联网搜索的**协议集成 E2E**复用现有 `builtin-web-search` 桌面 checkpoint。完成现有桌面 E2E 的依赖和应用构建准备后，在仓库根目录运行：
+
+```bash
+pnpm --filter wework e2e:desktop --segment builtin-web-search
+```
+
+[场景实现](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs)覆盖配置检查、未配置服务的失败、成功搜索和继续对话四个阶段。[搜索 API fixture](../../../../wework/e2e/desktop/modules/search-api-fixture.mjs)复用现有 `DesktopE2EServer` 的 loopback HTTP 路由，返回符合 SearXNG JSON 协议的测试响应。这个用例模拟搜索 API 和模型服务；Electron、Codex、生产 MCP 工具、HTTP 传输、搜索结果规范化、模型上下文传递及桌面 UI 均执行真实流程。
+
+模型 fixture 在 MCP 调用前确认上下文不含测试响应中的唯一摘要和来源 URL；收到后续模型请求时，读取实际 MCP output，校验查询词、provider、检索时间与预期结果，再从返回的标题、摘要和 URL 生成助手回答。场景等待这些内容和来源链接在助手正文中显示，并检查成功搜索及后续消息继续使用原任务和 Codex thread。
+
+测试沿用既有 checkpoint、HTTP server 和 CI 分片，不新增搜索服务进程、搜索引擎或镜像下载，也不需要外部服务地址或凭据。测试配置写入本次隔离 HOME 的默认配置路径，结束后只清理本次创建的配置。实际通过情况以本次执行和 CI 证据为准。
+
+这条协议集成 E2E 验证桌面到搜索 API 的协议链路；**真实 SearXNG 部署的兼容性、鉴权、可用性和搜索结果质量仍未验证**。
 
 ## Backend 市场与上传
 

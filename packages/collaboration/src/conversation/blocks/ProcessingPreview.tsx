@@ -1,6 +1,6 @@
 import { ChevronDown, FileText, Pencil, Search, SquareTerminal, Wrench } from 'lucide-react'
-import type { ReactNode, TransitionEvent } from 'react'
-import { memo, useCallback, useLayoutEffect, useRef, useState } from 'react'
+import type { ReactElement, ReactNode, TransitionEvent } from 'react'
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CompositedSpinner } from '../../issue-detail/CompositedSpinner'
 import { Button as ControlButton } from '../../markdown/Button'
 import { AssistantThinkingIndicator } from '../AssistantThinkingIndicator'
@@ -87,7 +87,10 @@ export function ProcessingSummaryHeader({
       {isRunning || duration ? (
         <span className="ml-auto inline-flex shrink-0 items-center gap-1">
           {isRunning ? (
-            <CompositedSpinner className="h-3 w-3 text-blue-500" strokeWidth={1.8} />
+            <CompositedSpinner
+              className="h-3 w-3 text-blue-500 [contain:paint]"
+              strokeWidth={1.8}
+            />
           ) : null}
           {duration}
         </span>
@@ -150,7 +153,7 @@ export function LiveProcessingPreview({
 }: {
   rows: ProcessingDisplayRow[]
   showThinking: boolean
-  thinkingContent: string
+  thinkingContent?: string
   onOpenWorkspaceFile?: (path: string) => void
   fileEditDurations: FileEditDurationsByBlock
   detailStateScopeKey?: string
@@ -159,7 +162,7 @@ export function LiveProcessingPreview({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [expandedRowIds, setExpandedRowIds] = useState<Set<string>>(() => new Set())
-  const hasExpandedDetail = rows.some(row => expandedRowIds.has(row.id))
+  const hasExpandedDetail = expandedRowIds.size > 0 && rows.some(row => expandedRowIds.has(row.id))
   const updateExpandedRow = useCallback((rowId: string, expanded: boolean) => {
     setExpandedRowIds(current => {
       if (current.has(rowId) === expanded) return current
@@ -176,13 +179,70 @@ export function LiveProcessingPreview({
 
   useLayoutEffect(() => {
     if (hasExpandedDetail) return
-    // Coalesce tool updates before reading layout for the preview's scroll position.
+    // Coalesce tool updates before scrolling the preview.
     const frame = requestAnimationFrame(() => {
       const scrollArea = scrollRef.current
-      if (scrollArea) scrollArea.scrollTop = scrollArea.scrollHeight
+      // The browser clamps the offset to the current scroll range.
+      if (scrollArea) scrollArea.scrollTop = Number.MAX_SAFE_INTEGER
     })
     return () => cancelAnimationFrame(frame)
   }, [rows.length, showThinking, hasExpandedDetail])
+
+  const renderBlock = useMemo(() => {
+    const elements = new WeakMap<ProcessingBlock, ReactElement>()
+    return (
+      block: ProcessingBlock,
+      fileEditDurations?: FileEditDurationsByBlock,
+    ) => {
+      const cached = elements.get(block)
+      if (cached) return cached
+      const element = (
+        <LiveProcessingPreviewRow
+          key={block.id}
+          block={block}
+          onOpenWorkspaceFile={onOpenWorkspaceFile}
+          fileEditDurations={fileEditDurations}
+          onExpandedChange={updateExpandedRow}
+          stateKey={
+            detailStateScopeKey
+              ? getProcessingDetailStateKey(detailStateScopeKey, block.id)
+              : undefined
+          }
+          onOpenSubagent={onOpenSubagent}
+        />
+      )
+      // Historical tools retain their block identity when another tool streams.
+      if (block.type !== 'file_changes') elements.set(block, element)
+      return element
+    }
+  }, [
+    onOpenWorkspaceFile,
+    detailStateScopeKey,
+    updateExpandedRow,
+    onOpenSubagent,
+  ])
+
+  // Reasoning deltas update the footer without reconciling the tool history.
+  const toolRows = useMemo(
+    () =>
+      rows.map(row =>
+        row.type === 'activity_group' ? (
+          <div key={row.id} className="min-h-8 min-w-0 py-1">
+            <ToolActivityGroup
+              row={row}
+              initialExpanded={false}
+              onOpenWorkspaceFile={onOpenWorkspaceFile}
+            />
+          </div>
+        ) : (
+          renderBlock(
+            row.block,
+            row.block.type === 'file_changes' ? fileEditDurations : undefined,
+          )
+        ),
+      ),
+    [rows, renderBlock, fileEditDurations, onOpenWorkspaceFile],
+  )
 
   return (
     <div className="ml-2 min-w-0 border-l border-border pl-3" data-testid="processing-live-preview">
@@ -195,31 +255,7 @@ export function LiveProcessingPreview({
           overflowY: hasExpandedDetail ? 'visible' : 'auto',
         }}
       >
-        {rows.map(row =>
-          row.type === 'activity_group' ? (
-            <div key={row.id} className="min-h-8 min-w-0 py-1">
-              <ToolActivityGroup
-                row={row}
-                initialExpanded={false}
-                onOpenWorkspaceFile={onOpenWorkspaceFile}
-              />
-            </div>
-          ) : (
-            <LiveProcessingPreviewRow
-              key={row.id}
-              block={row.block}
-              onOpenWorkspaceFile={onOpenWorkspaceFile}
-              fileEditDurations={row.block.type === 'file_changes' ? fileEditDurations : undefined}
-              onExpandedChange={updateExpandedRow}
-              stateKey={
-                detailStateScopeKey
-                  ? getProcessingDetailStateKey(detailStateScopeKey, row.id)
-                  : undefined
-              }
-              onOpenSubagent={onOpenSubagent}
-            />
-          )
-        )}
+        {toolRows}
         {showThinking ? (
           <div className="flex min-h-8 items-center py-1 text-sm" data-testid="tool-block-thinking">
             <AssistantThinkingIndicator

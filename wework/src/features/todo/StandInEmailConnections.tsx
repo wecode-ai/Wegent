@@ -1,6 +1,6 @@
 import type { StandInRole, StandInSourceConnection } from '@/api/personalStandIn'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
-import type { AutomationNavigationHandle } from '@/features/automations/AutomationsPage'
+import type { AutomationNavigationHandle } from '@/features/dsh-runtime/EmbeddedAutomations'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   CollapsiblePanel,
@@ -509,7 +509,7 @@ function StandInEmailConnectionsContent({
                 name: row.name,
                 testId: `stand-in-email-policy-${row.profile}`,
                 policy: row.policy,
-                outbound: true,
+                outbound: 'email' as const,
                 onChange: policy =>
                   onChange({
                     ...role,

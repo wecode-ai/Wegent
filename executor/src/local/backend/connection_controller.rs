@@ -164,6 +164,9 @@ impl LocalBackendConnectionController {
         if let Ok(mut snapshot) = self.connection_snapshot.lock() {
             *snapshot = profile.as_ref().map(|value| value.connection.clone());
         }
+        if let Some(handler) = &self.runtime_work_handler {
+            handler.backend_connection_changed();
+        }
         let owner = profile.as_ref().map(|p| {
             format!(
                 "{}:{:?}",

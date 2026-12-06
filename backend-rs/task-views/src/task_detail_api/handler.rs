@@ -72,7 +72,7 @@ pub(crate) async fn task_detail(
     state: &TaskViewsState,
     task_id: i64,
     client_origin: Option<&str>,
-    user: &wegent_identity::auth::SessionUser,
+    user: &wegent_identity::auth::RuntimeAccount,
 ) -> Result<TaskDetailResponse, ApiError> {
     let query = TaskDetailQuery {
         client_origin: client_origin.map(str::to_owned),

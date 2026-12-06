@@ -178,11 +178,22 @@ impl RuntimeWorkRpcHandler {
         identity: &StandInMcpIdentity,
         store: &LocalTaskStore,
     ) -> Result<ReadScope, AppIpcError> {
-        if identity.device != self.device_id || identity.project.is_some() {
+        if identity.device != self.device_id {
             return Err(denied());
         }
         let actor = self.local_task_link(&identity.task_id).ok_or_else(denied)?;
         let origin = &actor.runtime_handle["origin"];
+        let issue_delegation =
+            crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin);
+        if identity.project.as_ref().is_some_and(|project| {
+            !issue_delegation
+                || project["kind"] != "issue_work"
+                || project["id"] != origin["cloudProjectId"]
+                || project["store"] != origin["projectStore"]
+                || project["itemId"] != origin["loopItemId"]
+        }) {
+            return Err(denied());
+        }
         let scheduled_history =
             origin["type"] == "stand_in_schedule" && origin["scheduledHistoryRead"] == true;
         if actor.ephemeral
@@ -210,6 +221,42 @@ impl RuntimeWorkRpcHandler {
                 .ok_or_else(denied)?,
             None => &settings["primary"],
         };
+        if issue_delegation {
+            if actor.status == "cancelled"
+                || role["enabled"] != true
+                || origin["runtimeTaskId"] != identity.task_id
+            {
+                return Err(denied());
+            }
+            let requests = store
+                .role_requests_for_conversation(identity.user, &self.device_id, &identity.task_id)
+                .map_err(super::stand_in::settings_error)?;
+            let tasks = requests
+                .into_iter()
+                .filter(|(task_id, _, metadata)| {
+                    let intent = &metadata["intent"];
+                    intent["sourceTaskId"] == identity.task_id
+                        && intent["sourceDevice"] == self.device_id
+                        && self.local_task_link(task_id).is_some_and(|link| {
+                            super::stand_in_role_delegation::owned_role_task(
+                                &link,
+                                identity.user,
+                                &self.device_id,
+                            ) && super::stand_in_role_delegation::role_intent_matches_link(
+                                &link, intent,
+                            )
+                        })
+                })
+                .map(|(task_id, _, _)| task_id)
+                .collect();
+            return Ok(ReadScope {
+                source: None,
+                role: role.clone(),
+                coordinator_tasks: Some(tasks),
+                can_orchestrate: false,
+                window: None,
+            });
+        }
         if scheduled_history {
             if role["enabled"] != true {
                 return Err(denied());
@@ -854,6 +901,37 @@ mod tests {
     }
 
     #[test]
+    fn issue_delegation_history_accepts_only_its_owned_specialist_branch() {
+        let (_root, handler, mut identity) = fixture();
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        settings["roles"][0]["enabled"] = json!(true);
+        store.save_personal_stand_in(7, "mac", settings).unwrap();
+        let origin = json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,
+            "runtimeTaskId":"identity","userId":7,"deviceId":"mac","standInId":"default",
+            "projectStore":"local","cloudProjectId":"project","loopItemId":"issue"});
+        handler.upsert_local_task(link("identity", 7, origin));
+        identity.project =
+            Some(json!({"kind":"issue_work","id":"project","store":"local","itemId":"issue"}));
+        let delegation =
+            json!({"root":"issue-root","ancestors":["identity"],"roles":["default","specialist"]});
+        let intent = json!({"sourceDevice":"mac","sourceTaskId":"identity","targetDevice":"mac","roleId":"specialist","roleDelegation":delegation});
+        store
+            .reserve_stand_in_role_request("branch", 7, "issue-root", &intent, 16)
+            .unwrap();
+        let child_origin = json!({"type":"stand_in_task","userId":7,"deviceId":"mac","standInId":"specialist","sourceTaskId":"identity","roleDelegation":delegation});
+        let child = link("branch", 7, child_origin.clone());
+        handler.upsert_local_task(child.clone());
+        let unrelated = link("unrelated", 7, child_origin);
+        handler.upsert_local_task(unrelated.clone());
+        let scope = handler.conversation_scope(&identity, &store).unwrap();
+        assert!(handler.conversation_visible(&child, &identity, &scope, &store));
+        assert!(!handler.conversation_visible(&unrelated, &identity, &scope, &store));
+        identity.project.as_mut().unwrap()["itemId"] = json!("another-issue");
+        assert!(handler.conversation_scope(&identity, &store).is_err());
+    }
+
+    #[test]
     fn scheduled_history_accepts_only_distinct_visible_conversations() {
         let (_root, handler, mut identity) = fixture();
         identity.role = None;
@@ -1223,7 +1301,7 @@ mod tests {
             .iter()
             .find(|item| item["taskId"] == work_id)
             .unwrap();
-        assert_eq!(item["title"], "current mailbox content");
+        assert_eq!(item["title"], "Mailbox");
         assert!(!page.to_string().contains("old private title"));
         assert!(!page.to_string().contains("hidden old-account"));
     }
@@ -1292,7 +1370,7 @@ mod tests {
         assert!(handler.conversation_visible(&actor, &primary, &scope, &store));
         assert_eq!(
             handler.conversation_title(&actor, &primary, &scope, &store),
-            "current mailbox content"
+            "Mailbox"
         );
         assert!(handler
             .context_search_candidates(&primary)
@@ -1318,7 +1396,7 @@ mod tests {
         assert!(handler.conversation_visible(&actor, &primary, &scope, &store));
         assert_eq!(
             handler.conversation_title(&actor, &primary, &scope, &store),
-            "current mailbox content"
+            "Mailbox"
         );
         assert!(handler
             .context_search_candidates(&primary)

@@ -40,11 +40,20 @@ AI uses structured `inspect` results to understand the page. `screenshot` still 
 
 The right panel shows the Agent browser-control state while AI operates the page. You can pause AI control and resume it after review. Confirm the target and impact before account, publishing, payment, deletion, or other high-risk actions.
 
-When a browser action needs your confirmation, **Continue** and **Cancel** appear below the address bar. **Continue** runs that action, and **Cancel** ends the request. If approval expires, return to the conversation and ask AI to try again. If AI times out waiting for the page, ask it to inspect the page again.
+<a id="browser-agent-approvals"></a>
+
+### Sensitive-action approvals and browser permissions
+
+While **Settings → Integrations → Browser → Full control** is off (default), AI pauses for a one-time confirmation before performing a high-risk or sensitive browser action (such as entering passwords or verification codes, submitting forms, paying, deleting data, uploading local files, or clearing browsing data):
+
+- **When the owning browser tab is visible**: An inline bar below the address bar shows **Continue** (runs only this action), **Cancel** (rejects the request), and **Browser permissions** (opens **Settings → Integrations → Browser**). The floating notice does not duplicate the inline bar while that tab is visible.
+- **When the owning browser tab is hidden** (for example, the right workspace is collapsed, another right-panel tab or task is active, or you are on My assistants or Settings): A floating approval notice appears in the upper-right corner of the main desktop window. It displays the requested action, sanitized page origin and path (without query parameters or hash), risk reason, target control when available, and a reminder that **Full control** is off, with **Allow once**, **Cancel**, and **Browser permissions**.
+- **Using Browser permissions**: Selecting **Browser permissions** opens **Settings → Integrations → Browser** so you can review settings yourself. It never turns on **Full control** automatically and never approves the pending action.
+- **When an approval expires**: If the request times out without confirmation, a visible browser tab displays the expired status with **Browser permissions** below the address bar; when hidden, the floating card switches to a dismissible expired notice with **Dismiss notice** and **Browser permissions** (which dismisses the notice and opens browser settings). Returning to the conversation to ask AI to retry that operation, taking over browser control, or closing the browser tab clears the expired notice. If AI times out waiting for the page, ask it to inspect the page again.
 
 ### Individual browsing-history operations
 
-<!-- ui-source: src/components/settings/BrowserHistoryPage.tsx -->
+<!-- ui-source: dsh/browser-runtime/src/BrowserHistoryPage.tsx -->
 
 <a id="browser-history-controls"></a>
 
@@ -77,7 +86,7 @@ Late search or pagination responses do not replace current results. Failed refre
 
 When a download finishes, use the notification to open the file or show it in its folder. The folder button at the top of the list opens your downloads folder. Select a completed file's name to open it or its folder button to reveal it. Choose **… → Remove from list** to remove the record and keep the file. You can pause, resume, or delete an unfinished download according to its status.
 
-<!-- ui-source: src/components/settings/BrowserSettingsPage.tsx -->
+<!-- ui-source: dsh/browser-runtime/src/BrowserSettingsPage.tsx -->
 
 <a id="browser-controls"></a>
 

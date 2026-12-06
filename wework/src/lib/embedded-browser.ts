@@ -6,9 +6,10 @@ import type {
 } from '../../electron/src/shared/browser-download'
 import { invokeDesktopHost, subscribeDesktopHostEvents } from '@/api/dsh/desktopHost'
 import { normalizeBrowserUrl } from './browser-url'
-import { isElectronRuntime } from './runtime-environment'
+import { getDesktopWindowLabel, isElectronRuntime } from './runtime-environment'
 import { logRuntimeTaskCreateStage } from './runtime-create-diagnostics'
 import type { BrowserAnnotationState } from '@/types/browser-annotation'
+import type { BrowserViewportResizeRequest } from '../../electron/src/shared/browser-viewport'
 
 type UnlistenFn = () => void
 
@@ -109,13 +110,15 @@ export interface EmbeddedBrowserLocalFilePreviewEvent {
 
 export interface EmbeddedBrowserAgentStateEvent {
   label: string
-  status: 'idle' | 'running' | 'paused' | 'needs_user' | 'error'
+  status: 'idle' | 'running' | 'paused' | 'needs_user' | 'error' | 'closed'
   action: string | null
   target: string | null
   message: string | null
   errorCode: string | null
   approval: EmbeddedBrowserAgentApproval | null
   createdAtUnixMs: number
+  // Original target of a newly dispatched operation, excluding approved continuations.
+  startedOperation?: { action: string; target: string | null }
 }
 
 export interface EmbeddedBrowserAgentCursorEvent {
@@ -134,6 +137,8 @@ export interface EmbeddedBrowserAgentApproval {
   actionKind: string
   reason: string
   target: unknown | null
+  pageUrl?: string | null
+  pageTitle?: string | null
   expiresAtUnixMs: number
 }
 
@@ -175,8 +180,10 @@ interface ElectronBrowserHostEvent {
     | 'download'
     | 'local-file-preview'
     | 'open-request'
+    | 'resize-request'
     | 'page-state'
     | 'popup'
+    | 'toggle-panel-request'
   payload: Record<string, unknown>
 }
 
@@ -185,6 +192,8 @@ const electronBrowserEventHandlers = new Map<
   ElectronBrowserHostEvent['type'],
   Set<ElectronBrowserEventHandler>
 >()
+type BrowserPanelToggleRequest = { label: string; nativeLabel: string }
+const browserPanelToggleHandlers = new Map<string, (request: BrowserPanelToggleRequest) => void>()
 let electronBrowserEventUnlisten: UnlistenFn | null = null
 
 export function listenEmbeddedBrowserInvalidTlsCertificates(
@@ -200,6 +209,19 @@ export function listenEmbeddedBrowserPopupRequests(
 ): Promise<UnlistenFn> | null {
   if (!canUseEmbeddedBrowser()) return null
   return listenElectronBrowserEvents('popup', handler)
+}
+
+export function listenEmbeddedBrowserPanelToggleRequests(
+  label: string,
+  handler: (request: BrowserPanelToggleRequest) => void
+): UnlistenFn | null {
+  if (!canUseEmbeddedBrowser()) return null
+  browserPanelToggleHandlers.set(label, handler)
+  startElectronBrowserEventListening()
+  return () => {
+    if (browserPanelToggleHandlers.get(label) === handler) browserPanelToggleHandlers.delete(label)
+    stopElectronBrowserEventListeningIfUnused()
+  }
 }
 
 export function listenEmbeddedBrowserAnnotationRequests(
@@ -281,6 +303,10 @@ export async function resolveEmbeddedBrowserAgentApproval(
   })
 }
 
+export function getEmbeddedBrowserAgentApprovalStates(): Promise<EmbeddedBrowserAgentStateEvent[]> {
+  return invokeDesktopHost('browser.agentApprovalStates')
+}
+
 export function listenEmbeddedBrowserDownloads(
   handler: (event: EmbeddedBrowserDownloadChange) => void
 ): Promise<UnlistenFn> | null {
@@ -316,10 +342,14 @@ function listenElectronBrowserEvents<EventPayload>(
     const currentHandlers = electronBrowserEventHandlers.get(type)
     currentHandlers?.delete(wrappedHandler)
     if (currentHandlers?.size === 0) electronBrowserEventHandlers.delete(type)
-    if (electronBrowserEventHandlers.size > 0 || electronBrowserEventUnlisten === null) return
-    electronBrowserEventUnlisten()
-    electronBrowserEventUnlisten = null
+    stopElectronBrowserEventListeningIfUnused()
   })
+}
+
+function stopElectronBrowserEventListeningIfUnused(): void {
+  if (electronBrowserEventHandlers.size || browserPanelToggleHandlers.size) return
+  electronBrowserEventUnlisten?.()
+  electronBrowserEventUnlisten = null
 }
 
 function startElectronBrowserEventListening(): void {
@@ -328,6 +358,11 @@ function startElectronBrowserEventListening(): void {
   const stopEvents = subscribeDesktopHostEvents(event => {
     if (event.type !== 'browser.event') return
     const browserEvent = event.payload as unknown as ElectronBrowserHostEvent
+    if (browserEvent.type === 'toggle-panel-request') {
+      const request = browserEvent.payload as BrowserPanelToggleRequest
+      browserPanelToggleHandlers.get(request.label)?.(request)
+      return
+    }
     if (browserEvent.type === 'agent-cursor' && import.meta.env.VITE_WEWORK_E2E === 'true') {
       const cursor = browserEvent.payload
       logRuntimeTaskCreateStage('browser-cursor-received', {
@@ -391,6 +426,13 @@ export function listenEmbeddedBrowserCloseRequests(
   return listenElectronBrowserEvents('close-request', handler)
 }
 
+export function listenEmbeddedBrowserResizeRequests(
+  handler: (request: BrowserViewportResizeRequest) => void
+): Promise<UnlistenFn> | null {
+  if (!canUseEmbeddedBrowser()) return null
+  return listenElectronBrowserEvents('resize-request', handler)
+}
+
 export function listenEmbeddedBrowserAgentState(
   handler: (event: EmbeddedBrowserAgentStateEvent) => void
 ): Promise<UnlistenFn> | null {
@@ -439,7 +481,9 @@ export async function openEmbeddedBrowser(
   label = DEFAULT_EMBEDDED_BROWSER_LABEL,
   visible = true,
   readyWhenHidden = true,
-  navigateExisting = true
+  navigateExisting = true,
+  viewportObserverId?: string,
+  rightWorkspacePanel = false
 ): Promise<EmbeddedBrowserPageState> {
   return invokeDesktopHost<EmbeddedBrowserPageState>('browser.open', {
     label,
@@ -448,6 +492,10 @@ export async function openEmbeddedBrowser(
     visible,
     readyWhenHidden,
     navigateExisting,
+    rightWorkspacePanel,
+    ...(viewportObserverId && {
+      viewportObserver: { id: viewportObserverId, windowLabel: getDesktopWindowLabel() },
+    }),
   })
 }
 
@@ -474,6 +522,30 @@ export async function setEmbeddedBrowserDeviceMetrics(
     width: metrics?.width ?? null,
     height: metrics?.height ?? null,
     scale: metrics?.scale ?? null,
+  })
+}
+
+export async function completeEmbeddedBrowserViewportResize(
+  request: BrowserViewportResizeRequest,
+  error?: string
+): Promise<void> {
+  await invokeDesktopHost<void>('browser.completeViewportResize', {
+    label: request.label,
+    id: request.id,
+    error,
+  })
+}
+
+export async function setEmbeddedBrowserViewportObserver(
+  label: string,
+  observerId: string,
+  observed: boolean
+): Promise<void> {
+  await invokeDesktopHost<void>('browser.setViewportObserver', {
+    label,
+    observerId,
+    windowLabel: getDesktopWindowLabel(),
+    observed,
   })
 }
 

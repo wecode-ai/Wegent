@@ -73,7 +73,10 @@ function createSse(events) {
 }
 
 // Script only the model: task-result delivery and its history read stay native.
-function delegatedTaskResultEvents(body, { includeExecutionMetadata = true } = {}) {
+function delegatedTaskResultEvents(
+  body,
+  { includeExecutionMetadata = true, matchCompletedTurn = false } = {}
+) {
   const latestUser = (Array.isArray(body.input) ? body.input : [])
     .filter(item => item.role === 'user')
     .at(-1)
@@ -83,7 +86,10 @@ function delegatedTaskResultEvents(body, { includeExecutionMetadata = true } = {
   )
   if (!match) return null
   const [, resultId, taskId, status] = match
-  const callId = `delegated-result-${createHash('sha256').update(resultId).digest('hex').slice(0, 16)}`
+  const resultCallId = `delegated-result-${createHash('sha256').update(resultId).digest('hex').slice(0, 16)}`
+  // Codex fills unfinished calls with "aborted" when restoring interrupted history.
+  const callId =
+    toolOutputText(body, resultCallId) === 'aborted' ? `${resultCallId}-retry` : resultCallId
   if (!requestContainsToolOutput(body, callId)) {
     return mcpToolRequestEvents(body, {
       toolName: 'read_task',
@@ -96,8 +102,15 @@ function delegatedTaskResultEvents(body, { includeExecutionMetadata = true } = {
   const history = JSON.parse(readMcpToolOutput(body, callId))
   assert.equal(history.taskId, taskId, 'Completion reporting must read the exact child task')
   assert.ok(Array.isArray(history.messages), 'Completion reporting requires a real transcript')
+  const nativeTurnId = message.match(/, lastKnownNativeTurnId="([^"]+)"\./)?.[1]
+  if (matchCompletedTurn && status === 'done')
+    assert.ok(nativeTurnId, 'A completed task result must identify its native turn')
   const answer = history.messages
-    .filter(item => item.role === 'assistant')
+    .filter(
+      item =>
+        item.role === 'assistant' &&
+        (!matchCompletedTurn || (nativeTurnId && item.turnId === nativeTurnId))
+    )
     .map(item => (typeof item.content === 'string' ? item.content : JSON.stringify(item.content)))
     .filter(Boolean)
     .at(-1)
@@ -471,7 +484,8 @@ function matrixArtifact(model) {
 }
 
 function matrixArtifactContent(model) {
-  return `WEWORK_MATRIX_${matrixCaseId(model).toUpperCase()}_APPLY_PATCH`
+  const marker = `WEWORK_MATRIX_${matrixCaseId(model).toUpperCase()}_APPLY_PATCH`
+  return model.execution === 'cloud' && model.source === 'local' ? `${marker}_中文` : marker
 }
 
 function matrixPatch(model) {

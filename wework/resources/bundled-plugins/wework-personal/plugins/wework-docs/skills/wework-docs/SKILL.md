@@ -1,6 +1,6 @@
 ---
 name: wework-docs
-description: Answer Wework usage, setup and troubleshooting questions from bundled documentation, including where to find features, buttons, menus and settings. Use for “某功能在哪”, “这个应用怎么用”, or “如何配置你” when they refer to Wework. Do not use for ordinary coding tasks, document creation, or unrelated OpenAI/Codex product questions.
+description: Answer questions about Wework feature locations, usage, setup and troubleshooting from bundled docs. Not for ordinary coding, document creation or unrelated OpenAI/Codex product questions.
 ---
 
 # Wework Docs

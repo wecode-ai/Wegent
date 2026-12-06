@@ -57,25 +57,46 @@ pub fn bind_context(
 ) -> Result<(), String> {
     let context = prepare_context(servers, request)?;
     for server in servers.values_mut() {
-        normalize_context_references(server, request.auth_token.as_deref())?;
-        visit_strings(server, &mut |text| {
-            for captures in env_reference().captures_iter(text) {
-                let path = decode_context_path(&captures[1])?;
-                let value = get_nested_value(Some(&context), &path)
-                    .filter(|value| !value.is_null())
-                    .ok_or_else(|| format!("Missing MCP execution context: {path}"))?;
-                environment.insert(
-                    context_variable(&path),
-                    value
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| value.to_string()),
-                );
-            }
-            Ok(())
-        })?;
+        bind_present_server_context(server, &context, request.auth_token.as_deref(), environment)?;
     }
     Ok(())
+}
+
+pub fn bind_server_context(
+    server: &mut Value,
+    context: &Value,
+    token: Option<&str>,
+    environment: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    if let Some(path) = missing_optional_mcp_context(server, context)? {
+        return Err(format!("Missing MCP execution context: {path}"));
+    }
+    bind_present_server_context(server, context, token, environment)
+}
+
+fn bind_present_server_context(
+    server: &mut Value,
+    context: &Value,
+    token: Option<&str>,
+    environment: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    normalize_context_references(server, token)?;
+    visit_strings(server, &mut |text| {
+        for captures in env_reference().captures_iter(text) {
+            let path = decode_context_path(&captures[1])?;
+            let value = get_nested_value(Some(context), &path)
+                .filter(|value| !value.is_null())
+                .ok_or_else(|| format!("Missing MCP execution context: {path}"))?;
+            environment.insert(
+                context_variable(&path),
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string()),
+            );
+        }
+        Ok(())
+    })
 }
 
 /// Isolate a capability failure without weakening its validation or binding credentials.

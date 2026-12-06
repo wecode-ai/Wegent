@@ -1,4 +1,6 @@
-import { parseCollaborationExpDeepLink } from '@/features/collaboration-exp/integration/deepLinks'
+import { parseCollaborationExpDeepLink } from '../../../dsh/ui-collaboration-exp/routing'
+
+export { weworkIssueScheme } from '@wegent/collaboration/weworkLinks'
 
 export type WeworkDestination =
   | { kind: 'collaboration-exp'; contentRoute: string }
@@ -30,15 +32,6 @@ export function weworkTaskScheme(address: { deviceId: string; taskId: string }):
 
 export function weworkPersonalIssueScheme(issueId: string): string {
   return `wework://personal-issues/${encodeURIComponent(issueId)}`
-}
-
-export function weworkIssueScheme(
-  projectId: string,
-  itemId: string,
-  projectStore: 'local' | 'backend' = 'backend'
-): string {
-  const storePrefix = projectStore === 'local' ? 'local/' : ''
-  return `wework://boards/${storePrefix}${encodeURIComponent(projectId)}/issues/${encodeURIComponent(itemId)}`
 }
 
 export function weworkAppScheme(appId: string): string {

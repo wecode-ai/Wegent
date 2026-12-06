@@ -111,7 +111,10 @@ impl RuntimeWorkRpcHandler {
     async fn flush_stand_in_dispatches_at(&self, now: i64) -> Result<(), AppIpcError> {
         let gate = self.task_send_gate("stand-in-dispatch-reconciliation");
         let _guard = gate.lock().await;
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         for (id, intent) in store
             .pending_stand_in_dispatches()
             .map_err(settings_error)?

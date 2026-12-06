@@ -102,6 +102,19 @@ export interface ComponentPaths {
   contentSha256: Record<ManagedComponentId, string>
 }
 
+export interface ComponentCacheUsage {
+  directories: number
+  bytes: number
+  /** A stage or activation was in flight, so nothing was measured or removed. */
+  deferred?: boolean
+}
+
+interface SupersededBlob {
+  id: ManagedComponentId
+  archiveSha256: string
+  path: string
+}
+
 interface ResolvedComponent {
   id: ManagedComponentId
   path: string
@@ -113,6 +126,7 @@ export interface ComponentUpdateManagerOptions {
   resourcesRoot: string
   dataDirectory: string
   bundledComponentDirectory?: string
+  bundledPluginsCache?: string
   updateBaseUrl: string
   currentAppVersion: string
   platform?: NodeJS.Platform
@@ -129,6 +143,7 @@ export class ComponentUpdateManager {
   private readonly resourcesRoot: string
   private readonly root: string
   private readonly bundledRoot: string
+  private readonly bundledPluginsCache: string | undefined
   private readonly updateBaseUrl: string
   private readonly currentAppVersion: string
   private readonly platform: NodeJS.Platform
@@ -157,6 +172,7 @@ export class ComponentUpdateManager {
     this.resourcesRoot = resolve(options.resourcesRoot)
     this.root = join(resolve(options.dataDirectory), 'managed-components')
     this.bundledRoot = resolve(options.bundledComponentDirectory ?? this.root)
+    this.bundledPluginsCache = options.bundledPluginsCache
     this.updateBaseUrl = options.updateBaseUrl.replace(/\/+$/, '')
     this.currentAppVersion = options.currentAppVersion
     this.platform = options.platform ?? process.platform
@@ -586,7 +602,9 @@ export class ComponentUpdateManager {
     if (component.archive)
       return materializeBundledComponentArchive(
         this.resourcesRoot,
-        join(this.bundledRoot, 'packaged', id),
+        id === 'bundledPlugins' && this.bundledPluginsCache
+          ? this.bundledPluginsCache
+          : join(this.bundledRoot, 'packaged', id),
         component.archive,
         component.sha256,
         (step, status, details) =>
@@ -819,6 +837,115 @@ export class ComponentUpdateManager {
     const temporary = `${path}.${process.pid}.tmp`
     await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 })
     await rename(temporary, path)
+    // Reclaiming superseded blobs is best effort: the committed state is already
+    // durable, so a cleanup failure must never fail the transition that wrote it.
+    await this.pruneSupersededBlobs(state).catch(error => {
+      this.log({
+        event: 'component-blob-prune-failed',
+        reason: error instanceof Error ? error.message : String(error),
+      })
+    })
+  }
+
+  /**
+   * Component blobs are keyed by archive checksum, so every published version
+   * materializes a new directory and nothing else ever removes the old ones.
+   * They dominate the managed-component cache, so drop every blob the committed
+   * state no longer references while keeping the rollback set intact.
+   *
+   * Staging publishes its blob directories before it commits the pending
+   * reference, so a sweep racing it could delete a download that is about to be
+   * referenced. Activation has the same problem for the set that survives a
+   * trial, and it additionally runs on the startup path, where a large first
+   * sweep would stall the launch. Both settle later: confirmation and rollback
+   * write the authoritative set and reclaim from there.
+   */
+  private async pruneSupersededBlobs(state: ComponentState): Promise<void> {
+    if (this.activeStage || state.activationInProgress) return
+    for (const target of await this.supersededBlobs(state)) {
+      await rm(target.path, { recursive: true, force: true })
+      this.log({
+        event: 'component-blob-pruned',
+        id: target.id,
+        archiveSha256: target.archiveSha256,
+      })
+    }
+  }
+
+  private async supersededBlobs(state: ComponentState): Promise<SupersededBlob[]> {
+    const targets: SupersededBlob[] = []
+    for (const [id, keep] of retainedBlobs(state)) {
+      const directory = join(this.root, 'blobs', id)
+      let entries
+      try {
+        entries = await readdir(directory, { withFileTypes: true })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+        throw error
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !isSha256(entry.name) || keep.has(entry.name)) continue
+        targets.push({ id, archiveSha256: entry.name, path: join(directory, entry.name) })
+      }
+    }
+    return targets
+  }
+
+  /**
+   * The targets a settled launch may reclaim, or `null` when a stage or an
+   * activation is in flight and nothing can be measured yet. `null` is distinct
+   * from an empty list so callers can report "not now" instead of "nothing here".
+   */
+  private async settledSupersededBlobs(): Promise<SupersededBlob[] | null> {
+    const state = await this.readState()
+    if (this.activeStage || state.activationInProgress) return null
+    return this.supersededBlobs(state)
+  }
+
+  /** What a sweep would reclaim right now, without removing anything. */
+  async componentCacheUsage(): Promise<ComponentCacheUsage> {
+    const targets = await this.settledSupersededBlobs()
+    if (!targets) return { directories: 0, bytes: 0, deferred: true }
+    let bytes = 0
+    for (const target of targets) bytes += await directoryBytes(target.path)
+    return { directories: targets.length, bytes }
+  }
+
+  /** Reclaim superseded component blobs. Safe to call from a settled launch. */
+  async pruneCache(): Promise<ComponentCacheUsage> {
+    const targets = await this.settledSupersededBlobs()
+    if (!targets) return { directories: 0, bytes: 0, deferred: true }
+    let bytes = 0
+    let directories = 0
+    let interrupted = false
+    for (const target of targets) {
+      // Selection happened once, so re-check the two things that could have
+      // changed since: a stage may have started, and a stage that reused this
+      // directory may have committed it to `pending`. Stop rather than guess.
+      if (this.activeStage) {
+        interrupted = true
+        break
+      }
+      if (
+        retainedBlobs(await this.readState())
+          .get(target.id)
+          ?.has(target.archiveSha256)
+      )
+        continue
+      const size = await directoryBytes(target.path)
+      await rm(target.path, { recursive: true, force: true })
+      this.log({
+        event: 'component-blob-pruned',
+        id: target.id,
+        archiveSha256: target.archiveSha256,
+      })
+      bytes += size
+      directories += 1
+    }
+    // Totals always cover what was actually removed. `deferred` marks a sweep
+    // that stopped early, so a caller can report it as unfinished instead of
+    // reading a small total as a completed cleanup.
+    return interrupted ? { directories, bytes, deferred: true } : { directories, bytes }
   }
 }
 
@@ -982,6 +1109,33 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isText(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
+}
+
+async function directoryBytes(path: string): Promise<number> {
+  let total = 0
+  for (const entry of await readdir(path, { withFileTypes: true })) {
+    const child = join(path, entry.name)
+    if (entry.isDirectory()) total += await directoryBytes(child)
+    else if (entry.isFile()) total += (await stat(child)).size
+  }
+  return total
+}
+
+function retainedBlobs(state: ComponentState): Map<ManagedComponentId, Set<string>> {
+  const retained = new Map<ManagedComponentId, Set<string>>()
+  for (const set of [state.current, state.previous, state.pending]) {
+    if (!set) continue
+    for (const [id, component] of Object.entries(set.components) as [
+      ManagedComponentId,
+      RemoteComponent,
+    ][]) {
+      if (!isSha256(component?.archiveSha256)) continue
+      const keep = retained.get(id) ?? new Set<string>()
+      keep.add(component.archiveSha256)
+      retained.set(id, keep)
+    }
+  }
+  return retained
 }
 
 function isSha256(value: unknown): value is string {

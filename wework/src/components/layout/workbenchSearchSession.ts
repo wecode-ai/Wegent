@@ -4,7 +4,7 @@ import type {
   RuntimeWorkSearchResponse,
 } from '@/types/api'
 import type { WorkbenchCloudSearchResultsDetail } from '@/features/workbench/workbenchCloudDataEvents'
-import { isPrimaryStandInConversation } from '@/lib/runtime-task-visibility'
+import { isPersonalStandInConversation } from '@/lib/runtime-task-visibility'
 
 const SEARCH_DEBOUNCE_MS = 180
 const SEARCH_LIMIT = 20
@@ -154,7 +154,7 @@ function mergeSearchItems(
   const merged = new Map<string, RuntimeWorkSearchItem>()
   const candidates = [...primary, ...secondary]
   candidates.forEach(item => {
-    if (isPrimaryStandInConversation(item.address)) return
+    if (isPersonalStandInConversation(item.address)) return
     const key = [
       item.address.deviceId,
       item.address.taskId,

@@ -1,10 +1,18 @@
 use crate::local::app_ipc::AppIpcError;
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeSet,
     sync::{Mutex, OnceLock},
     time::Duration,
 };
-static HOST: OnceLock<Mutex<Option<Value>>> = OnceLock::new();
+type DependencySource = (String, String);
+
+struct RegisteredHost {
+    payload: Value,
+    dependency_sources: BTreeSet<DependencySource>,
+}
+
+static HOST: OnceLock<Mutex<Option<RegisteredHost>>> = OnceLock::new();
 fn unavailable() -> AppIpcError {
     AppIpcError::new(
         "connection_host_unavailable",
@@ -14,10 +22,19 @@ fn unavailable() -> AppIpcError {
 pub(crate) fn configure(mut value: Value) -> Result<(), AppIpcError> {
     validate_host(&value)?;
     value["registeredAt"] = json!(chrono::Utc::now().timestamp());
+    let dependency_sources = value["dependencyReferences"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(dependency_source)
+        .collect();
     *HOST
         .get_or_init(|| Mutex::new(None))
         .lock()
-        .map_err(|_| unavailable())? = Some(value);
+        .map_err(|_| unavailable())? = Some(RegisteredHost {
+        payload: value,
+        dependency_sources,
+    });
     Ok(())
 }
 
@@ -51,7 +68,7 @@ pub(crate) fn assert_dependency_unused(plugin_id: &str) -> Result<(), AppIpcErro
         .lock()
         .map_err(|_| unavailable())?;
     if let Some(host) = guard.as_ref() {
-        assert_host_dependency_unused(host, plugin_id)?;
+        assert_host_dependency_unused(&host.payload, plugin_id)?;
     }
     Ok(())
 }
@@ -88,7 +105,10 @@ fn host_is_live(host: &Value) -> bool {
 pub(crate) fn provider_guidance() -> Vec<Value> {
     HOST.get()
         .and_then(|host| host.lock().ok())
-        .and_then(|host| host.as_ref().map(live_provider_guidance))
+        .and_then(|host| {
+            host.as_ref()
+                .map(|host| live_provider_guidance(&host.payload))
+        })
         .unwrap_or_default()
 }
 
@@ -102,7 +122,7 @@ pub(crate) enum ReviewReader {
 /// must still authorize the concrete resource on every page.
 pub(crate) fn review_reader(provider: &str, kind: &str) -> Option<ReviewReader> {
     let guard = HOST.get()?.lock().ok()?;
-    live_review_reader(guard.as_ref()?, provider, kind)
+    live_review_reader(&guard.as_ref()?.payload, provider, kind)
 }
 
 fn live_review_reader(host: &Value, provider: &str, kind: &str) -> Option<ReviewReader> {
@@ -139,6 +159,35 @@ fn live_provider_guidance(host: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+fn dependency_source(source: &Value) -> Option<DependencySource> {
+    Some((
+        source["marketplaceId"].as_str()?.to_owned(),
+        source["pluginId"].as_str()?.to_owned(),
+    ))
+}
+
+pub(super) fn declared_dependency_sources(
+    requested: &Value,
+) -> Result<BTreeSet<DependencySource>, AppIpcError> {
+    let guard = HOST
+        .get()
+        .ok_or_else(unavailable)?
+        .lock()
+        .map_err(|_| unavailable())?;
+    let host = guard
+        .as_ref()
+        .filter(|host| host_is_live(&host.payload))
+        .ok_or_else(unavailable)?;
+    let Some(requested) = requested.as_array() else {
+        return Ok(host.dependency_sources.clone());
+    };
+    Ok(requested
+        .iter()
+        .filter_map(dependency_source)
+        .filter(|source| host.dependency_sources.contains(source))
+        .collect())
+}
+
 pub(crate) fn declared_dependency(
     provider: &str,
     source: &Value,
@@ -150,6 +199,7 @@ pub(crate) fn declared_dependency(
         .map_err(|_| unavailable())?;
     let host = guard
         .as_ref()
+        .map(|host| &host.payload)
         .filter(|host| host_is_live(host))
         .ok_or_else(unavailable)?;
     find_declared_dependency(host, provider, source, alias)
@@ -187,30 +237,54 @@ pub(crate) async fn call(
     provider: Option<&str>,
     input: Value,
 ) -> Result<Value, AppIpcError> {
+    call_scoped(method, provider, input, None).await
+}
+
+pub(crate) fn is_temporary_provider(id: &str) -> bool {
+    id.starts_with("temporary-connection:")
+}
+
+pub(crate) fn task_scope(task: &str) -> String {
+    format!("task:{task}")
+}
+
+pub(crate) fn assistant_scope(user: i64, role: &str) -> String {
+    format!("assistant:{user}:{role}")
+}
+
+pub(crate) async fn call_scoped(
+    method: &str,
+    provider: Option<&str>,
+    input: Value,
+    scope: Option<&str>,
+) -> Result<Value, AppIpcError> {
     let host = HOST
         .get_or_init(|| Mutex::new(None))
         .lock()
         .map_err(|_| unavailable())?
-        .clone()
+        .as_ref()
+        .map(|host| host.payload.clone())
         .ok_or_else(unavailable)?;
     if !host_is_live(&host) {
         return Err(unavailable());
     }
+    let mut payload = json!({"method": method, "providerId": provider, "input": input});
+    if let Some(scope) = scope {
+        payload["scope"] = json!(scope);
+    }
     let response = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(
-            if method == "collectCloudObservation" {
-                420
-            } else {
-                60
-            },
-        ))
+        .timeout(Duration::from_secs(match method {
+            "stageTemporary" => 920,
+            "collectCloudObservation" => 420,
+            _ => 60,
+        }))
         .build()
         .map_err(|_| unavailable())?
         .post(host["url"].as_str().unwrap())
         .bearer_auth(host["token"].as_str().unwrap())
-        .json(&json!({"method": method, "providerId": provider, "input": input}))
+        .json(&payload)
         .send()
         .await
         .map_err(transport_error)?;

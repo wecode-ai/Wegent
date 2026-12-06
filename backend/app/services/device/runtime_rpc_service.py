@@ -22,6 +22,7 @@ from socketio.exceptions import TimeoutError as SocketTimeoutError
 from app.core.socketio import get_sio
 from app.db.session import get_db_session
 from app.schemas.device import DeviceType
+from app.services.auth import verify_task_token
 from app.services.device.remote_control_policy import (
     APP_REMOTE_TASK_METHODS,
     REMOTE_CONTROL_DISABLED_MESSAGE,
@@ -216,6 +217,8 @@ class RuntimeRpcService:
         allow_app_device_task_reading: bool = False,
         allow_app_device_catalog_reading: bool = False,
         allow_app_device_stand_in: bool = False,
+        via_control_task: bool = False,
+        compiled_continuation: bool = False,
     ) -> dict[str, Any]:
         """Call `runtime:rpc` on an online local executor and return its result."""
 
@@ -347,7 +350,8 @@ class RuntimeRpcService:
                 if not task_id and method == "runtime.tasks.create":
                     task_id = f"remote-task-{uuid4()}"
                     payload["taskId"] = task_id
-                command_id = payload.get("commandId") or f"remote-command-{uuid4()}"
+                client_command_id = payload.get("commandId")
+                command_id = client_command_id or f"remote-command-{uuid4()}"
                 payload["commandId"] = command_id
                 request = {
                     "method": method,
@@ -358,6 +362,7 @@ class RuntimeRpcService:
                         "deviceId": route.runtime_device_id,
                         "taskId": task_id,
                         "commandId": command_id,
+                        "generatedCommandId": not client_command_id,
                         "modelConfig": copy.deepcopy(config),
                     },
                 }
@@ -365,6 +370,32 @@ class RuntimeRpcService:
             request["appTaskAccessScope"] = "project-session"
         elif app_stand_in_allowed:
             request["appTaskAccessScope"] = "stand-in-conversation"
+        if method in {"runtime.tasks.create", "runtime.tasks.create_from_intent"}:
+            execution = payload.get("executionRequest")
+            token = execution.get("auth_token") if isinstance(execution, dict) else None
+            identity = (
+                verify_task_token(token) if isinstance(token, str) and token else None
+            )
+            if (
+                identity is not None
+                and identity.user_id == user_id
+                and identity.personal_runtime_control
+                and not identity.project_group_execution
+            ):
+                request["personalRuntimeControl"] = True
+                request["personalRuntimeContinuationUserId"] = user_id
+        if method == "runtime.tasks.send" and via_control_task:
+            # Keep the authenticated control origin outside client-supplied payloads.
+            request["personalRuntimeControl"] = True
+            request["personalRuntimeContinuationUserId"] = user_id
+        if compiled_continuation and method in {
+            "runtime.tasks.send",
+            "runtime.tasks.interrupt_and_send",
+        }:
+            request["compiledContinuation"] = {
+                "actorUserId": user_id,
+                "taskId": payload["taskId"],
+            }
         request_id = uuid4().hex
         request["request_id"] = request_id
         socket_ref = hashlib.sha256(route.socket_id.encode()).hexdigest()[:12]

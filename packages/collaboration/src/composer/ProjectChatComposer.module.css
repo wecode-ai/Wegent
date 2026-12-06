@@ -99,6 +99,11 @@
     }
 
     .form[data-short-collapse="true"][data-short-expanded="false"]
+      .shortPaneContext {
+      display: none;
+    }
+
+    .form[data-short-collapse="true"][data-short-expanded="false"]
       .inputViewport {
       max-height: 32px;
     }

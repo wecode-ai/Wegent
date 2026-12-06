@@ -1,5 +1,5 @@
 import { standInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
-import { readSavedMemories } from '../modules/stand-in-memory-context.mjs'
+import { respondToProfileMemoryTurn } from '../modules/stand-in-memory-context.mjs'
 import {
   openStandInSettings,
   openStandInMemory,
@@ -11,19 +11,11 @@ import assert from 'node:assert/strict'
 import { createStandInCoordinatorVerification } from '../modules/stand-in-coordinator.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
-import {
-  assistantMessage,
-  createSse,
-  isReplyPredictionRequest,
-  mcpToolRequestEvents,
-  readRequestBody,
-  requestContainsToolOutput,
-  responseCompleted,
-  responseCreated,
-} from '../modules/response-protocol.mjs'
+import { isReplyPredictionRequest, readRequestBody } from '../modules/response-protocol.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
-import { waitForTestIdByText } from '../modules/workspace-flows.mjs'
+import { updateFixturePrimary } from '../modules/stand-in-onboarding-fixture.mjs'
+import { reloadMainWindow, waitForTestIdByText } from '../modules/workspace-flows.mjs'
 
 const PANEL = '[data-testid="stand-in-primary-profile"]'
 const USER = 9001
@@ -44,7 +36,13 @@ export function createDesktopScenario({
     uiTimeoutMs,
     modelResponseTimeoutMs,
   })
+  let cloud
+  let assistantOwnerToken
   return {
+    setCloudEnvironment(environment, token) {
+      cloud = environment
+      assistantOwnerToken = token
+    },
     reviewApproval: coordinator.reviewApproval,
     async handleHttp(req, response, url) {
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
@@ -57,33 +55,7 @@ export function createDesktopScenario({
       ) {
         return coordinator.handleHttp(req, response, url)
       }
-      const latestUser = [...(body.input ?? [])].reverse().find(item => item.role === 'user')
-      const marker = JSON.stringify(latestUser).match(
-        /MEMORY_VERIFY_(ONE|UPDATED|FORGOTTEN|REMEMBER)/
-      )?.[1]
-      if (!marker) return false
-      let events
-      if (marker === 'REMEMBER' && !requestContainsToolOutput(body, 'profile-remember')) {
-        events = mcpToolRequestEvents(body, {
-          toolName: 'remember',
-          directToolName: 'mcp__wework_stand_in__remember',
-          argumentsValue: { content: 'PROFILE_MEMORY_FROM_EXPLICIT_CHAT' },
-          searchCallId: 'profile-memory-search',
-          toolCallId: 'profile-remember',
-        }).events
-      } else {
-        const memories = readSavedMemories(body)
-        if (marker === 'ONE')
-          assert.equal(memories[0]?.content, 'PROFILE_MEMORY_PREFER_CONCISE_CHINESE')
-        if (marker === 'UPDATED')
-          assert.equal(memories[0]?.content, 'PROFILE_MEMORY_REVIEW_RISKS_FIRST')
-        if (marker === 'FORGOTTEN') assert.equal(memories.length, 0)
-        events = [assistantMessage(`MEMORY_VERIFIED_${marker}`)]
-      }
-      const id = `profile-memory-${Date.now()}`
-      response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
-      response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
-      return true
+      return respondToProfileMemoryTurn(body, response)
     },
     async verify(control) {
       const rpc = (method, payload) => requestExecutor(control, method, payload, uiTimeoutMs)
@@ -129,6 +101,15 @@ export function createDesktopScenario({
           primary: { enabled: true, prompt: '', preferences: '回复简洁，发送前确认' },
         },
       })
+      if (cloud) {
+        await updateFixturePrimary(cloud, assistantOwnerToken, {
+          settings: { enabled: true, preferences: '回复简洁，发送前确认' },
+        })
+        await reloadMainWindow(
+          control,
+          'Read the saved account preferences before opening the profile'
+        )
+      }
       await ensureExperimentalFeaturesEnabled(control)
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')

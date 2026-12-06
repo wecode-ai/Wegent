@@ -265,7 +265,15 @@ async function verifyAuthorCloudInstall({ cloud, control, request, recipient, ro
       await writeFile(source.registryPath, JSON.stringify(registry))
       const originalFiles = source.files
       const originalReleaseId = source.link.cloudReleaseId
-      await startChat(name)
+      // Reopen the catalog from its entry point. Full device reconciliation
+      // requires the missing account scope that the explicit action repairs.
+      await control.command('navigate', 'body', { value: '/' })
+      await control.command('waitFor', testId('plugins-search-input'), { visible: false })
+      await control.command('clickWhenEnabled', testId('plugins-button'))
+      await control.command('waitFor', testId('plugins-search-input'))
+      await control.command('click', testId('plugins-distribution-tab-personal'))
+      await control.command('fill', testId('plugins-search-input'), { value: name })
+      await control.command('clickWhenEnabled', detailRow(name))
       await control.command('clickWhenEnabled', 'button[data-testid^="plugin-detail-actions-"]')
       await control.command(
         'clickWhenEnabled',
@@ -527,11 +535,14 @@ export async function verifyPersonalPluginVersionSubmission({
     'The personal marketplace detail did not expose both fixture Skills and sharing',
     10_000
   )
-  const skillTestIds = marketplaceDetail.testIds
-    .filter(id => id.startsWith('plugin-skill-open-'))
-    .sort()
-  assert.ok(skillTestIds.some(id => id.endsWith('version-check')))
-  assert.ok(skillTestIds.some(id => id.endsWith('audience-check')))
+  const skillNames = ({ testIds }) =>
+    testIds
+      .filter(id => id.startsWith('plugin-skill-open-'))
+      .map(id => id.slice('plugin-skill-open-'.length))
+      .map(name => (name.startsWith(slug + ':') ? name.slice(slug.length + 1) : name))
+      .sort()
+  const marketplaceSkills = skillNames(marketplaceDetail)
+  assert.deepEqual(marketplaceSkills, ['audience-check', 'version-check'])
   await control.command('click', testId('plugin-detail-back-button'))
   await control.command('clickWhenEnabled', testId('plugins-manage-button'))
   const managedSourceRow = `[data-testid^="installed-plugin-row-"] > button[aria-label*="${updatedDisplayName}"]`
@@ -543,13 +554,12 @@ export async function verifyPersonalPluginVersionSubmission({
       snapshot.testIds.includes('plugin-detail-capabilities') &&
       snapshot.testIds.includes('plugin-version-submit-notice') &&
       snapshot.testIds.some(id => id.startsWith('plugin-detail-share-')) &&
-      skillTestIds.every(id => snapshot.testIds.includes(id)),
-    'The management entry did not open the complete personal plugin detail',
-    10_000
+      skillNames(snapshot).length === marketplaceSkills.length,
+    `The management entry did not open the complete personal plugin detail with Skills ${JSON.stringify(marketplaceSkills)}`
   )
   assert.deepEqual(
-    managementDetail.testIds.filter(id => id.startsWith('plugin-skill-open-')).sort(),
-    skillTestIds,
+    skillNames(managementDetail),
+    marketplaceSkills,
     'Management and marketplace details exposed different Skills'
   )
   await control.command('waitFor', 'button[data-testid^="plugin-detail-share-"]', {

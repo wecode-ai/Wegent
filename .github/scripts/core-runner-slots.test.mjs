@@ -8,11 +8,15 @@ import test from "node:test";
 import { expandDesktopCheckpoints } from "../../wework/e2e/desktop/checkpoints.mjs";
 import {
   balanceLinuxCoreMatrix,
+  balanceLinuxMatrices,
   orderLinuxCheckpoints,
 } from "./order-wework-linux-e2e.mjs";
 import { isResourceExclusiveCheckpoint } from "../../wework/e2e/desktop/checkpoint-scheduler.mjs";
 import { balanceUnitTests } from "./balance-wework-unit-tests.mjs";
-import { balanceWindowsMatrix } from "./balance-wework-windows-e2e.mjs";
+import {
+  balanceWindowsMatrix,
+  selectWindowsCheckpoints,
+} from "./balance-wework-windows-e2e.mjs";
 import { coreRunnerSlots } from "./core-runner-slots.mjs";
 
 const root = new URL("../../", import.meta.url);
@@ -73,7 +77,7 @@ test("benchmark checkpoints cannot create empty ordinary runners in narrow selec
   assert.deepEqual(checkpoints(result), checkpoints(matrix));
 });
 
-test("workflow adds desktop runner capacity and keeps sharding tests in CI", () => {
+test("workflow reallocates Linux desktop slots and keeps sharding tests in CI", () => {
   const readWorkflow = (path) =>
     JSON.parse(
       execFileSync(
@@ -92,14 +96,61 @@ test("workflow adds desktop runner capacity and keeps sharding tests in CI", () 
   const step = desktop.jobs.changes.steps.find(
     (entry) => entry.id === "linux-matrix",
   );
-  assert.equal(Number(step.env.CORE_RUNNER_SCALE), 1.5);
-  const matrix = balanceLinuxCoreMatrix(
-    original,
-    undefined,
-    Number(step.env.CORE_RUNNER_SCALE),
+  const cloud = fullMatrix("cloud");
+  const { scopes } = JSON.parse(
+    readFileSync(
+      new URL("../ci/wework-linux-checkpoint-durations.json", import.meta.url),
+      "utf8",
+    ),
   );
-  assert.equal(matrix.include.length, Math.ceil(original.include.length * 1.5));
-  assert.deepEqual(checkpoints(matrix), checkpoints(original));
+  const output = execFileSync(
+    process.execPath,
+    [".github/scripts/order-wework-linux-e2e.mjs", "--balance-linux"],
+    {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CORE_MATRIX: JSON.stringify(original),
+        CLOUD_MATRIX: JSON.stringify(cloud),
+      },
+    },
+  ).trim();
+  const matrices = Object.fromEntries(output.split("\n").map((line) => {
+    const index = line.indexOf("=");
+    return [line.slice(0, index), JSON.parse(line.slice(index + 1))];
+  }));
+  assert.match(step.run, /--balance-linux/);
+  assert.equal(matrices.core.include.length, 13);
+  assert.equal(matrices.cloud.include.length, 14);
+  assert.deepEqual(checkpoints(matrices.core), checkpoints(original));
+  assert.deepEqual(checkpoints(matrices.cloud), checkpoints(cloud));
+  assert.equal(
+    matrices.cloud.include.find((entry) =>
+      entry.segments.split(",").includes("conversation-state"),
+    ).segments,
+    "conversation-state",
+  );
+  assert.deepEqual(matrices, balanceLinuxMatrices(original, cloud));
+  for (const matrix of Object.values(matrices)) {
+    assert(matrix.include.every((entry) => entry.segments.length > 0));
+  }
+  for (const selected of [
+    { core: original, cloud: { include: [] } },
+    { core: { include: [] }, cloud },
+    { core: { include: original.include.slice(0, 2) }, cloud },
+    { core: original, cloud: { include: cloud.include.slice(0, 2) } },
+  ]) {
+    const balanced = balanceLinuxMatrices(selected.core, selected.cloud);
+    assert.deepEqual(
+      balanced.core,
+      balanceLinuxCoreMatrix(selected.core, scopes.core, 1.5, "core"),
+    );
+    assert.deepEqual(
+      balanced.cloud,
+      balanceLinuxCoreMatrix(selected.cloud, scopes.cloud, 1.5, "cloud"),
+    );
+  }
   const units = readWorkflow(".github/workflows/test.yml").jobs["test-wework"];
   assert.deepEqual(units.strategy.matrix.shard, [1, 2, 3, 4]);
   assert(
@@ -126,19 +177,18 @@ for (const [platform, balance, script, args] of [
   test(`${platform} uses 15 nonempty runners with exact coverage and exclusive benchmarks`, () => {
     const snapshot = JSON.stringify(original);
     const result = balance(original, undefined, 1.5);
+    const eligible = platform === "Windows" ? selectWindowsCheckpoints(original) : original;
     assert.equal(result.include.length, 15);
     assert.equal(new Set(result.include.map((entry) => entry.id)).size, 15);
-    assert.deepEqual(checkpoints(result), checkpoints(original));
+    assert.deepEqual(checkpoints(result), checkpoints(eligible));
     assert.equal(
       new Set(checkpoints(result)).size,
-      checkpoints(original).length,
+      checkpoints(eligible).length,
     );
     if (platform === "Linux") {
       const runner = (checkpoint) =>
         result.include.find((entry) => entry.segments.split(",").includes(checkpoint))?.id;
       assert.ok(runner("core-task-flow"));
-      assert.ok(runner("stand-in-notifications"));
-      assert.notEqual(runner("core-task-flow"), runner("stand-in-notifications"));
     }
     for (const id of ["core-9", "core-10"]) {
       const originalShard = original.include.find((entry) => entry.id === id);
@@ -257,4 +307,10 @@ test("Cloud capacity adds four runners without duplicating or dropping checkpoin
   assert.deepEqual(checkpoints(balanced), checkpoints(matrix));
   assert.equal(new Set(checkpoints(balanced)).size, checkpoints(matrix).length);
   assert(balanced.include.every((entry) => entry.segments.length > 0));
+  // Moved Assistant groups are expanded before balancing; every actual Cloud
+  // checkpoint must have a measured duration, including group members.
+  assert.deepEqual(
+    checkpoints(matrix).filter((checkpoint) => seconds[checkpoint] === undefined),
+    [],
+  );
 });

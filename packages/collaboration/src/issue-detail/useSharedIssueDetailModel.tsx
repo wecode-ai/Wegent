@@ -63,6 +63,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   const canStartWork = !isCreate && props.canStartWork !== false && Boolean(props.onCreateTask)
   const editable = (isCreate && !props.closeDisabled) || editProps?.editable === true
   const workspacePanel = props.presentation === 'workspace-panel'
+  const createModal = isCreate && !workspacePanel && props.presentation !== 'embedded'
   const readFirst = workspacePanel && props.readFirst === true && !isCreate
   const showPanelControls = props.showPanelControls !== false
   const showFullscreenControl = props.showFullscreenControl !== false
@@ -584,13 +585,12 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   }
   const canManageIssueSecurity =
     project !== undefined && canManageCollaborationIssueSecurity(project)
-  const creator =
-    item?.created_by_user_name ||
-    (item && item.created_by_user_id === editProps?.project?.current_user_id
-      ? editProps?.project?.current_user_name
-      : item
-        ? memberNameById(projectMembers, item.created_by_user_id)
-        : null)
+  const creator = item
+    ? item.created_by_user_name ||
+      (item.created_by_user_id === project?.current_user_id ? project.current_user_name : null) ||
+      memberNameById(projectMembers, item.created_by_user_id) ||
+      (item.created_by_user_id > 0 ? `#${item.created_by_user_id}` : '—')
+    : null
   const createTitle = title.trim() || issueDraftFromText(description).title
 
   async function submitCreate(notifyAssignee = true) {
@@ -766,7 +766,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   function handleKeyDown(event: ReactKeyboardEvent) {
     // Portaled controls own their keyboard events even though React bubbles them here.
     if (event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && !createModal) {
       event.stopPropagation()
       ;(props.onEscape ?? onClose)()
       return
@@ -798,6 +798,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     createProps,
     editProps,
     isCreate,
+    createModal,
     canStartWork,
     editable,
     workspacePanel,

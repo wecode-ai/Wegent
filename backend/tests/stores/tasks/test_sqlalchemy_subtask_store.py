@@ -5,6 +5,7 @@
 from datetime import datetime, timedelta
 
 import pytest
+from sqlalchemy import event, inspect
 from sqlalchemy.orm import Session
 
 from app.models.resource_member import MemberStatus, ResourceMember, ResourceRole
@@ -13,10 +14,12 @@ from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
 from app.models.subtask_context import SubtaskContext
 from app.models.task import TaskResource
 from app.models.user import User
+from app.schemas.subtask_context import SubtaskContextBrief
+from app.services.context.context_service import context_service
 from app.stores.tasks.interfaces import SubtaskStore
 from app.stores.tasks.sqlalchemy_access_store import SqlAlchemyTaskAccessStore
 from app.stores.tasks.sqlalchemy_subtask_store import SqlAlchemySubtaskStore
-from shared.models.db.enums import ContextType
+from shared.models.db.enums import ContextStatus, ContextType
 
 
 def test_subtask_store_protocol_declares_all_public_implementation_methods() -> None:
@@ -108,6 +111,79 @@ def test_ordered_history_includes_actual_sender_name(test_db: Session) -> None:
         assert rows[0].sender_user_id == 7
         assert rows[0].sender_user_name == "212680"
         assert rows[0].user_id == 5
+
+
+def test_message_history_and_briefs_do_not_load_artifact_snapshot(
+    test_db: Session,
+) -> None:
+    store = SqlAlchemySubtaskStore()
+    test_db.add(_task(443, owner_id=5))
+    test_db.add(
+        _subtask(
+            subtask_id=662,
+            task_id=443,
+            user_id=5,
+            message_id=1,
+            role=SubtaskRole.ASSISTANT,
+        )
+    )
+    test_db.add_all(
+        [
+            SubtaskContext(
+                id=6621,
+                subtask_id=662,
+                user_id=5,
+                context_type=ContextType.REMOTE_WORKSPACE_ARTIFACT.value,
+                name="report.md",
+                status=ContextStatus.READY.value,
+                binary_data=b"# Subscription report",
+                type_data={"task_id": 443, "relative_path": "report.md"},
+            ),
+            SubtaskContext(
+                id=6622,
+                subtask_id=662,
+                user_id=5,
+                context_type=ContextType.ATTACHMENT.value,
+                name="attachment.png",
+                binary_data=b"ordinary attachment",
+            ),
+        ]
+    )
+    test_db.flush()
+    test_db.expunge_all()
+    context_queries = []
+
+    def capture(_conn, _cursor, sql, *_args):
+        if "FROM subtask_contexts" in sql:
+            context_queries.append(sql)
+
+    connection = test_db.connection()
+    event.listen(connection, "before_cursor_execute", capture)
+    try:
+        for load_messages in (
+            store.list_by_task_ordered,
+            store.list_new_messages_since,
+        ):
+            (message,) = load_messages(test_db, task_id=443, owner_user_id=5)
+            artifact, attachment = message.contexts
+            assert "binary_data" in inspect(artifact).unloaded
+            assert SubtaskContextBrief.from_model(artifact).remote_path == "report.md"
+            assert attachment.binary_data == b"ordinary attachment"
+        briefs = context_service.get_briefs_by_subtask(test_db, 662)
+        assert [(brief.id, brief.name) for brief in briefs] == [
+            (6621, "report.md"),
+            (6622, "attachment.png"),
+        ]
+    finally:
+        event.remove(connection, "before_cursor_execute", capture)
+
+    history, messages, briefs_query = context_queries
+    for sql in (history, messages):
+        assert "CASE WHEN" in sql
+        assert sql.count("subtask_contexts.binary_data") == 1
+    assert "binary_data" not in briefs_query
+    # A body read still returns the original data, even in the same session.
+    assert test_db.get(SubtaskContext, 6621).binary_data == b"# Subscription report"
 
 
 def test_list_by_task_ordered_excludes_subtasks(test_db: Session) -> None:
@@ -1135,3 +1211,43 @@ def test_count_by_task_for_user_uses_group_membership(test_db: Session) -> None:
 
     assert member_count == 3
     assert non_member_count == 2
+
+
+def test_latest_queries_break_message_id_ties_by_subtask_id_desc(
+    test_db: Session,
+) -> None:
+    store = SqlAlchemySubtaskStore()
+    test_db.add(_task(26, owner_id=10))
+    # USER 261/264 and ASSISTANT 262/263 all share message_id 2.
+    user_ids = (261, 264)
+    for subtask_id in (261, 262, 263, 264):
+        role = SubtaskRole.USER if subtask_id in user_ids else SubtaskRole.ASSISTANT
+        test_db.add(
+            _subtask(
+                subtask_id=subtask_id,
+                task_id=26,
+                user_id=10,
+                message_id=2,
+                role=role,
+                status=SubtaskStatus.FAILED,
+            )
+        )
+    test_db.commit()
+
+    subtasks = store.list_by_task_desc(test_db, task_id=26, owner_user_id=10)
+    assert [subtask.id for subtask in subtasks] == [264, 263, 262, 261]
+
+    # USER 264 is newer but not an assistant, so 263 wins the id tie with 262.
+    latest = store.get_latest_assistant_by_statuses(
+        test_db, task_id=26, statuses=[SubtaskStatus.FAILED], owner_user_id=10
+    )
+    assert latest is not None
+    assert latest.id == 263
+
+    for statuses in ([], [SubtaskStatus.DELETE]):
+        assert (
+            store.get_latest_assistant_by_statuses(
+                test_db, task_id=26, statuses=statuses, owner_user_id=10
+            )
+            is None
+        )

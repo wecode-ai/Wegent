@@ -12,6 +12,7 @@ use tokio::{sync::oneshot, task::JoinHandle};
 use wegent_backend_rs::{
     AppState, Application, Gateway, HybridConfig, OriginService, RouteTable,
     auth::AppAuthenticator, bind, build_app_state, config::AuthConfig, serve,
+    task_store::DefaultTaskStore,
 };
 
 const SIGNING_KEY: &str = "assignment-e2e-signing-key";
@@ -101,6 +102,8 @@ async fn application_state(mysql: MysqlService) -> Arc<AppState> {
         );
     }
     let mut state = build_app_state().await.unwrap();
+    // Both task queries and direct SQL must use this server's fixture pool.
+    state.task_store = Arc::new(DefaultTaskStore::new(mysql.clone()));
     state.mysql = mysql;
     state.auth = AuthConfig {
         jwt_key: SIGNING_KEY.into(),
@@ -167,21 +170,32 @@ pub async fn request(
     token: Option<&str>,
     payload: Option<Value>,
 ) -> (u16, Value) {
+    let path = if method == "GET" {
+        format!("/api/v1/loop-items/{target}/assignments")
+    } else {
+        format!("/api/v1/loop-items/{target}")
+    };
+    request_path(base, method, &path, token, payload).await
+}
+
+pub async fn request_path(
+    base: &str,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    payload: Option<Value>,
+) -> (u16, Value) {
     let client = brz_http::Client::builder()
         .timeout(Duration::from_secs(5))
         .read_timeout(Duration::from_secs(5))
         .build()
         .unwrap();
-    let path = if method == "GET" {
-        format!("{target}/assignments")
-    } else {
-        target.to_owned()
-    };
-    let url = format!("{base}/api/v1/loop-items/{path}");
-    let mut request = if method == "GET" {
-        client.get(&url)
-    } else {
-        client.post(&url)
+    let url = format!("{base}{path}");
+    let mut request = match method {
+        "GET" => client.get(&url),
+        "POST" => client.post(&url),
+        "PUT" => client.put(&url),
+        _ => panic!("Unsupported fixture method {method}"),
     }
     .unwrap();
     if let Some(token) = token {
@@ -190,8 +204,21 @@ pub async fn request(
     if let Some(payload) = payload {
         request = request.json(&payload);
     }
-    let response = request.send().await.unwrap();
+    let response = request
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("{method} {path}: {error}"));
     let status = response.status().as_u16();
-    let body = response.json::<Value>().await.unwrap();
+    let bytes = response
+        .bytes()
+        .await
+        .unwrap_or_else(|error| panic!("{method} {path} returned {status}: {error}"));
+    let body = if bytes.is_empty() && (status == 204 || status >= 400) {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            panic!("{method} {path} returned {status} without valid JSON: {error}")
+        })
+    };
     (status, body)
 }

@@ -10,7 +10,7 @@ Run on the affected Wework device. If the conversation executes elsewhere, use d
 
 ## Explain and confirm the goal
 
-In the user's language, explain which local evidence you may inspect and that both modes use the manual Wework feedback destination, with the official GitHub issue tracker available when there is no backend feedback channel. Preview the content and destination before publishing it. Raw logs and conversation content stay local.
+In the user's language, explain which local evidence you may inspect and that both modes use the manual Wework feedback destination, with the official GitHub issue tracker available when there is no backend feedback channel. Preview the report and destination before publishing it. Wework attaches redacted runtime logs and system information on the configured board after desktop confirmation. Raw logs and conversation content stay local.
 
 Confirm the user's choice before proceeding. When the request already clearly selects a mode, state the selected mode and proceed. Otherwise use the host's structured question tool when available, with these choices:
 
@@ -46,7 +46,7 @@ For performance issues, correlate `performance.log` or Process Explorer samples 
 
 Call `wework_diagnostics.get_feedback_destination` to resolve the same backend feedback configuration as **Report manually**.
 
-- `configured`: Call `wework_diagnostics.submit_feedback_report` with the returned `project_id` and the reviewed title and description. This submits through the manual feedback service and opens a desktop confirmation. Generate one report ID and keep it with the draft and any receipt. Preserve the draft if the user cancels.
+- `configured`: Call `wework_diagnostics.submit_feedback_report` with the returned `project_id` as `projectId`, a stable `reportId`, and the reviewed title and description. The desktop confirmation covers the report and its redacted diagnostics attachment. Generate one report ID and keep it with the draft and any receipt. Preserve the draft if the user cancels.
 - `unconfigured`: Use the official `wecode-ai/Wegent` GitHub issue tracker and check it for duplicates. Follow the bundled [GitHub skill](../github/SKILL.md).
 - If the tool is unavailable, the backend check fails, or a write has an unknown outcome, keep the report as a draft and give the exact blocker. Recover the original write result when possible before attempting another write. The tool result determines the destination.
 

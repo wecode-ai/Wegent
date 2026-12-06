@@ -36,7 +36,11 @@ import MixedContentView from './thinking/MixedContentView'
 import ThinkingDisplay from './thinking/ThinkingDisplay'
 import FinalPromptMessage from './FinalPromptMessage'
 import { parseMarkdownFinalPrompt } from './finalPromptParser'
-import { connectorAuthSlug, stripConnectorAuthMarkers } from '@/lib/connectorAuthMarkers'
+import {
+  CONNECTOR_AUTH_REQUIRED,
+  renderConnectorAuthLinks,
+  stripConnectorAuthMarkers,
+} from '@/lib/connectorAuthMarkers'
 import ClarificationAnswerSummary from '../clarification/ClarificationAnswerSummary'
 import ContextBadgeList from './ContextBadgeList'
 import StreamingWaitIndicator from './StreamingWaitIndicator'
@@ -73,6 +77,7 @@ export interface Message {
   result?: {
     error_info?: import('@wegent/chat-core').ChatErrorInfo
     value?: string
+    termination_reason?: string
     thinking?: unknown[]
     workbench?: Record<string, unknown>
     shell_type?: string // Shell type (Chat, ClaudeCode, Agno, etc.)
@@ -216,6 +221,7 @@ export interface MessageBubbleProps {
   isLastAiMessage?: boolean
   /** Handler for regenerate action - receives the message and selected model */
   onRegenerate?: (msg: Message, model: Model) => void
+  onContinueConnectorRequest?: (index: number) => Promise<void>
   /** Whether regenerate is in progress */
   isRegenerating?: boolean
   /** Callback when user wants to use a generated image as reference for follow-up generation */
@@ -436,6 +442,7 @@ const MessageBubble = memo(
     enableTaskMentions,
     isLastAiMessage,
     onRegenerate,
+    onContinueConnectorRequest,
     isRegenerating,
     onUseAsReference,
     onReEdit,
@@ -449,6 +456,7 @@ const MessageBubble = memo(
 
     // State for regenerate model popover
     const [isRegeneratePopoverOpen, setIsRegeneratePopoverOpen] = useState(false)
+    const [isContinuingConnectorRequest, setIsContinuingConnectorRequest] = useState(false)
 
     // Use feedback hook for managing like/dislike state with localStorage persistence
     const { feedback, handleLike, handleDislike } = useMessageFeedback({
@@ -700,12 +708,10 @@ const MessageBubble = memo(
       // Process [cite: X, Y, Z] patterns to clickable markdown links
       // Only process when annotations are available from Gemini Deep Research
       const annotations = msg.result?.annotations
-      const connectorSlug = connectorAuthSlug(rawMarkdownResult)
-      let visibleResult = stripConnectorAuthMarkers(rawMarkdownResult)
-      if (connectorSlug && !visibleResult.includes('wegent://modal/connector-oauth')) {
-        const authorizeLabel = t('chat:actions.authorize_connector')
-        visibleResult = `${visibleResult}\n\n[${authorizeLabel}](wegent://modal/connector-oauth?slug=${encodeURIComponent(connectorSlug)})`
-      }
+      const visibleResult = renderConnectorAuthLinks(
+        rawMarkdownResult,
+        t('chat:actions.authorize_connector')
+      )
       const normalizedResult = getSaveableMarkdown(visibleResult, annotations)
       const saveableMarkdown = `${promptPart ? promptPart + '\n\n' : ''}${normalizedResult}`
 
@@ -1369,6 +1375,30 @@ const MessageBubble = memo(
                   )}
                 </>
               )}
+              {!isUserTypeMessage &&
+                isLastAiMessage &&
+                !isStreaming &&
+                onContinueConnectorRequest &&
+                msg.result?.termination_reason === CONNECTOR_AUTH_REQUIRED && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="mt-2 min-h-11 min-w-11 md:min-h-0 md:min-w-0"
+                    data-testid="continue-connector-request"
+                    disabled={isContinuingConnectorRequest}
+                    onClick={async () => {
+                      setIsContinuingConnectorRequest(true)
+                      try {
+                        await onContinueConnectorRequest(index)
+                      } finally {
+                        setIsContinuingConnectorRequest(false)
+                      }
+                    }}
+                  >
+                    {t('chat:actions.continue_connector_request')}
+                  </Button>
+                )}
               {/* Show incomplete notice for completed but incomplete messages */}
               {msg.isIncomplete && msg.subtaskStatus !== 'RUNNING' && renderRecoveryNotice()}
 
@@ -1466,6 +1496,7 @@ const MessageBubble = memo(
       prevProps.paragraphAction === nextProps.paragraphAction &&
       prevProps.isCurrentUserMessage === nextProps.isCurrentUserMessage &&
       prevProps.onRetry === nextProps.onRetry &&
+      prevProps.onContinueConnectorRequest === nextProps.onContinueConnectorRequest &&
       prevThinkingLen === nextThinkingLen &&
       prevSourcesLen === nextSourcesLen &&
       prevReasoningLen === nextReasoningLen &&
@@ -1478,7 +1509,9 @@ const MessageBubble = memo(
         nextProps.msg.result?.error_info?.retry_policy &&
       prevProps.isPendingConfirmation === nextProps.isPendingConfirmation &&
       prevProps.isEditing === nextProps.isEditing &&
+      prevProps.onEdit === nextProps.onEdit &&
       prevProps.isLastAiMessage === nextProps.isLastAiMessage &&
+      Boolean(prevProps.onRegenerate) === Boolean(nextProps.onRegenerate) &&
       prevProps.isRegenerating === nextProps.isRegenerating &&
       prevProps.onUseAsReference === nextProps.onUseAsReference &&
       prevProps.onRetryWithModel === nextProps.onRetryWithModel &&

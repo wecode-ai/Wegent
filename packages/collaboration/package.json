@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./weworkLinks": "./src/weworkLinks.ts",
     "./platform-task-continuation": "./src/platform-task-continuation.ts",
+    "./workbench-layout": "./src/workbench-layout.ts",
     "./tailwind-preset": "./tailwind-preset.js",
     ".": {
       "types": "./src/index.ts",
@@ -590,6 +592,10 @@
     "./clock": {
       "types": "./src/clock.ts",
       "import": "./src/clock.ts"
+    },
+    "./useCopyFeedback": {
+      "types": "./src/useCopyFeedback.ts",
+      "import": "./src/useCopyFeedback.ts"
     },
     "./dom-events": {
       "types": "./src/dom-events.ts",

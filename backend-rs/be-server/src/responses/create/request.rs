@@ -110,9 +110,10 @@ pub async fn build_execution_request(
     state: &AppState,
     input: &BuildExecutionRequestInput<'_>,
     preload_skills: &[String],
+    generation: Option<&Value>,
 ) -> Result<ExecutionRequest, FastApiError> {
     authorize_pipeline_turn(state, input).await?;
-    request::build_execution_request(&services(state), input, preload_skills).await
+    request::build_execution_request(&services(state), input, preload_skills, generation).await
 }
 
 pub(crate) async fn build_chat_execution_request(

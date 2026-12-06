@@ -146,6 +146,8 @@ The model sees browser action tools, not raw Chromium APIs. Common capabilities 
 - `browser_take_screenshot`: capture a real browser screenshot.
 - `browser_capabilities`, `browser_native_input_probe`, `browser_ax_probe`, `browser_present_probe`: report Electron browser view capability boundaries and diagnostics.
 
+To replace the contents of a code or rich-text editor with `browser_fill`, target the visible editor or its input control. The tool replaces the contents through the editor’s keyboard and paste handling without submitting the form. If the editor is read-only or the target does not identify a unique input control, use the tool result to locate the intended target.
+
 Combined tools may collapse frequent flows into one model call, such as `browser_open_and_inspect`, `browser_click_and_inspect`, and `browser_wait_and_inspect`. Combined tools must appear in MCP `tools/list` so the protocol remains self-describing.
 
 `inspect` means structured page inspection, while `screenshot` means an actual image capture. Do not reuse `snapshot` for structured DOM output because that conflicts with real screenshot semantics.

@@ -1,3 +1,4 @@
+import { assertMovedProject, moveTaskToProject } from '../modules/task-project-move.mjs'
 import {
   LONG_HISTORY_ITEM_COUNT,
   PAGED_ITEM_COUNT,
@@ -252,20 +253,7 @@ async function verifyMoveToProject(control, { taskId, executorHome, timeoutMs })
   const row = '[data-testid="runtime-local-task-row-' + taskId + '"]'
   await control.command('click', row)
   const address = await waitForTaskAddress(control, taskId, timeoutMs)
-  await control.command('contextMenu', row)
-  await control.command('click', '[data-testid="runtime-local-task-menu-move-' + taskId + '"]')
-  const prefix = 'runtime-local-task-move-' + taskId + '-'
-  const snapshot = JSON.parse(await control.command('snapshot', 'body'))
-  const targetId = snapshot.testIds.find(id => id.startsWith(prefix))
-  assert.ok(targetId, 'The task move menu did not offer the destination project')
-  assert.equal(
-    await control.command('getText', '[data-testid="' + targetId + '"]'),
-    'Task move target'
-  )
-  const projectKey = targetId.slice(prefix.length)
-  await control.command('click', '[data-testid="' + targetId + '"]')
-  await assertMovedProject(control, projectKey, address, timeoutMs)
-  return { projectKey, address }
+  return moveTaskToProject(control, 'Task move target', address, timeoutMs)
 }
 
 async function waitForTaskAddress(control, taskId, timeoutMs) {
@@ -286,22 +274,6 @@ async function waitForTaskAddress(control, taskId, timeoutMs) {
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   throw new Error('The source task did not resolve its session before moving')
-}
-
-async function assertMovedProject(control, projectKey, address, timeoutMs) {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    const state = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body')).workbench
-    if (state?.activeTaskProjectKey === projectKey) {
-      assert.equal(state.currentRuntimeTask.taskId, address.taskId)
-      assert.equal(state.currentRuntimeTask.workspacePath, address.workspacePath)
-      assert.equal(state.currentRuntimeTask.deviceId, address.deviceId)
-      assert.equal(state.activeTask?.threadId, address.threadId)
-      return
-    }
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  throw new Error('The task did not remain in its destination project')
 }
 
 export function createDesktopScenario({
@@ -660,6 +632,59 @@ export function createDesktopScenario({
           const longHistory = appendLongRunningHistory(rollout, threadId)
           await appendFile(threadPath, `${longHistory}\n`, 'utf8')
           task.runtime_handle.cloudTranscript ??= {}
+          // Persist the subscription history in the real Executor index before the renderer opens it.
+          const subscriptions = Array.from({ length: 71 }, (_, index) => ({
+            subscription_key: `active-check-${index}`,
+            source: { name: 'Active repository check' },
+            status: 'armed',
+            resource_states: [
+              {
+                kind: 'change_request',
+                provider: 'github',
+                topicId: String(index),
+                observedAt: '2026-10-20T00:00:00Z',
+                data: { summary: 'x'.repeat(16 * 1024) },
+              },
+            ],
+          }))
+          assert.ok(Buffer.byteLength(JSON.stringify(subscriptions)) > 1024 * 1024)
+          const delivered = {
+            ...subscriptions[0],
+            status: 'delivered',
+            source: {
+              name: 'test-org/test-repo',
+              providerId: '@wegent/dsh-connection-git/github',
+              profile: JSON.stringify(['https://github.com', 'fixture']),
+              kind: 'repository',
+              monitoredObjects: [{ entityKind: 'change_request', number: 1 }],
+            },
+            handled_events: [
+              {
+                topicId: 'https://github.com/test-org/test-repo/pull/1',
+                external: {
+                  objectKind: 'check_run',
+                  headSha: 'fixture-head',
+                  conclusion: 'failure',
+                },
+              },
+            ],
+          }
+          task.runtime_handle.connectionEventSubscriptions = [
+            ...subscriptions,
+            { ...delivered, subscription_key: 'delivered-first' },
+            {
+              ...delivered,
+              subscription_key: 'delivered-duplicate',
+              source: {
+                ...delivered.source,
+                monitoredObjects: [
+                  ...delivered.source.monitoredObjects,
+                  { entityKind: 'workflow_run', number: 2 },
+                ],
+              },
+            },
+            { ...delivered, subscription_key: 'delivered-no-failure', handled_events: [] },
+          ]
           const legacyTask = Object.values(index.tasks ?? {}).find(
             candidate => candidate.local_task_id === switchTaskId
           )
@@ -674,6 +699,23 @@ export function createDesktopScenario({
       await control.command('clickWhenEnabled', `[data-testid="${taskRowTestId}"]`, {
         timeoutMs: uiTimeoutMs,
       })
+      const lookup = await requestExecutor(control, 'runtime.tasks.get', { taskId }, uiTimeoutMs)
+      const delivered = lookup.task.runtimeHandle.connectionEventSubscriptions.filter(
+        subscription => subscription.status === 'delivered'
+      )
+      assert.equal(delivered.length, 1, 'Duplicate and unused delivered waits must be omitted')
+      assert.equal(delivered[0].handled_events[0].external.headSha, 'fixture-head')
+      assert.equal(delivered[0].resource_states, undefined, 'Delivered snapshots must be omitted')
+      // Reproduce the rejected request using the handle returned by the real Executor.
+      await assert.rejects(
+        requestExecutor(
+          control,
+          'runtime.tasks.get',
+          { taskId, runtimeHandle: lookup.task.runtimeHandle },
+          uiTimeoutMs
+        ),
+        /HTTP 413: Executor request exceeds size limit/
+      )
       await assertMovedProject(control, moved.projectKey, moved.address, uiTimeoutMs)
       await verifyHistoryReadResponsiveness(
         control,
@@ -1024,6 +1066,13 @@ export function createDesktopScenario({
         text: SECOND_PROMPT,
         timeoutMs: uiTimeoutMs,
       })
+      assert.equal(
+        Number(
+          await control.command('getElementCount', '[data-testid="runtime-transcript-error"]')
+        ),
+        0,
+        'The persisted subscription history must not prevent conversation reload'
+      )
       // Reload restores a bounded tail; the first reply precedes the seeded tools.
       await restoreCompleteRunningHistory(control, taskId, uiTimeoutMs)
       await captureScreenshot(

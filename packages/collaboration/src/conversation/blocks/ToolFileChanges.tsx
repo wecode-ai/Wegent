@@ -318,11 +318,6 @@ export function ToolDurationText({
   fallbackEndAt: number | undefined
   isRunning: boolean
 }) {
-  return useToolDuration(startedAt, fallbackEndAt, isRunning)
-}
-
-function useToolDuration(startedAt: number, fallbackEndAt: number | undefined, isRunning: boolean) {
-  const now = useClock(isRunning, { resolutionMs: 100 })
   const [anchoredStartedAt] = useState(startedAt)
   const [phase, setPhase] = useState<{
     running: boolean
@@ -334,15 +329,23 @@ function useToolDuration(startedAt: number, fallbackEndAt: number | undefined, i
   if (phase.running !== isRunning) {
     setPhase({
       running: isRunning,
-      completedAt: isRunning ? phase.completedAt : now,
+      completedAt: isRunning ? phase.completedAt : Date.now(),
     })
   }
-  const completedAt = phase.completedAt
 
   const durationStartedAt = fallbackEndAt === undefined ? anchoredStartedAt : startedAt
-  const endedAt = isRunning ? now : (fallbackEndAt ?? completedAt ?? anchoredStartedAt)
-  if (!isRunning && completedAt === null && fallbackEndAt === undefined) return ''
-  return `${(Math.max(0, endedAt - durationStartedAt) / 1000).toFixed(1)}s`
+  if (isRunning) return <RunningToolDuration startedAt={durationStartedAt} />
+
+  const endedAt = fallbackEndAt ?? phase.completedAt
+  return endedAt === null ? '' : formatToolDuration(durationStartedAt, endedAt)
+}
+
+function RunningToolDuration({ startedAt }: { startedAt: number }) {
+  return formatToolDuration(startedAt, useClock(true, { resolutionMs: 100 }))
+}
+
+function formatToolDuration(startedAt: number, endedAt: number) {
+  return `${(Math.max(0, endedAt - startedAt) / 1000).toFixed(1)}s`
 }
 
 function fileChangeRowLabel(

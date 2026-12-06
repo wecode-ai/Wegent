@@ -62,6 +62,8 @@ Use the `Button` variants `primary`, `ghost`, `outline` and `destructive` for di
 
 `DialogSurface` composes SDK Dialog or AlertDialog. Callers control dismissal and pending-operation cancellation gates. Existing application backdrops can use its default inline layout; browser top-layer content uses `inline={false}`. Embedded steps use `InlinePanel` for Escape layering and focus recovery; the parent retains modal isolation.
 
+Floating drawers use `DialogSurface`’s `onOutsidePress` to handle backdrop clicks through their existing unsaved-change and pending-operation guards. The outer drawer owns modal interaction for embedded pages.
+
 Keep one focus and dismissal owner per popup. Remove old Escape, Tab loops, background isolation and positioning listeners when adopting SDK popups. Specialized editors retain their editing behavior; surrounding controls use the project library.
 
 ## Coverage and verification

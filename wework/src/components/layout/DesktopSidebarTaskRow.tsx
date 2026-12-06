@@ -1,3 +1,8 @@
+import {
+  findModelForSelection,
+  modelSelectionFromRuntimeHandle,
+} from '@wegent/chat-core/runtime-model-selection'
+import type { UnifiedModel } from '@/types/api'
 import { isRuntimeTaskExecutionRunning } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import { connectionEventSubscriptions } from '@/lib/runtime-connection-events'
 import { preferredEventSubscription } from '@/lib/sidebar-event-state'
@@ -11,22 +16,22 @@ import {
 } from './pendingRuntimeTaskArchives'
 import { SidebarConnectionEventStatus } from './SidebarConnectionEventStatus'
 
-import { CompositedSpinner } from '@/components/common/CompositedSpinner'
+import { SteppedDotSpinner } from '@/components/common/SteppedDotSpinner'
 import { TextInputDialog } from '@/components/common/TextInputDialog'
 import {
-  AlarmClock,
   Archive,
   ArrowDown,
   ArrowUp,
-  CircleHelp,
+  CirclePause,
   Columns2,
   Edit3,
   FolderOpen,
+  Hourglass,
   Laptop,
-  Loader2,
+  List,
   MessageCircle,
   MessageCircleOff,
-  Pause,
+  MessageCircleQuestionMark,
   Pin,
   RotateCw,
   Sparkles,
@@ -101,7 +106,6 @@ import {
 import { formatRelativeSidebarTime } from './runtimeSidebarTime'
 
 import {
-  SIDEBAR_ROW_METADATA_CLASS,
   getRuntimeTaskBranch,
   getRuntimeTaskRepositoryLabel,
   getRuntimeWorkspaceDeviceColor,
@@ -161,6 +165,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   priorityLayout = false,
   statusInIndent = false,
   splitGroup,
+  modelsByName,
 }: {
   nowMs?: number
   workspace: RuntimeDeviceWorkspace
@@ -190,6 +195,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   priorityLayout?: boolean
   statusInIndent?: boolean
   splitGroup?: WorkbenchSplitGroupMembership
+  modelsByName?: ReadonlyMap<string, UnifiedModel[]>
 }) {
   const { t } = useTranslation('common')
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled()
@@ -226,6 +232,13 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
         number: splitGroup.displayNumber,
       })
     : null
+  const selection = splitGroup
+    ? (task.modelSelection ?? modelSelectionFromRuntimeHandle(task.runtimeHandle))
+    : null
+  const catalogModel = selection
+    ? findModelForSelection(modelsByName?.get(selection.modelName) ?? [], selection)
+    : null
+  const splitModelLabel = catalogModel?.displayName || catalogModel?.modelId || selection?.modelName
   const taskAddress = useMemo(() => getRuntimeTaskAddress(workspace, task), [workspace, task])
   const runArchive = useCallback(
     async (options?: ArchiveRuntimeTaskOptions) => {
@@ -464,7 +477,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
             }
           }}
           className={cn(
-            'group/task relative flex min-w-0 items-center rounded-[10px] pr-2 text-base leading-5',
+            'runtime-task-row relative flex min-w-0 items-center rounded-[10px] pr-2 text-base leading-5',
             priorityLayout ? 'min-h-[48px] py-1.5' : 'h-[30px]',
             indentClassName,
             disabled ? 'cursor-not-allowed opacity-55' : 'cursor-default',
@@ -483,6 +496,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
           <ControlButton
             variant="unstyled"
             type="button"
+            data-sidebar-shortcut-task={(!disabled && !archivePending && !archiving) || undefined}
             data-testid={`runtime-local-task-open-${task.taskId}`}
             disabled={disabled}
             onClick={event => {
@@ -491,6 +505,15 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
             }}
             className="flex h-full min-h-0 min-w-0 flex-1 items-center rounded-lg bg-transparent p-0 text-left text-inherit disabled:opacity-100"
           >
+            {splitModelLabel && (
+              <span
+                data-testid={`runtime-local-task-split-model-${task.taskId}`}
+                title={splitModelLabel}
+                className="mr-1.5 max-w-[50%] shrink-0 truncate text-xs text-text-secondary"
+              >
+                {splitModelLabel}
+              </span>
+            )}
             {priorityLayout ? (
               <span className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
                 <SidebarTaskTitle
@@ -530,7 +553,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
               data-split-group-active={splitGroup.active ? 'true' : undefined}
               title={splitGroupLabel}
               aria-label={splitGroupLabel}
-              className="ml-1 inline-flex h-5 shrink-0 items-center gap-0.5 rounded-md bg-[rgb(var(--color-sidebar-hover))] px-1.5 text-xs font-medium leading-none text-[rgb(var(--color-sidebar-text-secondary))] group-hover/task:invisible group-focus-visible/task:invisible group-has-[:focus-visible]/task:invisible"
+              className="runtime-task-row-metadata ml-1 inline-flex h-5 shrink-0 items-center gap-0.5 rounded-md bg-[rgb(var(--color-sidebar-hover))] px-1.5 text-xs font-medium leading-none text-[rgb(var(--color-sidebar-text-secondary))]"
             >
               <Columns2 className="h-3 w-3" aria-hidden="true" />
               <span>{splitGroup.displayNumber}</span>
@@ -545,7 +568,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
           >
             <span
               data-testid={`runtime-local-task-time-${task.taskId}`}
-              className={SIDEBAR_ROW_METADATA_CLASS}
+              className="runtime-task-row-metadata flex items-center gap-1 text-xs text-[rgb(var(--color-sidebar-text-muted))]"
             >
               {experimentalFeaturesEnabled &&
                 notificationsSubscribed &&
@@ -578,7 +601,10 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                     }
                     className="flex h-[30px] min-w-[30px] items-center justify-center gap-0.5"
                   >
-                    <AlarmClock className="h-3.5 w-3.5 text-[rgb(var(--color-sidebar-text-muted))]" />
+                    <List
+                      className="h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
+                      aria-hidden="true"
+                    />
                     {queuePosition ? (
                       <span
                         data-testid={`runtime-local-task-queue-position-${task.taskId}`}
@@ -596,8 +622,8 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                     aria-label={t('workbench.runtime_task_queue_paused')}
                     className="flex h-[30px] w-[30px] items-center justify-center"
                   >
-                    <Pause
-                      className="h-3.5 w-3.5 text-[rgb(var(--color-sidebar-text-muted))]"
+                    <CirclePause
+                      className="h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
                       aria-hidden="true"
                     />
                   </span>
@@ -605,7 +631,6 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                   <Tooltip
                     label={t('workbench.priority_filter_waiting')}
                     testId={`runtime-local-task-waiting-tooltip-${task.taskId}`}
-                    className="visible"
                   >
                     <span
                       data-testid={`runtime-local-task-waiting-${task.taskId}`}
@@ -613,7 +638,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                       aria-label={t('workbench.priority_filter_waiting')}
                       className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[rgb(var(--color-sidebar-attention))]"
                     >
-                      <CircleHelp className="h-4 w-4" aria-hidden="true" />
+                      <MessageCircleQuestionMark className="h-4 w-4" aria-hidden="true" />
                     </span>
                   </Tooltip>
                 ) : eventSubscription ? (
@@ -629,7 +654,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                     aria-label={t('workbench.runtime_task_rate_limit_wait')}
                     className="flex h-[30px] w-[30px] items-center justify-center"
                   >
-                    <AlarmClock
+                    <Hourglass
                       className="h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
                       aria-hidden="true"
                     />
@@ -650,24 +675,22 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                     }
                     className="flex h-[30px] w-[30px] items-center justify-center"
                   >
-                    {hasActiveGoal ? (
-                      <span
-                        data-testid={`runtime-local-task-goal-dot-${task.taskId}`}
-                        className="relative flex h-4 w-4 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))]"
-                        aria-hidden="true"
-                      >
-                        <CompositedSpinner icon={Loader2} className="absolute inset-0 h-4 w-4" />
-                        <span
-                          data-testid={`runtime-local-task-goal-center-${task.taskId}`}
-                          className="h-1 w-1 rounded-full bg-current"
-                        />
-                      </span>
-                    ) : (
-                      <CompositedSpinner
-                        icon={Loader2}
-                        className="h-4 w-4 text-[rgb(var(--color-sidebar-text-muted))]"
+                    <span
+                      data-testid={
+                        hasActiveGoal ? `runtime-local-task-goal-dot-${task.taskId}` : undefined
+                      }
+                      className="relative inline-flex h-4 w-4 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))]"
+                      aria-hidden="true"
+                    >
+                      <SteppedDotSpinner
+                        className="h-full w-full"
+                        goalCenterTestId={
+                          hasActiveGoal
+                            ? `runtime-local-task-goal-center-${task.taskId}`
+                            : undefined
+                        }
                       />
-                    )}
+                    </span>
                   </span>
                 ) : unread ? (
                   <span
@@ -694,8 +717,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
               data-testid={`runtime-local-task-hover-actions-${task.taskId}`}
               data-sidebar-title-actions
               className={cn(
-                'pointer-events-none absolute top-1/2 z-[70] flex -translate-y-1/2 items-center justify-end gap-1 opacity-0 transition-opacity group-hover/task:pointer-events-auto group-hover/task:opacity-100 group-focus-visible/task:pointer-events-auto group-focus-visible/task:opacity-100 group-has-[:focus-visible]/task:pointer-events-auto group-has-[:focus-visible]/task:opacity-100 hover:pointer-events-auto hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100',
-                showWaitingStatus ? 'right-full mr-1' : 'right-0',
+                'pointer-events-none absolute right-0 top-1/2 z-[70] flex -translate-y-1/2 items-center justify-end gap-1 opacity-0 transition-opacity',
                 queued ? 'w-[96px]' : 'w-[72px]'
               )}
             >

@@ -1,4 +1,5 @@
 import {
+  applyRuntimeConversationAction,
   cacheRuntimeConversationQueuedMessages,
   cacheRuntimeConversationQueuePaused,
   clearRuntimeConversationCacheForTests,
@@ -6,7 +7,12 @@ import {
   getRuntimeConversationQueuedMessages,
   reconcileRuntimeConversationSnapshot,
   replaceRuntimeConversationSnapshot,
+  runtimeConversationKey,
 } from '@/features/workbench/runtimeConversationCache'
+import {
+  metadataByConversation,
+  notifyRuntimeConversation,
+} from '@/features/workbench/runtimeConversationCacheStore'
 import { resetRuntimeConversationQueueControllersForTests } from '@/features/workbench/runtimeConversationQueueController'
 import {
   RuntimeTaskLifecycleProvider,
@@ -15,6 +21,10 @@ import {
 
 import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
 import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
+import {
+  admitSequence,
+  readSequenceAdmissionMessages,
+} from '@/features/workbench/runtimeMessageSequenceAdmission'
 
 import type { RuntimeTaskAddress } from '@/types/api'
 import type { RuntimeConversationTurn, WorkbenchMessage } from '@/types/workbench'
@@ -343,10 +353,17 @@ afterEach(() => {
   clearRuntimeConversationCacheForTests()
 })
 
-async function renderSession(currentRuntimeTask: RuntimeTaskAddress | null = address) {
+async function renderSession(
+  currentRuntimeTask: RuntimeTaskAddress | null = address,
+  separateTranscript = false
+) {
   const hook = renderHook(
     ({ currentRuntimeTask }) =>
-      useWorkbenchPaneSession({ currentRuntimeTask, debugSnapshotEnabled: false }),
+      useWorkbenchPaneSession({
+        currentRuntimeTask,
+        debugSnapshotEnabled: false,
+        separateTranscript,
+      }),
     {
       initialProps: { currentRuntimeTask },
       wrapper: ({ children }: { children: ReactNode }) =>
@@ -362,6 +379,78 @@ async function renderSession(currentRuntimeTask: RuntimeTaskAddress | null = add
   return hook
 }
 
+test('retains the pane snapshot for a notification whose visible state is unchanged', async () => {
+  const { result } = await renderSession()
+  const previous = result.current
+  act(() => notifyRuntimeConversation(runtimeConversationKey(address)))
+  expect(result.current).toBe(previous)
+
+  act(() => cacheRuntimeConversationQueuePaused(address, true))
+  const paused = result.current
+  expect(paused.queuedMessagesPaused).toBe(true)
+  expect(paused).not.toBe(previous)
+
+  act(() => notifyRuntimeConversation(runtimeConversationKey(address)))
+  expect(result.current).toBe(paused)
+})
+
+test('publishes live text to the transcript without replacing the pane snapshot', async () => {
+  const { result } = await renderSession(address, true)
+  const turnId = 'streaming-turn'
+  const itemId = 'streaming-text'
+  await act(async () => {
+    lifecycleStore.turnStarted(address, turnId)
+    reconcileRuntimeConversationSnapshot(address, [
+      {
+        id: turnId,
+        status: 'streaming',
+        items: [{ id: itemId, type: 'assistant_text', content: 'First' }],
+      },
+    ])
+  })
+  await waitFor(() => expect(result.current.messages.at(-1)?.content).toBe('First'))
+  const pane = result.current
+
+  act(() => {
+    applyRuntimeConversationAction(address, {
+      type: 'assistant_chunk',
+      subtaskId: turnId,
+      itemId,
+      content: 'First and second',
+      contentMode: 'snapshot',
+    })
+  })
+  await waitFor(() =>
+    expect(pane.transcript.getSnapshot().messages.at(-1)?.content).toBe('First and second')
+  )
+  expect(result.current).toBe(pane)
+
+  const taskPlan = { plan: [{ step: 'Finish the response', status: 'inProgress' as const }] }
+  act(() => {
+    applyRuntimeConversationAction(address, {
+      type: 'assistant_chunk',
+      subtaskId: turnId,
+      itemId,
+      content: 'First and second and third',
+      contentMode: 'snapshot',
+    })
+    // Publish the plan and text in the same coalesced conversation notification.
+    metadataByConversation.set(runtimeConversationKey(address), {
+      goal: null,
+      taskPlan,
+      subagentStatuses: [],
+    })
+  })
+  await waitFor(() => expect(result.current.taskPlan).toBe(taskPlan))
+  expect(result.current.messages.at(-1)?.content).toBe('First and second and third')
+
+  await act(async () => {
+    applyRuntimeConversationAction(address, { type: 'assistant_done', subtaskId: turnId })
+  })
+  await waitFor(() => expect(result.current.messages.at(-1)?.status).toBe('done'))
+  expect(result.current.messages.at(-1)?.content).toBe('First and second and third')
+})
+
 function expectDraftPreserved(session: ReturnType<typeof useWorkbenchPaneSession>) {
   expect(session.getInput()).toBe(draft)
   expect(session.attachments).toEqual([attachment])
@@ -369,6 +458,50 @@ function expectDraftPreserved(session: ReturnType<typeof useWorkbenchPaneSession
   expect(mocks.setInput).not.toHaveBeenCalled()
   expect(mocks.resetAttachments).not.toHaveBeenCalled()
 }
+
+test('queues a Goal and an image-edit send behind an admitted message group', async () => {
+  const { result } = await renderSession()
+  const { draftStore } = mocks.context.projectChat as {
+    draftStore: ReturnType<typeof createScopedDraftStore>
+  }
+  const first = {
+    id: 'group-head',
+    content: 'Read attachments',
+    createdAt: '',
+    status: 'sending',
+  } as const
+  admitSequence(draftStore, scopeKey, [first], async () => address, 'Send failed')
+
+  await act(async () => {
+    result.current.clearCodeComments()
+    expect(await result.current.setCurrentGoal()).toBe(true)
+  })
+  await act(async () => {
+    expect(await result.current.send('Finish the review')).toBe(true)
+  })
+  act(() => result.current.setInput('Keep this draft'))
+  await act(async () => {
+    expect(
+      await result.current.send('Review the annotated image', {
+        standaloneAttachments: [attachment],
+      })
+    ).toBe(true)
+  })
+
+  expect(readSequenceAdmissionMessages(draftStore, scopeKey)).toEqual([
+    first,
+    expect.objectContaining({
+      content: 'Finish the review',
+      initialGoal: expect.objectContaining({ objective: 'Finish the review' }),
+    }),
+    expect.objectContaining({
+      content: 'Review the annotated image',
+      attachments: expect.arrayContaining([expect.objectContaining({ id: attachment.id })]),
+    }),
+  ])
+  expect(result.current.getInput()).toBe('Keep this draft')
+  expect(mocks.send).not.toHaveBeenCalled()
+})
 
 describe('pane continuation without composer submission', () => {
   test('keeps a new turn interactive when the runtime reuses a previously answered request ID', async () => {
@@ -835,3 +968,678 @@ test.each([true, false])(
     ).toBe(accepted)
   }
 )
+
+describe('pendingRequestUserInputPayload with steered guidance and source events', () => {
+  const approvalMessage = (turnId = 'turn-1') => ({
+    id: `${turnId}:assistant`,
+    role: 'assistant' as const,
+    content: '',
+    status: 'done' as const,
+    turnId,
+    blocks: [
+      {
+        id: `${turnId}:approval`,
+        type: 'tool' as const,
+        subtaskId: turnId,
+        toolName: 'mcp_server_elicitation',
+        status: 'pending' as const,
+        createdAt: 1,
+        renderPayload: {
+          kind: 'request_user_input',
+          interactionKind: 'mcp_form',
+          requestId: 0,
+          itemId: 'mcp_server_elicitation',
+          interactionScope: turnId,
+          questions: [
+            {
+              id: '__mcp_approval',
+              question: 'Confirm sending DingTalk reply',
+              options: [{ label: 'Allow' }, { label: 'Decline' }],
+            },
+          ],
+        },
+      },
+    ],
+  })
+
+  const asyncQuestionMessage = (turnId = 'turn-1') => ({
+    id: `${turnId}:async-assistant`,
+    role: 'assistant' as const,
+    content: '',
+    status: 'done' as const,
+    turnId,
+    blocks: [
+      {
+        id: `${turnId}:async`,
+        type: 'tool' as const,
+        subtaskId: turnId,
+        toolName: 'request_user_input_async',
+        status: 'pending' as const,
+        createdAt: 1,
+        renderPayload: {
+          kind: 'request_user_input',
+          delivery: 'async',
+          requestId: 'async-1',
+          itemId: 'async-1',
+          questions: [{ id: 'q1', question: 'Which recipient?' }],
+        },
+      },
+    ],
+  })
+
+  test('keeps a blocking approval pending after steered source events or human guidance', () => {
+    const connectionWorkGuidance = {
+      id: 'followup-1',
+      role: 'user' as const,
+      content: 'AI协作试点项目 · 崔嘉琪\n@姚四芳 【另一个无关的消息】',
+      status: 'done' as const,
+      turnId: 'turn-1',
+      runtimeGuidance: true,
+      source: { source: 'connection_work' },
+    }
+    const humanGuidance = {
+      id: 'human-guidance-1',
+      role: 'user' as const,
+      content: 'Also check the docs',
+      status: 'done' as const,
+      turnId: 'turn-1',
+      runtimeGuidance: true,
+    }
+    expect(
+      pendingRequestUserInputPayload([approvalMessage(), connectionWorkGuidance])
+    ).toMatchObject({ requestId: 0, itemId: 'mcp_server_elicitation' })
+    expect(pendingRequestUserInputPayload([approvalMessage(), humanGuidance])).toMatchObject({
+      requestId: 0,
+      itemId: 'mcp_server_elicitation',
+    })
+  })
+
+  test('does not resurrect an earlier turn approval after a new non-guidance human turn', () => {
+    const newHumanTurn = {
+      id: 'turn-2-user',
+      role: 'user' as const,
+      content: 'Start something else',
+      status: 'done' as const,
+      turnId: 'turn-2',
+    }
+    expect(pendingRequestUserInputPayload([approvalMessage('turn-1'), newHumanTurn])).toBeNull()
+  })
+
+  test('keeps async questions pending across automated source events until a human replies', () => {
+    const sourceEvent = {
+      id: 'source-event-1',
+      role: 'user' as const,
+      content: 'Incoming unrelated DingTalk mention',
+      status: 'done' as const,
+      turnId: 'turn-1',
+      runtimeGuidance: true,
+      source: { source: 'connection_work' },
+    }
+    expect(pendingRequestUserInputPayload([asyncQuestionMessage(), sourceEvent])).toMatchObject({
+      requestId: 'async-1',
+    })
+    const humanReply = {
+      id: 'human-reply-1',
+      role: 'user' as const,
+      content: 'Send to project group',
+      status: 'done' as const,
+      turnId: 'turn-2',
+    }
+    expect(
+      pendingRequestUserInputPayload([asyncQuestionMessage(), sourceEvent, humanReply])
+    ).toBeNull()
+  })
+})
+
+describe('blank pane scope isolation', () => {
+  test('keeps blank pane attachments, drafts, and sends isolated from an active runtime task pane', async () => {
+    const blankScopeKey = 'blank:1'
+    const blankAttachment = {
+      id: 99,
+      filename: 'cross-session.txt',
+      mime_type: 'text/plain',
+      file_extension: '.txt',
+      local_path: '/cross-session.txt',
+      status: 'ready' as const,
+    }
+    const handleFileSelectForScope = vi.fn()
+    const sendCurrentInput = vi.fn().mockResolvedValue(true)
+    const projectChat = mocks.context.projectChat as Record<string, unknown>
+    projectChat.scopeKey = scopeKey
+    projectChat.attachmentStateByScope = {
+      [scopeKey]: { attachments: [], uploadingFiles: new Map(), errors: new Map() },
+      [blankScopeKey]: {
+        attachments: [blankAttachment],
+        uploadingFiles: new Map(),
+        errors: new Map(),
+      },
+    }
+    projectChat.handleFileSelectForScope = handleFileSelectForScope
+    mocks.context.sendCurrentInput = sendCurrentInput
+
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(
+        StrictMode,
+        null,
+        createElement(RuntimeTaskLifecycleProvider, { store: lifecycleStore, children })
+      )
+
+    const existingPane = renderHook(
+      () =>
+        useWorkbenchPaneSession({
+          currentRuntimeTask: address,
+          scopeKey,
+          debugSnapshotEnabled: false,
+        }),
+      { wrapper }
+    )
+    const blankPane = renderHook(
+      () =>
+        useWorkbenchPaneSession({
+          currentRuntimeTask: null,
+          scopeKey: blankScopeKey,
+          debugSnapshotEnabled: false,
+        }),
+      { wrapper }
+    )
+
+    await waitFor(() => expect(existingPane.result.current.transcriptLoading).toBe(false))
+    expect(existingPane.result.current.scopeKey).toBe(scopeKey)
+    expect(blankPane.result.current.scopeKey).toBe(blankScopeKey)
+    expect(existingPane.result.current.attachments).toEqual([])
+    expect(blankPane.result.current.attachments).toEqual([blankAttachment])
+
+    const uploadedFile = new File(['hello'], 'cross-session.txt', { type: 'text/plain' })
+    act(() => {
+      blankPane.result.current.handleFileSelect([uploadedFile])
+      blankPane.result.current.setInput('New blank draft')
+    })
+    expect(handleFileSelectForScope).toHaveBeenCalledWith(blankScopeKey, [uploadedFile])
+    expect(blankPane.result.current.getInput()).toBe('New blank draft')
+    expect(existingPane.result.current.getInput()).toBe(draft)
+
+    await act(async () => {
+      expect(await existingPane.result.current.send('ONLY_TEXT_MESSAGE')).toBe(true)
+    })
+    expect(mocks.send).toHaveBeenCalledTimes(1)
+    const runtimeRequest = mocks.send.mock.calls[0][0]
+    expect(runtimeRequest.message).toBe('ONLY_TEXT_MESSAGE')
+    expect(runtimeRequest.attachments).toBeUndefined()
+    expect(runtimeRequest.attachmentIds).toBeUndefined()
+
+    await act(async () => {
+      expect(await blankPane.result.current.send('Start new chat with attachment')).toBe(true)
+    })
+    expect(sendCurrentInput).toHaveBeenCalledWith(
+      'Start new chat with attachment',
+      expect.objectContaining({
+        forceNewTask: true,
+        preserveAttachments: true,
+        attachments: [blankAttachment],
+      })
+    )
+    expect(mocks.resetAttachments).toHaveBeenCalledWith(blankScopeKey)
+  })
+
+  test('never inherits a runtime task scope when a blank pane omits scopeKey', () => {
+    const projectChat = mocks.context.projectChat as Record<string, unknown>
+    projectChat.scopeKey = scopeKey
+
+    const blankPane = renderHook(
+      () =>
+        useWorkbenchPaneSession({
+          currentRuntimeTask: null,
+          debugSnapshotEnabled: false,
+        }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) =>
+          createElement(
+            StrictMode,
+            null,
+            createElement(RuntimeTaskLifecycleProvider, { store: lifecycleStore, children })
+          ),
+      }
+    )
+
+    expect(blankPane.result.current.scopeKey).toBe('blank:0')
+    expect(blankPane.result.current.attachments).toEqual([])
+  })
+
+  test('isolates empty sends and preserves newer drafts when blank pane submission fails', async () => {
+    const blankScopeKey = 'blank:2'
+    const blankAttachment = {
+      id: 101,
+      filename: 'retry-me.txt',
+      mime_type: 'text/plain',
+      file_extension: '.txt',
+      local_path: '/retry-me.txt',
+      status: 'ready' as const,
+    }
+    const addExistingAttachmentForScope = vi.fn()
+    let finishSend!: (accepted: boolean) => void
+    const sendCurrentInput = vi.fn().mockImplementation(
+      () =>
+        new Promise<boolean>(resolve => {
+          finishSend = resolve
+        })
+    )
+    const projectChat = mocks.context.projectChat as Record<string, unknown>
+    projectChat.scopeKey = scopeKey
+    projectChat.attachmentStateByScope = {
+      [scopeKey]: { attachments: [attachment], uploadingFiles: new Map(), errors: new Map() },
+      [blankScopeKey]: { attachments: [], uploadingFiles: new Map(), errors: new Map() },
+    }
+    projectChat.addExistingAttachmentForScope = addExistingAttachmentForScope
+    projectChat.setBlankPaneSelectedModelOption = vi.fn()
+    mocks.context.sendCurrentInput = sendCurrentInput
+
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(
+        StrictMode,
+        null,
+        createElement(RuntimeTaskLifecycleProvider, { store: lifecycleStore, children })
+      )
+
+    const blankPane = renderHook(
+      () =>
+        useWorkbenchPaneSession({
+          currentRuntimeTask: null,
+          scopeKey: blankScopeKey,
+          debugSnapshotEnabled: false,
+        }),
+      { wrapper }
+    )
+
+    // Empty send must not inherit the active runtime task's attachments or post errors there.
+    await act(async () => {
+      await blankPane.result.current.send('')
+    })
+    expect(sendCurrentInput).toHaveBeenCalledWith(
+      '',
+      expect.objectContaining({
+        forceNewTask: true,
+        attachments: [],
+        preserveAttachments: true,
+        onError: expect.any(Function),
+      })
+    )
+    const emptySendOnError = sendCurrentInput.mock.calls[0][1].onError as (error: string) => void
+    emptySendOnError('请输入内容或添加附件后再发送')
+    expect(mocks.setError).toHaveBeenCalledWith(blankScopeKey, '请输入内容或添加附件后再发送')
+
+    // Failed send restores attachments only to blankScopeKey and never overwrites a newer edit.
+    projectChat.attachmentStateByScope = {
+      [scopeKey]: { attachments: [attachment], uploadingFiles: new Map(), errors: new Map() },
+      [blankScopeKey]: {
+        attachments: [blankAttachment],
+        uploadingFiles: new Map(),
+        errors: new Map(),
+      },
+    }
+    blankPane.rerender()
+    act(() => {
+      blankPane.result.current.setInput('Initial blank prompt')
+    })
+
+    let pendingSend!: Promise<boolean>
+    act(() => {
+      pendingSend = blankPane.result.current.send()
+    })
+    act(() => {
+      blankPane.result.current.setInput('Newer draft while sending')
+      blankPane.result.current.onDraftEdit()
+    })
+    await act(async () => {
+      finishSend(false)
+      expect(await pendingSend).toBe(false)
+    })
+
+    expect(blankPane.result.current.getInput()).toBe('Newer draft while sending')
+    expect(addExistingAttachmentForScope).toHaveBeenCalledWith(blankScopeKey, blankAttachment)
+    expect(addExistingAttachmentForScope).not.toHaveBeenCalledWith(scopeKey, expect.anything())
+    expect(mocks.resetAttachments).toHaveBeenCalledWith(blankScopeKey)
+    expect(mocks.resetAttachments).not.toHaveBeenCalledWith(scopeKey)
+  })
+
+  test('routes blank pane model submission and goal collaboration mode through the blank pane scope', async () => {
+    const blankScopeKey = 'blank:3'
+    const blankModel = {
+      name: 'gpt-5.5',
+      displayName: 'GPT-5.5',
+      type: 'public' as const,
+      provider: 'cloud',
+    }
+    const leftTaskModel = {
+      name: 'gpt-5.6-luna',
+      displayName: 'GPT-5.6 Luna',
+      type: 'runtime' as const,
+      provider: 'local',
+    }
+    const setGlobalModelOption = vi.fn()
+    const setBlankPaneSelectedModelOption = vi.fn()
+    const resolveBlankPaneModelSelection = vi.fn(() => ({
+      selectionReady: true,
+      selectedModel: blankModel,
+      selectedModelOptions: { reasoning: 'high' },
+    }))
+    const sendCurrentInput = vi.fn().mockResolvedValue(true)
+    const projectChat = mocks.context.projectChat as Record<string, unknown>
+    projectChat.scopeKey = scopeKey
+    projectChat.models = [leftTaskModel, blankModel]
+    projectChat.selectedModel = leftTaskModel
+    projectChat.selectedModelOptions = { reasoning: 'low' }
+    projectChat.getSelectedModel = vi.fn(() => leftTaskModel)
+    projectChat.getSelectedModelOptions = vi.fn(() => ({ reasoning: 'low' }))
+    projectChat.setSelectedModelOption = setGlobalModelOption
+    projectChat.resolveBlankPaneModelSelection = resolveBlankPaneModelSelection
+    projectChat.setBlankPaneSelectedModelOption = setBlankPaneSelectedModelOption
+    projectChat.attachmentStateByScope = {
+      [scopeKey]: { attachments: [], uploadingFiles: new Map(), errors: new Map() },
+      [blankScopeKey]: { attachments: [], uploadingFiles: new Map(), errors: new Map() },
+    }
+    mocks.context.sendCurrentInput = sendCurrentInput
+
+    const blankPane = renderHook(
+      () =>
+        useWorkbenchPaneSession({
+          currentRuntimeTask: null,
+          scopeKey: blankScopeKey,
+          projectId: 42,
+          debugSnapshotEnabled: false,
+        }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) =>
+          createElement(
+            StrictMode,
+            null,
+            createElement(RuntimeTaskLifecycleProvider, { store: lifecycleStore, children })
+          ),
+      }
+    )
+
+    // Normal blank-pane message submission carries the blank pane's own modelSelection.
+    await act(async () => {
+      expect(await blankPane.result.current.send('Start scoped chat')).toBe(true)
+    })
+    expect(resolveBlankPaneModelSelection).toHaveBeenCalledWith(blankScopeKey, 42)
+    expect(sendCurrentInput).toHaveBeenCalledWith(
+      'Start scoped chat',
+      expect.objectContaining({
+        forceNewTask: true,
+        modelSelection: expect.objectContaining({
+          modelName: blankModel.name,
+          modelType: blankModel.type,
+          options: expect.objectContaining({ reasoning: 'high' }),
+        }),
+      })
+    )
+
+    // Entering goal mode writes collaborationMode to the blank pane scope, never the global active task.
+    await act(async () => {
+      expect(await blankPane.result.current.setCurrentGoal()).toBe(true)
+    })
+    expect(setBlankPaneSelectedModelOption).toHaveBeenCalledWith(
+      blankScopeKey,
+      'collaborationMode',
+      'default',
+      42
+    )
+    expect(setGlobalModelOption).not.toHaveBeenCalled()
+
+    await act(async () => {
+      expect(await blankPane.result.current.send('Start scoped goal')).toBe(true)
+    })
+    expect(sendCurrentInput).toHaveBeenLastCalledWith(
+      'Start scoped goal',
+      expect.objectContaining({
+        forceNewTask: true,
+        initialGoal: expect.objectContaining({ objective: 'Start scoped goal' }),
+        modelSelection: expect.objectContaining({
+          modelName: blankModel.name,
+          modelType: blankModel.type,
+          options: expect.objectContaining({ reasoning: 'high' }),
+        }),
+      })
+    )
+  })
+
+  test('records pending blank pane messages before async preparation and recovers on failure or throw', async () => {
+    const blankScopeKey = 'blank:4'
+    const blankAttachment = {
+      id: 104,
+      filename: 'pending-scope.txt',
+      mime_type: 'text/plain',
+      file_extension: '.txt',
+      local_path: '/pending-scope.txt',
+      status: 'ready' as const,
+    }
+    const addExistingAttachmentForScope = vi.fn()
+    let finishSend!: (result: boolean | RuntimeTaskAddress) => void
+    let failSend!: (error: Error) => void
+    let capturedOptions:
+      | {
+          onError?: (error: string) => void
+          onRuntimeTaskOptimisticOpen?: (address: RuntimeTaskAddress) => void
+          optimisticUserMessage?: WorkbenchMessage
+        }
+      | undefined
+    const sendCurrentInput = vi.fn().mockImplementation((_input, options) => {
+      capturedOptions = options
+      return new Promise<boolean | RuntimeTaskAddress>((resolve, reject) => {
+        finishSend = resolve
+        failSend = reject
+      })
+    })
+    const projectChat = mocks.context.projectChat as Record<string, unknown>
+    projectChat.scopeKey = scopeKey
+    projectChat.attachmentStateByScope = {
+      [scopeKey]: { attachments: [attachment], uploadingFiles: new Map(), errors: new Map() },
+      [blankScopeKey]: {
+        attachments: [blankAttachment],
+        uploadingFiles: new Map(),
+        errors: new Map(),
+      },
+    }
+    projectChat.addExistingAttachmentForScope = addExistingAttachmentForScope
+    projectChat.setBlankPaneSelectedModelOption = vi.fn()
+    mocks.context.sendCurrentInput = sendCurrentInput
+
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(
+        StrictMode,
+        null,
+        createElement(RuntimeTaskLifecycleProvider, { store: lifecycleStore, children })
+      )
+
+    const existingPane = renderHook(
+      () =>
+        useWorkbenchPaneSession({
+          currentRuntimeTask: address,
+          scopeKey,
+          debugSnapshotEnabled: false,
+        }),
+      { wrapper }
+    )
+    const blankPane = renderHook(
+      () =>
+        useWorkbenchPaneSession({
+          currentRuntimeTask: null,
+          scopeKey: blankScopeKey,
+          debugSnapshotEnabled: false,
+        }),
+      { wrapper }
+    )
+    await waitFor(() => expect(existingPane.result.current.transcriptLoading).toBe(false))
+
+    // 1. Blocked preparation keeps the pending message visible after clearing draft, then cleans up on failure.
+    act(() => {
+      blankPane.result.current.setInput('Pending blank message')
+    })
+    let firstSend!: Promise<boolean>
+    act(() => {
+      firstSend = blankPane.result.current.send()
+    })
+    expect(blankPane.result.current.getInput()).toBe('')
+    expect(blankPane.result.current.sending).toBe(true)
+    expect(blankPane.result.current.waitingForAssistant).toBe(true)
+    expect(blankPane.result.current.messages).toEqual([
+      expect.objectContaining({
+        id: capturedOptions?.optimisticUserMessage?.id,
+        role: 'user',
+        content: 'Pending blank message',
+        status: 'pending',
+        attachments: [expect.objectContaining({ id: blankAttachment.id })],
+      }),
+    ])
+    expect(existingPane.result.current.messages).toEqual([])
+
+    await act(async () => {
+      capturedOptions?.onError?.('模型准备已取消')
+      finishSend(false)
+      expect(await firstSend).toBe(false)
+    })
+    expect(blankPane.result.current.messages).toEqual([])
+    expect(blankPane.result.current.sending).toBe(false)
+    expect(blankPane.result.current.waitingForAssistant).toBe(false)
+    expect(blankPane.result.current.getInput()).toBe('Pending blank message')
+    expect(addExistingAttachmentForScope).toHaveBeenCalledWith(blankScopeKey, blankAttachment)
+    expect(mocks.setError).toHaveBeenCalledWith(blankScopeKey, '模型准备已取消')
+    expect(mocks.setError).not.toHaveBeenCalledWith(scopeKey, expect.anything())
+
+    // 2. Direct rejection during preparation clears pending state, restores draft, and reports error.
+    let rejectedSend!: Promise<boolean>
+    act(() => {
+      rejectedSend = blankPane.result.current.send()
+    })
+    expect(blankPane.result.current.messages).toHaveLength(1)
+    expect(blankPane.result.current.messages[0]?.status).toBe('pending')
+    await act(async () => {
+      failSend(new Error('Model preparation crashed'))
+      await expect(rejectedSend).rejects.toThrow('Model preparation crashed')
+    })
+    expect(blankPane.result.current.messages).toEqual([])
+    expect(blankPane.result.current.sending).toBe(false)
+    expect(blankPane.result.current.getInput()).toBe('Pending blank message')
+    expect(mocks.setError).toHaveBeenCalledWith(blankScopeKey, 'Model preparation crashed')
+
+    // 3. Goal blank-pane send also records pending message synchronously and cleans up on failure.
+    await act(async () => {
+      expect(await blankPane.result.current.setCurrentGoal()).toBe(true)
+    })
+    act(() => {
+      blankPane.result.current.setInput('Ship goal while model prepares')
+    })
+    let goalSend!: Promise<boolean>
+    act(() => {
+      goalSend = blankPane.result.current.send()
+    })
+    expect(blankPane.result.current.getInput()).toBe('')
+    expect(blankPane.result.current.sending).toBe(true)
+    expect(blankPane.result.current.messages).toEqual([
+      expect.objectContaining({
+        role: 'user',
+        content: 'Ship goal while model prepares',
+        status: 'pending',
+        runtimeGoalRequest: true,
+      }),
+    ])
+    await act(async () => {
+      finishSend(false)
+      expect(await goalSend).toBe(false)
+    })
+    expect(blankPane.result.current.messages).toEqual([])
+    expect(blankPane.result.current.sending).toBe(false)
+    expect(blankPane.result.current.goalDraftActive).toBe(true)
+    expect(blankPane.result.current.getInput()).toBe('Ship goal while model prepares')
+  })
+
+  test('keeps a parallel draft while the blank pane is admitting a message group', async () => {
+    const scope = 'blank:8'
+    const { draftStore } = mocks.context.projectChat as {
+      draftStore: ReturnType<typeof createScopedDraftStore>
+    }
+    const first = {
+      id: 'sequence-head',
+      content: 'First',
+      createdAt: '',
+      status: 'sending',
+    } as const
+    admitSequence(draftStore, scope, [first], async () => address, 'Send failed')
+    const pane = renderHook(
+      () => useWorkbenchPaneSession({ currentRuntimeTask: null, scopeKey: scope }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) =>
+          createElement(RuntimeTaskLifecycleProvider, { store: lifecycleStore, children }),
+      }
+    )
+    act(() => pane.result.current.setInput('Compare models'))
+    await act(async () => {
+      expect(
+        await pane.result.current.send(undefined, {
+          parallelModels: [
+            {
+              label: 'Second model',
+              selection: { modelName: 'model-b', modelType: 'runtime', options: {} },
+            },
+          ],
+          onParallelTasksReady: vi.fn(),
+        })
+      ).toBe(false)
+    })
+    expect(readSequenceAdmissionMessages(draftStore, scope)).toEqual([first])
+    expect(pane.result.current.getInput()).toBe('Compare models')
+    expect(mocks.send).not.toHaveBeenCalled()
+  })
+
+  test('keeps a successful parallel task when the primary launch throws during preparation', async () => {
+    const scope = 'blank:8'
+    const launched = { ...address, taskId: 'parallel-task', threadId: 'parallel-thread' }
+    const onParallelTasksReady = vi.fn()
+    let resolveParallel!: (result: RuntimeTaskAddress) => void
+    mocks.context.sendCurrentInput = vi.fn((_text, options) => {
+      if (options.openInMainPane === false) {
+        return new Promise<RuntimeTaskAddress>(resolve => {
+          resolveParallel = resolve
+        })
+      }
+      return Promise.reject(new Error('Primary model preparation failed'))
+    })
+    const pane = renderHook(
+      () => useWorkbenchPaneSession({ currentRuntimeTask: null, scopeKey: scope }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) =>
+          createElement(RuntimeTaskLifecycleProvider, { store: lifecycleStore, children }),
+      }
+    )
+    act(() => pane.result.current.setInput('Compare models'))
+
+    let submission!: Promise<boolean>
+    act(() => {
+      submission = pane.result.current.send(undefined, {
+        parallelModels: [
+          {
+            label: 'Second model',
+            selection: { modelName: 'model-b', modelType: 'runtime', options: {} },
+          },
+        ],
+        onParallelTasksReady,
+      })
+    })
+    expect(pane.result.current.getInput()).toBe('')
+    expect(pane.result.current.messages).toEqual([
+      expect.objectContaining({ content: 'Compare models', status: 'pending' }),
+    ])
+
+    await act(async () => {
+      resolveParallel(launched)
+      expect(await submission).toBe(true)
+    })
+    expect(onParallelTasksReady).toHaveBeenCalledExactlyOnceWith([launched])
+    expect(pane.result.current.getInput()).toBe('')
+    expect(pane.result.current.messages).toEqual([])
+    expect(mocks.setError).toHaveBeenCalledWith(
+      getRuntimeTaskChatScopeKey(launched),
+      expect.stringContaining('Primary model preparation failed')
+    )
+  })
+})

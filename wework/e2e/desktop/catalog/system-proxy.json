@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 87000,
   "scenario": "./scenarios/system-proxy.scenario.mjs",
   "scenarioOnly": true,

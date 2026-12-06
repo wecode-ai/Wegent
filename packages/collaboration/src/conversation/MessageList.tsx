@@ -122,6 +122,7 @@ export interface MessageListProps {
   virtualizerRef?: RefObject<ConversationVirtualizer | null>
   onVirtualScrollAdjustment?: (delta: number) => void
   onNativeScrollRange?: () => void
+  timelineItem?: { createdAt: string; content: ReactNode }
   renderGapAfterMessage?: (
     message: WorkbenchMessage,
     nextMessage: WorkbenchMessage | undefined
@@ -195,6 +196,7 @@ export const MessageList = memo(function MessageList({
   virtualizerRef,
   onVirtualScrollAdjustment,
   onNativeScrollRange,
+  timelineItem,
   renderGapAfterMessage,
 }: MessageListProps) {
   const listRef = useRef<HTMLDivElement>(null)
@@ -218,12 +220,14 @@ export const MessageList = memo(function MessageList({
     [nativeTypography, initialTypography, fontEpoch]
   )
   const layoutWidth = layout.width
-  const layoutPropertiesKey = JSON.stringify([
-    className ?? null,
-    layout.typography,
-    layout.fontEpoch,
-  ])
-  const layoutKey = JSON.stringify([layoutWidth, layoutPropertiesKey])
+  const { layoutPropertiesKey, layoutKey } = useMemo(() => {
+    const layoutPropertiesKey = JSON.stringify([
+      className ?? null,
+      layout.typography,
+      layout.fontEpoch,
+    ])
+    return { layoutPropertiesKey, layoutKey: JSON.stringify([layoutWidth, layoutPropertiesKey]) }
+  }, [className, layout.fontEpoch, layout.typography, layoutWidth])
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
   const [submittingEditMessageId, setSubmittingEditMessageId] = useState<string | null>(null)
   const resolvedMessages = useMemo(() => resolveAsyncRequestUserInputAnswers(messages), [messages])
@@ -240,19 +244,20 @@ export const MessageList = memo(function MessageList({
       showProcessingStatus === false
         ? hideAnsweredQuestionSummaries(resolvedMessages)
         : resolvedMessages
-    const userTurns = new Set(
-      resolvedMessages
-        .filter(message => message.role === 'user' && !isStandInActivityMessage(message))
-        .map(message => message.turnId)
-    )
-    const activityTurns = new Set(
-      resolvedMessages
-        .filter(isStandInActivityMessage)
-        .map(message => message.turnId)
-        .filter(turnId => turnId && !userTurns.has(turnId))
-    )
+    const activityMessages = new Set<WorkbenchMessage>()
+    const activityTurns = new Set<string>()
+    const userTurns = new Set<string>()
+    for (const message of resolvedMessages) {
+      if (isStandInActivityMessage(message)) {
+        activityMessages.add(message)
+        if (message.turnId) activityTurns.add(message.turnId)
+      } else if (message.role === 'user' && message.turnId) {
+        userTurns.add(message.turnId)
+      }
+    }
+    for (const turnId of userTurns) activityTurns.delete(turnId)
     return displayMessages.filter((message, index) => {
-      if (isStandInActivityMessage(message)) return false
+      if (activityMessages.has(resolvedMessages[index])) return false
       const questionSummaryRemoved = message !== resolvedMessages[index]
       if (questionSummaryRemoved && !shouldRenderMessage(message, false)) return false
       if (message.turnId && activityTurns.has(message.turnId) && message.role === 'assistant') {
@@ -271,6 +276,14 @@ export const MessageList = memo(function MessageList({
       return questionSummaryRemoved || shouldRenderMessage(message)
     })
   }, [resolvedMessages, runtimeTurnsById, showProcessingStatus])
+  const itemTime = timelineItem && Date.parse(timelineItem.createdAt)
+  const itemAnchor = useMemo(
+    () =>
+      itemTime === undefined
+        ? -1
+        : findLastIndex(visibleMessages, message => Date.parse(message.createdAt) <= itemTime),
+    [itemTime, visibleMessages]
+  )
   // Native crash history may retain an open status; only its latest root turn is live.
   const latestNativeTurnId = turns[findLastIndex(turns, turn => turn.id !== null)]?.id
   const lastAssistantMessageIdByTurn = useMemo(() => {
@@ -541,7 +554,7 @@ export const MessageList = memo(function MessageList({
   }
 
   if (visibleMessages.length === 0 && !shouldShowWaitingIndicator) {
-    return null
+    return timelineItem ? <div className={className}>{timelineItem.content}</div> : null
   }
 
   const content = (
@@ -630,6 +643,7 @@ export const MessageList = memo(function MessageList({
               role={waitingIndicatorStyle === 'dots' ? undefined : 'status'}
               data-testid="message-assistant-waiting"
             >
+              {!visibleMessages.length && timelineItem?.content}
               <AssistantThinkingIndicator variant={waitingIndicatorStyle} />
             </article>
           )
@@ -698,7 +712,9 @@ export const MessageList = memo(function MessageList({
         )
         const searchableArticle = (
           <MarkdownWindowingDisabledContext.Provider value={searchMessageId === message.id}>
+            {index === 0 && itemAnchor === -1 && timelineItem?.content}
             {article}
+            {index === itemAnchor && timelineItem?.content}
           </MarkdownWindowingDisabledContext.Provider>
         )
         const gap = renderGapAfterMessage?.(message, nextMessage)

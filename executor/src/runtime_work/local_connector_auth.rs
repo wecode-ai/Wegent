@@ -4,7 +4,7 @@
 //! artifacts without sending credentials to the cloud or LLM.
 
 use std::{
-    collections::{hash_map::Entry, HashMap},
+    collections::{hash_map::Entry, BTreeMap, HashMap},
     env, fs,
     path::{Component, Path, PathBuf},
     process::Stdio,
@@ -27,11 +27,23 @@ use super::util::string_field;
 use tools::{parse_tool_spec, resolve_auth_tool, LocalAuthToolSpec};
 
 mod commands;
+pub(crate) use commands::run_configuration_command;
 use commands::run_plugin_command;
+mod interactive_configuration;
+#[cfg(test)]
+pub(crate) use interactive_configuration::open as open_interactive_configuration;
+#[cfg(unix)]
+pub(crate) use interactive_configuration::terminate_process_groups as terminate_configuration_process_groups;
+pub(crate) use interactive_configuration::{
+    cancel as cancel_plugin_configuration_sessions,
+    open_selected as open_selected_interactive_configuration,
+};
 mod resolution;
+pub(crate) use resolution::resolve_installed_plugin_root;
 use resolution::resolve_request;
 mod connection_tools;
 mod diagnostics;
+mod dingtalk_account_auth;
 pub(crate) use connection_tools::{
     connection_auth_target, run_connection_tool, run_declared_plugin_tool,
 };
@@ -74,12 +86,18 @@ const DEFAULT_COMMAND_TIMEOUT_SECONDS: u64 = 45;
 
 #[derive(Default)]
 struct MarketplaceAuth {
+    mutation_generation: u64,
     removals: HashMap<PathBuf, MarketplaceRemovalPhase>,
+    cleaning_by_home: HashMap<PathBuf, BTreeMap<PathBuf, String>>,
     qr_operations: HashMap<Uuid, (PathBuf, watch::Receiver<()>)>,
 }
 
 fn marketplace_auth() -> &'static std::sync::Mutex<MarketplaceAuth> {
     MARKETPLACE_AUTH.get_or_init(Default::default)
+}
+
+pub(crate) fn configuration_generation() -> u64 {
+    marketplace_auth().lock().unwrap().mutation_generation
 }
 
 enum MarketplaceRemovalPhase {
@@ -89,10 +107,12 @@ enum MarketplaceRemovalPhase {
 
 impl MarketplaceAuth {
     fn check_removal(&self, plugin_root: &Path) -> Result<(), AppIpcError> {
-        if self
-            .removals
-            .keys()
-            .any(|cache| plugin_root.starts_with(cache))
+        if self.removals.is_empty() {
+            return Ok(());
+        }
+        if plugin_root
+            .ancestors()
+            .any(|ancestor| self.removals.contains_key(ancestor))
         {
             return Err(AppIpcError::new(
                 "marketplace_removal_in_progress",
@@ -100,6 +120,15 @@ impl MarketplaceAuth {
             ));
         }
         Ok(())
+    }
+
+    fn remove_cleaning(&mut self, cache: &Path, home: &Path) {
+        if let Some(markets) = self.cleaning_by_home.get_mut(home) {
+            markets.remove(cache);
+            if markets.is_empty() {
+                self.cleaning_by_home.remove(home);
+            }
+        }
     }
 }
 
@@ -115,30 +144,39 @@ impl MarketplaceRemoval {
             ));
         };
         entry.insert(MarketplaceRemovalPhase::Draining);
+        auth.mutation_generation = auth.mutation_generation.wrapping_add(1);
         Ok(Self(cache))
     }
 
     pub(super) fn begin_cleanup(&self, codex_home: &Path) {
-        *marketplace_auth()
-            .lock()
-            .unwrap()
+        let mut auth = marketplace_auth().lock().unwrap();
+        let phase = auth
             .removals
             .get_mut(&self.0)
-            .expect("marketplace removal guard is active") =
-            MarketplaceRemovalPhase::CleaningUp(codex_home.to_path_buf());
+            .expect("marketplace removal guard is active");
+        let previous = std::mem::replace(
+            phase,
+            MarketplaceRemovalPhase::CleaningUp(codex_home.to_path_buf()),
+        );
+        if let MarketplaceRemovalPhase::CleaningUp(home) = previous {
+            auth.remove_cleaning(&self.0, &home);
+        }
+        if let Some(name) = self.0.file_name().and_then(|name| name.to_str()) {
+            auth.cleaning_by_home
+                .entry(codex_home.to_path_buf())
+                .or_default()
+                .insert(self.0.clone(), name.to_owned());
+        }
     }
 
     pub(super) fn cleaning_marketplaces(codex_home: &Path) -> Vec<String> {
         marketplace_auth()
             .lock()
             .unwrap()
-            .removals
-            .iter()
-            .filter(|(_, phase)| {
-                matches!(phase, MarketplaceRemovalPhase::CleaningUp(home) if home == codex_home)
-            })
-            .filter_map(|(cache, _)| cache.file_name()?.to_str().map(str::to_owned))
-            .collect()
+            .cleaning_by_home
+            .get(codex_home)
+            .map(|markets| markets.values().cloned().collect())
+            .unwrap_or_default()
     }
 
     pub(super) async fn wait_for_qr_auth(
@@ -172,7 +210,14 @@ impl MarketplaceRemoval {
 
 impl Drop for MarketplaceRemoval {
     fn drop(&mut self) {
-        marketplace_auth().lock().unwrap().removals.remove(&self.0);
+        let mut auth = marketplace_auth().lock().unwrap();
+        let removed = auth.removals.remove(&self.0);
+        if removed.is_some() {
+            auth.mutation_generation = auth.mutation_generation.wrapping_add(1);
+        }
+        if let Some(MarketplaceRemovalPhase::CleaningUp(home)) = removed {
+            auth.remove_cleaning(&self.0, &home);
+        }
     }
 }
 
@@ -372,6 +417,7 @@ async fn logout_with_spec(root: &Path, spec: &LocalAuthSpec) -> Result<Value, Ap
 }
 
 pub(super) async fn cancel_marketplace_plugin_sessions(plugin_dir: &Path) {
+    interactive_configuration::cancel(plugin_dir).await;
     cancel_browser_auth_sessions(|session| {
         session
             .plugin_root

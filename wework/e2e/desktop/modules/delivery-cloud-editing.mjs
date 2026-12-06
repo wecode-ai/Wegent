@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict'
+import { waitForBoardValue } from './collaboration-board-flows.mjs'
+import { telemetryEvents } from './response-protocol.mjs'
+import { TELEMETRY_SAFE_PROPERTY_KEYS } from './shared.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const scoped = id => `${CONTENT} [data-testid="${id}"]`
+
+export async function revealIssueDelivery(control, id, timeoutMs) {
+  const entry = scoped(`todo-detail-open-delivery-${id}`)
+  await control.command('waitFor', entry, { timeoutMs })
+  await control.command('scrollIntoView', entry)
+  return entry
+}
 
 /** Real gateway, MySQL, MinIO and Electron coverage for delivery updates. */
 export function createCloudDeliveryEditingRegression({ uiTimeoutMs }) {
@@ -91,6 +101,26 @@ export function createCloudDeliveryEditingRegression({ uiTimeoutMs }) {
     )
     if (files) form.set('file_0', new Blob(['replacement'], { type: 'text/plain' }), 'result.txt')
     return form
+  }
+
+  async function setTelemetry(control, enabled) {
+    const toggle = '[data-testid="general-telemetry-toggle"]'
+    await control.command('click', '[data-testid="settings-button"]')
+    await control.command('click', '[data-testid="settings-menu-button"]')
+    await control.command('waitFor', toggle, { timeoutMs: uiTimeoutMs })
+    const readToggle = () => control.command('getAttribute', toggle, { value: 'aria-checked' })
+    const wasEnabled = (await readToggle()) === 'true'
+    if (wasEnabled !== enabled) {
+      await control.command('click', toggle)
+      await waitForBoardValue(
+        readToggle,
+        String(enabled),
+        'Telemetry consent must persist for the delivery recipient check',
+        uiTimeoutMs
+      )
+    }
+    await control.command('click', '[data-testid="settings-back-button"]')
+    return wasEnabled
   }
 
   return {
@@ -185,10 +215,8 @@ export function createCloudDeliveryEditingRegression({ uiTimeoutMs }) {
       await control.command('openWeworkScheme', 'body', {
         value: `wework://boards/${project.id}/issues/${issue.id}`,
       })
-      await control.command('waitFor', scoped(`todo-detail-open-delivery-${delivery.id}`), {
-        timeoutMs: uiTimeoutMs,
-      })
-      await control.command('click', scoped(`todo-detail-open-delivery-${delivery.id}`))
+      const entry = await revealIssueDelivery(control, delivery.id, uiTimeoutMs)
+      await control.command('clickWhenEnabled', entry, { visible: true })
       await control.command('waitFor', scoped('todo-detail-delivery-panel'), {
         text: '云端修订标题',
       })
@@ -207,6 +235,61 @@ export function createCloudDeliveryEditingRegression({ uiTimeoutMs }) {
       assert.equal((await request(path)).markdown, '桌面保存到云端的备注')
       await control.command('click', scoped('todo-detail-delivery-close'))
     },
+
+    async verifyRecipientTelemetry(control) {
+      const title = '协作者交付触达'
+      const draft = await request(`/api/v1/loop-items/${issue.id}/deliveries`, {
+        method: 'POST',
+        token: editorToken,
+        body: { title, markdown: '协作者通过真实云端 API 交付' },
+      })
+      const published = await request(`/api/v1/deliveries/${draft.id}/finalize`, {
+        method: 'POST',
+        token: editorToken,
+        body: { fulfillments: [] },
+      })
+      assert.notEqual(published.created_by_user_id, delivery.created_by_user_id)
+      const correlationId = published.delivery_correlation_id
+      assert.match(
+        correlationId,
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+      )
+      assert.notEqual(correlationId, published.id)
+
+      await control.command('focusMainWindow', 'body')
+      const wasEnabled = await setTelemetry(control, true)
+      try {
+        await control.command('openWeworkScheme', 'body', {
+          value: `wework://boards/${project.id}/issues/${issue.id}`,
+        })
+        const entry = await revealIssueDelivery(control, published.id, uiTimeoutMs)
+        await control.command('waitFor', entry, { timeoutMs: uiTimeoutMs, visible: true })
+        const eventName = 'delivery_detail_viewed'
+        const boundary = control.telemetryRequestCount()
+        const [receipt] = await Promise.all([
+          control.awaitTelemetryEventAfter(eventName, boundary, uiTimeoutMs),
+          control.command('click', entry),
+        ])
+        await control.command('waitFor', scoped('todo-detail-delivery-panel'), {
+          text: title,
+          timeoutMs: uiTimeoutMs,
+        })
+        const event = telemetryEvents(receipt.payload).find(
+          candidate => candidate.event === eventName
+        )
+        assert.equal(event.properties.delivery_correlation_id, correlationId)
+        for (const key of Object.keys(event.properties))
+          assert.ok(
+            key === 'delivery_correlation_id' || TELEMETRY_SAFE_PROPERTY_KEYS.has(key),
+            `Unexpected delivery detail telemetry property: ${key}`
+          )
+        assert.ok(!JSON.stringify(event).includes(published.id), 'Leaked the source delivery ID')
+        await control.command('click', scoped('todo-detail-delivery-close'))
+      } finally {
+        if (!wasEnabled) await setTelemetry(control, false)
+      }
+    },
+
     diagnostics() {
       return { projectId: project?.id, issueId: issue?.id, deliveryId: delivery?.id }
     },

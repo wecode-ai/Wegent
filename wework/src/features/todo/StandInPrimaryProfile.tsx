@@ -21,8 +21,8 @@ import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Text
 import { dequal } from 'dequal'
 import type { ReactNode, Ref } from 'react'
 import { useCallback, useImperativeHandle, useRef, useState, useSyncExternalStore } from 'react'
-import { StandInComposer, StandInModelFields } from './StandInComposer'
-import { useStandInModels } from './useStandInModels'
+import { StandInComposer } from './StandInComposer'
+import { StandInBackgroundModel } from './StandInBackgroundModel'
 import type { StandInConnectionNavigationHandle } from './StandInConnectionSettings'
 import { StandInConnectionSettings } from './StandInConnectionSettings'
 import { StandInDeviceSelect } from './StandInDeviceSelect'
@@ -52,6 +52,26 @@ type NormalizedPrimary = StandInIdentity & {
   connections: NonNullable<StandInIdentity['connections']>
 }
 
+function rebasePrimaryDraft(
+  before: NormalizedPrimary,
+  draft: NormalizedPrimary,
+  latest: NormalizedPrimary
+) {
+  const rebased = { ...latest }
+  for (const key of Object.keys({ ...before, ...draft }) as (keyof NormalizedPrimary)[]) {
+    if (!dequal(before[key], draft[key])) Object.assign(rebased, { [key]: draft[key] })
+  }
+  if (dequal(before.collaboration.policy, draft.collaboration.policy)) {
+    rebased.collaboration = { ...rebased.collaboration }
+    if (latest.collaboration.policy) {
+      rebased.collaboration.policy = latest.collaboration.policy
+    } else {
+      delete rebased.collaboration.policy
+    }
+  }
+  return rebased
+}
+
 interface StandInPrimaryProfileProps {
   settings: PersonalStandInSettings
   executionDeviceId?: string
@@ -61,7 +81,10 @@ interface StandInPrimaryProfileProps {
   onSave(
     settings: PersonalStandInSettings,
     stayOpen?: boolean,
-    copyTeam?: boolean
+    copyTeam?: boolean,
+    permissionEdit?: NonNullable<
+      Parameters<StandInExecutorApi['personalSave']>[4]
+    >['permissionEdit']
   ): Promise<PersonalStandInSettings | void>
   onClose(): void
   ref?: Ref<StandInSettingsHandle>
@@ -72,6 +95,7 @@ interface StandInPrimaryProfileProps {
   devices: DeviceInfo[]
   onSelectDevice(deviceId: string): void
   deviceReadOnly?: boolean
+  inDrawer?: boolean
   initialCalendar?: boolean
   onCalendarViewChange?(open: boolean): void
   onReload?(): void
@@ -106,6 +130,7 @@ function StandInPrimaryProfileEditor({
   devices,
   onSelectDevice,
   deviceReadOnly = false,
+  inDrawer = false,
   initialCalendar = false,
   onCalendarViewChange,
   onReload,
@@ -149,9 +174,14 @@ function StandInPrimaryProfileEditor({
   const original = normalizePrimary(saved)
   const [draft, setDraft] = useState(original)
   const [baseline, setBaseline] = useState(original)
+  const [permissionEdit, setPermissionEdit] = useState<{
+    before: StandInIdentity['taskPermissions']
+    revision: string | undefined
+  }>()
   if (!dequal(baseline, original)) {
     setBaseline(original)
-    if (dequal(draft, baseline)) setDraft(original)
+    const rebased = rebasePrimaryDraft(baseline, draft, original)
+    setDraft(permissionEdit ? { ...rebased, taskPermissions: draft.taskPermissions } : rebased)
   }
   const [view, setView] = useState<
     'main' | 'connections' | 'advanced' | StandInSettingsShortcut['id']
@@ -195,6 +225,7 @@ function StandInPrimaryProfileEditor({
   if (tagOwner.api !== api) {
     setDraft(original)
     setBaseline(original)
+    setPermissionEdit(undefined)
     setTagOwner({
       api,
       store: createTagDraft(),
@@ -211,7 +242,8 @@ function StandInPrimaryProfileEditor({
   const dirty = profileDirty || scheduleDirty || connectionDraftDirty
   const preserveLegacyInstructions =
     !separatePrompt &&
-    draft.selfLearningEnabled === true &&
+    (draft.selfLearningEnabled === true ||
+      !dequal(draft.selfLearningModel, original.selfLearningModel)) &&
     draft.preferences === original.preferences
   const [confirmTeamCopy, setConfirmTeamCopy] = useState(false)
   const savePrimary = async (copyTeam = false) => {
@@ -240,9 +272,25 @@ function StandInPrimaryProfileEditor({
       setConfirmTeamCopy(true)
       return
     }
-    const result = copyTeam
-      ? await onSave({ ...settings, primary }, Boolean(scopeView), true)
-      : await onSave({ ...settings, primary }, Boolean(scopeView))
+    const changedPermission =
+      !scopeView && permissionEdit && !dequal(permissionEdit.before, primary.taskPermissions)
+        ? {
+            before: permissionEdit.before,
+            revision: permissionEdit.revision,
+            only:
+              !teamPrompt.edited &&
+              dequal(
+                { ...draft, taskPermissions: original.taskPermissions },
+                { ...original, taskPermissions: original.taskPermissions }
+              ),
+          }
+        : undefined
+    const result = changedPermission
+      ? await onSave({ ...settings, primary }, Boolean(scopeView), copyTeam, changedPermission)
+      : copyTeam
+        ? await onSave({ ...settings, primary }, Boolean(scopeView), true)
+        : await onSave({ ...settings, primary }, Boolean(scopeView))
+    if (result && changedPermission) setPermissionEdit(undefined)
     if (result?.primary && scopeView) {
       const accepted = normalizePrimary(result.primary)
       const remaining = {
@@ -270,6 +318,7 @@ function StandInPrimaryProfileEditor({
   }
   const reload = useStableEvent(() => {
     setDraft(original)
+    setPermissionEdit(undefined)
     onReload?.()
   })
   const close = () => requestLeave(onClose)
@@ -285,13 +334,61 @@ function StandInPrimaryProfileEditor({
     if (connections && connectionDetailOpen) connectionRef.current?.back()
     else backToSettings()
   }
-  useImperativeHandle(ref, () => ({ requestClose: close, requestLeave }))
+  const requestEscape = view === 'main' ? close : back
+  useImperativeHandle(ref, () => ({ requestClose: close, requestEscape, requestLeave }))
+  const actions = !scheduleDirty && !scheduleEditorOpen && !shortcutPage && (
+    <StandInSettingsActions
+      prefix="stand-in-primary"
+      leading={connectionDetailOpen ? undefined : footerLeading}
+      busy={blocked}
+      saveLabel={
+        saving
+          ? t('standIn.saving')
+          : loading
+            ? t('standIn.loading')
+            : scopeView
+              ? t('standIn.personal.save_receive_scope')
+              : undefined
+      }
+      disabled={blocked}
+      saveDisabled={
+        blocked ||
+        scheduleDirty ||
+        connectionDraftDirty ||
+        !(scopeView ? hasConnectionDraft(draft, original, scopeView) : profileDirty)
+      }
+      cancelLabel={scopeView ? t('standIn.personal.discard') : undefined}
+      onCancel={scopeView ? () => connectionRef.current?.discardScope() : close}
+      onSave={() => {
+        void savePrimary()
+      }}
+    >
+      {error && (
+        <div className="w-full">
+          <StandInSettingsError
+            error={error}
+            retry={
+              onReload
+                ? {
+                    testId: 'stand-in-primary-settings-retry',
+                    disabled: blocked,
+                    onClick: () => requestLeave(reload),
+                  }
+                : undefined
+            }
+          />
+        </div>
+      )}
+    </StandInSettingsActions>
+  )
   return (
     <StandInSettingsPanel
       testId="stand-in-primary-profile"
-      onClose={view === 'main' ? close : back}
+      active={!inDrawer}
+      onClose={requestEscape}
       suspended={discard}
       calendarOpen={calendarOpen}
+      actions={actions}
     >
       <StandInSettingsHeader
         path={[
@@ -498,7 +595,8 @@ function StandInPrimaryProfileEditor({
               />
             }
           />
-          <PrimaryReviewModel
+          <StandInBackgroundModel
+            kind="review"
             role={role}
             value={draft.reviewModel}
             services={services}
@@ -508,7 +606,16 @@ function StandInPrimaryProfileEditor({
           <StandInTaskPermissionSettings
             value={draft.taskPermissions}
             disabled={blocked}
-            onChange={taskPermissions => setDraft(current => ({ ...current, taskPermissions }))}
+            onChange={taskPermissions => {
+              setPermissionEdit(
+                current =>
+                  current ?? {
+                    before: original.taskPermissions,
+                    revision: settings.cloudDefinitionRevision,
+                  }
+              )
+              setDraft(current => ({ ...current, taskPermissions }))
+            }}
           />
           <p className="text-xs text-text-secondary">
             {t('standIn.workspace.execution_device_help')}
@@ -551,7 +658,11 @@ function StandInPrimaryProfileEditor({
       )}
       {view === 'main' && experimental && (
         <StandInSelfLearningSetting
-          enabled={draft.selfLearningEnabled}
+          role={role}
+          services={services}
+          onModelChange={selfLearningModel =>
+            setDraft(current => ({ ...current, selfLearningModel }))
+          }
           disabled={blocked}
           onChange={selfLearningEnabled =>
             setDraft(current => ({ ...current, selfLearningEnabled }))
@@ -560,99 +671,6 @@ function StandInPrimaryProfileEditor({
           onOpenReport={() => setView('revision')}
         />
       )}
-      {!scheduleDirty && !scheduleEditorOpen && !shortcutPage && (
-        <StandInSettingsActions
-          prefix="stand-in-primary"
-          leading={connectionDetailOpen ? undefined : footerLeading}
-          busy={blocked}
-          saveLabel={
-            saving
-              ? t('standIn.saving')
-              : loading
-                ? t('standIn.loading')
-                : scopeView
-                  ? t('standIn.personal.save_receive_scope')
-                  : undefined
-          }
-          disabled={blocked}
-          saveDisabled={
-            blocked ||
-            scheduleDirty ||
-            connectionDraftDirty ||
-            !(scopeView ? hasConnectionDraft(draft, original, scopeView) : profileDirty)
-          }
-          cancelLabel={scopeView ? t('standIn.personal.discard') : undefined}
-          onCancel={scopeView ? back : close}
-          onSave={() => {
-            void savePrimary()
-          }}
-        >
-          {error && (
-            <div className="w-full">
-              <StandInSettingsError
-                error={error}
-                retry={
-                  onReload
-                    ? {
-                        testId: 'stand-in-primary-settings-retry',
-                        disabled: blocked,
-                        onClick: () => requestLeave(reload),
-                      }
-                    : undefined
-                }
-              />
-            </div>
-          )}
-        </StandInSettingsActions>
-      )}
     </StandInSettingsPanel>
-  )
-}
-
-function PrimaryReviewModel({
-  role,
-  value,
-  services,
-  disabled,
-  onChange,
-}: {
-  role: Pick<StandInIdentity, 'enabled' | 'prompt'> & { executionDeviceId: string; version: number }
-  value: StandInIdentity['reviewModel']
-  services: WorkbenchServices
-  disabled: boolean
-  onChange(value: StandInIdentity['reviewModel']): void
-}) {
-  const { t } = useTranslation('common')
-  const draft = { ...role, model: value?.model, modelOptions: value?.modelOptions }
-  const models = useStandInModels(services, draft, 'codex')
-  return (
-    <fieldset
-      className="grid grid-cols-[5rem_minmax(0,1fr)] items-start gap-x-3 text-sm"
-      aria-labelledby="stand-in-review-model-label"
-      data-testid="stand-in-review-model"
-    >
-      <span id="stand-in-review-model-label" className="pt-1.5 text-text-secondary">
-        {t('standIn.workspace.review_model')}
-      </span>
-      <div className="min-w-0">
-        <StandInModelFields
-          draft={draft}
-          disabled={disabled}
-          models={models}
-          buttonTestId="stand-in-review-model-select"
-          loadingTestId="stand-in-review-model-loading"
-          retryTestId="stand-in-review-model-retry"
-          onChange={update => {
-            const next = typeof update === 'function' ? update(draft) : update
-            onChange(
-              next.model == null && next.model !== draft.model
-                ? undefined
-                : { model: next.model, modelOptions: next.modelOptions }
-            )
-          }}
-        />
-        <p className="text-xs text-text-secondary">{t('standIn.workspace.review_model_help')}</p>
-      </div>
-    </fieldset>
   )
 }

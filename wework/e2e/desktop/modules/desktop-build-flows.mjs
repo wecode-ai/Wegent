@@ -1,4 +1,11 @@
 import {
+  openProjectConversation,
+  submitProjectConversation,
+  verifyCompletedProjectConversation,
+} from './project-conversation-flow.mjs'
+import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
+import { chatGptTimeoutUrl } from './chatgpt-timeout.mjs'
+import {
   assertMatrixReports,
   recordMatrixFailure,
   writeMatrixReport,
@@ -16,6 +23,7 @@ import { verifyNativeMcpCloudRouting } from './mcp-app-cloud-routing.mjs'
 import { verifyProjectRemovalCompletion } from './project-removal-completion.mjs'
 import { verifyRemoteConversationOwnerRejection } from './remote-conversation-owner.mjs'
 import { packagedComponentRoots } from './packaged-component-resources.mjs'
+import { savedModelAppBinary } from './saved-model-app.mjs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { extractRuntimeArchive } from '../../../scripts/lib/extract-runtime-archive.mjs'
@@ -29,7 +37,13 @@ import {
 } from './conversation-layout.mjs'
 
 import {
+  activeTranscriptSelector,
+  assertConversationTextOccurrences,
+  assertConversationTextOrder,
   sendPrompt,
+  verifyBackgroundTaskPlanRestoration,
+  verifyQueuedFollowUpNavigation,
+  verifyUserMessageNavigation,
   sendPromptWithButton,
   verifyMultimodalVision,
   verifyVisionSidecar,
@@ -114,7 +128,7 @@ import {
 
 const BUILTIN_CODEX_PROVIDER_IDS = new Set(['openai', 'amazon-bedrock', 'ollama', 'lmstudio'])
 
-import { waitForTaskRowByText } from './task-state-flows.mjs'
+import { verifyCompletedTurnFork } from './task-state-flows.mjs'
 import { remoteDeviceE2EExtension } from '../remote-device-extension.mjs'
 import {
   verifyRemoteTerminalRemainsResponsiveAfterOutputBurst,
@@ -132,6 +146,7 @@ import {
 
 import {
   verifyLocalAndCloudProjectIdentity,
+  verifySamePathCloudProjectTask,
   waitForSingleProjectByTitle,
 } from './project-identity-flows.mjs'
 
@@ -358,15 +373,18 @@ async function writeCodexConfig(
   const customProviderConfig = BUILTIN_CODEX_PROVIDER_IDS.has(modelProviderId)
     ? ''
     : `\n[model_providers.${modelProviderId}]\nname = "Wework Desktop E2E"\nbase_url = "${modelServerUrl}/v1"\n${providerAuthToml}\nwire_api = "responses"\nupstream_api_format = "${upstreamApiFormat}"\n${providerConfigToml}`
+  const chatGptConfig = /^chatgpt_base_url\s*=/m.test(scenarioConfigToml)
+    ? ''
+    : `chatgpt_base_url = ${JSON.stringify(chatGptTimeoutUrl(modelServerUrl))}\n`
   await writeFile(
     temporaryConfigPath,
-    `model_provider = "${modelProviderId}"\nmodel = "${modelId}"\napproval_policy = "never"\nsandbox_mode = "danger-full-access"\n${scenarioConfigToml}${customProviderConfig}`,
+    `model_provider = "${modelProviderId}"\nmodel = "${modelId}"\napproval_policy = "never"\nsandbox_mode = "danger-full-access"\n${chatGptConfig}${scenarioConfigToml}${customProviderConfig}`,
     'utf8'
   )
   await rename(temporaryConfigPath, configPath)
 }
 
-function toolDetailsMcpConfigToml() {
+function toolDetailsMcpConfigToml(nodeApprovalMode = 'approve') {
   const command = JSON.stringify(process.execPath)
   const server = JSON.stringify(toolDetailsMcpServerPath)
   return [
@@ -374,7 +392,7 @@ function toolDetailsMcpConfigToml() {
     `command = ${command}`,
     `args = [${server}, "node_repl"]`,
     'env = { ELECTRON_RUN_AS_NODE = "1" }',
-    'default_tools_approval_mode = "approve"',
+    `default_tools_approval_mode = "${nodeApprovalMode}"`,
     '',
     '[mcp_servers."github__issues"]',
     `command = ${command}`,
@@ -600,13 +618,20 @@ async function cloneMacElectronApp(binaryPath, appIdentifier, codexBinary) {
   }
 }
 
-async function buildDesktopApp(appIdentifier, codexBinary) {
+async function buildDesktopApp(appIdentifier, codexBinary, useSavedModel = false) {
   const configured = process.env.WEWORK_E2E_APP_BIN
   assert.ok(
     configured,
     'Electron desktop E2E requires WEWORK_E2E_APP_BIN from pnpm ai:verify:electron:build'
   )
   const binaryPath = await resolveExecutable(configured, 'app', 'Configured Wework Electron app')
+  if (useSavedModel) {
+    return {
+      binaryPath: await savedModelAppBinary(binaryPath),
+      appBundlePath: null,
+      codexBinaryPath: codexBinary,
+    }
+  }
   return cloneMacElectronApp(binaryPath, appIdentifier, codexBinary)
 }
 
@@ -984,11 +1009,13 @@ async function verifyRemoteDeviceOwnerIdentity(cloudEnvironment, deviceKey) {
   const { backendUrl, authToken } = cloudEnvironment
   const request = (path, token) =>
     fetch(`${backendUrl}/api${path}`, { headers: { Authorization: `Bearer ${token}` } })
-  const [session, owner, invalidKey, profile] = await Promise.all([
+  const invalidDeviceKey = 'wg-invalid-e2e-device-key'
+  const [session, owner, invalidOwner, legacyOwner, invalidLegacyOwner] = await Promise.all([
     request('/users/me', authToken),
     request('/devices/runtime-owner', deviceKey),
-    request('/devices/runtime-owner', 'wg-invalid-e2e-device-key'),
+    request('/devices/runtime-owner', invalidDeviceKey),
     request('/users/me', deviceKey),
+    request('/users/me', invalidDeviceKey),
   ])
   assert.equal(session.status, 200)
   assert.equal(owner.status, 200)
@@ -996,8 +1023,10 @@ async function verifyRemoteDeviceOwnerIdentity(cloudEnvironment, deviceKey) {
   assert.ok(Number.isSafeInteger(ownerId) && ownerId > 0)
   assert.ok(typeof ownerName === 'string' && ownerName.trim())
   assert.deepEqual(await owner.json(), { id: ownerId, user_name: ownerName })
-  assert.equal(invalidKey.status, 401)
-  assert.equal(profile.status, 401)
+  assert.equal(invalidOwner.status, 401)
+  assert.equal(legacyOwner.status, 200)
+  assert.deepEqual(await legacyOwner.json(), { id: ownerId, user_name: ownerName })
+  assert.equal(invalidLegacyOwner.status, 401)
   return ownerId
 }
 
@@ -1501,18 +1530,11 @@ async function verifyCloudProjectFlow(
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   await captureVerificationScreenshot(control, 'cloud-work-03-project-opened.png')
-  await control.command(
-    'clickWhenEnabled',
-    '[data-testid^="project-row-"] [data-testid="project-new-conversation-button"]'
-  )
-  await control.command('waitFor', '[data-testid="project-work-button"]', {
-    text: 'workspace',
+  const projectRowSelector = `[data-testid="project-row-${preservedProjectId}"]`
+  await openProjectConversation(control, {
+    projectRowSelector,
+    composerSelector,
     stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('waitFor', composerSelector, {
-    stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   await captureVerificationScreenshot(control, 'cloud-04-conversation-ready.png')
 
@@ -1529,13 +1551,14 @@ async function verifyCloudProjectFlow(
   await closeRemoteTerminal(control)
   await verifyCloudTerminalCompatibility(control, cloudEnvironment)
 
-  control.setScenario('cloud_initial')
-  await sendPrompt(control, composerSelector, CLOUD_TASK_PROMPT)
-  const cloudInitialRequest = await withTimeout(
-    control.awaitScenarioRequestCount('cloud_initial', 2),
-    DEFAULT_STEP_TIMEOUT_MS,
-    'The real cloud executor did not complete its model tool loop'
-  )
+  const { request: cloudInitialRequest, taskRowTestId } = await submitProjectConversation(control, {
+    composerSelector,
+    scenario: 'cloud_initial',
+    prompt: CLOUD_TASK_PROMPT,
+    expectedRequests: 2,
+    modelTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    taskTitle: 'WEWORK_DESKTOP_E2E_CLOUD_TASK',
+  })
   assert.equal(
     cloudInitialRequest.body?.model,
     DEFAULT_MODEL_ID,
@@ -1546,7 +1569,6 @@ async function verifyCloudProjectFlow(
     CLOUD_ARTIFACT_CONTENT,
     'The real cloud executor did not create the verification artifact'
   )
-  const taskRowTestId = await waitForTaskRowByText(control, 'WEWORK_DESKTOP_E2E_CLOUD_TASK')
   const runningTaskTestId = taskRowTestId.replace(
     'runtime-local-task-row-',
     'runtime-local-task-running-'
@@ -1566,6 +1588,13 @@ async function verifyCloudProjectFlow(
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
 
+  await verifyQueuedFollowUpNavigation({
+    composerSelector,
+    control,
+    projectRowSelector,
+    runningTaskRowTestId: taskRowTestId,
+  })
+
   control.releaseCloudInitialResponse()
   await waitForSnapshot(
     control,
@@ -1577,6 +1606,20 @@ async function verifyCloudProjectFlow(
     control,
     cloudEnvironment,
     join(resultDir, 'electron-user-data')
+  )
+  await withCloudRuntimeRequest(cloudEnvironment, request =>
+    verifyCompletedProjectConversation({
+      assistantText: CLOUD_COMPLETION_TEXT,
+      control,
+      projectRowSelector,
+      screenshotPrefix: 'cloud-initial-message-completed',
+      taskRowTestId,
+      userText: CLOUD_TASK_PROMPT,
+      workspacePath,
+      deviceId: CLOUD_DEVICE_ID,
+      readTask: async address =>
+        (await request('runtime.tasks.get', { address }, address.deviceId)).task,
+    })
   )
   await captureVerificationScreenshot(control, 'cloud-05-initial-task-completed.png')
 
@@ -1639,6 +1682,14 @@ async function verifyCloudProjectFlow(
     text: CLOUD_FOLLOW_UP_COMPLETION_TEXT,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  await verifyUserMessageNavigation({
+    assistantText: CLOUD_FOLLOW_UP_COMPLETION_TEXT,
+    control,
+    projectRowSelector,
+    screenshotPrefix: 'cloud-follow-up-streaming',
+    taskRowTestId,
+    userText: CLOUD_FOLLOW_UP_PROMPT,
+  })
   control.releaseCloudFollowUpResponse()
   await control.command('click', `[data-testid="${taskRowTestId}"]`)
   await control.command('waitFor', '[data-testid="message-assistant"]', {
@@ -1650,7 +1701,42 @@ async function verifyCloudProjectFlow(
     value => !value.testIds.includes(runningTaskTestId),
     'The cloud follow-up task did not settle before project removal'
   )
+  await verifyUserMessageNavigation({
+    assistantText: CLOUD_FOLLOW_UP_COMPLETION_TEXT,
+    control,
+    projectRowSelector,
+    screenshotPrefix: 'cloud-follow-up-completed',
+    taskRowTestId,
+    userText: CLOUD_FOLLOW_UP_PROMPT,
+  })
+  const expectedHistory = [
+    CLOUD_TASK_PROMPT,
+    CLOUD_COMPLETION_TEXT,
+    CLOUD_FOLLOW_UP_PROMPT,
+    CLOUD_FOLLOW_UP_COMPLETION_TEXT,
+  ]
+  await assertConversationTextOccurrences(
+    control,
+    Object.fromEntries(expectedHistory.map(text => [text, 1]))
+  )
+  assertConversationTextOrder(
+    await control.command('getText', activeTranscriptSelector()),
+    expectedHistory
+  )
   await captureVerificationScreenshot(control, 'cloud-06-follow-up-completed.png')
+  await verifyCompletedTurnFork({
+    completionText: CLOUD_COMPLETION_TEXT,
+    composerSelector,
+    control,
+    executorHome: cloudEnvironment.remoteExecutorEnv.WEGENT_EXECUTOR_HOME,
+    sourceTaskRowTestId: taskRowTestId,
+    workspacePath,
+  })
+  await verifyBackgroundTaskPlanRestoration({
+    composerSelector,
+    control,
+    expectedDeviceId: CLOUD_DEVICE_ID,
+  })
 
   await verifyActiveGoalIdleUnreadLifecycle({
     composerSelector,
@@ -1753,6 +1839,13 @@ async function verifyCloudProjectFlow(
     'Restarting Wework changed the local project identity'
   )
   await captureVerificationScreenshot(control, 'cloud-09-independent-projects-restart.png')
+  await verifySamePathCloudProjectTask(
+    control,
+    cloudEnvironment,
+    replacementWorkspacePath,
+    replacementProjectId,
+    localProjectId
+  )
   await verifyFailedCloudConnectionCanDisconnect(control)
 }
 
@@ -1945,6 +2038,7 @@ async function verifyModelProtocolMatrix({
   control,
   newConversationSelector,
   readRuntimeTask,
+  verifySubmittedTask,
   screenshotPrefix,
   setCodexUpstreamProtocol,
   startIndex = 0,
@@ -2044,6 +2138,9 @@ async function verifyModelProtocolMatrix({
         control.matrixState.requests.length >= 3,
         `${matrixCaseId(model)} did not send the text/tool/tool-output request sequence`
       )
+      if (model.execution === 'cloud') {
+        control.matrixState.runtimeTask = await verifySubmittedTask()
+      }
       try {
         await prepareCompletedTurnScreenshot(control)
       } catch (error) {

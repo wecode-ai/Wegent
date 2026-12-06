@@ -4,8 +4,9 @@ import { expect, test } from 'vitest'
 import {
   formatRendererThreadTiming,
   installTurnUpdateProbe,
-  peakTenSecondCpu,
+  readTurnDeliveryTimings,
 } from './profile-renderer.mjs'
+import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
 import { readRendererCatalogActivity } from './renderer-profile-diagnostics.mjs'
 
 test('exports only allowlisted renderer trace timing and preserves missing thread duration', () => {
@@ -20,6 +21,8 @@ test('exports only allowlisted renderer trace timing and preserves missing threa
       { ...primary, tid: 4, ph: 'M', name: 'thread_name', args: { name: 'private' } },
       { ...primary, ph: 'I', name: 'wework-profile:idle-start', ts: 1, args },
       { ...primary, ph: 'X', name: 'RunTask', ts: 2, dur: 2, tdur: 1, args },
+      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 2, dur: 2, tdur: 1, args },
+      { ...worker, pid: 11, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 2, dur: 2 },
       { ...primary, ph: 'I', name: 'wework-profile:idle-end', ts: 4, args },
       { ...primary, ph: 'X', name: 'RunTask', ts: 5, dur: 3, tdur: 2 },
       { ...primary, ph: 'I', name: 'wework-profile:turn-started', ts: 10, args },
@@ -46,21 +49,27 @@ test('exports only allowlisted renderer trace timing and preserves missing threa
       { ...primary, ph: 'I', name: 'wework-profile:single-task-end', ts: 25 },
       { ...primary, ph: 'I', name: 'wework-profile:turn-settled', ts: 30 },
       { ...primary, ph: 'X', name: 'RunTask', ts: 31, dur: 8, tdur: 7 },
-      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-start', ts: 40 },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-start', ts: 40, args },
       { ...primary, ph: 'X', name: 'RunTask', ts: 42, dur: 8, tdur: 7, args },
-      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-end', ts: 55 },
+      { ...primary, ph: 'X', name: 'ResourceSendRequest', ts: 42, dur: 2, args },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-end', ts: 55 },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 56, dur: 3, tdur: 2 },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-start', ts: 60 },
+      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 61, dur: 3, args },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-end', ts: 70 },
     ],
   }
   expect(formatRendererThreadTiming(trace, [10])).toEqual({
     idleWindowUs: { start: 1, end: 4 },
     singleTaskWindowUs: { start: 15, end: 25 },
-    concurrentConversationWindowUs: { start: null, end: null },
-    concurrentPendingWindowUs: { start: 40, end: 55 },
+    concurrentConversationWindowUs: { start: 40, end: 55 },
+    concurrentPendingWindowUs: { start: 60, end: 70 },
     traceEvents: [
       { ...primary, ph: 'M', name: 'thread_name', ts: 0, args: { name: 'CrRendererMain' } },
       { ...worker, ph: 'M', name: 'thread_name', ts: 0, args: { name: 'V8Worker' } },
       { ...primary, ph: 'I', name: 'wework-profile:idle-start', ts: 1, s: 't' },
       { ...primary, ph: 'X', name: 'RunTask', ts: 2, dur: 2, tdur: 1 },
+      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 2, dur: 2, tdur: 1 },
       { ...primary, ph: 'I', name: 'wework-profile:idle-end', ts: 4, s: 't' },
       { ...primary, ph: 'I', name: 'wework-profile:turn-started', ts: 10, s: 't' },
       { ...primary, ph: 'I', name: 'wework-profile:single-task-start', ts: 15, s: 't' },
@@ -78,9 +87,12 @@ test('exports only allowlisted renderer trace timing and preserves missing threa
       { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 15, dur: 5 },
       { ...primary, ph: 'I', name: 'wework-profile:single-task-end', ts: 25, s: 't' },
       { ...primary, ph: 'I', name: 'wework-profile:turn-settled', ts: 30, s: 't' },
-      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-start', ts: 40, s: 't' },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-start', ts: 40, s: 't' },
       { ...primary, ph: 'X', name: 'RunTask', ts: 42, dur: 8, tdur: 7 },
-      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-end', ts: 55, s: 't' },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-end', ts: 55, s: 't' },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-start', ts: 60, s: 't' },
+      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 61, dur: 3 },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-end', ts: 70, s: 't' },
     ],
   })
 })
@@ -178,6 +190,39 @@ test('reads E2E counters without scanning retained marks or importing renderer h
   })
 })
 
+test('separates executor CPU from multiple renderers regardless of ps row order', () => {
+  const rows = [
+    '30 1:00.25 0:50.00 0:10.25',
+    '20 0:02.00 0:01.50 0:00.50',
+    '10 0:01.50 0:01.00 0:00.50',
+  ]
+  expect(parseCpuCounters(rows.join('\n'), [10, 20], 30)).toEqual({
+    seconds: 3.5,
+    userSeconds: 2.5,
+    systemSeconds: 1,
+    executorSeconds: 60.25,
+  })
+  expect(() => parseCpuCounters(rows.slice(1).join('\n'), [10, 20], 30)).toThrow(
+    'Missing CPU sample for PID(s): 30'
+  )
+})
+
+test('measures executor concurrency against the same windows as the renderer', () => {
+  const foreground = [
+    { time: 0, seconds: 0, executorSeconds: 2 },
+    { time: 10000, seconds: 1, executorSeconds: 2 },
+    { time: 20000, seconds: 2, executorSeconds: 4 },
+  ]
+  const samples = { foreground, pending: foreground.slice(0, 2) }
+  expect(concurrentPercent(samples, 'executorSeconds')).toEqual({
+    foregroundConversation: 10,
+    foregroundPeakTenSecondCpu: 20,
+    pendingIssues: 0,
+    pendingPeakTenSecondCpu: 0,
+  })
+  expect(concurrentPercent(samples).foregroundPeakTenSecondCpu).toBe(10)
+})
+
 test('uses full ten-second windows to measure the concurrent CPU peak', () => {
   expect(
     peakTenSecondCpu([
@@ -216,31 +261,68 @@ test('attributes a main-thread long task to the matching native turn update', as
 
   const listeners = window.__WEWORK_E2E_RUNTIME_EVENT_LISTENERS__
   const probe = window.__weworkProfileTurnUpdates
-  function emit(taskId, status, at) {
+  function emit(taskId, turnId, status, at) {
     now = at
     for (const listener of listeners) {
-      listener({ event: 'runtime.turn.updated', payload: { taskId, data: { status, task: {} } } })
+      listener({
+        event: 'runtime.turn.updated',
+        sequence: at,
+        payload: { taskId, data: { turnId, status, task: {} } },
+      })
     }
   }
 
-  emit('measured', 'started', 25)
+  emit('measured', 'turn-1', 'started', 25)
   now = 55
   microtasks.shift()()
-  emit('other', 'settled', 410)
+  emit('other', 'another-turn', 'settled', 410)
+  microtasks.shift()()
   expect(probe.waitForSettled('other', 1000)).toBe(true)
   const settled = probe.waitForSettled('measured', 1000)
-  emit('measured', 'settled', 500)
+  emit('measured', 'turn-1', 'settled', 500)
+  now = 503
+  microtasks.shift()()
   expect(await settled).toBe(true)
 
   expect(probe.stop('measured')).toEqual([
     {
+      turnId: 'turn-1',
+      sequence: 25,
       status: 'started',
       observedAt: 25,
       longTaskMs: 180,
       longTaskStartMs: 20,
       afterDeliveryAt: 55,
     },
-    { status: 'settled', observedAt: 500, longTaskMs: 0 },
+    {
+      turnId: 'turn-1',
+      sequence: 500,
+      status: 'settled',
+      observedAt: 500,
+      afterDeliveryAt: 503,
+      longTaskMs: 0,
+    },
   ])
   expect(listeners.size).toBe(0)
+})
+
+test('keeps delivery timing for measured event sequences and excludes unrelated log data', () => {
+  const timing = {
+    sequence: 23,
+    delivered: 2,
+    startedAt: 3,
+    endedAt: 4,
+    sliceStartedAt: 2,
+    sliceEndedAt: 5,
+    microtaskAt: 6,
+  }
+  const line = entry => '[Wework] Runtime task create diagnostic ' + JSON.stringify(entry)
+  const log = [
+    line({ ...timing, sequence: 18, stage: 'executor-turn-delivery-timing' }),
+    line({ ...timing, stage: 'executor-turn-delivery-timing', extra: 'unrelated' }),
+    line({ ...timing, stage: 'another-stage' }),
+    line({ ...timing, stage: 'executor-turn-delivery-timing', microtaskAt: 'unrelated' }),
+    '[Wework] Runtime task create diagnostic {"stage":"executor-turn-delivery-timing"',
+  ].join('\n')
+  expect(readTurnDeliveryTimings(log, [{ sequence: 23 }])).toEqual([timing])
 })

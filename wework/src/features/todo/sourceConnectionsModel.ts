@@ -179,6 +179,11 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   }
   const matches = (row: StandInSourceConnection, item: Connection) =>
     row.providerId === input.provider.id && identity(row) === identity(item)
+  const initialPolicy = () => ({
+    automatic: true,
+    askBeforeAct: true,
+    immediate: input.provider.id === STAND_IN_DINGTALK_PROVIDER || input.role.id !== '@primary',
+  })
   const covers = (row: StandInSourceConnection, item: Connection) =>
     row.providerId === input.provider.id &&
     row.scope === 'all' &&
@@ -219,11 +224,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
             {
               ...item,
               providerId: input.provider.id,
-              policy: {
-                automatic: true,
-                askBeforeAct: true,
-                immediate: input.role.id !== '@primary',
-              },
+              policy: initialPolicy(),
             },
           ]
         : connections.filter(row => !matches(row, item))
@@ -258,7 +259,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
         {
           ...item,
           name: input.provider.allResourceLabels?.[resourceKind] ?? input.allResourcesLabel,
-          policy: { automatic: true, askBeforeAct: true, immediate: input.role.id !== '@primary' },
+          policy: initialPolicy(),
         },
       ])
     }
@@ -315,7 +316,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     id: '*',
     scope: 'all',
     name: input.provider.allResourceLabels?.[kind] ?? input.allResourcesLabel,
-    policy: { automatic: true, askBeforeAct: true, immediate: input.role.id !== '@primary' },
+    policy: initialPolicy(),
   })
   const changeDingTalkRule = (kind: string, rule: ConnectionScopeRule) => {
     const profile = dingTalkAccount()

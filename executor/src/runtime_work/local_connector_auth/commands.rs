@@ -9,14 +9,54 @@ pub(super) async fn run_plugin_command(
     tool: Option<&Path>,
     timeout_seconds: u64,
 ) -> Result<Value, AppIpcError> {
+    run_package_command(
+        plugin_root,
+        args,
+        CommandOptions {
+            tool,
+            timeout_seconds,
+            configuration: false,
+        },
+    )
+    .await
+}
+
+pub(crate) async fn run_configuration_command(
+    plugin_root: &Path,
+    args: &[String],
+    timeout_seconds: u64,
+) -> Result<Value, AppIpcError> {
+    run_package_command(
+        plugin_root,
+        args,
+        CommandOptions {
+            tool: None,
+            timeout_seconds,
+            configuration: true,
+        },
+    )
+    .await
+}
+
+struct CommandOptions<'a> {
+    tool: Option<&'a Path>,
+    timeout_seconds: u64,
+    configuration: bool,
+}
+
+async fn run_package_command(
+    plugin_root: &Path,
+    args: &[String],
+    options: CommandOptions<'_>,
+) -> Result<Value, AppIpcError> {
     let mut invocation = diagnostics::Invocation::new(plugin_root);
     let result = async {
-        let (requires_python, selected) = python::prepare_command(plugin_root, args, tool).await?;
+        let (requires_python, selected) =
+            python::prepare_command(plugin_root, args, options.tool).await?;
         run_plugin_command_inner(
             plugin_root,
             args,
-            tool,
-            timeout_seconds,
+            &options,
             requires_python,
             selected.as_ref(),
             &invocation,
@@ -28,22 +68,35 @@ pub(super) async fn run_plugin_command(
     result
 }
 
-async fn run_plugin_command_inner(
+pub(super) struct PackageProcess {
+    pub(super) child: tokio::process::Child,
+    pub(super) tree: Option<wegent_subprocess::ProcessTreeGuard>,
+}
+
+pub(super) struct InteractiveProcess {
+    pub(super) package: PackageProcess,
+    #[cfg(unix)]
+    pub(super) group: super::interactive_configuration::ProcessGroup,
+}
+
+fn prepare_package_command(
     plugin_root: &Path,
     args: &[String],
-    tool: Option<&Path>,
-    timeout_seconds: u64,
+    options: &CommandOptions<'_>,
     requires_python: bool,
     selected: Option<&crate::python_runtime::PluginPythonInterpreter>,
-    invocation: &diagnostics::Invocation,
-) -> Result<Value, AppIpcError> {
+) -> Result<Command, AppIpcError> {
     if args.is_empty() {
         return Err(AppIpcError::new(
             "local_auth_invalid",
             "Command arguments are required",
         ));
     }
-    let program = resolve_program(plugin_root, &args[0])?;
+    let program = if options.configuration {
+        resolve_package_program(plugin_root, &args[0], cfg!(windows))?
+    } else {
+        resolve_program(plugin_root, &args[0])?
+    };
     let rest = &args[1..];
     let direct = crate::python_runtime::is_python_program(&args[0]);
     let mut command = if let Some(selected) = selected.filter(|_| direct) {
@@ -64,11 +117,27 @@ async fn run_plugin_command_inner(
     };
     command
         .current_dir(plugin_root)
-        .envs(crate::plugin_account_auth::broker::environment())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if options.configuration {
+        for name in [
+            "AUTH_TOKEN",
+            "WEGENT_AUTH_TOKEN",
+            "WEWORK_SPACE_AUTH_TOKEN",
+            "WEGENT_RUNTIME_AUTH_TOKEN",
+            "WEGENT_SKILL_IDENTITY_TOKEN",
+            "WEGENT_PLUGIN_AUTH_BROKER",
+            "WEGENT_PLUGIN_AUTH_BROKER_TOKEN",
+            "WEGENT_PLUGIN_AUTH_MODE",
+            "WEWORK_PLUGIN_CONFIGURATION_SESSION",
+        ] {
+            command.env_remove(name);
+        }
+    } else {
+        command.envs(crate::plugin_account_auth::broker::environment());
+    }
     if requires_python {
         let result = if let Some(selected) = selected.filter(|_| !direct) {
             selected.configure(&mut command)
@@ -79,24 +148,130 @@ async fn run_plugin_command_inner(
         };
         result.map_err(|message| AppIpcError::new("python_runtime_unavailable", message))?;
     }
-    if let Some(tool) = tool {
+    if let Some(tool) = options.tool {
         command.env("WEGENT_LOCAL_AUTH_TOOL", tool);
     }
+    Ok(command)
+}
+
+async fn spawn_package_command(
+    mut command: Command,
+    configuration: bool,
+) -> Result<PackageProcess, AppIpcError> {
+    let mut tree = if configuration {
+        Some(
+            wegent_subprocess::ProcessTreeGuard::prepare_child(&mut command).map_err(|_| {
+                AppIpcError::new(
+                    "plugin_configuration_failed",
+                    "Cannot prepare the configuration process",
+                )
+            })?,
+        )
+    } else {
+        None
+    };
     let mut child = command
         .spawn()
         .map_err(|error| AppIpcError::new("local_auth_failed", error.to_string()))?;
+    if let Some(tree) = &mut tree {
+        if tree.attach_child(&child).is_err() {
+            tree.terminate();
+            let _ = child.kill().await;
+            return Err(AppIpcError::new(
+                "plugin_configuration_failed",
+                "Cannot contain the configuration process",
+            ));
+        }
+    }
+    Ok(PackageProcess { child, tree })
+}
+
+pub(super) async fn prepare_interactive_configuration(
+    plugin_root: &Path,
+    args: &[String],
+    timeout_seconds: u64,
+) -> Result<Command, AppIpcError> {
+    let (requires_python, selected) = python::prepare_command(plugin_root, args, None).await?;
+    let options = CommandOptions {
+        tool: None,
+        timeout_seconds,
+        configuration: true,
+    };
+    let mut command = prepare_package_command(
+        plugin_root,
+        args,
+        &options,
+        requires_python,
+        selected.as_ref(),
+    )?;
+    command
+        .stdin(Stdio::piped())
+        .env("WEWORK_PLUGIN_CONFIGURATION_SESSION", "1");
+    Ok(command)
+}
+
+pub(super) async fn spawn_configuration_command(
+    command: Command,
+) -> Result<InteractiveProcess, AppIpcError> {
+    // Only interactive sessions own a Unix group; one-shot command lifetimes
+    // and Windows job containment keep their existing behavior.
+    #[cfg(unix)]
+    {
+        let mut command = command;
+        let (child, group) = super::interactive_configuration::spawn_unix_process(&mut command)
+            .map_err(|error| AppIpcError::new("plugin_configuration_failed", error.to_string()))?;
+        Ok(InteractiveProcess {
+            package: PackageProcess { child, tree: None },
+            group,
+        })
+    }
+    #[cfg(not(unix))]
+    Ok(InteractiveProcess {
+        package: spawn_package_command(command, true).await?,
+    })
+}
+
+async fn run_plugin_command_inner(
+    plugin_root: &Path,
+    args: &[String],
+    options: &CommandOptions<'_>,
+    requires_python: bool,
+    selected: Option<&crate::python_runtime::PluginPythonInterpreter>,
+    invocation: &diagnostics::Invocation,
+) -> Result<Value, AppIpcError> {
+    let command = prepare_package_command(plugin_root, args, options, requires_python, selected)?;
+    let PackageProcess {
+        mut child,
+        mut tree,
+    } = spawn_package_command(command, options.configuration).await?;
     let mut stdout_pipe = child.stdout.take().expect("piped stdout");
     let stderr_pipe = child.stderr.take().expect("piped stderr");
     let collect = async {
         use tokio::io::AsyncReadExt;
         let stdout = async {
             let mut bytes = Vec::new();
-            stdout_pipe.read_to_end(&mut bytes).await?;
+            if options.configuration {
+                (&mut stdout_pipe)
+                    .take(64 * 1024 + 1)
+                    .read_to_end(&mut bytes)
+                    .await?;
+                if bytes.len() > 64 * 1024 {
+                    return Err(std::io::Error::other(
+                        "Configuration output exceeds its limit",
+                    ));
+                }
+            } else {
+                stdout_pipe.read_to_end(&mut bytes).await?;
+            }
             Ok(bytes)
         };
         let (stdout, stderr, status) = tokio::try_join!(
             stdout,
-            diagnostics::read_stderr(stderr_pipe, |event| invocation.emit(event)),
+            diagnostics::read_stderr(stderr_pipe, |event| {
+                if !options.configuration {
+                    invocation.emit(event);
+                }
+            }),
             child.wait()
         )?;
         Ok::<_, std::io::Error>(std::process::Output {
@@ -105,14 +280,50 @@ async fn run_plugin_command_inner(
             status,
         })
     };
-    let output = tokio::time::timeout(Duration::from_secs(timeout_seconds), collect)
-        .await
+    let output = tokio::time::timeout(Duration::from_secs(options.timeout_seconds), collect).await;
+    if options.configuration && !matches!(&output, Ok(Ok(_))) {
+        if let Some(tree) = &mut tree {
+            tree.terminate();
+        }
+        let _ = child.kill().await;
+        return Err(AppIpcError::new(
+            "plugin_configuration_failed",
+            "Plugin configuration did not complete",
+        ));
+    }
+    let output = output
         .map_err(|_| AppIpcError::new("local_auth_timeout", "localAuth command timed out"))?
         .map_err(|error| AppIpcError::new("local_auth_failed", error.to_string()))?;
+
+    if options.configuration && !output.status.success() {
+        return Err(AppIpcError::new(
+            "plugin_configuration_failed",
+            "Plugin configuration command failed",
+        ));
+    }
 
     invocation.emit(json!({"stage": "process_exit", "status": if output.status.success() { "ok" } else { "failed" }, "exit_code": output.status.code()}));
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if options.configuration {
+        let result: Value = serde_json::from_str(&stdout).map_err(|_| {
+            AppIpcError::new(
+                "plugin_configuration_failed",
+                "Plugin configuration returned an invalid result",
+            )
+        })?;
+        if result["status"] == "configured" {
+            if let Some(tree) = &mut tree {
+                tree.disarm().map_err(|_| {
+                    AppIpcError::new(
+                        "plugin_configuration_failed",
+                        "Cannot finish the configuration process",
+                    )
+                })?;
+            }
+        }
+        return Ok(result);
+    }
     if stdout.is_empty() {
         return Err(AppIpcError::new(
             "local_auth_failed",
@@ -252,6 +463,14 @@ pub(super) fn resolve_program_for_platform(
     windows: bool,
 ) -> Result<PathBuf, AppIpcError> {
     validate_relative_arg(arg)?;
+    resolve_package_program(plugin_root, arg, windows)
+}
+
+fn resolve_package_program(
+    plugin_root: &Path,
+    arg: &str,
+    windows: bool,
+) -> Result<PathBuf, AppIpcError> {
     let candidate = plugin_root.join(arg);
     if windows
         && candidate

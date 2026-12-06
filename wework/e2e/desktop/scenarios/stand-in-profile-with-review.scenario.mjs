@@ -250,6 +250,9 @@ export function createDesktopScenario(options) {
       }
       return original.handleHttp(req, response, url)
     },
+    setCloudEnvironment(environment, token) {
+      original.setCloudEnvironment(environment, token)
+    },
     async verify(control) {
       const rpc = (method, params) => requestExecutor(control, method, params, options.uiTimeoutMs)
       const arrangementIds = async () =>

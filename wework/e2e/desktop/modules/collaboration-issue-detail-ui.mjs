@@ -1,19 +1,40 @@
 import assert from 'node:assert/strict'
 
+export async function verifyIssueCreator(control, scope, expectedName, timeoutMs) {
+  const creator = scope(
+    '[data-testid="issue-primary-metadata"] [data-testid="cloud-todo-detail-creator"]'
+  )
+  await control.command('waitFor', creator, { visible: true, text: expectedName, timeoutMs })
+  assert.equal(await control.command('getText', `${creator} .task-detail-rail-key`), '创建人')
+  assert.equal(
+    await control.command('getText', `${creator} .task-detail-rail-value-content`),
+    expectedName
+  )
+}
+
 export async function verifyIssueDetailPropertyUi(control, scope, timeoutMs) {
   const summary = scope('[data-testid="cloud-todo-state-summary"]')
   await control.command('waitFor', summary, { visible: true, timeoutMs })
   const { text: summaryText } = JSON.parse(await control.command('snapshot', summary))
-  const propertyLabels = `${summary} [data-testid="issue-property-grid"] dt`
+  const propertyGrid = `${summary} [data-testid="issue-property-grid"]`
+  const propertyLabels = `${propertyGrid} dt`
+  const expectedLabels = ['状态', '优先级', '负责人', '里程碑', '时间范围']
   assert.equal(
     Number(await control.command('getElementCount', propertyLabels)),
-    4,
-    'The Issue property grid must contain four labels'
+    expectedLabels.length,
+    'The Issue property grid must contain exactly the primary property labels'
   )
   assert.equal(
     await control.command('getText', propertyLabels),
-    '状态\n负责人\n里程碑\n时间范围',
+    expectedLabels.join('\n'),
     'Each Issue property must have exactly one label in the property grid'
+  )
+  const priority = `${propertyGrid} [data-testid="cloud-todo-detail-priority"]`
+  await control.command('waitFor', priority, { visible: true, timeoutMs })
+  assert.equal(
+    await control.command('getAttribute', priority, { value: 'aria-label' }),
+    '优先级',
+    'The priority control must be accessible without expanding secondary properties'
   )
   const metadata = scope('[data-testid="issue-primary-metadata"]')
   await control.command('waitFor', metadata, { visible: true, timeoutMs })

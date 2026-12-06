@@ -3,12 +3,17 @@ import {
   openStandInActivity,
 } from '../modules/stand-in-profile-navigation.mjs'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import {
+  fixtureAssistantRequest,
+  updateFixturePrimary,
+} from '../modules/stand-in-onboarding-fixture.mjs'
+import { access, readFile, writeFile } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { waitForTaskRowByText } from '../modules/task-state-flows.mjs'
+import { shellCommandResponse } from '../modules/shell-command-response.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { isDetachedResponsesContext } from '../modules/model-tool-output.mjs'
 import { createMeetingUserStory } from '../modules/stand-in-meeting-user-story.mjs'
@@ -38,8 +43,17 @@ const BACKGROUND_PERMISSION_PROBE = 'BACKGROUND_PERMISSION_PROBE'
 const BACKGROUND_PERMISSION_DONE = 'BACKGROUND_PERMISSION_DONE'
 const BACKGROUND_CONTINUE_CALL = 'background-continue-owner-task'
 const FULL_ACCESS = { permissionMode: 'full-access' }
+const AUTOMATIC_FULL_ACCESS = { ...FULL_ACCESS, commandApproval: 'automatic' }
+const ISSUE_OWNER_HELD = 'Hold this Issue turn until I interrupt it.'
+const ISSUE_OWNER_PROBES = ['direct', 'interrupt', 'fresh-session'].map(kind => ({
+  kind,
+  input: `Check the Issue from my ${kind} message.`,
+  done: `ISSUE_OWNER_DONE_${kind}`,
+  command: `issue-owner-command-${kind}`,
+  file: `issue-owner-permission-${kind}.tmp`,
+}))
 
-function assertNativeThreadPermission(log, threadId, profile) {
+function assertNativeThreadPermission(log, threadId, profile, networkAccess) {
   const applied = log
     .split('\n')
     .filter(
@@ -50,9 +64,11 @@ function assertNativeThreadPermission(log, threadId, profile) {
     applied.some(
       line =>
         line.includes(String.raw`\"id\":\"${profile}\"`) &&
+        (networkAccess === undefined ||
+          line.includes(String.raw`\"networkAccess\":${networkAccess}`)) &&
         line.includes(String.raw`reviewer="\"user\""`)
     ),
-    `Native Codex thread ${threadId} must apply ${profile} with the human reviewer. Observed: ${applied.join('\n') || 'no application'}`
+    `Native Codex thread ${threadId} must apply ${profile} with the human reviewer and expected network access (${networkAccess ?? 'any'}). Observed: ${applied.join('\n') || 'no application'}`
   )
 }
 
@@ -96,6 +112,10 @@ export function createDesktopScenario({
   let checkBackgroundPermission = false
   let backgroundContinueAccepted = false
   let intake
+  let heldIssueResponse
+  let cloud
+  let assistantOwnerToken
+  const startedOwnerProbes = new Set()
   const rpc = (control, method, params) => requestExecutor(control, method, params, uiTimeoutMs)
   const meetingStory = createMeetingUserStory({
     rpc,
@@ -104,7 +124,13 @@ export function createDesktopScenario({
     modelResponseTimeoutMs,
     captureScreenshot,
   })
-  async function waitFor(read, ready, timeoutMs) {
+  async function waitFor(
+    read,
+    ready,
+    timeoutMs,
+    description = 'Expected silent processing state',
+    readTimeoutDiagnostics
+  ) {
     const deadline = Date.now() + timeoutMs
     let latest
     while (Date.now() < deadline) {
@@ -112,7 +138,14 @@ export function createDesktopScenario({
       if (ready(latest)) return latest
       await new Promise(resolve => setTimeout(resolve, 100))
     }
-    assert.fail(`Silent processing did not reach its expected state: ${JSON.stringify(latest)}`)
+    if (latest == null && readTimeoutDiagnostics) {
+      try {
+        latest = await readTimeoutDiagnostics()
+      } catch (error) {
+        latest = { diagnosticsError: String(error) }
+      }
+    }
+    assert.fail(`${description}: ${JSON.stringify(latest)}`)
   }
   async function verifyQueuedAssignmentReceipt(control, projectId) {
     const issue = await rpc(control, 'todos.create', {
@@ -148,6 +181,10 @@ export function createDesktopScenario({
     }
   }
   return {
+    setCloudEnvironment(environment, token) {
+      cloud = environment
+      assistantOwnerToken = token
+    },
     async handleHttp(req, response, url) {
       if (await meetingStory.handleHttp(req, response, url)) return true
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
@@ -160,6 +197,7 @@ export function createDesktopScenario({
       const latestUserInput = JSON.stringify(
         messages.findLast(item => item?.role === 'user')?.content ?? []
       )
+      const issueProbe = ISSUE_OWNER_PROBES.find(probe => latestUserInput.includes(probe.input))
       let events = delegatedTaskResultEvents(body)
       if (events) {
         // A result wake is a new host turn, even when its history quotes the original request.
@@ -228,7 +266,11 @@ export function createDesktopScenario({
         const callId = followup ? 'primary-continue-task' : 'primary-create-task'
         if (requestContainsToolOutput(body, callId)) {
           const result = JSON.parse(readMcpToolOutput(body, callId))
-          assert.equal(result.success, true, 'Task orchestration must actually succeed')
+          assert.equal(
+            followup ? result.success : result.accepted,
+            true,
+            'Task orchestration must actually succeed'
+          )
           if (!followup) createdTaskId = result.taskId
           events = [
             assistantMessage(followup ? '已在原任务追加进度追问。' : '已创建独立处理任务。'),
@@ -264,6 +306,25 @@ export function createDesktopScenario({
               : 'PRIMARY_CONCRETE_DONE'
           ),
         ]
+      } else if (latestUserInput.includes(ISSUE_OWNER_HELD)) {
+        await new Promise(resolve => {
+          response.once('close', resolve)
+          response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+          response.write(createSse([responseCreated('silent-issue-owner-held')]))
+          heldIssueResponse = response
+        })
+        return true
+      } else if (issueProbe) {
+        startedOwnerProbes.add(issueProbe.kind)
+        if (requestContainsToolOutput(body, issueProbe.command)) {
+          events = [assistantMessage(issueProbe.done)]
+        } else {
+          const command =
+            process.platform === 'win32'
+              ? `Remove-Item -LiteralPath '${issueProbe.file}' -Force`
+              : `rm -f ${issueProbe.file}`
+          events = shellCommandResponse(body, issueProbe.command, command, workspacePath)
+        }
       } else if (input.includes(MARKER) || input.includes(FOLLOWUP)) {
         workCalls++
         events = [
@@ -277,6 +338,11 @@ export function createDesktopScenario({
     },
     async verify(control) {
       const initial = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
+      const initialAccountPermission = cloud
+        ? ((await fixtureAssistantRequest(cloud, assistantOwnerToken, { roleId: '@primary' }))
+            .taskPermissions ?? { permissionMode: 'read-only' })
+        : undefined
+      let restorePrimaryGrant = false
       const project = await rpc(control, 'projects.create', {
         name: `Silent intake ${process.pid}`,
       })
@@ -330,11 +396,33 @@ export function createDesktopScenario({
             ],
           },
         })
+        if (cloud) {
+          await updateFixturePrimary(cloud, assistantOwnerToken, { taskPermissions: FULL_ACCESS })
+          restorePrimaryGrant = true
+        }
         await ensureExperimentalFeaturesEnabled(control)
         await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
         await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
         await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
         await control.command('clickWhenEnabled', `[data-testid="stand-in-overview-role-${ROLE}"]`)
+        await openStandInSettings(control)
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-advanced-open"]')
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="stand-in-task-permissions"] [data-testid="permission-mode-menu-button"]'
+        )
+        await control.command('clickWhenEnabled', '[data-testid="permission-mode-full-access"]')
+        await control.command(
+          'waitFor',
+          '[data-testid="command-approval-confirm-option-automatic"][aria-checked="true"]'
+        )
+        await control.command('clickWhenEnabled', '[data-testid="full-access-confirm-submit"]')
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-save"]')
+        await control.command('waitFor', '[data-testid="stand-in-saved"]')
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-close"]')
+        await control.command('waitFor', '[data-testid="stand-in-profile-panel"]', {
+          visible: false,
+        })
         await openStandInSettings(control)
         await control.command('clickWhenEnabled', '[data-testid="stand-in-connections-open"]')
         await control.command(
@@ -464,6 +552,83 @@ export function createDesktopScenario({
         await captureScreenshot(control, 'silent-03-concrete-work-created.png')
         const threadId = first.task.runtimeHandle.threadId
         assert.ok(threadId)
+        assert.deepEqual(first.task.runtimeHandle.taskPermissions, AUTOMATIC_FULL_ACCESS)
+        const issueLog = join(resultDir, 'executor.log')
+        const assignmentLog = await readFile(issueLog, 'utf8')
+        assertNativeThreadPermission(assignmentLog, threadId, ':danger-full-access')
+        const [direct, interrupt, freshSession] = ISSUE_OWNER_PROBES
+        const sendOwnerTurn = (method, message, turn, options = {}) =>
+          rpc(control, method, {
+            taskId,
+            message,
+            ...options,
+            executionRequest: {
+              task_id: taskId,
+              subtask_id: `${taskId}-owner-${turn}`,
+              user_id: USER,
+              prompt: message,
+              bot: [{ shell_type: 'Codex', name: ROLE }],
+              model_config: { model_id: model.local_model_id, model_provider: model.provider },
+            },
+          })
+        const verifyOwnerCommand = async (probe, method, options = {}) => {
+          const target = join(workspacePath, probe.file)
+          await writeFile(target, 'isolated E2E fixture')
+          const logOffset = (await readFile(issueLog, 'utf8')).length
+          const sent = await sendOwnerTurn(method, probe.input, probe.kind, options)
+          assert.equal(sent.success, true, `${probe.kind} owner send must succeed`)
+          const readTranscript = () =>
+            rpc(control, 'runtime.tasks.transcript', { taskId, limit: 20 })
+          await waitFor(
+            () => (startedOwnerProbes.has(probe.kind) ? readTranscript() : null),
+            transcript =>
+              transcript?.messages?.some(message => message.content?.includes(probe.done)),
+            modelResponseTimeoutMs,
+            `The ${probe.kind} owner turn must finish its command without approval`,
+            readTranscript
+          )
+          const settled = await waitFor(
+            () => rpc(control, 'runtime.tasks.get', { taskId }),
+            value => value.task?.status === 'done' && !value.task.running,
+            uiTimeoutMs,
+            `The ${probe.kind} owner turn must settle`
+          )
+          const appliedThread = settled.task.runtimeHandle.threadId
+          assert.ok(appliedThread, `${probe.kind} owner send must have a Codex thread`)
+          assertNativeThreadPermission(
+            (await readFile(issueLog, 'utf8')).slice(logOffset),
+            appliedThread,
+            ':danger-full-access'
+          )
+          await assert.rejects(access(target), { code: 'ENOENT' })
+          return appliedThread
+        }
+        assert.equal(
+          await verifyOwnerCommand(direct, 'runtime.tasks.send', { queueIfBusy: true }),
+          threadId
+        )
+        try {
+          const held = await sendOwnerTurn('runtime.tasks.send', ISSUE_OWNER_HELD, 'held', {
+            queueIfBusy: true,
+          })
+          assert.equal(held.success, true)
+          await waitFor(
+            () => Boolean(heldIssueResponse),
+            Boolean,
+            modelResponseTimeoutMs,
+            'The Issue model response must be active before interrupting the turn'
+          )
+          assert.equal(
+            await verifyOwnerCommand(interrupt, 'runtime.tasks.interrupt_and_send', {
+              queueIfBusy: true,
+            }),
+            threadId
+          )
+        } finally {
+          heldIssueResponse?.destroy()
+          heldIssueResponse = undefined
+        }
+        const beforeBackground = (await readFile(issueLog, 'utf8')).length
         const settings = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
         settings.roles[0].collaboration.projectPolicies[0].policy.immediate = false
         await rpc(control, 'runtime.stand_in.personal.save', { userId: USER, settings })
@@ -520,9 +685,24 @@ export function createDesktopScenario({
         )
         assert.ok(Date.now() >= dueAt, 'The source receive window must expire before assessment')
         assert.ok(coordinatorCalls > 0)
+        assertNativeThreadPermission(
+          (await readFile(issueLog, 'utf8')).slice(beforeBackground),
+          threadId,
+          ':danger-full-access'
+        )
         await captureScreenshot(control, 'silent-04-original-session-continued.png')
-        const continued = await rpc(control, 'runtime.tasks.get', { taskId })
+        const continued = await waitFor(
+          () => rpc(control, 'runtime.tasks.get', { taskId }),
+          value => value.task?.status === 'done' && !value.task.running,
+          uiTimeoutMs,
+          'The restricted background turn must settle before the owner opens a new session'
+        )
         assert.equal(continued.task.runtimeHandle.threadId, threadId)
+        const newThread = await verifyOwnerCommand(freshSession, 'runtime.tasks.send', {
+          startNewSession: true,
+          expectedThreadId: threadId,
+        })
+        assert.notEqual(newThread, threadId, 'Starting another session must create a new thread')
         assert.equal((await rpc(control, 'todos.bindings', { task_id: issue.id })).length, 1)
         const listed = await rpc(control, 'runtime.tasks.list', { preferCached: true })
         assert.ok(!JSON.stringify(listed).includes(`stand-in-coordinator-${USER}`))
@@ -658,6 +838,12 @@ export function createDesktopScenario({
             },
           },
         })
+        if (restorePrimaryGrant) {
+          await updateFixturePrimary(cloud, assistantOwnerToken, {
+            taskPermissions: initialAccountPermission,
+          })
+          restorePrimaryGrant = false
+        }
         await control.command('fill', input, { value: 'PRIMARY_ORCHESTRATE_TASK_CONTINUE' })
         await control.command('press', input, { key: 'Enter' })
         await control.command(
@@ -684,6 +870,11 @@ export function createDesktopScenario({
         await captureScreenshot(control, 'silent-07-primary-continues-ordinary-task.png')
         await meetingStory.verify(control, model)
       } finally {
+        if (restorePrimaryGrant) {
+          await updateFixturePrimary(cloud, assistantOwnerToken, {
+            taskPermissions: initialAccountPermission,
+          })
+        }
         const current = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
         await rpc(control, 'runtime.stand_in.personal.save', {
           userId: USER,
