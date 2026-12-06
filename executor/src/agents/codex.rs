@@ -1110,13 +1110,20 @@ impl CodexAppServerClient {
         thread_path: Option<&str>,
         last_turn_id: &str,
         request: &ExecutionRequest,
+        admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<Value, String> {
         let request = request.clone();
         let launch_config = prepare_codex_fork_launch_config(&request, thread_id).await?;
         let mut params = thread_fork_params(thread_id, thread_path, &request, &launch_config);
         params["lastTurnId"] = Value::String(last_turn_id.to_owned());
         let response = self
-            .request_for_launch_config("thread/fork", params, &launch_config)
+            .request_for_launch_config_with_recovery(
+                "thread/fork",
+                params,
+                &launch_config,
+                None,
+                admission,
+            )
             .await?;
         let forked_thread_id = thread_id_from_response(
             "thread/fork",

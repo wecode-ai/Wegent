@@ -2102,6 +2102,57 @@ fn recording_a_new_provider_thread_clears_completed_transcript_cache() {
     let _ = fs::remove_file(index_path);
 }
 
+#[test]
+fn remote_fork_switch_keeps_the_resolved_invocation_model_without_the_old_binding() {
+    use super::submitted_model::BINDING_KEY;
+    use super::tasks::{same_fork_model_identity, validate_fork_submitted_model};
+
+    let saved = json!({
+        "modelName": "source-model",
+        "modelType": "runtime",
+        "options": {"codex_provider_id": "source-provider"},
+    });
+    let mut selected = saved.clone();
+    selected["options"] = json!({"runnerModelProvider": "source-provider", "reasoning": "high"});
+    assert!(same_fork_model_identity(&saved, &selected));
+    let saved_config = json!({
+        "model_id": "upstream-source-model",
+        "wework_local_model_id": "source-model",
+        "model_provider": "source-provider",
+    });
+    assert!(validate_fork_submitted_model(&selected, &saved_config).is_ok());
+    selected["options"]["runnerModelProvider"] = json!("target-provider");
+    assert!(!same_fork_model_identity(&saved, &selected));
+    assert_eq!(
+        validate_fork_submitted_model(&selected, &saved_config)
+            .unwrap_err()
+            .code,
+        "RUNNER_MODEL_BINDING_INVALID"
+    );
+
+    let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    let mut invocation = ExecutionRequest {
+        model_config: json!({"model_id": "source-model", "model_provider": "target-provider"}),
+        ..Default::default()
+    };
+    invocation
+        .extra
+        .insert(BINDING_KEY.into(), json!("stale-binding"));
+    invocation
+        .extra
+        .insert("runtime_command_id".into(), json!("source-command"));
+
+    assert!(handler
+        .resolve_remote_fork_model_binding(&mut invocation.clone(), "source-task", false, false)
+        .is_err());
+    handler
+        .resolve_remote_fork_model_binding(&mut invocation, "source-task", true, false)
+        .unwrap();
+    assert_eq!(invocation.model_config["model_provider"], "target-provider");
+    assert!(!invocation.extra.contains_key(BINDING_KEY));
+    assert!(!invocation.extra.contains_key("runtime_command_id"));
+}
+
 #[tokio::test]
 async fn fork_resolves_the_requested_turn_even_when_the_source_is_running() {
     for (case, persisted_running, active_in_memory) in

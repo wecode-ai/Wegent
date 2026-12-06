@@ -1,13 +1,27 @@
 use super::*;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+
+#[derive(Default)]
+pub(super) struct LocalRunnerModels {
+    rows: Vec<Value>,
+    by_model: HashMap<String, HashMap<String, usize>>,
+}
+
+impl LocalRunnerModels {
+    fn get(&self, id: &str, provider: &str) -> Option<&Value> {
+        let index = self.by_model.get(id)?.get(provider)?;
+        self.rows.get(*index)
+    }
+}
 
 impl RuntimeWorkRpcHandler {
     pub(super) fn replace_local_runner_models(&self, payload: Value) -> Result<Value, AppIpcError> {
         let models = payload["models"]
             .as_array()
             .ok_or_else(|| AppIpcError::new("bad_request", "Local runner models are required"))?;
-        let mut identities = std::collections::HashSet::new();
-        for model in models {
+        let mut by_model = HashMap::<String, HashMap<String, usize>>::new();
+        for (index, model) in models.iter().enumerate() {
             let id = model["model_id"].as_str().unwrap_or_default();
             let provider = model["provider"].as_str().unwrap_or_default();
             if model["runtime"] != "codex"
@@ -16,7 +30,11 @@ impl RuntimeWorkRpcHandler {
                 || model["local_model_id"] != id
                 || !model["modelConfig"].is_object()
                 || model["modelConfig"]["model_provider"] != provider
-                || !identities.insert((id.to_owned(), provider.to_owned()))
+                || by_model
+                    .entry(id.to_owned())
+                    .or_default()
+                    .insert(provider.to_owned(), index)
+                    .is_some()
             {
                 return Err(AppIpcError::new(
                     "bad_request",
@@ -39,7 +57,10 @@ impl RuntimeWorkRpcHandler {
         *self
             .local_runner_models
             .lock()
-            .expect("local runner models lock") = models;
+            .expect("local runner models lock") = LocalRunnerModels {
+            rows: models,
+            by_model,
+        };
         Ok(json!({"updated":true}))
     }
 
@@ -158,6 +179,7 @@ impl RuntimeWorkRpcHandler {
         self.local_runner_models
             .lock()
             .expect("local runner models lock")
+            .rows
             .iter()
             .map(|model| {
                 let mut public = json!({"runtime":model["runtime"],"provider":model["provider"],
@@ -183,17 +205,11 @@ impl RuntimeWorkRpcHandler {
                     .as_str()
                     .is_some_and(|id| id.starts_with("local-model:"))
             {
-                let config = self
-                    .local_runner_models
-                    .lock()
-                    .expect("local runner models lock")
-                    .iter()
-                    .find(|candidate| {
-                        ["runtime", "provider", "model_id"]
-                            .iter()
-                            .all(|key| candidate[*key] == model[*key])
-                    })
-                    .map(|candidate| candidate["modelConfig"].clone())
+                let config = model["model_id"]
+                    .as_str()
+                    .zip(model["provider"].as_str())
+                    .filter(|_| model["runtime"] == "codex")
+                    .and_then(|(id, provider)| self.local_runner_model_config(id, provider))
                     .ok_or_else(|| {
                         AppIpcError::new(
                             "RUNNER_MODEL_UNAVAILABLE",
@@ -221,6 +237,39 @@ impl RuntimeWorkRpcHandler {
             }
         }
         Ok(())
+    }
+
+    fn local_runner_model_config(&self, id: &str, provider: &str) -> Option<Value> {
+        self.local_runner_models
+            .lock()
+            .expect("local runner models lock")
+            .get(id, provider)
+            .map(|model| model["modelConfig"].clone())
+    }
+
+    pub(super) fn resolve_fork_local_runner_model(
+        &self,
+        id: &str,
+        provider: Option<&str>,
+    ) -> Result<Option<Value>, AppIpcError> {
+        let models = self
+            .local_runner_models
+            .lock()
+            .expect("local runner models lock");
+        let Some(providers) = models.by_model.get(id) else {
+            return Ok(None);
+        };
+        if provider.is_none() && providers.len() > 1 {
+            return Err(AppIpcError::new(
+                "invalid_creation_options",
+                "Model provider is ambiguous; select an exact provider",
+            ));
+        }
+        let index = match provider {
+            Some(provider) => providers.get(provider),
+            None => providers.values().next(),
+        };
+        Ok(index.map(|index| models.rows[*index]["modelConfig"].clone()))
     }
 
     pub(super) fn resolve_local_model_reference(
@@ -264,15 +313,10 @@ impl RuntimeWorkRpcHandler {
             }
             return Ok(());
         }
-        let resolved = self
-            .local_runner_models
-            .lock()
-            .expect("local runner models lock")
-            .iter()
-            .find(|model| {
-                model["model_id"] == *identity && model["provider"] == config["model_provider"]
-            })
-            .map(|model| model["modelConfig"].clone())
+        let resolved = identity
+            .as_str()
+            .zip(config["model_provider"].as_str())
+            .and_then(|(id, provider)| self.local_runner_model_config(id, provider))
             .ok_or_else(|| {
                 AppIpcError::new(
                     "RUNNER_MODEL_UNAVAILABLE",

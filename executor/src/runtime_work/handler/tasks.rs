@@ -9,10 +9,60 @@ use super::stand_in_task_permissions::{InitialStandInPermissions, StandInPermiss
 use super::stand_in_tasks::ScopedFollowupAdmission;
 use super::turns::{ControlAccountScope, StandInPermissionSource, TurnAdmission};
 use super::*;
+use crate::agents::CodexScopedInputAdmission;
 use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
+use crate::runtime_work::remote_task_access::{
+    PreparedConsent, RemoteTaskAccess, REMOTE_FORK_ACCESS,
+};
+use wegent_execution_contracts::ipc::SocketConnectionBinding;
 
 #[path = "startup_recovery.rs"]
 mod startup_recovery;
+
+const REMOTE_FORK_CONSENT_LOST: &str =
+    "Current remote task consent is required to fork this App task";
+
+struct RemoteForkConsent<'a> {
+    access: RemoteTaskAccess,
+    binding: &'a SocketConnectionBinding,
+}
+
+impl RemoteForkConsent<'_> {
+    fn check(&self) -> Result<(), AppIpcError> {
+        if (self.binding)() && self.access.enabled() {
+            return Ok(());
+        }
+        Err(AppIpcError::new(
+            "permission_denied",
+            REMOTE_FORK_CONSENT_LOST,
+        ))
+    }
+
+    fn native_admission(&self) -> CodexScopedInputAdmission {
+        let prepared = Arc::new(Mutex::new(PreparedConsent::Pending));
+        let snapshot = Arc::clone(&prepared);
+        let access = self.access.clone();
+        let access_for_prepare = access.clone();
+        let binding = Arc::clone(self.binding);
+        CodexScopedInputAdmission {
+            prepare: Arc::new(move || {
+                let consent = access_for_prepare.prepare_consent();
+                *snapshot.lock().expect("fork consent snapshot lock") = consent;
+            }),
+            try_admit: Box::new(move || {
+                if !binding() {
+                    return Err(REMOTE_FORK_CONSENT_LOST.to_owned());
+                }
+                let consent = *prepared.lock().expect("fork consent snapshot lock");
+                match consent {
+                    PreparedConsent::Pending => Ok(false),
+                    PreparedConsent::Denied => Err(REMOTE_FORK_CONSENT_LOST.to_owned()),
+                    PreparedConsent::Enabled(revision) => Ok(access.consent_is_current(revision)),
+                }
+            }),
+        }
+    }
+}
 
 pub(super) enum OwnerMessage {
     Direct,
@@ -356,6 +406,188 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn fork_task_at_turn(&self, payload: Value) -> Result<Value, AppIpcError> {
         let source = self.task_link_from_payload(&payload, false).await?;
+        self.fork_task_link_at_turn(source, payload, None, None)
+            .await
+    }
+
+    pub(super) async fn fork_remote_personal_task_at_turn(
+        &self,
+        payload: Value,
+        connection: &ConnectionConfig,
+        binding: &SocketConnectionBinding,
+    ) -> Result<Value, AppIpcError> {
+        let access = REMOTE_FORK_ACCESS
+            .try_with(Clone::clone)
+            .map_err(|_| AppIpcError::new("permission_denied", REMOTE_FORK_CONSENT_LOST))?;
+        let consent = RemoteForkConsent { access, binding };
+        let denied = || {
+            AppIpcError::new(
+                "permission_denied",
+                "The source is outside the App owner's personal task scope",
+            )
+        };
+        let owner = Self::local_connection_user(connection)?;
+        let task_id = string_field(&payload["source"], "taskId").ok_or_else(denied)?;
+        let source = self.local_task_link(&task_id).ok_or_else(denied)?;
+        let mut request = runtime_event_request_from_link(&source);
+        let thread_id = runtime_session_id_from_link(&source).ok_or_else(denied)?;
+        let current_route = self.cloud_device_id()?;
+        if source.status == "archived"
+            || source.ephemeral
+            || source.runtime != "codex"
+            || runtime_owner::request_user_id(&request) != Some(owner)
+            || source
+                .runtime_handle
+                .get("personalRuntimeControlScope")
+                .is_some_and(|scope| {
+                    !matches!(
+                        StandInPermissionSource::from_queued_value(Some(scope)),
+                        StandInPermissionSource::ControlSavedTask(saved)
+                            if Some(&saved) == ControlAccountScope::from_connection(connection).as_ref()
+                    )
+                })
+            || crate::workbench_control::restricted_request(&request)
+            || !super::turns::personal_runtime_scope(&request, &source.runtime_handle)
+            || payload["source"]["deviceId"].as_str() != Some(current_route.as_str())
+            || payload["target"]["deviceId"].as_str() != Some(current_route.as_str())
+            || runtime_session_id_from_payload(&payload["source"]).is_some_and(|id| id != thread_id)
+            || payload["target"]["workspacePath"].as_str() != Some(source.workspace_path.as_str())
+        {
+            return Err(denied());
+        }
+
+        // The caller supplies intent only. Preserve the persisted workspace and permission
+        // options, and resolve model credentials on the App that owns the source task.
+        let mut intent = json!({
+            "taskId": task_id,
+            "threadId": thread_id,
+            "lastTurnId": payload["lastTurnId"],
+            "title": payload["title"],
+        });
+        if !payload["modelSelection"].is_null() && !payload["modelSelection"].is_object() {
+            return Err(AppIpcError::new(
+                "bad_request",
+                "modelSelection must be an object",
+            ));
+        }
+        let saved_selection = source
+            .runtime_handle
+            .get("modelSelection")
+            .or_else(|| source.runtime_handle.get("model_selection"));
+        let requested_selection = payload
+            .get("modelSelection")
+            .filter(|selection| !selection.is_null());
+        let selection = requested_selection.or(saved_selection);
+        if let Some(mut selection) =
+            super::creation::normalized_selection(&json!({"modelSelection": selection}))?
+        {
+            let mut requested_options =
+                super::creation::normalized_model_options(&selection["options"]);
+            for (alias, canonical) in [
+                ("runner_model_provider", "runnerModelProvider"),
+                ("codex_provider_id", "codexProviderId"),
+            ] {
+                if let Some(value) = requested_options.remove(alias) {
+                    requested_options.entry(canonical).or_insert(value);
+                }
+            }
+            let mut options = serde_json::Map::new();
+            let execution_option_keys = ["reasoning", "summary", "speed"];
+            for key in [
+                "runnerModelProvider",
+                "codexProviderId",
+                "weworkCloudModelNamespace",
+                "weworkCloudModelResourceUserId",
+            ]
+            .into_iter()
+            .chain(execution_option_keys)
+            {
+                if let Some(value) = requested_options.get(key) {
+                    options.insert(key.to_owned(), value.clone());
+                }
+            }
+            let authoritative = saved_selection
+                .and_then(|selection| selection.get("options"))
+                .unwrap_or(&Value::Null);
+            for key in ["permissionMode", "permission_mode", "commandApproval"] {
+                if let Some(value) = authoritative.get(key) {
+                    options.insert(key.to_owned(), value.clone());
+                }
+            }
+            selection["options"] = Value::Object(options);
+            let switches_identity = requested_selection.is_some()
+                && !saved_selection
+                    .is_some_and(|saved| same_fork_model_identity(saved, &selection));
+            let reused_binding = !switches_identity
+                && self.resolve_submitted_interface(&mut request, &source.local_task_id)?;
+            if reused_binding {
+                validate_fork_submitted_model(&selection, &request.model_config)?;
+            } else {
+                let inherited = self
+                    .runtime_model_config(&source.local_task_id)
+                    .unwrap_or_else(|| request.model_config.clone());
+                let (model_config, local_model_resolved) = self
+                    .resolve_fork_model_config(&selection, saved_selection, &inherited, connection)
+                    .await?;
+                request.model_config = model_config;
+                self.resolve_remote_fork_model_binding(
+                    &mut request,
+                    &source.local_task_id,
+                    switches_identity,
+                    local_model_resolved,
+                )?;
+            }
+            let mut model_options = serde_json::Map::new();
+            for key in execution_option_keys {
+                if let Some(value) = selection["options"].get(key) {
+                    model_options.insert(key.to_owned(), value.clone());
+                }
+            }
+            super::creation::apply_creation_options(
+                &mut request,
+                &json!({"modelOptions": model_options}),
+            )?;
+            request.extra.remove("model_selection");
+            request
+                .extra
+                .insert("modelSelection".to_owned(), selection.clone());
+            intent["modelSelection"] = selection;
+        } else {
+            self.resolve_local_model_reference(&mut request, &source.local_task_id)?;
+        }
+        consent.check()?;
+        self.fork_task_link_at_turn(source, intent, Some(request), Some(&consent))
+            .await
+    }
+
+    pub(super) fn resolve_remote_fork_model_binding(
+        &self,
+        request: &mut ExecutionRequest,
+        source_task_id: &str,
+        switches_identity: bool,
+        local_model_resolved: bool,
+    ) -> Result<(), AppIpcError> {
+        if switches_identity {
+            // The old binding authorizes the source model only. The target config was
+            // resolved against the trusted installation model inventory.
+            request.extra.remove(super::submitted_model::BINDING_KEY);
+            request.extra.remove("runtime_command_id");
+        }
+        if local_model_resolved {
+            self.resolve_submitted_interface(request, source_task_id)?;
+        } else {
+            self.resolve_local_model_reference(request, source_task_id)?;
+        }
+        Ok(())
+    }
+
+    async fn fork_task_link_at_turn(
+        &self,
+        source: RuntimeTaskLink,
+        payload: Value,
+        resolved_request: Option<ExecutionRequest>,
+        consent: Option<&RemoteForkConsent<'_>>,
+    ) -> Result<Value, AppIpcError> {
         let requested_turn_id = string_field(&payload, "lastTurnId")
             .or_else(|| string_field(&payload, "last_turn_id"))
             .ok_or_else(|| AppIpcError::new("bad_request", "lastTurnId is required"))?;
@@ -404,7 +636,9 @@ impl RuntimeWorkRpcHandler {
         );
         let mut source_for_fork = source.clone();
         set_runtime_handle_model_selection(&mut source_for_fork.runtime_handle, &payload);
-        let mut request = runtime_event_request_from_link(&source_for_fork);
+        let remote = resolved_request.is_some();
+        let mut request =
+            resolved_request.unwrap_or_else(|| runtime_event_request_from_link(&source_for_fork));
         apply_runtime_payload_metadata(&mut request, &payload);
         if let Some(model_config) = payload
             .get("modelConfig")
@@ -414,14 +648,28 @@ impl RuntimeWorkRpcHandler {
         {
             request.model_config = model_config;
         }
-        store_runtime_execution_request(&mut source_for_fork.runtime_handle, &request);
+        let source_binding = if remote {
+            self.fork_submitted_interface_identity(&request, &source.local_task_id)?
+        } else {
+            None
+        };
+        let admission = consent.map(RemoteForkConsent::native_admission);
         self.ensure_notification_router().await;
         let response = match self
             .codex_app_server
-            .fork_thread_at(&source_thread_id, None, &last_turn_id, &request)
+            .fork_thread_at(
+                &source_thread_id,
+                None,
+                &last_turn_id,
+                &request,
+                admission.as_ref(),
+            )
             .await
         {
             Ok(response) => response,
+            Err(error) if error == REMOTE_FORK_CONSENT_LOST => {
+                return Err(AppIpcError::new("permission_denied", error));
+            }
             Err(error) => {
                 log_executor_event(
                     "runtime task fork failed",
@@ -440,6 +688,11 @@ impl RuntimeWorkRpcHandler {
             AppIpcError::new("invalid_response", "thread/fork did not return thread.id")
         })?;
         let local_task_id = thread_id.clone();
+        if let Some(source_binding) = source_binding {
+            // The source binding authorizes launch. The child owns future model resolution.
+            self.bind_forked_submitted_interface(&mut request, source_binding, &local_task_id)?;
+        }
+        store_runtime_execution_request(&mut source_for_fork.runtime_handle, &request);
         let title = string_field(&payload, "title").unwrap_or_else(|| source.title.clone());
         let link = forked_task_link(
             &source_for_fork,
@@ -453,6 +706,9 @@ impl RuntimeWorkRpcHandler {
             }),
         );
         self.upsert_local_task(link);
+        if let Some(consent) = consent {
+            consent.check()?;
+        }
         let (transcript, setup_error) =
             match self.transcript(json!({ "taskId": local_task_id })).await {
                 Ok(transcript) => (Some(transcript), None),
@@ -467,6 +723,9 @@ impl RuntimeWorkRpcHandler {
                     (None, Some(error.message))
                 }
             };
+        if let Some(consent) = consent {
+            consent.check()?;
+        }
         log_executor_event(
             "runtime task fork completed",
             &[
@@ -3984,6 +4243,25 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
+pub(super) fn validate_fork_submitted_model(
+    selection: &Value,
+    config: &Value,
+) -> Result<(), AppIpcError> {
+    let model_name = config
+        .get("wework_local_model_id")
+        .unwrap_or(&config["model_id"]);
+    let provider = model_selection_option_provider(&selection["options"]);
+    if model_name == &selection["modelName"]
+        && provider.is_none_or(|provider| config["model_provider"] == provider)
+    {
+        return Ok(());
+    }
+    Err(AppIpcError::new(
+        "RUNNER_MODEL_BINDING_INVALID",
+        "The saved submitted interface does not match the selected model",
+    ))
+}
+
 fn apply_runtime_profile_handle(runtime_handle: &mut Value, payload: &Value) {
     if let (Some(handle), Some(profile)) = (
         runtime_handle.as_object_mut(),
@@ -4062,6 +4340,25 @@ fn detach_collaboration_manager_from_backend_execution(
     }
 }
 
+pub(super) fn same_fork_model_identity(saved: &Value, selected: &Value) -> bool {
+    fn owner(selection: &Value) -> Option<u64> {
+        let owner = &selection["options"]["weworkCloudModelResourceUserId"];
+        owner.as_u64().or_else(|| owner.as_str()?.parse().ok())
+    }
+
+    let kind = selected["modelType"].as_str().unwrap_or("runtime");
+    saved["modelType"].as_str().unwrap_or("runtime") == kind
+        && saved["modelName"] == selected["modelName"]
+        && if kind == "runtime" {
+            model_selection_option_provider(&saved["options"])
+                == model_selection_option_provider(&selected["options"])
+        } else {
+            saved["options"]["weworkCloudModelNamespace"]
+                == selected["options"]["weworkCloudModelNamespace"]
+                && owner(saved) == owner(selected)
+        }
+}
+
 pub(super) fn forked_task_link(
     source: &RuntimeTaskLink,
     local_task_id: String,
@@ -4081,6 +4378,16 @@ pub(super) fn forked_task_link(
     link.runtime_workspace_roots = source.runtime_workspace_roots.clone();
     link.project_instructions = source.project_instructions.clone();
     link.project_plugin_ids = source.project_plugin_ids.clone();
+    for key in [
+        "personalRuntimeControl",
+        "personalRuntimeControlScope",
+        super::stand_in_task_permissions::TASK_PERMISSIONS,
+        "standInTaskPermissionsAccount",
+    ] {
+        if let Some(value) = source.runtime_handle.get(key) {
+            link.runtime_handle[key] = value.clone();
+        }
+    }
     if let Some(execution_request) = source
         .runtime_handle
         .get("executionRequest")
@@ -4186,6 +4493,17 @@ struct ModelSelectionIdentity {
     provider: Option<String>,
 }
 
+fn model_selection_option_provider(options: &Value) -> Option<&str> {
+    [
+        "runnerModelProvider",
+        "runner_model_provider",
+        "codexProviderId",
+        "codex_provider_id",
+    ]
+    .into_iter()
+    .find_map(|key| options.get(key).and_then(Value::as_str))
+}
+
 fn model_selection_identity(selection: Option<&Value>) -> Option<ModelSelectionIdentity> {
     let selection = selection?.as_object()?;
     let model_name = selection
@@ -4207,15 +4525,9 @@ fn model_selection_identity(selection: Option<&Value>) -> Option<ModelSelectionI
         .get("provider")
         .and_then(Value::as_str)
         .or_else(|| {
-            let options = selection.get("options")?;
-            [
-                "runnerModelProvider",
-                "runner_model_provider",
-                "codexProviderId",
-                "codex_provider_id",
-            ]
-            .into_iter()
-            .find_map(|key| options.get(key).and_then(Value::as_str))
+            selection
+                .get("options")
+                .and_then(model_selection_option_provider)
         })
         .map(str::trim)
         .filter(|value| !value.is_empty())

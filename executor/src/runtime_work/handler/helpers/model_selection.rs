@@ -43,9 +43,10 @@ fn apply_runtime_handle_model_selection(runtime_handle: &mut Value, payload: &Va
         .or_else(|| payload.get("model_selection"))
         .filter(|value| value.is_object())
     {
-        let mut object = runtime_handle.as_object().cloned().unwrap_or_default();
-        object.insert("modelSelection".to_owned(), selection.clone());
-        *runtime_handle = Value::Object(object);
+        if !runtime_handle.is_object() {
+            *runtime_handle = json!({});
+        }
+        runtime_handle["modelSelection"] = selection.clone();
         return;
     }
 
@@ -73,9 +74,10 @@ fn apply_runtime_handle_model_selection(runtime_handle: &mut Value, payload: &Va
             .unwrap_or_else(|| json!({})),
     );
 
-    let mut object = runtime_handle.as_object().cloned().unwrap_or_default();
-    object.insert("modelSelection".to_owned(), Value::Object(selection));
-    *runtime_handle = Value::Object(object);
+    if !runtime_handle.is_object() {
+        *runtime_handle = json!({});
+    }
+    runtime_handle["modelSelection"] = Value::Object(selection);
 }
 
 #[cfg(test)]
@@ -102,5 +104,4 @@ mod model_selection_diagnostics_tests {
         assert!(!encoded.contains("SYNTHETIC_SECRET"));
         assert!(!encoded.contains("private option"));
     }
-
 }

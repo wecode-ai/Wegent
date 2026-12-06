@@ -259,6 +259,8 @@ where
                     .and_then(Value::as_str)
                     .unwrap_or("<missing>")
                     .to_owned();
+                let app_fork =
+                    config.device_type == "app" && method == "runtime.tasks.fork_at_turn";
                 if config.device_type == "app" {
                     // Scoped grants are issued by the Backend after validating the caller.
                     let access_scope = payload.get("appTaskAccessScope").and_then(Value::as_str);
@@ -277,6 +279,12 @@ where
                     };
                     if let Err(error) = remote_task_access.authorize(consent_method, access_scope) {
                         return Some(runtime_error_response(error));
+                    }
+                    if app_fork && payload["appForkOwnerUserId"].as_i64().is_none() {
+                        return Some(runtime_error_response(AppIpcError::new(
+                            "permission_denied",
+                            "A verified App fork route is required",
+                        )));
                     }
                 }
                 let request_id = payload
@@ -302,6 +310,7 @@ where
                             && payload.get("personalRuntimeContinuationUserId").is_some()));
                     let compiled = payload.get("compiledContinuation").is_some();
                     let result = if role_result
+                        || app_fork
                         || control
                         || compiled
                         || payload.get("modelBinding").is_some()
@@ -337,9 +346,18 @@ where
                                         binding,
                                     )
                                 } else {
-                                    handler
-                                        .handle_socket_runtime_rpc(payload, backend_url, binding)
-                                        .await
+                                    let request = handler.handle_socket_runtime_rpc(
+                                        payload,
+                                        backend_url,
+                                        binding,
+                                    );
+                                    if app_fork {
+                                        crate::runtime_work::remote_task_access::REMOTE_FORK_ACCESS
+                                            .scope(remote_task_access, request)
+                                            .await
+                                    } else {
+                                        request.await
+                                    }
                                 }
                             }
                             None => Err(AppIpcError::new(

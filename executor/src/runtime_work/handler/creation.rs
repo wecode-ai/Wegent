@@ -3,7 +3,7 @@ use super::*;
 
 mod cloud_options;
 mod models;
-pub(super) use models::codex_runtime_model_config;
+pub(super) use models::{codex_runtime_model_config, CreationModelProfiles};
 #[cfg(test)]
 mod tests;
 

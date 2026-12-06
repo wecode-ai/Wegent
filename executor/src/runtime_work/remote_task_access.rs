@@ -15,7 +15,24 @@ use crate::local::app_ipc::AppIpcError;
 
 use super::store::atomic_write_file;
 
-static CHANGED: OnceLock<Mutex<HashMap<PathBuf, Weak<Notify>>>> = OnceLock::new();
+static ACCESS_STATES: OnceLock<Mutex<HashMap<PathBuf, Weak<AccessState>>>> = OnceLock::new();
+
+tokio::task_local! {
+    pub(crate) static REMOTE_FORK_ACCESS: RemoteTaskAccess;
+}
+
+#[derive(Default)]
+struct AccessState {
+    changed: Notify,
+    revision: Mutex<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PreparedConsent {
+    Pending,
+    Denied,
+    Enabled(u64),
+}
 
 pub(crate) const TASK_METHODS: &[&str] = &[
     "runtime.tasks.open_platform_task",
@@ -34,6 +51,7 @@ pub(crate) const TASK_METHODS: &[&str] = &[
     "runtime.tasks.goal.get",
     "runtime.tasks.goal.set",
     "runtime.tasks.goal.clear",
+    "runtime.tasks.fork_at_turn",
     "runtime.worktrees.capabilities",
     "runtime.worktrees.preflight",
     "runtime.workspace.read",
@@ -52,7 +70,7 @@ pub(crate) const TASK_METHODS: &[&str] = &[
 #[derive(Clone)]
 pub(crate) struct RemoteTaskAccess {
     path: PathBuf,
-    changed: Arc<Notify>,
+    state: Arc<AccessState>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -67,20 +85,20 @@ impl RemoteTaskAccess {
     }
 
     pub(crate) fn new(path: PathBuf) -> Self {
-        let mut notifications = CHANGED
+        let mut states = ACCESS_STATES
             .get_or_init(Default::default)
             .lock()
-            .expect("remote task access notifications poisoned");
-        notifications.retain(|_, notification| notification.strong_count() > 0);
-        let changed = notifications
+            .expect("remote task access states poisoned");
+        states.retain(|_, state| state.strong_count() > 0);
+        let state = states
             .get(&path)
             .and_then(Weak::upgrade)
             .unwrap_or_else(|| {
-                let notification = Arc::new(Notify::new());
-                notifications.insert(path.clone(), Arc::downgrade(&notification));
-                notification
+                let state = Arc::new(AccessState::default());
+                states.insert(path.clone(), Arc::downgrade(&state));
+                state
             });
-        Self { path, changed }
+        Self { path, state }
     }
 
     pub(crate) fn read(&self) -> Result<Value, AppIpcError> {
@@ -100,18 +118,50 @@ impl RemoteTaskAccess {
             == Some(true)
     }
 
+    pub(crate) fn prepare_consent(&self) -> PreparedConsent {
+        let revision = match self.state.revision.lock() {
+            Ok(revision) => *revision,
+            Err(_) => return PreparedConsent::Denied,
+        };
+        let enabled = self.enabled();
+        match self.state.revision.try_lock() {
+            Ok(current) if *current != revision => PreparedConsent::Pending,
+            Ok(_) if enabled => PreparedConsent::Enabled(revision),
+            Ok(_) | Err(std::sync::TryLockError::Poisoned(_)) => PreparedConsent::Denied,
+            Err(std::sync::TryLockError::WouldBlock) => PreparedConsent::Pending,
+        }
+    }
+
+    pub(crate) fn consent_is_current(&self, revision: u64) -> bool {
+        // Called with the native writer held. A concurrent settings update
+        // must release that writer and prepare a fresh consent snapshot.
+        self.state
+            .revision
+            .try_lock()
+            .is_ok_and(|current| *current == revision)
+    }
+
     pub(crate) fn update(&self, params: Value) -> Result<Value, AppIpcError> {
         let settings = serde_json::from_value::<Settings>(params)
             .map_err(|error| AppIpcError::new("invalid_params", error.to_string()))?;
         let bytes =
             serde_json::to_vec(&settings).map_err(|error| access_error(error.to_string()))?;
-        atomic_write_file(&self.path, &bytes).map_err(|error| access_error(error.to_string()))?;
-        self.changed.notify_one();
+        {
+            let mut revision = self
+                .state
+                .revision
+                .lock()
+                .map_err(|_| access_error("remote task access state poisoned".to_owned()))?;
+            let result = atomic_write_file(&self.path, &bytes);
+            *revision = revision.wrapping_add(1);
+            result.map_err(|error| access_error(error.to_string()))?;
+        }
+        self.state.changed.notify_one();
         Ok(json!({"enabled": settings.enabled}))
     }
 
     pub(crate) async fn changed(&self) {
-        self.changed.notified().await;
+        self.state.changed.notified().await;
     }
 
     pub(crate) fn authorize(
@@ -211,6 +261,32 @@ mod tests {
         assert!(existing_reader
             .authorize("runtime.tasks.send", None)
             .is_err());
+    }
+
+    #[test]
+    fn prepared_fork_consent_is_invalidated_by_local_updates() {
+        let root = tempfile::tempdir().unwrap();
+        let writer = RemoteTaskAccess::new(root.path().join("settings.json"));
+        let reader = RemoteTaskAccess::new(writer.path.clone());
+        assert_eq!(reader.prepare_consent(), PreparedConsent::Denied);
+        writer.update(json!({"enabled": true})).unwrap();
+        let PreparedConsent::Enabled(revision) = reader.prepare_consent() else {
+            panic!("consent should be enabled");
+        };
+        assert!(reader.consent_is_current(revision));
+
+        // The native writer must retry instead of waiting for a settings write.
+        let update = writer.state.revision.lock().unwrap();
+        assert!(!reader.consent_is_current(revision));
+        drop(update);
+        writer.update(json!({"enabled": false})).unwrap();
+        assert!(!reader.consent_is_current(revision));
+        assert_eq!(reader.prepare_consent(), PreparedConsent::Denied);
+
+        writer.update(json!({"enabled": true})).unwrap();
+        assert!(!reader.consent_is_current(revision));
+        fs::write(&writer.path, "invalid").unwrap();
+        assert_eq!(reader.prepare_consent(), PreparedConsent::Denied);
     }
 
     #[test]

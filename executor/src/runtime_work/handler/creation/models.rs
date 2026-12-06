@@ -1,5 +1,12 @@
 //! Model credentials enter only through the authenticated desktop IPC channel.
 use super::*;
+use std::collections::HashMap;
+
+#[derive(Default)]
+pub(in super::super) struct CreationModelProfiles {
+    rows: Vec<Value>,
+    by_runtime: HashMap<String, HashMap<String, usize>>,
+}
 
 pub(in super::super) fn codex_runtime_model_config(
     name: &str,
@@ -74,14 +81,18 @@ impl RuntimeWorkRpcHandler {
         let profiles = payload["profiles"]
             .as_array()
             .ok_or_else(|| creation_error("Model profiles must be an array"))?;
-        let mut identities = HashSet::new();
-        for profile in profiles {
+        let mut by_runtime = HashMap::<String, HashMap<String, usize>>::new();
+        for (index, profile) in profiles.iter().enumerate() {
             let runtime = profile["runtime"].as_str().unwrap_or_default();
             let name = profile["modelName"].as_str().unwrap_or_default();
             if !matches!(runtime, "codex" | "claude_code")
                 || name.trim().is_empty()
                 || !profile["modelConfig"].is_object()
-                || !identities.insert((runtime, name))
+                || by_runtime
+                    .entry(runtime.to_owned())
+                    .or_default()
+                    .insert(name.to_owned(), index)
+                    .is_some()
             {
                 return Err(creation_error(
                     "Invalid or duplicate creation model profile",
@@ -91,7 +102,10 @@ impl RuntimeWorkRpcHandler {
         *self
             .creation_model_profiles
             .lock()
-            .map_err(|_| creation_error("Model registry unavailable"))? = profiles.clone();
+            .map_err(|_| creation_error("Model registry unavailable"))? = CreationModelProfiles {
+            rows: profiles.clone(),
+            by_runtime,
+        };
         Ok(json!({"success":true,"count":profiles.len()}))
     }
 
@@ -99,12 +113,126 @@ impl RuntimeWorkRpcHandler {
         self.creation_model_profiles
             .lock()
             .map(|profiles| {
-                profiles.iter().map(|profile| json!({
+                profiles.rows.iter().map(|profile| json!({
             "runtime":profile["runtime"],"modelName":profile["modelName"],"modelType":"runtime",
             "label":profile["label"],"source":"model_interface"
         })).collect()
             })
             .unwrap_or_default()
+    }
+
+    pub(in super::super) async fn resolve_fork_model_config(
+        &self,
+        selection: &Value,
+        saved_selection: Option<&Value>,
+        inherited: &Value,
+        connection: &ConnectionConfig,
+    ) -> Result<(Value, bool), AppIpcError> {
+        let name = selection["modelName"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| creation_error("Model name is required"))?;
+        let model_type = selection["modelType"].as_str().unwrap_or("runtime");
+        if model_type != "runtime" {
+            // An identical Cloud identity can reuse configuration only with this
+            // installation's current gateway credential.
+            let gateway = crate::agents::runtime_capabilities::api_url(
+                &connection.backend_url,
+                "/api/runtime-work/llm-responses-proxy",
+            )
+            .ok();
+            let inherited = if inherited["api_key"].as_str() == Some(connection.auth_token.as_str())
+                && gateway
+                    .as_deref()
+                    .is_some_and(|gateway| inherited["base_url"] == gateway)
+            {
+                inherited
+            } else {
+                &Value::Null
+            };
+            return self
+                .creation_model_config("codex", selection, inherited)
+                .await
+                .map(|config| (config, false));
+        }
+
+        let provider = selected_native_provider(selection);
+        let saved_provider = saved_selection.and_then(selected_native_provider);
+        let inherited_identity = inherited
+            .get("wework_local_model_id")
+            .unwrap_or(&inherited["model_id"]);
+        let matches_saved_model = saved_selection.is_some_and(|saved| {
+            saved["modelName"] == name
+                && saved["modelType"].as_str().unwrap_or("runtime") == "runtime"
+        }) && saved_provider == provider
+            && inherited_identity == name
+            && provider.is_none_or(|provider| inherited["model_provider"] == provider)
+            && inherited["wework_model_kind"] != "cloud";
+        if matches_saved_model {
+            // Saved local references still go through the usual credential refresh.
+            return Ok((inherited.clone(), false));
+        }
+        let profile = self
+            .creation_model_profile("codex", name)?
+            .filter(|config| provider.is_none_or(|provider| config["model_provider"] == provider));
+        if name.starts_with("local-model:") {
+            let provider = provider.or_else(|| profile.as_ref()?.get("model_provider")?.as_str());
+            return self
+                .resolve_fork_local_runner_model(name, provider)?
+                .map(|config| (config, true))
+                .ok_or_else(|| {
+                    creation_error(
+                        "Selected model is unavailable on this device; refresh the Wework model catalog",
+                    )
+                });
+        }
+        if let Some(config) = profile {
+            return Ok((config, false));
+        }
+
+        // Codex discovery only exposes model/list. Keep the user-selected model
+        // lookup on this runtime and skip the multi-runtime catalog and merge.
+        let catalog = self
+            .list_codex_models(json!({"includeHidden": false}))
+            .await?;
+        let configs: Vec<_> = catalog["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|model| {
+                model.get("model").unwrap_or(&model["id"]) == name
+                    && model["hidden"] != true
+                    && model["providerId"].is_string()
+                    && provider.is_none_or(|provider| model["providerId"] == provider)
+            })
+            .map(|model| codex_runtime_model_config(name, &model["providerId"], &Value::Null))
+            .take(2)
+            .collect();
+        match configs.as_slice() {
+            [config] => Ok((config.clone(), false)),
+            [] => Err(creation_error(
+                "Selected model is unavailable on this device; refresh the Wework model catalog",
+            )),
+            _ => Err(creation_error(
+                "Model provider is ambiguous; select an exact provider",
+            )),
+        }
+    }
+
+    fn creation_model_profile(
+        &self,
+        runtime: &str,
+        name: &str,
+    ) -> Result<Option<Value>, AppIpcError> {
+        let profiles = self
+            .creation_model_profiles
+            .lock()
+            .map_err(|_| creation_error("Model registry unavailable"))?;
+        Ok(profiles
+            .by_runtime
+            .get(runtime)
+            .and_then(|models| models.get(name))
+            .map(|index| profiles.rows[*index]["modelConfig"].clone()))
     }
 
     pub(in super::super) async fn creation_model_config(
@@ -146,14 +274,7 @@ impl RuntimeWorkRpcHandler {
         if model_type != "runtime" {
             return Err(creation_error("Unsupported model type"));
         }
-        if let Some(config) = self
-            .creation_model_profiles
-            .lock()
-            .map_err(|_| creation_error("Model registry unavailable"))?
-            .iter()
-            .find(|profile| profile["runtime"] == runtime && profile["modelName"] == name)
-            .map(|profile| profile["modelConfig"].clone())
-        {
+        if let Some(config) = self.creation_model_profile(runtime, name)? {
             return Ok(config);
         }
         let catalog = self.runner_catalog().await?;
@@ -184,4 +305,11 @@ impl RuntimeWorkRpcHandler {
             &Value::Null,
         ))
     }
+}
+
+fn selected_native_provider(selection: &Value) -> Option<&str> {
+    selection
+        .pointer("/options/runnerModelProvider")
+        .or_else(|| selection.pointer("/options/codexProviderId"))
+        .and_then(Value::as_str)
 }

@@ -1153,6 +1153,17 @@ async function applyRuntimeModelOptions(
   )
 }
 
+export function runtimeForkAtTurnPayload(
+  data: RuntimeTaskForkRequest,
+  modelConfig?: Record<string, unknown>
+) {
+  return {
+    ...data,
+    taskId: data.source.taskId,
+    ...(modelConfig ? { modelConfig } : {}),
+  }
+}
+
 export async function materializeCodexTaskModelConfig(
   selection: ModelSelectionConfig | null | undefined,
   options: Pick<RuntimeWorkIpcOptions, 'cloudModelGateway' | 'resolveProxy'> = {},
@@ -3105,11 +3116,10 @@ export function createRuntimeWorkApiFromIpc(
           requireLocalCodexCatalog
         )
       }
-      return requestWithLocalDevice('runtime.tasks.fork_at_turn', {
-        ...data,
-        taskId: data.source.taskId,
-        ...(modelConfig ? { modelConfig } : {}),
-      })
+      return requestWithLocalDevice(
+        'runtime.tasks.fork_at_turn',
+        runtimeForkAtTurnPayload(data, modelConfig)
+      )
     },
   }
 }
