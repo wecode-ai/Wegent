@@ -19,11 +19,16 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from pydantic import ValidationError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer, load_only
 
 from app.core.config import settings
 from app.db.timezone import database_datetime_now
-from app.models.knowledge import DocumentIndexStatus, DocumentStatus, KnowledgeDocument
+from app.models.knowledge import (
+    INDEX_SUBMISSION_KEY,
+    DocumentIndexStatus,
+    DocumentStatus,
+    KnowledgeDocument,
+)
 from app.schemas.knowledge import DocumentProcessingError, DocumentProcessingStage
 from app.services.knowledge.external_refresh_snapshot import (
     advance_external_refresh_snapshot,
@@ -43,6 +48,84 @@ from shared.knowledge_module.index_state import (
     ACTIVE_INDEX_STATUSES as ACTIVE_INDEX_STATUS_VALUES,
 )
 from shared.telemetry.decorators import add_span_event, set_span_attribute, trace_sync
+
+_INDEX_REPLACEMENT_GENERATION = "_index_replacement_generation"
+
+
+def _index_replacement_started(document: KnowledgeDocument, generation: int) -> bool:
+    return (document.source_config or {}).get(
+        _INDEX_REPLACEMENT_GENERATION
+    ) == generation
+
+
+def _clear_index_replacement(document: KnowledgeDocument) -> None:
+    if _INDEX_REPLACEMENT_GENERATION in (document.source_config or {}):
+        config = dict(document.source_config)
+        config.pop(_INDEX_REPLACEMENT_GENERATION)
+        document.source_config = config
+
+
+def update_running_index(
+    db: Session, document_id: int, generation: int, event: str
+) -> str:
+    """Check the active Runtime attempt and lock the row only for updates."""
+    query = (
+        db.query(KnowledgeDocument)
+        .options(
+            load_only(
+                KnowledgeDocument.index_generation,
+                KnowledgeDocument.index_status,
+                KnowledgeDocument.source_config,
+            )
+        )
+        .filter(KnowledgeDocument.id == document_id)
+    )
+    if event == "replace":
+        query = query.with_for_update()
+    document = query.populate_existing().first()
+    if document is None:
+        return "document_not_found"
+    if (
+        document.index_generation != generation
+        or document.index_status != DocumentIndexStatus.INDEXING
+    ):
+        return "inactive_attempt"
+    if event == "replace":
+        if not _index_replacement_started(document, generation):
+            config = dict(document.source_config or {})
+            config[_INDEX_REPLACEMENT_GENERATION] = generation
+            document.source_config = config
+            document.is_active = False
+    elif event == "check" and not _index_replacement_started(document, generation):
+        return "inactive_attempt"
+    if event == "replace":
+        db.commit()
+    return "active"
+
+
+def read_index_heartbeat(
+    db: Session, document_id: int, generation: int
+) -> tuple[str, str | None]:
+    """Read the active submission without locking the document or loading its body."""
+    attempt = (
+        db.query(
+            KnowledgeDocument.index_status,
+            KnowledgeDocument.index_generation,
+            KnowledgeDocument.source_config[INDEX_SUBMISSION_KEY]
+            .as_string()
+            .label("submission_id"),
+        )
+        .filter_by(id=document_id)
+        .first()
+    )
+    if attempt is None:
+        return "document_not_found", None
+    if (
+        attempt.index_status != DocumentIndexStatus.INDEXING
+        or attempt.index_generation != generation
+    ):
+        return "inactive_attempt", None
+    return "active", attempt.submission_id
 
 
 def conversion_complete_statuses() -> list[DocumentIndexStatus]:
@@ -131,7 +214,6 @@ def _get_active_index_stale_reason_for(
         thresholds={
             "queued": settings.KNOWLEDGE_INDEX_STALE_QUEUED_SECONDS,
             "pending_conversion": settings.KNOWLEDGE_INDEX_STALE_PENDING_CONVERSION_SECONDS,
-            "indexing": settings.KNOWLEDGE_INDEX_STALE_INDEXING_SECONDS,
             "converting": settings.KNOWLEDGE_INDEX_STALE_CONVERTING_SECONDS,
         },
     )
@@ -222,7 +304,15 @@ def _prepare_document_index_enqueue(
 
     superseded_attachment_ids = None
     previous_snapshot_status = current_status
-    if decision.reason == "scheduled_after_stale_recovery" and capture_refresh_snapshot:
+    if _index_replacement_started(document, document.index_generation):
+        superseded_attachment_ids = finalize_external_refresh_snapshot(
+            document, generation=document.index_generation
+        )
+        previous_snapshot_status = DocumentIndexStatus.FAILED
+        _clear_index_replacement(document)
+    elif (
+        decision.reason == "scheduled_after_stale_recovery" and capture_refresh_snapshot
+    ):
         superseded_attachment_ids = restore_external_refresh_snapshot(
             document, generation=document.index_generation
         )
@@ -330,7 +420,7 @@ def mark_document_index_enqueue_failed(
 @trace_sync(
     span_name="knowledge.mark_document_index_started",
     tracer_name="knowledge.state_machine",
-    extract_attributes=lambda db, document_id, generation: {
+    extract_attributes=lambda db, document_id, generation, **_: {
         "knowledge.document_id": document_id,
         "knowledge.index_generation": generation,
     },
@@ -339,12 +429,15 @@ def mark_document_index_started(
     db: Session,
     document_id: int,
     generation: int,
+    *,
+    submission_id: str | None = None,
 ) -> IndexExecutionDecision:
     """Transition a queued generation into indexing state."""
     document = (
         db.query(KnowledgeDocument)
         .filter(KnowledgeDocument.id == document_id)
         .with_for_update()
+        .populate_existing()
         .first()
     )
     current_status = (
@@ -364,6 +457,11 @@ def mark_document_index_started(
         )
         return IndexExecutionDecision(False, decision.reason)
 
+    if submission_id is not None:
+        document.source_config = {
+            **(document.source_config or {}),
+            INDEX_SUBMISSION_KEY: submission_id,
+        }
     document.index_status = DocumentIndexStatus(decision.next_status)
     db.commit()
     _record_transition(
@@ -378,6 +476,44 @@ def mark_document_index_started(
         should_execute=True,
         reason="started",
     )
+
+
+def check_document_index_start(
+    db: Session, document_id: int, generation: int
+) -> IndexExecutionDecision:
+    """Preflight lease creation without taking a document row lock."""
+    row = (
+        db.query(KnowledgeDocument.index_status, KnowledgeDocument.index_generation)
+        .filter_by(id=document_id)
+        .first()
+    )
+    snapshot = (
+        IndexStateSnapshot(
+            _status_value(row.index_status) or "not_indexed", row.index_generation or 0
+        )
+        if row is not None
+        else None
+    )
+    decision = decide_index_transition(snapshot, event="start", generation=generation)
+    return IndexExecutionDecision(decision.accepted, decision.reason)
+
+
+def requeue_unaccepted_index(db: Session, document_id: int, generation: int) -> bool:
+    """Return a rejected submission to its queue without advancing the generation."""
+    updated = (
+        db.query(KnowledgeDocument)
+        .filter_by(
+            id=document_id,
+            index_generation=generation,
+            index_status=DocumentIndexStatus.INDEXING,
+        )
+        .update(
+            {KnowledgeDocument.index_status: DocumentIndexStatus.QUEUED},
+            synchronize_session=False,
+        )
+    )
+    db.commit()
+    return bool(updated)
 
 
 def _finalize_external_source_on_success(
@@ -430,7 +566,7 @@ def _cleanup_external_refresh_attachments(
 @trace_sync(
     span_name="knowledge.mark_document_index_succeeded",
     tracer_name="knowledge.state_machine",
-    extract_attributes=lambda db, document_id, generation, chunks=None, chunk_storage_enabled=False: {
+    extract_attributes=lambda db, document_id, generation, chunks=None, chunk_storage_enabled=False, **_: {
         "knowledge.document_id": document_id,
         "knowledge.index_generation": generation,
         "knowledge.chunk_storage_enabled": chunk_storage_enabled,
@@ -443,6 +579,7 @@ def mark_document_index_succeeded(
     *,
     chunks: Optional[dict] = None,
     chunk_storage_enabled: bool = False,
+    locked_document: KnowledgeDocument | None = None,
 ) -> bool:
     """Persist a successful indexing result for the active generation.
 
@@ -450,10 +587,9 @@ def mark_document_index_succeeded(
     latest successful import time.
     """
     document = (
-        db.query(KnowledgeDocument)
-        .filter(KnowledgeDocument.id == document_id)
-        .with_for_update()
-        .first()
+        locked_document
+        if locked_document is not None
+        else lock_index_document(db, document_id)
     )
     decision = decide_index_transition(
         _index_snapshot(document), event="success", generation=generation
@@ -472,6 +608,7 @@ def mark_document_index_succeeded(
         document,
         generation=generation,
     )
+    _clear_index_replacement(document)
     document.index_status = DocumentIndexStatus(decision.next_status)
     document.is_active = True
     document.status = DocumentStatus.ENABLED
@@ -516,29 +653,16 @@ def mark_document_index_succeeded(
     return True
 
 
-def _load_active_index_attempt(
-    db: Session, document_id: int, generation: int
-) -> Optional[KnowledgeDocument]:
-    """Lock the document when this attempt still owns the active generation.
-
-    Returns ``None`` after rolling back when the attempt lost its write right
-    (the document is gone, or a newer generation took over), so no caller ever
-    finalizes a state it no longer owns.
-    """
-    document = (
+def lock_index_document(db: Session, document_id: int) -> KnowledgeDocument | None:
+    """Lock indexing metadata without transferring the stored chunk contents."""
+    return (
         db.query(KnowledgeDocument)
+        .options(defer(KnowledgeDocument.chunks))
         .filter(KnowledgeDocument.id == document_id)
         .with_for_update()
         .populate_existing()
         .first()
     )
-    decision = decide_index_transition(
-        _index_snapshot(document), event="failure", generation=generation
-    )
-    if not decision.accepted:
-        db.rollback()
-        return None
-    return document
 
 
 def _persist_attempt_failure(
@@ -608,6 +732,9 @@ def mark_document_index_failed(
     error: Optional[DocumentProcessingError] = None,
     preserve_active_sync_index: bool = False,
     require_stale: bool = False,
+    expired_index_lease: bool = False,
+    expected_submission_id: str | None = None,
+    locked_document: KnowledgeDocument | None = None,
 ) -> bool:
     """Persist a failed processing result for the active generation.
 
@@ -617,12 +744,31 @@ def mark_document_index_failed(
     and a copy whose last successful body is still attached keeps that body's
     index while only the source's own health moves.
     """
-    document = _load_active_index_attempt(db, document_id, generation)
-    if document is None:
+    document = (
+        locked_document
+        if locked_document is not None
+        else lock_index_document(db, document_id)
+    )
+    decision = decide_index_transition(
+        _index_snapshot(document), event="failure", generation=generation
+    )
+    if not decision.accepted:
+        db.rollback()
         return False
     # A scanner's snapshot may expire before a worker advances this attempt.
     # Recheck the current timeout while holding the existing document row lock.
-    if require_stale and _get_active_index_stale_reason(document) is None:
+    if expired_index_lease and (
+        document.index_status != DocumentIndexStatus.INDEXING
+        or (document.source_config or {}).get(INDEX_SUBMISSION_KEY)
+        != expected_submission_id
+    ):
+        db.rollback()
+        return False
+    if (
+        require_stale
+        and not expired_index_lease
+        and _get_active_index_stale_reason(document) is None
+    ):
         db.rollback()
         return False
 
@@ -630,11 +776,18 @@ def mark_document_index_failed(
         generation=generation,
         stage=DocumentProcessingStage.SYSTEM,
     )
-    cleanup_attachment_ids = restore_external_refresh_snapshot(
-        document,
-        generation=generation,
-    )
-    snapshot_restored = cleanup_attachment_ids is not None
+    replacement_started = _index_replacement_started(document, generation)
+    if replacement_started:
+        cleanup_attachment_ids = finalize_external_refresh_snapshot(
+            document, generation=generation
+        )
+        _clear_index_replacement(document)
+        document.is_active = False
+    else:
+        cleanup_attachment_ids = restore_external_refresh_snapshot(
+            document, generation=generation
+        )
+    snapshot_restored = not replacement_started and cleanup_attachment_ids is not None
     external = document.external_source_config
     sync = external.get("sync")
     has_active_sync_index = bool(
@@ -671,7 +824,8 @@ def mark_document_index_failed(
         else:
             document.index_status = DocumentIndexStatus.FAILED
     if document.has_external_identity and (
-        snapshot_restored
+        replacement_started
+        or snapshot_restored
         or has_active_sync_index
         or keeps_served_body
         or persisted_error.code

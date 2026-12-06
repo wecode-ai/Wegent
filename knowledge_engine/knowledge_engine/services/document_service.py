@@ -10,6 +10,7 @@ from knowledge_engine.index.indexer import DocumentIndexer
 from knowledge_engine.ingestion.pipeline import IngestionPreparation, prepare_ingestion
 from knowledge_engine.storage.base import BaseStorageBackend
 from knowledge_engine.storage.chunk_metadata import ChunkMetadata
+from knowledge_engine.storage.index_writes import IndexReplacement
 from shared.knowledge_module import (
     DocumentChunkMetadata,
     build_document_chunk_metadata,
@@ -81,6 +82,7 @@ class DocumentService:
         embed_model,
         user_id: int,
         splitter_config: dict | None = None,
+        replacement: IndexReplacement | None = None,
     ) -> Dict:
         """Split, embed and store content under an already-built identity.
 
@@ -96,6 +98,7 @@ class DocumentService:
             embed_model,
             user_id,
             splitter_config,
+            replacement,
         )
         return finalize_index_result(result, metadata)
 
@@ -137,6 +140,7 @@ class DocumentService:
         embed_model,
         user_id: int,
         splitter_config: dict | None,
+        replacement: IndexReplacement | None = None,
     ) -> Dict:
         ingestion_preparation = self._prepare_ingestion(
             splitter_config,
@@ -155,6 +159,7 @@ class DocumentService:
             file_extension=file_extension,
             chunk_metadata=_to_chunk_metadata(metadata),
             user_id=user_id,
+            replacement=replacement,
         )
 
     def _index_from_file_sync(
