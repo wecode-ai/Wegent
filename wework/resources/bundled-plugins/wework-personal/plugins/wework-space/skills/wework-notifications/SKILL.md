@@ -1,6 +1,6 @@
 ---
 name: wework-notifications
-description: Send Wework in-app notifications when a user requests an alert, greeting, or automation notification. Works in ordinary conversations without a project or board, with optional project links and delivery to connected IM sessions.
+description: Send requested Wework alerts, greetings and automation notifications, with optional project links and connected IM delivery.
 ---
 
 # Wework notifications

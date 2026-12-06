@@ -1,6 +1,6 @@
 ---
 name: conversations
-description: 'Control personal Wework tasks (个人任务) and conversations (会话), archive recovery, goals, supervisors, models, runtime state and schedules. For project Issues (事项), use wework-space instead. Use for missing or accidentally deleted personal tasks.'
+description: Manage Wework personal tasks (个人任务), conversations (会话), archive recovery, goals, supervisors, models, runtime and schedules. For project Issues, use wework-space.
 ---
 
 Wework control routing:

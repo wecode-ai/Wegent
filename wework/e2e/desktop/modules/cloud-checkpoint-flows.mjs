@@ -1025,6 +1025,15 @@ async function verifyCloudCheckpoint({
             assert.equal(ack.ok, false, 'Cloud Runtime must reject the duplicate recovery')
             return { success: ack.ok, code: ack.error?.code, error: ack.error?.message }
           },
+          async requestTaskReceipt(method, params) {
+            const ack = await requestAck(method, params, CLOUD_DEVICE_ID)
+            assert.equal(ack.ok, false, 'Cloud Runtime must preserve the rejection ACK')
+            const receipt = ack.error?.details?.taskReceipt
+            assert.ok(receipt, 'Cloud Runtime did not preserve the Executor task receipt')
+            assert.equal(ack.error.code, receipt.code ?? 'runtime_rpc_failed')
+            assert.equal(ack.error.message, receipt.error)
+            return receipt
+          },
           userId: owner.id,
         })
       )

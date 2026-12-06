@@ -247,20 +247,8 @@ async function emitRuntimeRequest<T>(
           return;
         }
         if (ack.ok === false || ack.error) {
-          const receipt = ack.error?.details?.guidanceReceipt;
-          if (
-            method === "runtime.tasks.guidance" &&
-            ack.ok === false &&
-            ack.error?.code === "no_active_turn" &&
-            receipt &&
-            typeof receipt === "object" &&
-            "code" in receipt &&
-            receipt.code === ack.error.code &&
-            "accepted" in receipt &&
-            receipt.accepted === false &&
-            "success" in receipt &&
-            receipt.success === false
-          ) {
+          const receipt = readRejectedTaskReceipt(method, ack);
+          if (receipt) {
             resolve(receipt as T);
             return;
           }
@@ -379,6 +367,38 @@ function resolveRelayTimeoutSeconds(
     return Math.ceil(ACK_TIMEOUT_MS / 1000);
   }
   return Math.min(Math.ceil(requested), MAX_COMMAND_TIMEOUT_SECONDS);
+}
+
+function readRejectedTaskReceipt(
+  method: string,
+  ack: RuntimeIpcAck<unknown>,
+): object | undefined {
+  if (ack.ok !== false || !ack.error) return undefined;
+  const { code, message, details } = ack.error;
+  const receipt =
+    method === "runtime.tasks.guidance" && code === "no_active_turn"
+      ? details?.guidanceReceipt
+      : method === "runtime.tasks.rollback" || method === "runtime.tasks.compact"
+        ? details?.taskReceipt
+        : undefined;
+  if (
+    !receipt ||
+    typeof receipt !== "object" ||
+    !("accepted" in receipt) ||
+    receipt.accepted !== false ||
+    !("success" in receipt) ||
+    receipt.success !== false ||
+    !("taskId" in receipt) ||
+    typeof receipt.taskId !== "string" ||
+    !receipt.taskId ||
+    !("error" in receipt) ||
+    typeof receipt.error !== "string" ||
+    receipt.error.trim() !== message ||
+    ("code" in receipt ? receipt.code : "runtime_rpc_failed") !== code
+  ) {
+    return undefined;
+  }
+  return receipt;
 }
 
 function formatRuntimeIpcError(ack: RuntimeIpcAck<unknown>): string {
