@@ -333,6 +333,25 @@ fn app_worktree_response_uses_the_verified_installation_identity() {
 }
 
 #[test]
+fn compact_resolves_account_proxy_only_for_remote_model_payloads() {
+    let method = "runtime.tasks.compact";
+    let payload = json!({"taskId": "task", "modelConfig": {"base_url": "http://provider"}});
+    for device_type in [DeviceType::Cloud, DeviceType::Remote] {
+        assert!(needs_account_runtime_proxy(device_type, method, &payload));
+    }
+    assert!(!needs_account_runtime_proxy(
+        DeviceType::App,
+        method,
+        &payload
+    ));
+    assert!(!needs_account_runtime_proxy(
+        DeviceType::Cloud,
+        method,
+        &json!({"taskId": "task"}),
+    ));
+}
+
+#[test]
 fn model_configs_nested_in_the_payload_receive_the_account_proxy() {
     let mut payload = json!({
         "modelConfig": {"base_url": "http://provider"},
