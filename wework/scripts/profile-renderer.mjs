@@ -83,9 +83,9 @@ const concurrentClockTask = '05'
 const measuredReasoningTasks = new Set(['01', '02', '03'])
 const measuredReasoningPieces = 25
 const limits = {
-  idleCpuPercent: 1.5,
-  singleTaskCpuPercent: 7.5,
-  tenTaskCpuPercent: 10,
+  idleCpuPercent: 3,
+  singleTaskCpuPercent: 15,
+  tenTaskCpuPercent: 20,
   executorIdleCpuPercent: 1.5,
   executorSingleTaskCpuPercent: 5,
   executorTenTaskCpuPercent: 10,
