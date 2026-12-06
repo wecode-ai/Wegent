@@ -139,7 +139,11 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     return response.json()
   }
   const observed = []
-  async function verifyTeamFollowup(control, { deviceId, project, rpc, label }, team) {
+  async function verifyTeamFollowup(
+    control,
+    { deviceId, bindingDeviceId = deviceId, project, rpc, label },
+    team
+  ) {
     const initial = `${TEAM_TURN}_${label}_INITIAL`
     const followUp = `${TEAM_TURN}_${label}_FOLLOW_UP`
     const resource = { kind: 'agent', id: team.id }
@@ -202,7 +206,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     )
     const taskId = binding.task_id
     assert.ok(taskId)
-    assert.equal(binding.device_id, deviceId, label + ': Issue must bind the selected Executor')
+    assert.equal(binding.device_id, bindingDeviceId, label + ': Issue must bind the selected Executor')
     const address = { deviceId, taskId, workspacePath: project.workspace_path }
     const readTask = async () => {
       const snapshot = await rpc('runtime.tasks.get', { taskId, address })
@@ -1035,12 +1039,17 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         workspace_path: workspacePath,
       }
       await createSingleRootLocalProject(control, workspacePath, localProject.name, uiTimeoutMs)
+      const localRpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
+      const localIdentity = await localRpc('runtime.stand_in.device_identity', {})
+      assert.equal(localIdentity.deviceId, sourceDeviceId)
+      assert.ok(localIdentity.backendDeviceId, 'The local Executor must have a registered route')
       await verifyTeamFollowup(
         control,
         {
           deviceId: sourceDeviceId,
+          bindingDeviceId: localIdentity.backendDeviceId,
           project: localProject,
-          rpc: (method, params) => requestExecutor(control, method, params, uiTimeoutMs),
+          rpc: localRpc,
           label: 'LOCAL',
         },
         team
