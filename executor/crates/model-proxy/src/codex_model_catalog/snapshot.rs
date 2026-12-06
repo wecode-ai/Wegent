@@ -7,6 +7,7 @@ use super::*;
 /// An immutable catalog remains available until its native process has exited.
 pub struct ProcessCatalog {
     path: PathBuf,
+    custom_models_revision: [u8; 32],
 }
 
 impl ProcessCatalog {
@@ -14,9 +15,16 @@ impl ProcessCatalog {
         &self.path
     }
 
-    fn write(path: PathBuf, catalog: &Value) -> Result<Self, String> {
+    pub fn has_custom_models_revision(&self, revision: [u8; 32]) -> bool {
+        self.custom_models_revision == revision
+    }
+
+    fn write(path: PathBuf, catalog: &Value, custom_models: &[Value]) -> Result<Self, String> {
         write_json(&path, catalog)?;
-        Ok(Self { path })
+        Ok(Self {
+            path,
+            custom_models_revision: custom_models_revision(custom_models)?,
+        })
     }
 }
 
@@ -55,14 +63,17 @@ pub async fn prepare_process_catalog(
         return Ok(None);
     }
     let native = export_bundled_catalog(binary, home).await?;
-    let mut catalog = load_baseline_catalog_with_native(None, Some(&native)).await?;
+    let custom_models = read_custom_models();
+    let mut models = builtin_model_entries();
+    models.extend(custom_models.iter().cloned());
+    let mut catalog = load_baseline_catalog_with_native(None, Some(&native), models).await?;
     apply_catalog_overrides(&mut catalog, &read_catalog_overrides());
     append_catalog_vision_sidecars(&mut catalog);
     let path = home.join(format!(
         "wework-model-catalog-{}.json",
         uuid::Uuid::new_v4()
     ));
-    let snapshot = ProcessCatalog::write(path, &catalog)?;
+    let snapshot = ProcessCatalog::write(path, &catalog, &custom_models)?;
     log_executor_event(
         "codex router model catalog prepared",
         &[
@@ -113,7 +124,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("catalog.json");
         let catalog = json!({"models":[{"slug":"native", "base_instructions":"legacy", "model_messages":{"instructions_template":"完整原生指令\n".repeat(100_000),"permissions":{"read_only":"keep policy"}}}]});
-        let snapshot = ProcessCatalog::write(path.clone(), &catalog).unwrap();
+        let snapshot = ProcessCatalog::write(path.clone(), &catalog, &[]).unwrap();
         assert!(fs::metadata(snapshot.path()).unwrap().len() > 1_048_576);
         assert_eq!(
             serde_json::from_slice::<Value>(&fs::read(snapshot.path()).unwrap()).unwrap(),

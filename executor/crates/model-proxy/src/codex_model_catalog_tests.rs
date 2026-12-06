@@ -20,7 +20,7 @@ async fn rejects_malformed_catalog_without_replacing_it_with_base_models() {
     let mut catalog = json!({ "data": [] });
     let original = catalog.clone();
     assert!(
-        merge_base_models(&mut catalog, Some(&native_catalog_fixture()))
+        merge_base_models(&mut catalog, Some(&native_catalog_fixture()), base_models())
             .await
             .is_err()
     );
@@ -38,7 +38,7 @@ async fn rejects_uneditable_model_entries_before_merging() {
         let mut catalog = json!({"models": [model]});
         let original = catalog.clone();
         assert!(
-            merge_base_models(&mut catalog, Some(&native_catalog_fixture()))
+            merge_base_models(&mut catalog, Some(&native_catalog_fixture()), base_models())
                 .await
                 .is_err()
         );
@@ -57,7 +57,7 @@ async fn compatibility_catalogs_keep_tools_and_configured_windows_without_offici
         "max_context_window": 872_000,
     });
     let mut catalog = json!({"models": [official.clone()]});
-    merge_base_models(&mut catalog, Some(&native_catalog_fixture()))
+    merge_base_models(&mut catalog, Some(&native_catalog_fixture()), base_models())
         .await
         .unwrap();
     let models = catalog["models"].as_array().unwrap();
@@ -197,7 +197,7 @@ async fn native_defaults_preserve_the_canonical_template_permissions_and_metadat
     let permissions = json!({"danger_full_access":"native permission guidance"});
     let mut catalog = json!({"models":[{"slug":"native-template-fixture", "base_instructions":"legacy provider prompt", "model_messages":{"instructions_template":"canonical provider prompt", "permissions":permissions.clone()}, "context_window":500000}]});
     let original = catalog["models"][0].clone();
-    merge_base_models(&mut catalog, Some(&native_catalog_fixture()))
+    merge_base_models(&mut catalog, Some(&native_catalog_fixture()), base_models())
         .await
         .unwrap();
     let model = &catalog["models"][0];

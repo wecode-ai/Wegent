@@ -1233,6 +1233,17 @@ impl CodexAppServerClient {
         })
     }
 
+    pub(crate) async fn has_loaded_custom_models_revision(&self, revision: [u8; 32]) -> bool {
+        self.state
+            .lock()
+            .await
+            .process
+            .as_mut()
+            .is_some_and(|process| {
+                !process.has_exited() && process.child.has_custom_models_revision(revision)
+            })
+    }
+
     async fn existing_process(&self) -> Result<CodexAppServerHandle, String> {
         let mut state = self.state.lock().await;
         if state

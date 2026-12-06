@@ -192,7 +192,7 @@ pub fn vision_sidecar_catalog_model_id(base_model_id: &str) -> String {
     format!("{base_model_id}{VISION_SIDECAR_CATALOG_SUFFIX}")
 }
 
-pub fn write_custom_models(entries: &[Value]) -> Result<usize, String> {
+pub fn write_custom_models(entries: &[Value]) -> Result<Vec<Value>, String> {
     let entries = entries
         .iter()
         .cloned()
@@ -202,7 +202,12 @@ pub fn write_custom_models(entries: &[Value]) -> Result<usize, String> {
         validate_custom_model(entry)?;
     }
     write_custom_models_to(&custom_models_path(), &entries)?;
-    Ok(entries.len())
+    Ok(entries)
+}
+
+pub fn custom_models_revision(models: &[Value]) -> Result<[u8; 32], String> {
+    let bytes = serde_json::to_vec(models).map_err(|error| error.to_string())?;
+    Ok(Sha256::digest(bytes).into())
 }
 
 pub fn custom_model_slugs() -> Vec<String> {
@@ -650,12 +655,13 @@ fn configured_catalog_upstream() -> Option<(String, String)> {
 }
 
 async fn load_baseline_catalog(client_version: Option<&str>) -> Result<Value, String> {
-    load_baseline_catalog_with_native(client_version, None).await
+    load_baseline_catalog_with_native(client_version, None, base_models()).await
 }
 
 async fn load_baseline_catalog_with_native(
     client_version: Option<&str>,
     native: Option<&Value>,
+    models: Vec<Value>,
 ) -> Result<Value, String> {
     let mut catalog = match upstream_catalog(client_version).await {
         Ok(Some(catalog)) => catalog,
@@ -674,7 +680,7 @@ async fn load_baseline_catalog_with_native(
             }
         }
     };
-    merge_base_models(&mut catalog, native).await?;
+    merge_base_models(&mut catalog, native, models).await?;
     Ok(catalog)
 }
 
@@ -831,13 +837,17 @@ fn inherit_native_instructions(model: &mut Value, native: &Value) -> Result<(), 
     Ok(())
 }
 
-async fn merge_base_models(catalog: &mut Value, bundled: Option<&Value>) -> Result<(), String> {
+async fn merge_base_models(
+    catalog: &mut Value,
+    bundled: Option<&Value>,
+    models: Vec<Value>,
+) -> Result<(), String> {
     validate_catalog(catalog)?;
     let upstream_models = catalog
         .get_mut("models")
         .and_then(Value::as_array_mut)
         .ok_or_else(|| "Codex model catalog must contain a models array".to_owned())?;
-    let missing: Vec<_> = base_models()
+    let missing: Vec<_> = models
         .into_iter()
         .filter(|capability| {
             !upstream_models

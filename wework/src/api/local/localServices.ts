@@ -447,9 +447,17 @@ async function reconcilePendingLocalModelCatalog(
   tracker.key = reconciliationKey
   tracker.attemptedAt = now
   const reconciliation = (async () => {
-    await request('runtime.codex.catalog.custom.write', {
-      models: catalogModels.flatMap(model => (model.catalogEntry ? [model.catalogEntry] : [])),
-    })
+    const result = await request<{ alreadyLoaded?: boolean }>(
+      'runtime.codex.catalog.custom.write',
+      {
+        checkLoaded: true,
+        models: catalogModels.flatMap(model => (model.catalogEntry ? [model.catalogEntry] : [])),
+      }
+    )
+    if (result?.alreadyLoaded) {
+      markLocalModelCatalogReady(pendingCatalogModels)
+      return
+    }
     let restart = await request<{
       restarted?: boolean
       activeTaskCount?: number
