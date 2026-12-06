@@ -363,19 +363,20 @@ async function seedOfficialCatalog({ accountScope, deviceId, userDataDirectory }
   await writeFile(officialCatalogPath(userDataDirectory), `${JSON.stringify(snapshot)}\n`, 'utf8')
 }
 
-async function assertPrimaryComposerPlugin(control, pluginName) {
-  const diagnostics = JSON.parse(
-    await control.command('getComposerPluginInventoryDiagnostics', 'body')
+async function assertPrimaryComposerPlugin(control, workspacePath, pluginName) {
+  const snapshot = await requestExecutor(
+    control,
+    'runtime.composer.catalog.read',
+    { scope: 'workspace', workspacePath, runtime: 'codex', forceRefresh: true },
+    DEFAULT_STEP_TIMEOUT_MS
   )
   assert.ok(
-    diagnostics.sharedInventory.installedPlugins.some(
-      plugin => plugin.pluginKey === pluginName && plugin.enabled
+    snapshot.marketplaces.some(marketplace =>
+      marketplace.plugins.some(
+        plugin => plugin.name === pluginName && plugin.installed && plugin.enabled
+      )
     ),
-    `The primary composer lost local plugin membership: ${JSON.stringify(diagnostics)}`
-  )
-  assert.ok(
-    diagnostics.composerApps.some(app => app.id === `plugin:${pluginName}`),
-    `The primary composer lost its installed plugin: ${JSON.stringify(diagnostics)}`
+    `The runtime composer catalog lost the enabled installed plugin ${pluginName}`
   )
 }
 
@@ -487,7 +488,7 @@ async function verifyComposerPluginNetworkIsolation({
           `${error instanceof Error ? error.message : String(error)}; diagnostics=${JSON.stringify(diagnostics)}`
         )
       }
-      await assertPrimaryComposerPlugin(control, pluginName)
+      await assertPrimaryComposerPlugin(control, workspacePath, pluginName)
       await captureVerificationScreenshot(
         control,
         'plugins-00-composer-network-isolation.png',
@@ -550,7 +551,7 @@ async function verifyComposerPluginNetworkIsolation({
     assert.ok(catalogError.length < 500, 'Catalog error exposed a raw response body')
     assert.doesNotMatch(catalogError, /<html|<svg|<style/i)
     assert.equal(await readFile(catalogPath, 'utf8'), savedCatalog)
-    await assertPrimaryComposerPlugin(control, pluginName)
+    await assertPrimaryComposerPlugin(control, workspacePath, pluginName)
     await control.command('navigate', 'body', { value: '/' })
     await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR)
     await openComposerPluginPicker(control)
