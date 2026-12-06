@@ -664,31 +664,36 @@ CONNECTOR_SECRET_TOKEN = "do-not-leak"
             "mcp_servers.business.default_tools_approval_mode=\"approve\"".into(),
         ];
 
-        for (origin, mode, expected_browser) in [
+        for (origin, mode, expected_browser, expected_reviewer) in [
             (
                 json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"askBeforeAct":true}),
                 StandInPermissionMode::FullAccess,
                 "approve",
+                "auto_review",
             ),
             (
                 json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"askBeforeAct":false}),
                 StandInPermissionMode::FullAccess,
                 "approve",
+                "auto_review",
             ),
             (
                 json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"askBeforeAct":false}),
                 StandInPermissionMode::WorkspaceWrite,
                 "writes",
+                "auto_review",
             ),
             (
                 json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"askBeforeAct":true}),
                 StandInPermissionMode::ReadOnly,
                 "writes",
+                "auto_review",
             ),
             (
                 json!({"type":"connection_work","initiatedBy":"stand_in","sourceProvider":"@wegent/dsh-connection-git/github","askBeforeAct":false}),
                 StandInPermissionMode::FullAccess,
                 "writes",
+                "user",
             ),
         ] {
             let mut request: ExecutionRequest =
@@ -700,7 +705,7 @@ CONNECTOR_SECRET_TOKEN = "do-not-leak"
             let result =
                 stand_in_mcp_approval_overrides(&request, root.path(), &overrides, &Map::new())
                     .unwrap();
-            assert_eq!(native_reviewer(&request), Some("auto_review"));
+            assert_eq!(native_reviewer(&request), Some(expected_reviewer));
             assert!(result.contains(&format!(
                 "mcp_servers.wework_browser.default_tools_approval_mode=\"{expected_browser}\""
             )));
