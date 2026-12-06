@@ -127,6 +127,7 @@ export interface RightWorkspacePanelProps {
   initialFileSelection?: FileWorkspacePanelSelection | null
   fileTabs?: WorkspaceFileTabs
   onOpenFileTab?: OpenWorkspaceFileTab
+  onRetargetFileTab?: (tab: WorkspaceFileTabId, path: string) => void
   workspaceTargetError?: string | null
   review: RightWorkspaceReviewState
   planContent?: string | null

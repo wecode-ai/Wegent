@@ -753,9 +753,10 @@ async function verifyFilePanel(control, task, markerName, markerText) {
   })
 }
 
-async function verifyFileSidebarNavigation(control, secondName, secondText) {
+async function verifyFileSidebarNavigation(control, firstName, firstText, secondName, secondText) {
   const tabs = '[data-testid="right-workspace-tabs-viewport"] [role="tab"]'
-  const activeFilesTab = '[data-testid="right-workspace-file-tab"][aria-selected="true"]'
+  const filesTab = '[data-testid="right-workspace-file-tab"]'
+  const activeFilesTab = `${filesTab}[aria-selected="true"]`
   const activeFileTab =
     '[data-testid^="right-workspace-file-tab-"][role="tab"][aria-selected="true"]'
   const preview = '[data-testid="workspace-markdown-preview"]'
@@ -789,6 +790,31 @@ async function verifyFileSidebarNavigation(control, secondName, secondText) {
     text: secondText,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  assert.equal(Number(await control.command('getElementCount', tabs)), tabCount + 1)
+  await selectFile(firstName)
+  await control.command('waitFor', activeFileTab, {
+    text: firstName,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', preview, { text: firstText, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  assert.equal(
+    Number(await control.command('getElementCount', tabs)),
+    tabCount + 1,
+    'Browsing from a document tab must update that tab without opening another one'
+  )
+  await control.command('click', filesTab)
+  await control.command('waitFor', preview, {
+    text: secondText,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await selectFile(firstName, {
+    clickModifier: process.platform === 'darwin' ? 'Meta' : 'Control',
+  })
+  await control.command('waitFor', activeFileTab, {
+    text: firstName,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', preview, { text: firstText, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
   assert.equal(Number(await control.command('getElementCount', tabs)), tabCount + 1)
   const openedTabId = await control.command('getAttribute', activeFileTab, { value: 'data-testid' })
   await control.command('click', `[data-testid="${openedTabId}-close-button"]`)
@@ -857,7 +883,13 @@ async function verifyTools(context) {
   const secondMarkerText = 'Second worktree preview'
   await writeFile(join(task.workspacePath, secondMarkerName), `# ${secondMarkerText}\n`)
   await verifyFilePanel(context.control, task, markerName, markerText)
-  await verifyFileSidebarNavigation(context.control, secondMarkerName, secondMarkerText)
+  await verifyFileSidebarNavigation(
+    context.control,
+    markerName,
+    markerText,
+    secondMarkerName,
+    secondMarkerText
+  )
   await verifyGitPanel(context.control, markerName)
 
   const ideSelector = '[data-testid="open-code-server-titlebar-button"]'

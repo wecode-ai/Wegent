@@ -36,6 +36,7 @@ export interface FileWorkspacePanelProps {
   onSelectionChange?: (selection: FileWorkspacePanelSelection) => void
   onSelectWorkspaceTarget?: (target: WorkspaceTarget) => void
   onOpenFileTab?: OpenWorkspaceFileTab
+  documentTab?: boolean
 }
 
 export interface FileWorkspacePanelHandle {
@@ -54,6 +55,7 @@ export function FileWorkspacePanel({
   onSelectionChange,
   onSelectWorkspaceTarget,
   onOpenFileTab,
+  documentTab,
 }: FileWorkspacePanelProps) {
   const { t } = useTranslation('common')
   const targetDeviceId = target?.deviceId
@@ -195,7 +197,10 @@ export function FileWorkspacePanel({
             : undefined
         }
         canCopyContents={preview?.path === displayPath}
-        onSelect={source.selectFile}
+        onSelect={entry => {
+          if (documentTab && entry.isDirectory) source.openDirectory(entry)
+          else source.selectFile(entry)
+        }}
       >
         {previewTransitionVisible || (previewLoading && retainedPreview) || previewTransitioning ? (
           <span
