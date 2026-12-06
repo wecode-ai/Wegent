@@ -347,7 +347,7 @@ export function createStandInAssignmentFirstReview(workspacePath) {
     ) {
       const { userId, projectId } = params
       const roleId = `assignment-command-modes-${label}`
-      const tag = `assignment-command-modes-${label}-${process.pid}`
+      const tag = `assignment-cmd-${label}-${process.pid}`
       const initial = await rpc('runtime.stand_in.personal.get', { userId })
       const role = {
         ...standInRoleFixture(initial.executionDeviceId, roleId),
