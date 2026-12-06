@@ -168,9 +168,11 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
     const marker = `${MARKER}_${phase}`
     const subscription = (task, key) =>
       task.runtimeHandle?.connectionEventSubscriptions?.find(item => item.subscription_key === key)
-    const original = subscription((await getTask()).task, `${MARKER}_workflow`)
+    const { taskId } = (await getTask()).task
+    const readReceipt = key => readConversationEventReceipt(executorHome, taskId, key)
+    const original = readReceipt(`${MARKER}_workflow`)
     assert.equal(original?.status, 'delivered')
-    assert.ok(original.operation_id)
+    assert.ok(original.operationId)
 
     await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
       value: `${marker} 通过另一条监听核对同一工作流结果。`,
@@ -183,7 +185,7 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
       'The second workflow subscription must be armed in the idle original thread',
       modelResponseTimeoutMs
     )
-    assert.notEqual(subscription(before, marker).observation_id, original.observation_id)
+    assert.notEqual(subscription(before, marker).observation_id, original.observationId)
     const beforeTurnId = before.executionState.turnId ?? before.executionState.latestTurnId
     assert.ok(beforeTurnId)
     const requestsBefore = modelRequests
@@ -195,7 +197,7 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
     })
     await saveEvents()
     const replay = await waitForValue(
-      async () => subscription((await getTask()).task, marker),
+      async () => readReceipt(marker),
       item => ['delivered', 'needs_attention', 'error'].includes(item?.status) && item,
       'The idle conversation must settle the duplicate workflow event',
       30000
@@ -203,10 +205,10 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
     const journal = JSON.parse(
       await readFile(join(executorHome, 'runtime-work/control-operations.json'), 'utf8')
     )
-    const receipt = journal.operations[replay.operation_id]
+    const receipt = journal.operations[replay.operationId]
     assert.equal(replay.status, 'delivered', JSON.stringify(receipt?.error ?? replay))
-    assert.equal(replay.error_code, null)
-    assert.notEqual(replay.operation_id, original.operation_id)
+    assert.equal(replay.errorCode, null)
+    assert.notEqual(replay.operationId, original.operation_id)
     assert.equal(receipt?.delivery_status, 'accepted')
     assert.equal(receipt.result.commandId, original.operation_id)
     await control.command('waitFor', '[data-testid="connection-event-status"]', { visible: false })

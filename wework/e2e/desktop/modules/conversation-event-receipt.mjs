@@ -10,7 +10,9 @@ export function readConversationEventReceipt(executorHome, taskId, subscriptionK
     database.exec('PRAGMA busy_timeout=250')
     return database
       .prepare(
-        `SELECT status, json_extract(value, '$.operation_id') AS operationId
+        `SELECT status, json_extract(value, '$.operation_id') AS operationId,
+                json_extract(value, '$.observation_id') AS observationId,
+                json_extract(value, '$.error_code') AS errorCode
          FROM records
          WHERE section='operations' AND task=? AND json_extract(value, '$.subscription_key')=?`
       )
