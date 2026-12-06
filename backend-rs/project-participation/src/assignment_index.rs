@@ -144,11 +144,11 @@ fn index_insert_statements(required: &HashSet<String>) -> (String, String) {
 /// The caller has just inserted the Issue and its first assignment in this transaction.
 pub async fn initialize_first_assignment(
     tx: &mut impl MysqlTransaction,
+    required: &HashSet<String>,
     item_id: &str,
     assignment_id: &str,
 ) -> MysqlResult<()> {
-    let required = loop_node_storage::required_columns(tx).await?;
-    let (marker_insert, assignment_insert) = index_insert_statements(&required);
+    let (marker_insert, assignment_insert) = index_insert_statements(required);
     let active = index_id("active-assignment", assignment_id);
     tx.execute(
         &assignment_insert,

@@ -520,6 +520,7 @@ async fn initializes_nullable_and_sentinel_indexes_without_changing_assignment_e
             assert_eq!(stored["items"].as_array().unwrap().iter().find(|row| row["id"] == "12").unwrap()["dispatch_receipt"], receipt);
             assert_automation_maintains_index(&test_mysql).await;
             assert_explicit_issue_invitation_scope(&test_mysql).await;
+            assert_first_assignment_reuses_columns(&test_mysql).await;
             test_mysql
                 .execute("DROP TABLE loop_items", ())
                 .await
@@ -534,6 +535,57 @@ async fn initializes_nullable_and_sentinel_indexes_without_changing_assignment_e
         .unwrap();
     admin.close().await;
     result.unwrap();
+}
+
+async fn assert_first_assignment_reuses_columns(mysql: &MysqlService) {
+    use crate::background_jobs::project::{assignments, store};
+
+    let assignment = mysql
+        .with_transaction(async |tx| {
+            let columns = store::InsertColumns::load(tx).await?;
+            let issue_id = columns
+                .insert(tx, "task", json!({"id":"fresh-issue"}))
+                .await?;
+            let issue = store::locked(tx, "task", &issue_id).await?.unwrap();
+            let (_, before): (String, String) = tx
+                .fetch_one("SHOW SESSION STATUS LIKE 'Com_select'", ())
+                .await?;
+            let assignment = assignments::record_first_manual(
+                tx,
+                &columns,
+                &issue,
+                7,
+                ("agent", "42", "First agent"),
+                true,
+            )
+            .await?;
+            let (_, after): (String, String) = tx
+                .fetch_one("SHOW SESSION STATUS LIKE 'Com_select'", ())
+                .await?;
+            assert_eq!(
+                before, after,
+                "first assignment must reuse the Issue column metadata"
+            );
+            Ok(assignment)
+        })
+        .await
+        .unwrap();
+    let index: Vec<Option<String>> = mysql
+        .fetch_all(
+            "SELECT NULLIF(loop_item_id, '') FROM loop_items WHERE
+             parent_id = 'fresh-issue' AND resource_type = 'assignment_index'
+             ORDER BY loop_item_id",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(index, vec![None, Some(assignment.clone())]);
+    let listed = list_assignment_items(mysql, "fresh-issue", &reader())
+        .await
+        .unwrap();
+    let listed = crate::json_contract_tests::serialized(listed).unwrap();
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["items"][0]["id"], assignment);
 }
 
 async fn assert_explicit_issue_invitation_scope(mysql: &MysqlService) {

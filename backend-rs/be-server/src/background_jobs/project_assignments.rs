@@ -450,25 +450,67 @@ async fn insert_assignment(
     owner: i64,
     metadata: Value,
 ) -> brz_mysql::MysqlResult<String> {
-    store::insert(tx, "comment", json!({
+    store::insert(tx, "comment", assignment_comment(issue, owner, metadata)).await
+}
+
+fn assignment_comment(issue: &Node, owner: i64, metadata: Value) -> Value {
+    json!({
         "cloud_project_id":issue.cloud_project_id, "loop_item_id":issue.id,
         "created_by_user_id":owner, "updated_by_user_id":owner, "status":"active", "metadata":metadata
-    })).await
+    })
 }
 
 async fn append_assignment(
     tx: &mut impl MysqlTransaction,
     issue: &Node,
     owner: i64,
-    (kind, target, name): (&str, &str, &str),
+    target: (&str, &str, &str),
     notify: bool,
     trigger: &str,
     automation: &Value,
 ) -> brz_mysql::MysqlResult<String> {
-    insert_assignment(tx, issue, owner, json!({
+    insert_assignment(
+        tx,
+        issue,
+        owner,
+        assignment_metadata(target, notify, trigger, automation),
+    )
+    .await
+}
+
+fn assignment_metadata(
+    (kind, target, name): (&str, &str, &str),
+    notify: bool,
+    trigger: &str,
+    automation: &Value,
+) -> Value {
+    json!({
         "event_type":"assignment", "action":"assign", "target_type":kind, "target_id":target,
         "target_name":name, "workflow_step":"", "notify":notify, "trigger":trigger, "automation":automation
-    })).await
+    })
+}
+
+/// Append the first assignment to an Issue inserted by this transaction.
+pub(crate) async fn record_first_manual(
+    tx: &mut impl MysqlTransaction,
+    columns: &store::InsertColumns,
+    issue: &Node,
+    owner: i64,
+    target: (&str, &str, &str),
+    notify: bool,
+) -> brz_mysql::MysqlResult<String> {
+    let metadata = assignment_metadata(target, notify, "manual", &Value::Null);
+    let id = columns
+        .insert(tx, "comment", assignment_comment(issue, owner, metadata))
+        .await?;
+    wegent_project_participation::assignment_index::initialize_first_assignment(
+        tx,
+        &columns.required_columns(),
+        &issue.id,
+        &id,
+    )
+    .await?;
+    Ok(id)
 }
 
 pub(crate) async fn record_manual_human(
@@ -477,25 +519,20 @@ pub(crate) async fn record_manual_human(
     actor: i32,
     assignee: i32,
     notify: bool,
-    fresh_issue: bool,
+    fresh_issue_columns: Option<&store::InsertColumns>,
 ) -> brz_mysql::MysqlResult<String> {
     let (name,): (String,) = tx
         .fetch_one("SELECT user_name FROM users WHERE id=?", (assignee,))
         .await?;
     let target = assignee.to_string();
-    let (assignment, created) = if fresh_issue {
-        let id = append_assignment(
+    let (assignment, created) = if let Some(columns) = fresh_issue_columns {
+        let id = record_first_manual(
             tx,
+            columns,
             issue,
             i64::from(actor),
             ("human", &target, &name),
             notify,
-            "manual",
-            &Value::Null,
-        )
-        .await?;
-        wegent_project_participation::assignment_index::initialize_first_assignment(
-            tx, &issue.id, &id,
         )
         .await?;
         (id, true)
