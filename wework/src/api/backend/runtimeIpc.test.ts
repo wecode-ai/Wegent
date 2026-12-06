@@ -8,11 +8,7 @@ import {
   resetRuntimeTransportGates,
 } from '@/e2e/runtime-transport-gates'
 import { describe, expect, it, vi } from 'vitest'
-import {
-  createCloudRuntimeIpcClient,
-  resolveCloudRuntimeGuidance,
-  RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS,
-} from './runtimeIpc'
+import { createCloudRuntimeIpcClient, RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS } from './runtimeIpc'
 
 vi.mock('@wegent/chat-core', () => ({
   createCloudRuntimeIpcClient: vi.fn(() => ({ request: vi.fn(), dispose: vi.fn() })),
@@ -20,30 +16,6 @@ vi.mock('@wegent/chat-core', () => ({
 }))
 
 describe('desktop runtime IPC adapter', () => {
-  it('recovers the late-guidance business receipt from a failed Cloud ACK', async () => {
-    const error = Object.assign(new Error('no_active_turn: no active turn to guide'), {
-      code: 'no_active_turn',
-      responseMessage: 'no active turn to guide',
-    })
-
-    await expect(resolveCloudRuntimeGuidance(Promise.reject(error))).resolves.toEqual({
-      success: false,
-      accepted: false,
-      code: 'no_active_turn',
-      error: 'no active turn to guide',
-    })
-  })
-
-  it('preserves transport and permission errors when guiding a Cloud task', async () => {
-    const timeout = new Error('runtime.tasks.guidance timed out')
-    const forbidden = Object.assign(new Error('forbidden: no active turn to guide'), {
-      code: 'forbidden',
-    })
-
-    await expect(resolveCloudRuntimeGuidance(Promise.reject(timeout))).rejects.toBe(timeout)
-    await expect(resolveCloudRuntimeGuidance(Promise.reject(forbidden))).rejects.toBe(forbidden)
-  })
-
   it('uses the shared client with the desktop socket configuration and token', () => {
     const client = createCloudRuntimeIpcClient({
       socketBaseUrl: 'https://cloud.example.com',

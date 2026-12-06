@@ -36,7 +36,6 @@ import { ApiError, createHttpClient } from '@/api/http'
 import { createPluginApi } from '@/api/plugins'
 import {
   createCloudRuntimeIpcClient,
-  resolveCloudRuntimeGuidance,
   RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS,
 } from '@/api/backend/runtimeIpc'
 import { createExecutorClientFromApis } from '@/api/executorAccess'
@@ -86,7 +85,6 @@ import type {
   RuntimeRollbackRequest,
   RuntimeFileChangesRevertRequest,
   RuntimeGlobalIMNotificationUpdateRequest,
-  RuntimeGuidanceRequest,
   RuntimeIMNotificationPresenceUpdateRequest,
   RuntimeLocalProjectUpsertRequest,
   RuntimeSendRequest,
@@ -696,7 +694,7 @@ export function createHybridWorkbenchServices(
       cloudRuntimeApis.set(logicalDeviceId, { isAppDevice, api })
       return api
     }
-    const runtimeWorkApi = createRuntimeWorkApiFromIpc(
+    const api = createRuntimeWorkApiFromIpc(
       (method, params) => {
         const handle = params?.runtimeHandle as { wegentTeam?: { id?: number } } | undefined
         if (method === 'runtime.tasks.create' && handle?.wegentTeam?.id) {
@@ -725,11 +723,6 @@ export function createHybridWorkbenchServices(
           rememberedCloudDevices.find(device => device.device_id === deviceId)?.name,
       }
     ) as unknown as NonNullable<WorkbenchServices['runtimeWorkApi']>
-    const api = {
-      ...runtimeWorkApi,
-      guideRuntimeTask: (data: RuntimeGuidanceRequest) =>
-        resolveCloudRuntimeGuidance(runtimeWorkApi.guideRuntimeTask(data)),
-    }
     cloudRuntimeApis.set(logicalDeviceId, { isAppDevice, api })
     return api
   }

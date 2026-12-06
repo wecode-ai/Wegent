@@ -247,6 +247,23 @@ async function emitRuntimeRequest<T>(
           return;
         }
         if (ack.ok === false || ack.error) {
+          const receipt = ack.error?.details?.guidanceReceipt;
+          if (
+            method === "runtime.tasks.guidance" &&
+            ack.ok === false &&
+            ack.error?.code === "no_active_turn" &&
+            receipt &&
+            typeof receipt === "object" &&
+            "code" in receipt &&
+            receipt.code === ack.error.code &&
+            "accepted" in receipt &&
+            receipt.accepted === false &&
+            "success" in receipt &&
+            receipt.success === false
+          ) {
+            resolve(receipt as T);
+            return;
+          }
           console.warn(
             "[Wework] Cloud runtime RPC request failed",
             JSON.stringify({
@@ -268,7 +285,6 @@ async function emitRuntimeRequest<T>(
           reject(
             Object.assign(new Error(formatRuntimeIpcError(ack)), {
               code: ack.error?.code,
-              responseMessage: ack.error?.message,
               retryable: ack.error?.retryable,
               details: ack.error?.details,
             }),

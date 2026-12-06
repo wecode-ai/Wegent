@@ -431,11 +431,17 @@ fn runtime_rpc_failure(result: &Value, method: &str) -> RuntimeRpcError {
     if let Some(error) = error.and_then(Value::as_str).map(str::trim)
         && !error.is_empty()
     {
+        let code = non_blank(result.get("code")).unwrap_or_else(|| "runtime_rpc_failed".into());
+        // Keep the legacy error ACK while preserving the Executor business receipt.
+        let details = (method == "runtime.tasks.guidance"
+            && code == "no_active_turn"
+            && result["accepted"] == false)
+            .then(|| json!({ "guidanceReceipt": result }));
         return RuntimeRpcError {
-            code: non_blank(result.get("code")).unwrap_or_else(|| "runtime_rpc_failed".into()),
+            code,
             message: error.to_string(),
             retryable: Some(false),
-            details: None,
+            details,
         };
     }
     if let Some(error) = error.and_then(Value::as_object)
@@ -945,6 +951,37 @@ mod tests {
         assert_eq!(
             error.message,
             "Runtime RPC 'runtime.tasks.list' returned an invalid failure response"
+        );
+    }
+
+    #[test]
+    fn late_guidance_failure_ack_includes_the_executor_receipt() {
+        let receipt = json!({
+            "success": false,
+            "accepted": false,
+            "code": "no_active_turn",
+            "error": "no active turn to guide",
+            "taskId": "task-1",
+            "runtime": "codex",
+        });
+        let error = runtime_rpc_failure(&receipt, "runtime.tasks.guidance");
+        assert_eq!(
+            ipc_rpc_error("request-1", &error),
+            json!({
+                "id": "request-1",
+                "ok": false,
+                "error": {
+                    "code": "no_active_turn",
+                    "message": "no active turn to guide",
+                    "retryable": false,
+                    "details": { "guidanceReceipt": receipt },
+                },
+            })
+        );
+        assert!(
+            runtime_rpc_failure(&receipt, "runtime.tasks.send")
+                .details
+                .is_none()
         );
     }
 

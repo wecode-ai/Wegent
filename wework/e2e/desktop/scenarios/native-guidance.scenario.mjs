@@ -23,6 +23,15 @@ const GOAL = 'WEWORK_NATIVE_GUIDANCE_GOAL'
 const GUIDANCE = 'WEWORK_NATIVE_CONTINUATION_GUIDANCE'
 const DONE = 'WEWORK_NATIVE_GUIDANCE_RECEIVED'
 
+export function assertLateGuidanceReceipt(receipt, taskId) {
+  assert.equal(receipt?.success, false, 'Late guidance must return a rejected business receipt')
+  assert.equal(receipt.accepted, false)
+  assert.equal(receipt.code, 'no_active_turn')
+  assert.equal(receipt.error, 'no active turn to guide')
+  assert.equal(receipt.taskId, taskId)
+  assert.equal(receipt.runtime, 'codex')
+}
+
 // Reuse the existing CI checkpoint and its real runtime; only model replies are simulated.
 export function createDesktopScenario(options) {
   return createGuidanceStory(options, createNativeLifecycle(options))
@@ -188,6 +197,7 @@ export function createGuidanceStory(options, existing) {
           const rejected = await rpc('runtime.tasks.guidance', { address, message: 'too late' })
           assert.equal(rejected.accepted, false)
           assert.equal(rejected.code, 'no_active_turn')
+          assertLateGuidanceReceipt(rejected, address.taskId)
         }
       } finally {
         await rm(connectorSkill, { recursive: true, force: true })
