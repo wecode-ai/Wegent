@@ -8,6 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod connection_subscriptions;
+pub(crate) use connection_subscriptions::task_connection_subscriptions;
 mod task_workspace;
 mod workspaces;
 pub(crate) use workspaces::workspace_response;
@@ -1151,6 +1153,12 @@ pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<Str
                 .collect()
         })
         .unwrap_or_default();
+    if let Some(subscriptions) = runtime_handle["connectionEventSubscriptions"].as_array() {
+        summary.insert(
+            "connectionEventSubscriptions".into(),
+            json!(task_connection_subscriptions(subscriptions)),
+        );
+    }
     if let Some(state) = runtime_handle.get("personalPipeline") {
         let count = state["members"]
             .as_array()
@@ -1198,6 +1206,7 @@ fn runtime_handle_list_payload_key(key: &str) -> bool {
         key,
         "message"
             | "cloudTranscript"
+            | "connectionEventSubscriptions"
             | "collaborationMemberRuntimeProfiles"
             | "personalPipeline"
             | "messages"

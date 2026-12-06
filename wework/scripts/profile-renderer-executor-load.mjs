@@ -27,7 +27,8 @@ export function executorHistoryHandle(taskId) {
     })),
     connectionEventSubscriptions: Array.from({ length: 6 }, (_, subscription) => ({
       subscription_key: `fixture-observation-${subscription}`,
-      status: 'delivered',
+      // Active subscriptions retain their snapshots in the inventory.
+      status: 'armed',
       source: { profile: 'fixture', kind: 'fixture', name: 'Fixture observation' },
       resource_events: Array.from({ length: 9 }, (_, event) => {
         const key = createHash('sha256').update(`${taskId}:${subscription}:${event}`).digest('hex')
