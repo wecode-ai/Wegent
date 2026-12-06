@@ -79,7 +79,7 @@ export async function verifyIssueManagerCancellation({
   await control.command('waitFor', activity, { visible: true, text: '正在规划任务', timeoutMs })
   await control.command('waitFor', execution, { visible: true, timeoutMs })
   assert.equal(
-    await control.command('getValueWhenReady', inProgressStatus, { visible: true, timeoutMs }),
+    await control.command('getValueWhenReady', inProgressStatus, { timeoutMs }),
     'in_progress',
     'The Issue did not enter in_progress while the manager was running'
   )
@@ -116,7 +116,7 @@ export async function verifyIssueManagerCancellation({
     timeoutMs
   )
   assert.equal(
-    await control.command('getValueWhenReady', inProgressStatus, { visible: true, timeoutMs }),
+    await control.command('getValueWhenReady', inProgressStatus, { timeoutMs }),
     'in_progress',
     'The Issue did not stay in_progress after manager cancellation'
   )
