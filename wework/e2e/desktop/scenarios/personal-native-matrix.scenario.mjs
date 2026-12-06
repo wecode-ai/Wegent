@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { verifyClaudeCloudLearning } from '../modules/claude-cloud-learning.mjs'
 import { verifyLocalIssueDispatch } from '../modules/local-issue-dispatch.mjs'
 import { personalNativeMatrix } from '../modules/personal-native-matrix.mjs'
 import { readRequestBody } from '../modules/response-protocol.mjs'
@@ -9,7 +10,12 @@ import { CLAUDE_BINARY, writeText, writeToolCall } from './claude-runtime.scenar
 const ISSUE_PROMPT = 'Verify the local Claude Code collaboration execution.'
 const ISSUE_REPLY = 'Claude Code completed the assigned issue.'
 
-export async function createDesktopScenario({ captureScreenshot, resultDir, uiTimeoutMs }) {
+export async function createDesktopScenario({
+  captureScreenshot,
+  executorHome,
+  resultDir,
+  uiTimeoutMs,
+}) {
   const withoutCodex = process.env.WEWORK_E2E_WITHOUT_CODEX === '1'
   const matrix = personalNativeMatrix({
     captureScreenshot,
@@ -22,6 +28,7 @@ export async function createDesktopScenario({ captureScreenshot, resultDir, uiTi
   let cloud
   let active = false
   let issueModelCalls = 0
+  let learningModelCalls = 0
   return {
     requiresCloudEnvironment: true,
     supportsWithoutCodex: withoutCodex,
@@ -44,6 +51,31 @@ export async function createDesktopScenario({ captureScreenshot, resultDir, uiTi
         writeText(response, 'claude-issue-result', ISSUE_REPLY)
         return true
       }
+      if (withoutCodex && body.metadata?.source === 'wework-ghost-evaluation') {
+        assert.deepEqual(body.tools ?? [], [])
+        learningModelCalls++
+        const output = JSON.stringify({ prompt: '', reason: 'Keep the current instructions.' })
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(
+          JSON.stringify({
+            id: 'resp_claude_learning',
+            object: 'response',
+            status: 'completed',
+            created_at: 0,
+            model: body.model,
+            output: [
+              {
+                id: 'msg_claude_learning',
+                type: 'message',
+                status: 'completed',
+                role: 'assistant',
+                content: [{ type: 'output_text', text: output, annotations: [] }],
+              },
+            ],
+          })
+        )
+        return true
+      }
       if (!matrix.handleModel(body, response, request.headers))
         writeText(response, 'personal-auxiliary-' + Date.now(), '')
       return true
@@ -53,8 +85,21 @@ export async function createDesktopScenario({ captureScreenshot, resultDir, uiTi
         value: JSON.stringify({ claude_code: CLAUDE_BINARY }),
       })
       active = true
-      const model = await matrix.verify(control, cloud)
+      const verified = await matrix.verify(control, cloud)
       if (!withoutCodex) return
+      const { model, userId } = verified
+      await verifyClaudeCloudLearning(control, {
+        executorHome,
+        model,
+        userId,
+        timeoutMs: uiTimeoutMs,
+        capture: filename => captureScreenshot(control, filename),
+      })
+      assert.equal(
+        learningModelCalls,
+        1,
+        'The learning evaluation must call the cloud text model once'
+      )
       const result = await verifyLocalIssueDispatch(control, {
         selection: {
           runtime: 'claude_code',

@@ -40,7 +40,21 @@ export function personalNativeMatrix({
     const input = JSON.stringify(body.input ?? [])
     const instructions = JSON.stringify(body.instructions ?? '')
     const request = JSON.stringify(body)
-    if (!request.includes(cell.id)) return false
+    const matched = request.includes(cell.id)
+    if (cell.runtime === 'claude_code' && cell.mode === 'coordinate')
+      console.info(
+        '[personal-native-model]',
+        JSON.stringify({
+          caseId: cell.id,
+          matched,
+          calls: cell.modelCalls,
+          delegateStarted: Boolean(cell.spawned),
+          reviewerFinished: Boolean(cell.reviewed),
+          functionOutputs: (body.input ?? []).filter(item => item.type === 'function_call_output')
+            .length,
+        })
+      )
+    if (!matched) return false
     cell.modelCalls++
     assert.ok(!cell.denied, 'Unequal native Coordinate grants reached the model')
     const child =
@@ -413,7 +427,7 @@ export function personalNativeMatrix({
       )
       cell = null
     }
-    if (!adopted) return model
+    if (!adopted) return { model, userId }
     const deliveries = Object.keys(adopted.sources).map(id => {
       const cell = cells.find(cell => cell.id === id)
       const run = evidence.find(run => run.teamRef === cell.teamRef)
