@@ -601,6 +601,21 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
     }
     redact_execution_profile_secrets(&mut persisted.bot);
     redact_execution_profile_secrets(&mut persisted.model_config);
+    // Output budgets are numeric model settings, even though their names contain "token".
+    for field in ["max_output_tokens", "maxOutputTokens"] {
+        if let Some(limit) = request
+            .model_config
+            .get(field)
+            .and_then(|value| {
+                value
+                    .as_u64()
+                    .or_else(|| value.as_str()?.trim().parse().ok())
+            })
+            .filter(|limit| *limit > 0)
+        {
+            persisted.model_config[field] = json!(limit);
+        }
+    }
     for server in &mut persisted.mcp_servers {
         redact_execution_profile_secrets(server);
     }
@@ -728,7 +743,12 @@ mod stand_in_request_snapshot_tests {
             task_id: "work".into(),
             subtask_id: "transient-subtask".into(),
             auth_token: Some("SYNTHETIC_SECRET".into()),
-            model_config: json!({"model_id":"model","api_key":"SYNTHETIC_SECRET"}),
+            model_config: json!({
+                "model_id":"model",
+                "api_key":"SYNTHETIC_SECRET",
+                "max_output_tokens":16384,
+                "maxOutputTokens":"SYNTHETIC_SECRET",
+            }),
             ..Default::default()
         };
         let fields = json!({"user_id":7,"runtime_command_id":"command-1", "client_user_message_id":"message-1",
@@ -766,6 +786,8 @@ mod stand_in_request_snapshot_tests {
         assert!(execution.get("standInManualConfirmation").is_none());
         assert!(execution.get("runtime_command_input").is_none());
         assert_eq!(execution["subtask_id"], "");
+        assert_eq!(execution["model_config"]["max_output_tokens"], 16_384);
+        assert!(execution["model_config"].get("maxOutputTokens").is_none());
         assert!(!saved.to_string().contains("SYNTHETIC_SECRET"));
     }
 }

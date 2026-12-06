@@ -74,6 +74,14 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
           await cloud.restartCloudExecutor({ shutdown })
           return
         }
+        const catalog = await request('runtime.runner.catalog', {})
+        const modelSelection = catalog.models.find(
+          model => model.runtime === 'codex' && model.is_default
+        )
+        assert.ok(
+          modelSelection?.model_id && modelSelection.provider,
+          'Cloud Control restart requires the native Codex model'
+        )
         const fixture = await queueControlRestart({
           model,
           lane: 'cloud',
@@ -89,12 +97,12 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
                 deviceId: CLOUD_DEVICE_ID,
                 standaloneChatWorkspace: true,
                 runtime: 'codex',
-                modelId: MODEL,
+                modelId: modelSelection.model_id,
                 modelType: 'runtime',
                 modelSelection: {
-                  modelName: MODEL,
+                  modelName: modelSelection.model_id,
                   modelType: 'runtime',
-                  options: { runnerModelProvider: 'openai' },
+                  options: { runnerModelProvider: modelSelection.provider },
                 },
                 message: prompt,
                 title: prompt,
