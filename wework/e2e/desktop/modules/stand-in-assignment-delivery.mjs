@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 
 export async function verifyStandInAssignmentDelivery(
   { rpc, deviceId, workspace, label },
-  { request, params, marker, uiTimeoutMs, modelResponseTimeoutMs, until, afterDelivery }
+  { request, params, marker, uiTimeoutMs, modelResponseTimeoutMs, until }
 ) {
   const catalog = await rpc('runtime.runner.catalog', {})
   const model = catalog.models.find(row => row.runtime === 'codex' && row.is_default)
@@ -137,14 +137,7 @@ export async function verifyStandInAssignmentDelivery(
       receipt,
       'Refreshing must preserve the completed receipt without restarting execution'
     )
-    const address = {
-      issueId: issue.id,
-      deviceId,
-      taskId: binding.task_id,
-      deliveryId: delivery.id,
-    }
-    await afterDelivery?.(address)
-    return address
+    return { issueId: issue.id, deviceId, taskId: binding.task_id, deliveryId: delivery.id }
   } finally {
     const latest = await rpc('runtime.stand_in.get', params)
     await rpc('runtime.stand_in.save', {

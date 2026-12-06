@@ -19,6 +19,7 @@ import {
   runReciprocalDelegation,
 } from '../modules/stand-in-reciprocal-delegation.mjs'
 import { verifyStandInAssignmentDelivery } from '../modules/stand-in-assignment-delivery.mjs'
+import { measureResourceUsage } from '../resource-usage.mjs'
 import { verifyRemoteStandInProjectScope } from '../modules/stand-in-project-connections.mjs'
 import { createRemoteControlAuthProbe } from '../modules/remote-control-auth.mjs'
 import assert from 'node:assert/strict'
@@ -64,6 +65,31 @@ const REVERSE_WORKER_ROLE = 'reciprocal-desktop-worker'
 const REVERSE_REQUEST = '在云端发起跨设备反向验收。'
 const REVERSE_WORKER_RESULT = '本机核验完成，云端清单与复核均通过。'
 const REVERSE_FINAL = '云端原会话已收到反向验收结果。'
+async function captureAssignmentResources(snapshotResourceUsage) {
+  const startedAt = new Date().toISOString()
+  const startedAtMs = performance.now()
+  const counters = await snapshotResourceUsage()
+  const finishedAtMs = performance.now()
+  const timing = {
+    startedAt,
+    finishedAt: new Date().toISOString(),
+    durationMs: Math.round(finishedAtMs - startedAtMs),
+  }
+  return { counters, timing, startedAtMs, finishedAtMs }
+}
+
+function measureAssignmentResources(before, after) {
+  const { digests, ...usage } = measureResourceUsage(before.counters, after.counters)
+  return {
+    durationMs: Math.round(after.startedAtMs - before.finishedAtMs),
+    ...usage,
+    topDigestsByStatements: digests.toSorted((a, b) => b.statements - a.statements).slice(0, 10),
+    topDigestsByRowsExamined: digests
+      .toSorted((a, b) => b.rowsExamined - a.rowsExamined)
+      .slice(0, 10),
+  }
+}
+
 async function until(load, accept, timeoutMs, message) {
   const deadline = Date.now() + timeoutMs
   let latest
@@ -87,6 +113,7 @@ export function createDesktopScenario({
 }) {
   let backendUrl
   let cloudEnvironment
+  let snapshotResourceUsage
   let assignmentPlanDatabaseUrl
   let remoteExecutorRuntimeLogPath
   let authToken
@@ -186,6 +213,7 @@ export function createDesktopScenario({
 
   return {
     requiresCloudEnvironment: true,
+    backendEnv: { WEGENT_E2E_TRACE_ASSIGNMENT_HISTORY: '1' },
     reviewApproval: body => assignmentFirstReview.reviewApproval(body),
     async prepareCloud(cloud) {
       cloudEnvironment = cloud
@@ -208,6 +236,7 @@ export function createDesktopScenario({
     },
     setCloudEnvironment(cloud) {
       assignmentPlanDatabaseUrl = cloud.databaseUrl
+      snapshotResourceUsage = () => cloud.snapshotResourceUsage()
       remoteExecutorRuntimeLogPath = cloud.remoteExecutorRuntimeLogPath
       actionConfirmation = createCloudActionConfirmation(
         join(cloud.runtimeWorkspaceRoot, 'cloud-stand-in-confirmation')
@@ -774,28 +803,80 @@ export function createDesktopScenario({
             )
           },
         })
-        const local = await verifyStandInAssignmentDelivery(localExecutor, {
-          ...context,
-          async afterDelivery(address) {
-            await issueCloudFollowup.verify(address, {
-              userId: user.id,
-              projectId: project.id,
-              bindings,
-              control,
-              cloudRpc,
-              localRpc,
-              modelResponseTimeoutMs,
-              request,
-              resultDir,
-              until,
-            })
-            await control.command(
-              'clickWhenEnabled',
-              '[data-testid="workspace-tab-select-fixed-board"]'
-            )
-          },
-        })
+        const beforeLocal = await captureAssignmentResources(snapshotResourceUsage)
+        const local = await verifyStandInAssignmentDelivery(localExecutor, context)
+        const between = await captureAssignmentResources(snapshotResourceUsage)
         const cloud = await verifyStandInAssignmentDelivery(cloudExecutor, context)
+        const afterCloud = await captureAssignmentResources(snapshotResourceUsage)
+        await writeFile(
+          join(resultDir, 'stand-in-assignment-delivery-resource-usage.json'),
+          `${JSON.stringify(
+            {
+              counterScope: 'Shared MySQL schema and Redis instance, including background work',
+              workload: {
+                projectStore: context.params.projectStore,
+                projectId: context.params.projectId,
+                userId: context.params.userId,
+                steps: [
+                  'Read the default Codex model and enable stand-in for one tag',
+                  'Assign one Issue and verify the execution binding and receipt',
+                  'Confirm the public result and finalize one Delivery',
+                  'Refresh the completion receipt and disable stand-in',
+                ],
+              },
+              samples: {
+                beforeLocal: beforeLocal.timing,
+                between: between.timing,
+                afterCloud: afterCloud.timing,
+              },
+              local: {
+                transport: 'desktop local Runtime HTTP',
+                workspaceMode: localExecutor.workspace.executionMode,
+                ...local,
+                ...measureAssignmentResources(beforeLocal, between),
+              },
+              cloud: {
+                transport: 'backend Socket.IO device RPC',
+                workspaceMode: 'device default',
+                ...cloud,
+                ...measureAssignmentResources(between, afterCloud),
+              },
+            },
+            null,
+            2
+          )}\n`,
+          'utf8'
+        )
+        // Keep the follow-up and its settings changes outside the assignment measurements.
+        const assignmentSettings = await localRpc('runtime.stand_in.get', context.params)
+        await localRpc('runtime.stand_in.save', {
+          ...context.params,
+          settings: { ...assignmentSettings, enabled: true },
+        })
+        try {
+          await issueCloudFollowup.verify(local, {
+            userId: user.id,
+            projectId: project.id,
+            bindings,
+            control,
+            cloudRpc,
+            localRpc,
+            modelResponseTimeoutMs,
+            request,
+            resultDir,
+            until,
+          })
+        } finally {
+          const current = await localRpc('runtime.stand_in.get', context.params)
+          await localRpc('runtime.stand_in.save', {
+            ...context.params,
+            settings: { ...current, enabled: assignmentSettings.enabled },
+          })
+        }
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="workspace-tab-select-fixed-board"]'
+        )
         const cloudIssue = await request(`/v1/loop-items/${cloud.issueId}`)
         const detailTitle = `${CONTENT} [data-testid="cloud-todo-detail-title"]`
         await selectCollaborationProjectView(control, CONTENT, 'board')

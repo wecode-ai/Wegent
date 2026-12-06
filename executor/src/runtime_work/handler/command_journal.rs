@@ -687,6 +687,8 @@ impl RuntimeWorkRpcHandler {
                     "runtime command binding persistence failed",
                     &[("task_id", task), ("code", error.code)],
                 );
+            } else {
+                handler.publish_sequence_turn_started(&task, &id);
             }
         });
     }
