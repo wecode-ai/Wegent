@@ -57,7 +57,9 @@ export function useWorkbenchSidebarReminders() {
   return useContext(WorkbenchSidebarRemindersContext) ?? EMPTY_RUNTIME_TASK_REMINDERS
 }
 
-export function getRuntimeTaskReminderKey(address: RuntimeTaskAddress): string {
+export function getRuntimeTaskReminderKey(
+  address: Pick<RuntimeTaskAddress, 'deviceId' | 'taskId'>
+): string {
   return `${address.deviceId}\0${address.taskId}`
 }
 
@@ -65,7 +67,7 @@ export function getRuntimeTaskReminderItemKey(
   workspace: RuntimeDeviceWorkspace,
   task: RuntimeTaskSummary
 ): string {
-  return getRuntimeTaskReminderKey(getRuntimeTaskAddress(workspace, task))
+  return getRuntimeTaskReminderKey({ deviceId: workspace.deviceId, taskId: task.taskId })
 }
 
 export function collectRuntimeTaskReminderItems(
@@ -76,17 +78,18 @@ export function collectRuntimeTaskReminderItems(
   const items: RuntimeTaskReminderItem[] = []
   const seen = new Set<string>()
   function append(workspace: RuntimeDeviceWorkspace, label: string | null | undefined) {
+    let projectName = label || undefined
     for (const task of workspace.tasks) {
-      const address = getRuntimeTaskAddress(workspace, task)
-      const key = getRuntimeTaskReminderKey(address)
+      const key = getRuntimeTaskReminderItemKey(workspace, task)
       if (seen.has(key)) continue
       seen.add(key)
+      projectName ??= getRuntimeTaskWorkspaceTitle(workspace)
       items.push({
         key,
-        address,
+        address: getRuntimeTaskAddress(workspace, task),
         task,
         workspace,
-        projectName: label || getRuntimeTaskWorkspaceTitle(workspace),
+        projectName,
       })
     }
   }

@@ -281,12 +281,18 @@ export function useWorkbenchPaneEnvironment({
     workspaceTarget: activeWorkspaceTarget,
     workspaceTargetError,
   } = useSyncExternalStore(subscribe, source.getSnapshot, source.getSnapshot)
-  const conversationSummaryIsGitRepository = resolveConversationSummaryIsGitRepository({
-    activeWorkspacePath: runtimeWorkspaceContext?.workspaceTarget?.path,
-    environmentInfo,
-    project: selectedWorkspaceProject ?? activeConversationProject,
-    projectWorkspace: selectedProjectDeviceWorkspace,
-  })
+  const activeWorkspacePath = runtimeWorkspaceContext?.workspaceTarget?.path
+  const summaryProject = selectedWorkspaceProject ?? activeConversationProject
+  const conversationSummaryIsGitRepository = useMemo(
+    () =>
+      resolveConversationSummaryIsGitRepository({
+        activeWorkspacePath,
+        environmentInfo,
+        project: summaryProject,
+        projectWorkspace: selectedProjectDeviceWorkspace,
+      }),
+    [activeWorkspacePath, environmentInfo, summaryProject, selectedProjectDeviceWorkspace]
+  )
   const conversationSummaryContext = {
     'workspace.isGitRepository': conversationSummaryIsGitRepository,
   }
