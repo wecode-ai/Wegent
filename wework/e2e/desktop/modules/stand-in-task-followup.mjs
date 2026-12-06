@@ -176,6 +176,7 @@ export function standInTaskFollowup({
       userId,
       modelResponseTimeoutMs,
       expectedTaskPermissions,
+      issueTaskId,
     }) {
       const read = async () => (await rpc('runtime.tasks.get', { taskId })).task
       async function verifyPersistedReply(task, marker) {
@@ -238,8 +239,10 @@ export function standInTaskFollowup({
       if (discoverCloudDevice) {
         assert.equal(discoveredDeviceId, deviceId())
       }
-      const source = await sourceRpc('runtime.stand_in.conversation', { userId, resolveOnly: true })
-      const sourceTaskId = source.conversationTaskId
+      const sourceTaskId =
+        issueTaskId ??
+        (await sourceRpc('runtime.stand_in.conversation', { userId, resolveOnly: true }))
+          .conversationTaskId
       if (discoverCloudDevice) {
         const target = await rpc('runtime.stand_in.device_identity', {})
         assert.ok(target.deviceId, 'The cloud Executor must identify itself')
@@ -262,6 +265,19 @@ export function standInTaskFollowup({
       if (discoverCloudDevice) {
         assert.equal(settled.deviceId, discoveredDeviceId)
       }
+      const evidence = {
+        deviceId: deviceId(),
+        ...(discoverCloudDevice && { discoveredDeviceId }),
+        ...(expectedTaskPermissions && { taskPermissions: resumed.runtimeHandle.taskPermissions }),
+        taskId,
+        threadId: original.threadId,
+        workspacePath: original.workspacePath,
+        workingDirectory,
+        turnIds: [original.runtimeHandle.lastTurnId, resumed.runtimeHandle.lastTurnId],
+        executions: completed,
+        modelType: original.runtimeHandle.modelSelection?.modelType,
+      }
+      if (issueTaskId) return evidence
       const readSettings = () => rpc('runtime.stand_in.personal.get', { userId })
       const setPrimaryEnabled = (settings, enabled) =>
         rpc('runtime.stand_in.personal.save', {
@@ -306,21 +322,12 @@ export function standInTaskFollowup({
       // Restore automatic input there before waiting for the rejected attempt's reply.
       await waitForReply(pausedResult)
       return {
-        deviceId: deviceId(),
-        ...(discoverCloudDevice && { discoveredDeviceId }),
-        ...(expectedTaskPermissions && { taskPermissions: resumed.runtimeHandle.taskPermissions }),
-        taskId,
-        threadId: original.threadId,
-        workspacePath: original.workspacePath,
-        workingDirectory,
-        turnIds: [original.runtimeHandle.lastTurnId, resumed.runtimeHandle.lastTurnId],
-        executions: completed,
+        ...evidence,
         pausedContinuation: {
           attempt: rejected.attempt,
           errorCode: rejected.errorCode,
           executions: pausedExecutions,
         },
-        modelType: original.runtimeHandle.modelSelection?.modelType,
       }
     },
   }

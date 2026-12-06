@@ -42,6 +42,7 @@ pub(super) fn apply_account_role_definition(role: &mut Value, definition: &Value
         "preferences",
         "goalMode",
         "selfLearningEnabled",
+        "channelTaskPolicy",
         "model",
         "modelOptions",
         "reviewModel",

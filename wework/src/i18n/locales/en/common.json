@@ -6532,6 +6532,8 @@
       "learning_model_reset": "Restore default",
       "task_permissions": "Default task permissions",
       "task_permissions_help": "Applies to Codex tasks this assistant creates, its connected board Issue conversations, and tasks delegated to this assistant.",
+      "issue_cross_device": "Allow cross-device execution from Issues",
+      "issue_cross_device_help": "Let this assistant run Issue conversation tasks on other devices it is authorized to use.",
       "execution_device_help": "New conversations run on the new device. Existing conversations and connection scopes stay on the original device. Set up connection scopes on the new device to receive messages there.",
       "back_to_connections": "Back to connections",
       "connection_projects_empty_all": "No projects are available yet. Projects you join later will be included automatically.",

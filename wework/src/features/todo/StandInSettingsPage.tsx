@@ -832,7 +832,11 @@ function StandInSettingsEditor({
                 />
                 <StandInTaskPermissionSettings
                   value={role.taskPermissions}
+                  channelPolicy={role.channelTaskPolicy}
                   disabled={saving || Boolean(changingDevice && previousRole)}
+                  onChannelPolicyChange={channelTaskPolicy =>
+                    updateRole(role.id, current => ({ ...current, channelTaskPolicy }))
+                  }
                   onChange={taskPermissions => {
                     setPermissionEdit(current =>
                       current?.roleId === role.id

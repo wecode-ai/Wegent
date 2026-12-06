@@ -44,7 +44,8 @@ pub(super) fn matches_delegation_command(
         && (!requires_owner_message
             || (request["standInRoleResultRoot"].is_null()
                 && ((supports_role_delegation(origin) && request[OWNER]["commandId"] == command)
-                    || supports_issue_role_delegation(origin))))
+                    || supports_issue_role_delegation(origin)
+                    || supports_task_derivation(origin))))
 }
 
 pub(super) fn admitted_primary_followup(admitted: &Value, current: &Value) -> bool {
@@ -72,7 +73,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         intent: &Value,
     ) -> Result<(), AppIpcError> {
-        if intent["roleId"] == "@primary" && intent["followupRequestId"].is_string() {
+        if intent["roleId"] == "@primary" && intent["followupOwnerRequest"].is_object() {
             let source = intent["sourceTaskId"].as_str().ok_or_else(denied)?;
             if !self.primary_followup_is_authorized(source, &intent["followupOwnerRequest"]) {
                 return Err(denied());
@@ -89,13 +90,14 @@ impl RuntimeWorkRpcHandler {
         operation: impl FnOnce() -> Result<T, TaskRuntimeError>,
     ) -> Result<T, AppIpcError> {
         let owner = supports_role_delegation(&actor.runtime_handle["origin"]);
-        let issue = supports_issue_role_delegation(&actor.runtime_handle["origin"]);
-        let _queue = if owner || issue {
+        let scoped = supports_issue_role_delegation(&actor.runtime_handle["origin"])
+            || supports_task_derivation(&actor.runtime_handle["origin"]);
+        let _queue = if owner || scoped {
             Some(self.turn_queue_operation.lock().await)
         } else {
             None
         };
-        let _lifecycle = (owner || issue).then(|| {
+        let _lifecycle = (owner || scoped).then(|| {
             self.stand_in_lifecycle_gate
                 .lock()
                 .expect("stand-in lifecycle gate poisoned")
@@ -107,7 +109,9 @@ impl RuntimeWorkRpcHandler {
             && !self
                 .store
                 .read_task(&actor.local_task_id, |link| {
-                    matches_delegation_command(link, caller_command, requires_owner_message)
+                    !matches!(link.status.as_str(), "archived" | "cancelled")
+                        && link.runtime_handle["origin"] == actor.runtime_handle["origin"]
+                        && matches_delegation_command(link, caller_command, requires_owner_message)
                 })
                 .unwrap_or(false)
         {
@@ -116,7 +120,7 @@ impl RuntimeWorkRpcHandler {
         operation().map_err(reservation_error)
     }
 
-    pub(in crate::runtime_work::handler) async fn continue_owner_primary_task<'lock>(
+    pub(in crate::runtime_work::handler) async fn continue_assistant_task<'lock>(
         &self,
         identity: &StandInMcpIdentity,
         actor: &RuntimeTaskLink,
@@ -133,11 +137,22 @@ impl RuntimeWorkRpcHandler {
             .map_err(settings_error)?
             .ok_or_else(denied)?;
         let intent = &saved["intent"];
+        let origin = &actor.runtime_handle["origin"];
         if intent["roleId"] != "@primary"
-            || !supports_role_delegation(&actor.runtime_handle["origin"])
+            || !(supports_role_delegation(origin)
+                || supports_issue_role_delegation(origin)
+                || supports_task_derivation(origin))
             || !matches_delegation_command(actor, caller_command, true)
         {
             return Err(denied());
+        }
+        if supports_issue_role_delegation(origin) {
+            self.authorize_issue_task_execution(
+                actor,
+                identity.user,
+                intent["targetDevice"].as_str(),
+            )
+            .await?;
         }
         if intent["sourceRoute"].is_null() {
             let link = self.local_task_link(id).ok_or_else(denied)?;
@@ -167,10 +182,10 @@ impl RuntimeWorkRpcHandler {
                 },
             )
             .await?;
-        Ok(Self::owner_primary_task_receipt(result, id))
+        Ok(Self::assistant_task_receipt(result, id))
     }
 
-    pub(in crate::runtime_work::handler) fn owner_primary_task_receipt(
+    pub(in crate::runtime_work::handler) fn assistant_task_receipt(
         mut result: Value,
         id: &str,
     ) -> Value {
@@ -234,7 +249,7 @@ impl RuntimeWorkRpcHandler {
         intent["followupRequestId"] = input["requestId"].clone();
         intent["requestBrief"] = input["requestBrief"].clone();
         intent["message"] = input["message"].clone();
-        if role["id"] == "@primary" {
+        if role["id"] == "@primary" && supports_role_delegation(&actor.runtime_handle["origin"]) {
             intent["followupOwnerRequest"] =
                 actor.runtime_handle["executionRequest"][OWNER].clone();
         }

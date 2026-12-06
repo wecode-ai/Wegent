@@ -26,6 +26,7 @@ import { createRequire } from 'node:module'
 import { CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID } from '../modules/shared.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { standInDelegationRecovery } from '../modules/stand-in-delegation-recovery.mjs'
+import { createStandInIssueCloudFollowup } from '../modules/stand-in-issue-cloud-followup.mjs'
 import {
   assertStandInAccountDevice,
   chooseStandInExecutionDevice,
@@ -63,7 +64,6 @@ const REVERSE_WORKER_ROLE = 'reciprocal-desktop-worker'
 const REVERSE_REQUEST = '在云端发起跨设备反向验收。'
 const REVERSE_WORKER_RESULT = '本机核验完成，云端清单与复核均通过。'
 const REVERSE_FINAL = '云端原会话已收到反向验收结果。'
-
 async function until(load, accept, timeoutMs, message) {
   const deadline = Date.now() + timeoutMs
   let latest
@@ -107,6 +107,7 @@ export function createDesktopScenario({
     message: REVERSE_REQUEST,
   })
   const reverseRecovery = standInDelegationRecovery()
+  const issueCloudFollowup = createStandInIssueCloudFollowup()
   let reverseWorkerDeviceId
   let actionConfirmation
   let user
@@ -221,7 +222,10 @@ export function createDesktopScenario({
       if (process.env.GITHUB_ACTIONS !== 'true' || !project || !user) return
       // The runner finalizes the resource budget before scenario cleanup.
       try {
-        assert.ok(assignmentPlanDatabaseUrl, 'The assignment plan requires the isolated CI database')
+        assert.ok(
+          assignmentPlanDatabaseUrl,
+          'The assignment plan requires the isolated CI database'
+        )
         const { stdout } = await run(
           'uv',
           [
@@ -283,7 +287,9 @@ export function createDesktopScenario({
       )
         return true
       const resultEvents =
-        (await reverseReciprocal.handleModel(body, latest)) ?? delegatedTaskResultEvents(body)
+        issueCloudFollowup.model(body, latest) ??
+        (await reverseReciprocal.handleModel(body, latest)) ??
+        delegatedTaskResultEvents(body)
       if (resultEvents) {
         reply(response, resultEvents)
         return true
@@ -768,7 +774,21 @@ export function createDesktopScenario({
             )
           },
         })
-        const local = await verifyStandInAssignmentDelivery(localExecutor, context)
+        const local = await verifyStandInAssignmentDelivery(localExecutor, {
+          ...context,
+          afterDelivery: address =>
+            issueCloudFollowup.verify(address, {
+              userId: user.id,
+              projectId: project.id,
+              bindings,
+              cloudRpc,
+              localRpc,
+              modelResponseTimeoutMs,
+              request,
+              resultDir,
+              until,
+            }),
+        })
         const cloud = await verifyStandInAssignmentDelivery(cloudExecutor, context)
         const cloudIssue = await request(`/v1/loop-items/${cloud.issueId}`)
         const detailTitle = `${CONTENT} [data-testid="cloud-todo-detail-title"]`

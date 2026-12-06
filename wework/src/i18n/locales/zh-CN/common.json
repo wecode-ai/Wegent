@@ -6513,6 +6513,8 @@
       "learning_model_reset": "恢复默认",
       "task_permissions": "任务默认权限",
       "task_permissions_help": "用于由此助理新建的 Codex 任务、已连接的看板事项会话，以及委派给此助理执行的任务。",
+      "issue_cross_device": "事项允许跨设备执行",
+      "issue_cross_device_help": "允许此助理从事项会话安排任务在其他有权使用的设备上运行。",
       "execution_device_help": "新对话会在新设备执行。已有对话和连接范围留在原设备。若要在新设备继续接收来源消息，请在新设备配置连接范围。",
       "back_to_connections": "返回连接",
       "connection_projects_empty_all": "目前没有可选项目，之后加入的项目会自动纳入此范围。",

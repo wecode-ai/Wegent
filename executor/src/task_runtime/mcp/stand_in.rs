@@ -299,6 +299,9 @@ pub(crate) fn stand_in_mcp_client_config(
         .and_then(Value::as_str)
         .map(str::to_owned);
     let origin = &request.extra["origin"];
+    context.stand_in_task_derivation =
+        crate::task_runtime::personal_stand_in::supports_task_derivation(origin)
+            && context.stand_in_caller_command.is_some();
     context.stand_in_scheduled_read = ScheduledRead::from_origin(origin);
     context.stand_in_delegated_source_read = origin["type"] == "stand_in_task"
         && origin["standInId"] == "@primary"
@@ -436,6 +439,9 @@ pub(super) fn tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
         if context.stand_in_scheduled_read == Some(ScheduledRead::History) {
             return tools;
         }
+        if context.stand_in_task_derivation {
+            tools.extend(super::stand_in_tasks::execution_tools());
+        }
         if context.stand_in_role_delegation {
             tools.extend(super::stand_in_tasks::role_delegation_tools());
             if !context.stand_in_delegated_source_read {
@@ -464,6 +470,7 @@ pub(super) fn tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
         let mut tools = inquiry_tools();
         tools.extend(super::stand_in_tasks::issue_follow_tools());
         if context.stand_in_role_delegation {
+            tools.extend(super::stand_in_tasks::execution_tools());
             tools.extend(super::stand_in_tasks::role_delegation_tools());
             tools.extend(
                 super::stand_in_tasks::read_tools()

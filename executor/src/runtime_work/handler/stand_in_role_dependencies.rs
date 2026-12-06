@@ -93,25 +93,50 @@ impl PreparedRoleAttempt<'_> {
         let user = self.delegation["userId"].as_i64().ok_or_else(denied)?;
         let attempt = self.delegation["attempt"].as_u64().unwrap_or(0);
         let continuing = handler.is_role_attempt_continuation(id, attempt, &self.args);
-        let authority = if user > 0
+        let primary = role["id"] == "@primary";
+        let authority = if (user > 0 || primary)
             && !continuing
             && matches!(authority, AssistantPermissionAuthority::LocalRoleGrant)
         {
-            let connection = handler.require_runtime_connection()?;
+            let connection = (user > 0)
+                .then(|| handler.require_runtime_connection())
+                .transpose()?;
             // The account lookup can call through the current Executor. Release
             // processing for it, then restore the caller's guard before adjudicating
             // the outcome or updating the durable attempt.
             drop(guard.take());
             let lookup = async {
-                let grant = handler
-                    .account_role_permissions_for_user(
-                        &connection,
-                        user,
-                        role["id"].as_str().unwrap_or("@primary"),
-                    )
-                    .await
-                    .map(|grant| Some(grant.unwrap_or_default()));
                 let actor = required_source_actor(handler, intent, user)?;
+                let grant = if primary {
+                    let verified = match connection.as_ref() {
+                        Some(connection) => Some(
+                            handler
+                                .verify_role_grant_connection(connection, user)
+                                .await?,
+                        ),
+                        None => None,
+                    };
+                    handler
+                        .inherited_task_permissions(&actor, verified.as_ref())
+                        .await
+                        .map(Some)
+                } else {
+                    let connection = connection.as_ref().ok_or_else(denied)?;
+                    handler
+                        .account_role_permissions_for_user(
+                            connection,
+                            user,
+                            role["id"].as_str().ok_or_else(denied)?,
+                        )
+                        .await
+                        .map(|grant| {
+                            Some(InitialStandInPermissions::from_backend(
+                                grant.unwrap_or_default(),
+                                user,
+                                &connection.backend_url,
+                            ))
+                        })
+                };
                 if grant.is_ok() && supports_issue_role_delegation(&actor.runtime_handle["origin"])
                 {
                     let settings = store
@@ -139,15 +164,17 @@ impl PreparedRoleAttempt<'_> {
             if row["taskAddress"].is_object() {
                 return Ok(json!({"accepted":true,"taskId":id,"alreadyExists":true}));
             }
-            let current_connection = handler.require_runtime_connection()?;
-            if current_connection.backend_url != connection.backend_url
-                || current_connection.auth_token != connection.auth_token
-                || super::runtime_owner::cached_connection_owner(
-                    &handler.verified_connection_owner,
-                    &current_connection,
-                ) != Some(Some(user))
-            {
-                return Err(denied());
+            if let Some(connection) = connection {
+                let current = handler.require_runtime_connection()?;
+                if current.backend_url != connection.backend_url
+                    || current.auth_token != connection.auth_token
+                    || super::runtime_owner::cached_connection_owner(
+                        &handler.verified_connection_owner,
+                        &current,
+                    ) != Some(Some(user))
+                {
+                    return Err(denied());
+                }
             }
             let (actor, grant) = lookup?;
             let current_actor = required_source_actor(handler, intent, user)?;
@@ -172,9 +199,7 @@ impl PreparedRoleAttempt<'_> {
             } else {
                 None
             };
-            AssistantPermissionAuthority::Resolved(grant.map(|permissions| {
-                InitialStandInPermissions::from_backend(permissions, user, &connection.backend_url)
-            }))
+            AssistantPermissionAuthority::Resolved(grant)
         } else {
             authority
         };
@@ -608,8 +633,10 @@ impl RuntimeWorkRpcHandler {
         if role["id"] == "@primary" {
             prepared.delegation["readSources"] = intent["readSources"].clone();
         }
-        let owner_request =
-            (role["id"] == "@primary" && intent["followupRequestId"].is_null()).then_some(actor);
+        let owner_request = (role["id"] == "@primary"
+            && intent["followupRequestId"].is_null()
+            && actor.runtime_handle["origin"]["type"] == "stand_in_identity")
+            .then_some(actor);
         let response = prepared
             .start(
                 self,
@@ -639,13 +666,19 @@ impl RuntimeWorkRpcHandler {
         user: i64,
     ) -> Result<(), AppIpcError> {
         if supports_issue_role_delegation(&actor.runtime_handle["origin"]) {
-            self.validate_issue_delegation_context(store, actor, settings, user)
+            let target = (intent["roleId"] == "@primary")
+                .then(|| intent["targetDevice"].as_str())
+                .flatten();
+            self.validate_issue_task_source(store, actor, settings, user, target)
                 .await?;
         }
-        if ((intent["roleId"] == "@primary" && intent["followupRequestId"].is_null())
-            || super::stand_in_role_delegation::has_bound_role_grant(intent))
-            && !self.role_grant_is_authorized(actor, intent)
-        {
+        let authorized = if intent["roleId"] == "@primary" {
+            self.assistant_task_intent_is_authorized(actor, intent)
+        } else {
+            !super::stand_in_role_delegation::has_bound_role_grant(intent)
+                || self.role_grant_is_authorized(actor, intent)
+        };
+        if !authorized {
             return Err(denied());
         }
         Ok(())

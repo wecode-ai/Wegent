@@ -1,6 +1,6 @@
 use super::*;
 use crate::runtime_work::handler::stand_in_role_delegation::{
-    delegation_metadata, denied, AssistantTaskReservation,
+    delegation_metadata, denied, AssistantTaskReservation, ISSUE_GRANT, OWNER_GRANT,
 };
 
 impl RuntimeWorkRpcHandler {
@@ -66,7 +66,7 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    pub(super) async fn submit_owner_primary_task(
+    pub(super) async fn submit_assistant_task(
         &self,
         identity: &StandInMcpIdentity,
         args: &Value,
@@ -118,6 +118,27 @@ impl RuntimeWorkRpcHandler {
             "requestId":request_id,"title":required(args,"title")?,"message":required(args,"message")?,
             "roleDelegation":metadata,"execution":args["execution"]
         });
+        intent["execution"]["deviceId"] = json!(device);
+        let origin = &actor.runtime_handle["origin"];
+        if identity.user > 0 {
+            let connection = self.require_runtime_connection()?;
+            let mut grant = json!({"root":root,"rootTaskId":identity.task_id,"userId":identity.user,"backend":connection.backend_url});
+            match origin["type"].as_str() {
+                Some("issue_dispatch") => intent[ISSUE_GRANT] = grant,
+                Some("stand_in_task") => {
+                    let (key, parent) = self
+                        .admitted_delegation_request(store, actor, identity.user)?
+                        .ok_or_else(denied)?;
+                    intent[key] = parent["intent"][key].clone();
+                    self.revalidate_inherited_issue_grant(actor, &intent)
+                        .await?;
+                }
+                _ => {
+                    grant["ownerRequest"] = owner.clone();
+                    intent[OWNER_GRANT] = grant;
+                }
+            }
+        }
         if local {
             intent["readSources"] = json!(sources);
         }
@@ -145,13 +166,14 @@ impl RuntimeWorkRpcHandler {
             reservation
         };
         let result = self.role_submission_response(identity.user, id, &row, replayed);
-        Ok(Self::owner_primary_task_receipt(result, id))
+        Ok(Self::assistant_task_receipt(result, id))
     }
 
     pub(super) async fn list_assistant_task_execution_options(
         &self,
         identity: &StandInMcpIdentity,
         args: &Value,
+        cross_device: bool,
     ) -> Result<Value, AppIpcError> {
         let kind = required(args, "kind")?;
         let device = args["deviceId"].as_str().unwrap_or(&self.device_id);
@@ -159,7 +181,14 @@ impl RuntimeWorkRpcHandler {
         if kind == "devices" {
             self.verify_runtime_user(&json!({"userId":identity.user}))
                 .await?;
-            return self.control_list_devices(&context).await;
+            let mut catalog = self.control_list_devices(&context).await?;
+            if !cross_device {
+                if let Some(items) = catalog["items"].as_array_mut() {
+                    items.retain(|device| device["current"] == true);
+                    catalog["total"] = json!(items.len());
+                }
+            }
+            return Ok(catalog);
         }
         let payload = match kind {
             "models" => json!({}),
