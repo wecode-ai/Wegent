@@ -583,10 +583,10 @@ approval_mode = "approve"
         );
         assert!(config
             .config_overrides
-            .contains(&"mcp_servers.home_only.default_tools_approval_mode=\"writes\"".into()));
+            .contains(&"mcp_servers.home_only.default_tools_approval_mode=\"prompt\"".into()));
         assert!(config
             .config_overrides
-            .contains(&"mcp_servers.home_only.tools.send.approval_mode=\"writes\"".into()));
+            .contains(&"mcp_servers.home_only.tools.send.approval_mode=\"prompt\"".into()));
         assert!(!config
             .config_overrides
             .contains(&"mcp_servers.home_only.enabled=false".into()));

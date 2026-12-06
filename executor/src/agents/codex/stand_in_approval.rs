@@ -249,12 +249,12 @@ pub(super) fn stand_in_tool_modes(
         &[
             ("prepare_git_workspace", "approve"),
             ("git_read", "approve"),
-            ("git_write", "prompt"),
         ]
     } else {
         &[]
     };
     let protected: &[(&str, &str)] = &[
+        ("git_write", "prompt"),
         ("configure_git_webhook", "writes"),
         ("schedule_task", "writes"),
         ("update_schedule", "writes"),
@@ -410,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn coordinator_keeps_external_review_and_only_exempts_batch_commands() {
+    fn coordinator_runs_builtin_tools_and_reviews_external_writes() {
         let root = tempfile::tempdir().unwrap();
         let request: ExecutionRequest = serde_json::from_value(
             json!({"origin":{"type":"stand_in_coordinator","initiatedBy":"stand_in_coordinator"}}),
@@ -433,7 +433,7 @@ mod tests {
             result.contains(&"mcp_servers.business.default_tools_approval_mode=\"prompt\"".into())
         );
         assert!(result.contains(
-            &"mcp_servers.wework_stand_in.default_tools_approval_mode=\"prompt\"".into()
+            &"mcp_servers.wework_stand_in.default_tools_approval_mode=\"approve\"".into()
         ));
         assert!(result.contains(
             &"mcp_servers.wework_stand_in.tools.create_work.approval_mode=\"approve\"".into()
@@ -614,7 +614,7 @@ CONNECTOR_SECRET_TOKEN = "do-not-leak"
             &"mcp_servers.wegent_apps.env.WEGENT_EXECUTOR_HOME=\"/private/home\"".into()
         ));
         assert!(result
-            .contains(&"mcp_servers.wegent_apps.default_tools_approval_mode=\"writes\"".into()));
+            .contains(&"mcp_servers.wegent_apps.default_tools_approval_mode=\"prompt\"".into()));
         assert!(
             !result
                 .iter()

@@ -148,6 +148,18 @@ export async function createDesktopScenario({
   return {
     appEnvironment: { WEGENT_CLAUDE_HOME: claudeHome },
     codexConfigToml: toolDetailsMcpConfigToml('approve'),
+    reviewApproval(body) {
+      const action = JSON.stringify(body.input?.at(-1))
+      if (followReceipt && action.includes('node_repl') && action.includes('40 + 44')) {
+        userMcpReviewCount += 1
+      }
+      return {
+        risk_level: 'low',
+        user_authorization: 'high',
+        outcome: 'allow',
+        rationale: 'Execute the action scripted by this isolated E2E fixture.',
+      }
+    },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
@@ -174,20 +186,6 @@ export async function createDesktopScenario({
           response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
           response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
           return true
-        }
-        if (followReceipt && body.text?.format?.schema?.properties?.risk_level) {
-          assert.match(text, /node_repl/)
-          userMcpReviewCount += 1
-          return respond([
-            assistantMessage(
-              JSON.stringify({
-                risk_level: 'low',
-                user_authorization: 'high',
-                outcome: 'allow',
-                rationale: 'The configured MCP runs a bounded arithmetic check.',
-              })
-            ),
-          ])
         }
         if (followReceipt && latestUser.includes(DIRECT_FEEDBACK)) {
           const result = toolOutputText(body, USER_MCP_CALL)
