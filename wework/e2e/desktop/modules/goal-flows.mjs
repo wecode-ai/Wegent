@@ -67,14 +67,20 @@ import { verifyGoalDraftNavigation } from './goal-draft-flows.mjs'
 const SUPERVISOR_MODEL_KEY = `public:${CLOUD_PUBLIC_MODEL_NAME}:default:0`
 const NOTIFICATIONS_BUTTON = '[data-testid="wework-notifications-button"]'
 
-async function verifyMissingGoalSnapshotReconciliation({ composerSelector, control }) {
+async function verifyMissingGoalSnapshotReconciliation({
+  composerSelector,
+  control,
+  newChatSelector = '[data-testid="new-chat-button"]',
+  verifyTaskOwner,
+  clearGoal,
+}) {
   control.setScenario('goal_snapshot_reconciliation')
   const taskRowsBeforeGoal = new Set(
     JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
       testId.startsWith('runtime-local-task-row-')
     )
   )
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('click', newChatSelector)
   await waitForBlankConversation(control, composerSelector)
   await selectE2EModel(control)
   await control.command('click', `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`)
@@ -91,6 +97,7 @@ async function verifyMissingGoalSnapshotReconciliation({ composerSelector, contr
     'WEWORK_DESKTOP_E2E_GOAL_SNAPSHOT_RECONCILIATION'
   )
   const goalTaskId = goalTaskRowTestId.replace('runtime-local-task-row-', '')
+  await verifyTaskOwner?.(goalTaskId)
   const goalDotTestId = `runtime-local-task-goal-dot-${goalTaskId}`
   await waitForSnapshot(
     control,
@@ -139,11 +146,13 @@ async function verifyMissingGoalSnapshotReconciliation({ composerSelector, contr
     firstWhere: [{ path: 'result.task.goalStatus', equals: null }],
   })
   try {
-    const clearResponse = JSON.parse(
-      await control.command('clearRuntimeGoalDirectly', 'body', {
-        value: JSON.stringify({ address }),
-      })
-    )
+    const clearResponse = clearGoal
+      ? await clearGoal(address)
+      : JSON.parse(
+          await control.command('clearRuntimeGoalDirectly', 'body', {
+            value: JSON.stringify({ address }),
+          })
+        )
     assert.equal(clearResponse.accepted, true, 'The executor rejected the direct Goal clear')
     await gates.wait('missing-goal-cleared-snapshot')
     const staleSnapshot = JSON.parse(await control.command('snapshot', 'body'))
