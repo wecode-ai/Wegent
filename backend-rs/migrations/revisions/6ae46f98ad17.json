@@ -1,0 +1,27 @@
+{
+  "revision": "6ae46f98ad17",
+  "parents": ["a27dc840bf15"],
+  "source": "20261209_6ae46f98ad17_index_project_parent_grants.py",
+  "upgrade": [
+    {
+      "sql": [
+        "ALTER TABLE resource_members ALGORITHM=INPLACE, LOCK=NONE, ADD INDEX idx_resource_members_parent_scope (resource_type, entity_type, status, resource_id)"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='resource_members' AND INDEX_NAME='idx_resource_members_parent_scope'",
+        "nonzero": false
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "ALTER TABLE resource_members ALGORITHM=INPLACE, LOCK=NONE, DROP INDEX idx_resource_members_parent_scope"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='resource_members' AND INDEX_NAME='idx_resource_members_parent_scope'",
+        "nonzero": true
+      }
+    }
+  ]
+}
