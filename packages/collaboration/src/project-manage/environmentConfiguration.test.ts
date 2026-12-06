@@ -32,12 +32,12 @@ describe('execution environment failure guidance', () => {
       )
     ).toContain('检查命令和工作目录')
   })
-  it('localizes the observed network error while retaining unrecognized diagnostics', () => {
+  it('provides recovery guidance when the executor reason cannot be classified', () => {
     expect(executionEnvironmentErrorSummary('Failed to fetch', false, translate)).toBe(
-      '无法连接服务，请检查连接后重试。'
+      '无法准备执行环境，请检查设备连接、仓库访问权限和初始化配置后重试。'
     )
     expect(
       executionEnvironmentErrorSummary('Unrecognized executor failure', false, translate)
-    ).toBe('Unrecognized executor failure')
+    ).toBe('无法准备执行环境，请检查设备连接、仓库访问权限和初始化配置后重试。')
   })
 })

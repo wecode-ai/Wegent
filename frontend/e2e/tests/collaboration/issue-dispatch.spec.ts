@@ -189,7 +189,9 @@ test.describe('Issue Dispatch human assignment', () => {
       )
       await saveSilently(page, 'cloud-todo-create-confirm')
       expect((await rejectedCreate).status()).toBe(422)
-      await expect(error).toContainText('Issue recipient must be an active user')
+      await expect(error).toContainText(
+        'The selected assignee is inactive. Choose an active member or ask an administrator to reactivate the account before retrying.'
+      )
       await expect(page.getByTestId('cloud-todo-title')).toHaveValue(title)
       await expect(page.getByTestId('cloud-todo-detail-description')).toHaveValue(description)
       await expect(page.getByTestId('cloud-todo-create-assignee')).toHaveAttribute(
@@ -231,7 +233,9 @@ test.describe('Issue Dispatch human assignment', () => {
       const rejectedAssignment = page.waitForResponse(isIssuePatch)
       await selectAssigneeSilently(page, memberId)
       expect((await rejectedAssignment).status()).toBe(422)
-      await expect(error).toContainText('Issue recipient must be an active user')
+      await expect(error).toContainText(
+        'The selected assignee is inactive. Choose an active member or ask an administrator to reactivate the account before retrying.'
+      )
       await expect(page.getByTestId('cloud-todo-detail-assignee')).toHaveAttribute(
         'data-value',
         `user:${memberId}`

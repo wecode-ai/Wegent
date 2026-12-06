@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { AddDevicePanel } from '@/components/devices/AddDevicePanel'
 import { deviceOnboardingScope } from '@/components/devices/useDeviceOnboarding'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
@@ -246,9 +247,7 @@ function StandaloneFolderProjectDialogContent({
     : selectedLocalDeviceId
   const nativePickerError =
     nativeSelection.status === 'error'
-      ? nativeSelection.error instanceof Error
-        ? nativeSelection.error.message
-        : t('workbench.project_directory_select_failed', '项目打开失败')
+      ? formatOperationError(nativeSelection.error, t('workbench.project_directory_select_failed'))
       : null
 
   if (!open) return null

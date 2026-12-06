@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import {
   loadRuntimeFileChangesDiff,
   revertRuntimeFileChanges,
@@ -305,13 +306,13 @@ interface UseWorkbenchRuntimeMessagingOptions {
 }
 
 export function runtimeSendError(error: unknown, fallback: string): string {
-  const message = error instanceof Error ? error.message : fallback
+  const message = error instanceof Error ? error.message : ''
   if (message === REMOTE_TEAM_BACKEND_UNSUPPORTED) {
     return i18n.t('workbench.remote_team_backend_unsupported')
   }
   return isRuntimeTaskBusyError(message)
     ? i18n.t('workbench.runtime_task_running_message')
-    : message
+    : formatOperationError(error, fallback)
 }
 
 export function runtimeThreadId(address?: RuntimeTaskAddress | null): string | null {
@@ -648,7 +649,7 @@ export function useWorkbenchRuntimeMessaging({
         }
         if (!isCurrent()) return false
         if (!response.accepted) {
-          throw new Error(response.error || '发送失败')
+          throw Object.assign(new Error(response.error || '发送失败'), { code: response.code })
         }
         if (response.sequenceQueued) {
           if (sendRequested) lifecycleStore.sendRejected(outboundRequest.address)
@@ -726,7 +727,7 @@ export function useWorkbenchRuntimeMessaging({
             error: errorMessage,
           })
         }
-        reportError(runtimeSendError(error, '发送失败'), options)
+        reportError(runtimeSendError(error, i18n.t('workbench.project_chat_send_failed')), options)
         return false
       } finally {
         operation?.dispose()
@@ -772,7 +773,7 @@ export function useWorkbenchRuntimeMessaging({
         return true
       } catch (error) {
         if (sendRequested) lifecycleStore.sendRejected(request.address)
-        reportError(runtimeSendError(error, '打断并发送失败'), options)
+        reportError(runtimeSendError(error, i18n.t('workbench.project_chat_send_failed')), options)
         return false
       }
     },
@@ -825,7 +826,7 @@ export function useWorkbenchRuntimeMessaging({
         })
         dispatch({
           type: 'error_set',
-          error: error instanceof Error ? error.message : '编辑失败',
+          error: formatOperationError(error, i18n.t('workbench.message_edit_failed')),
         })
         return false
       }
@@ -896,7 +897,7 @@ export function useWorkbenchRuntimeMessaging({
           workspacePath: request.address.workspacePath ?? null,
           error: error instanceof Error ? error.message : String(error),
         })
-        reportError(normalizeGuidanceError(error instanceof Error ? error.message : '引导发送失败'))
+        reportError(normalizeGuidanceError(error instanceof Error ? error.message : undefined))
         return {
           sent: false,
           error: error instanceof Error ? error.message : '引导发送失败',
@@ -940,7 +941,10 @@ export function useWorkbenchRuntimeMessaging({
           workspacePath: address.workspacePath ?? null,
           error: message,
         })
-        reportError(message, options)
+        reportError(
+          formatOperationError(error, i18n.t('operation_errors.compact_context')),
+          options
+        )
         return false
       }
     },
@@ -956,7 +960,7 @@ export function useWorkbenchRuntimeMessaging({
             : address
         )
         if (!ack.accepted) {
-          reportError(normalizeGuidanceError(ack.error ?? '取消当前回复失败'), options)
+          reportError(formatOperationError(ack, i18n.t('operation_errors.stop_reply')), options)
           return false
         }
         lifecycleStore.stopRequested(address)
@@ -970,10 +974,7 @@ export function useWorkbenchRuntimeMessaging({
         }
         return true
       } catch (error) {
-        reportError(
-          normalizeGuidanceError(error instanceof Error ? error.message : '取消当前回复失败'),
-          options
-        )
+        reportError(formatOperationError(error, i18n.t('operation_errors.stop_reply')), options)
         return false
       }
     },
@@ -1430,7 +1431,7 @@ export function useWorkbenchRuntimeMessaging({
           deviceId: optimisticDeviceId,
           error: runtimeLaunchErrorName(error),
         })
-        reportError(runtimeSendError(error, '发送失败'), options)
+        reportError(runtimeSendError(error, i18n.t('operation_errors.prepare_model')), options)
         return false
       }
 
@@ -1882,7 +1883,7 @@ export function useWorkbenchRuntimeMessaging({
           deviceId: optimisticAddress.deviceId,
           error: runtimeLaunchErrorName(error),
         })
-        const message = runtimeSendError(error, '发送失败')
+        const message = runtimeSendError(error, i18n.t('workbench.project_chat_send_failed'))
         if (rollbackPreparedRuntimeTask) {
           try {
             await rollbackPreparedRuntimeTask()
@@ -2321,7 +2322,7 @@ export function useWorkbenchRuntimeMessaging({
     if (!ack.accepted) {
       dispatch({
         type: 'error_set',
-        error: normalizeGuidanceError(ack.error ?? '取消当前回复失败'),
+        error: formatOperationError(ack, i18n.t('operation_errors.stop_reply')),
       })
       return
     }

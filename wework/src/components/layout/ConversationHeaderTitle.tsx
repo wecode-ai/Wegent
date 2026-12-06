@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowUpRight, Folder, MessageCircle, Pin, Settings } from 'lucide-react'
@@ -81,9 +82,7 @@ export function ConversationHeaderTitle({
       await openLocalWorkspace({ opener: 'file-manager', path })
       setProjectOpen(false)
     } catch (error) {
-      setActionError(
-        error instanceof Error ? error.message : t('workbench.open_project_folder_failed')
-      )
+      setActionError(formatOperationError(error, t('workbench.open_project_folder_failed')))
     } finally {
       setOpeningRoot(false)
     }
@@ -100,7 +99,7 @@ export function ConversationHeaderTitle({
         pinned: !project.pinned,
       })
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : t('workbench.save_failed'))
+      setActionError(formatOperationError(error, t('workbench.save_failed')))
     } finally {
       setPinning(false)
     }

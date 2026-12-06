@@ -347,8 +347,7 @@ function CollaborationPlatformAppContent({
       if (!creation.isAccountCurrent()) return
       host.notify?.(messages.bindingsSaved, 'success')
     } catch (error) {
-      if (creation.isAccountCurrent())
-        host.notify?.(error instanceof Error ? error.message : messages.loadFailed, 'error')
+      if (creation.isAccountCurrent()) host.notify?.(messages.bindingsSaveFailed, 'error')
       throw error
     }
   }

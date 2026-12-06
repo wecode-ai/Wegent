@@ -1,3 +1,4 @@
+import i18n from '@/i18n'
 import { waitFor } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 import type { WorkspaceTreeResponse } from '@/types/workspace-files'
@@ -21,7 +22,7 @@ test('loads ancestors on reveal and resumes after an explicit retry', async () =
     await waitFor(() => {
       expect(loadDirectory).toHaveBeenCalledTimes(1)
       expect(source.getSnapshot().loadingPaths.size).toBe(0)
-      expect(source.getSnapshot().error).toBe('Directory unavailable')
+      expect(source.getSnapshot().error).toBe(i18n.t('workbench.project_directory_load_failed'))
     })
     expect(loadDirectory).toHaveBeenCalledWith('/fixture/repo/src')
     source.updateReveal({ ...initial, visible: true, refreshVersion: 1 })

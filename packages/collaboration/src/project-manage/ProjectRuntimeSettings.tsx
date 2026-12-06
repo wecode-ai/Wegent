@@ -101,9 +101,7 @@ export function ProjectRuntimeSettings({
     (snapshot.status === 'error'
       ? snapshot.error instanceof RuntimeCatalogUnavailableError
         ? t('runtimeSettings.unavailable', '当前客户端不支持配置执行环境')
-        : snapshot.error instanceof Error
-          ? snapshot.error.message
-          : t('runtimeSettings.loadFailed', '加载执行配置失败')
+        : t('runtimeSettings.loadFailed', '加载执行配置失败')
       : '')
   const load = useCallback(async () => {
     setError('')

@@ -1735,7 +1735,7 @@ describe('TemporaryChatPanel', () => {
     )
     await userEvent.click(await screen.findByTestId('mock-load-older'))
     expect(await screen.findByTestId('mock-retry-history')).toHaveTextContent(
-      'Transfer interrupted'
+      zhCommon.workbench.runtime_task_load_failed
     )
     expect(screen.getByText('Latest reply')).toBeInTheDocument()
     await userEvent.click(screen.getByTestId('mock-retry-history'))
@@ -1775,7 +1775,7 @@ describe('TemporaryChatPanel', () => {
       />
     )
     expect(await screen.findByTestId('mock-retry-history')).toHaveTextContent(
-      'Initial transfer interrupted'
+      zhCommon.workbench.runtime_task_load_failed
     )
     expect(screen.getByText('Cached reply')).toBeInTheDocument()
     expect(screen.queryByTestId('mock-load-older')).not.toBeInTheDocument()
@@ -1810,7 +1810,9 @@ describe('TemporaryChatPanel', () => {
     )
     expect(screen.getByTestId('temporary-conversation-loading')).toBeInTheDocument()
     await waitFor(() =>
-      expect(screen.getByRole('alert')).toHaveTextContent('Original executor offline')
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        zhCommon.workbench.runtime_task_load_failed
+      )
     )
     expect(screen.queryByText('Actually empty')).not.toBeInTheDocument()
     await userEvent.click(screen.getByTestId('temporary-conversation-retry'))
@@ -1822,14 +1824,14 @@ describe('TemporaryChatPanel', () => {
     {
       locale: 'zh-CN',
       title: '暂时无法加载会话',
-      detail: '执行设备已离线，请恢复设备连接后重试。',
+      detail: zhCommon.operation_errors.device,
       retry: '重试',
       latest: '最近一条',
     },
     {
       locale: 'en',
       title: 'Conversation is temporarily unavailable',
-      detail: 'The execution device is offline. Reconnect the device and try again.',
+      detail: enCommon.operation_errors.device,
       retry: 'Retry',
       latest: 'Latest turn',
     },
@@ -3993,11 +3995,17 @@ describe('TemporaryChatPanel', () => {
       />
     )
     await userEvent.click(screen.getByTestId('mock-send'))
-    await waitFor(() => expect(screen.getByTestId('mock-error')).toHaveTextContent('消息发送失败'))
+    await waitFor(() =>
+      expect(screen.getByTestId('mock-error')).toHaveTextContent(
+        zhCommon.workbench.project_chat_send_failed
+      )
+    )
     act(() => {
       for (const listener of mocks.conversationListeners) listener()
     })
-    expect(screen.getByTestId('mock-error')).toHaveTextContent('消息发送失败')
+    expect(screen.getByTestId('mock-error')).toHaveTextContent(
+      zhCommon.workbench.project_chat_send_failed
+    )
   })
 
   it('preserves the task queue when its drawer closes and reopens', async () => {
@@ -4154,7 +4162,9 @@ describe('TemporaryChatPanel', () => {
 
     expect(screen.queryByTestId('mock-composer')).not.toBeInTheDocument()
     await userEvent.click(screen.getByTestId('request-user-input-ignore-button'))
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Cancel failed'))
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(zhCommon.operation_errors.stop_reply)
+    )
     expect(screen.getByTestId('request-user-input-option-__codex_approval-0')).toBeEnabled()
   })
 })

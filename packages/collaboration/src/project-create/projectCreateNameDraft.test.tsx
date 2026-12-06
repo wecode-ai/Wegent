@@ -221,7 +221,7 @@ it('keeps non-name errors in the existing footer error path', async () => {
   await act(async () => {
     await controller.commands.submit()
   })
-  expect(controller.state.error).toBe('Provider rejected request')
+  expect(controller.state.error).toBe(projectCreateLabels.en.createFailed)
   expect(controller.state.nameError).toBeNull()
 })
 

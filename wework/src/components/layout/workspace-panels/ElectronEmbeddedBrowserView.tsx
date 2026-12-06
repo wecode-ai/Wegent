@@ -16,6 +16,7 @@ interface BrowserVisualRect {
 
 interface ElectronEmbeddedBrowserViewProps {
   active: boolean
+  contentHidden?: boolean
   interactionBlocked: boolean
   label: string
   transferFromLabel?: string
@@ -26,6 +27,7 @@ interface ElectronEmbeddedBrowserViewProps {
 
 export function ElectronEmbeddedBrowserView({
   active,
+  contentHidden,
   interactionBlocked,
   label,
   transferFromLabel,
@@ -40,6 +42,7 @@ export function ElectronEmbeddedBrowserView({
     if (!element) return
     return port.bind(element, {
       active,
+      contentHidden,
       interactionBlocked,
       label,
       transferFromLabel,

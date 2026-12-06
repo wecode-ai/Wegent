@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { useTranslation } from '@/hooks/useTranslation'
 import { isTextAttachment } from '@/lib/attachments'
 import { openLocalFileInWorkspaceApp } from '@/lib/local-terminal'
@@ -100,7 +101,7 @@ export function AttachmentBadges({
       } catch (error) {
         setOpenError({
           filename: attachment.filename,
-          message: error instanceof Error ? error.message : String(error),
+          message: formatOperationError(error, t('workbench.workspace_file_preview_failed')),
         })
       }
       return
@@ -111,7 +112,7 @@ export function AttachmentBadges({
     } catch (error) {
       setOpenError({
         filename: attachment.filename,
-        message: error instanceof Error ? error.message : String(error),
+        message: formatOperationError(error, t('workbench.workspace_file_preview_failed')),
       })
     }
   }

@@ -62,5 +62,5 @@ export const observationFallback: Record<ResourceObservationState, string> = {
   refreshing: '正在同步状态',
   observing: '状态同步正常',
   auth_required: '连接需要重新授权',
-  error: '状态同步异常，请检查连接',
+  error: '状态同步异常',
 }
