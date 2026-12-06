@@ -20,8 +20,18 @@ fn memory_review(automation: &Automation) -> bool {
 #[path = "stand_in_arrangements_tests.rs"]
 mod tests;
 
+const ARRANGEMENT_RUN_COMMAND_PREFIX: &str = "arrangement-run:";
+
 fn command_id(run: &AutomationRun) -> String {
-    format!("arrangement-run:{}", run.id)
+    format!("{ARRANGEMENT_RUN_COMMAND_PREFIX}{}", run.id)
+}
+
+pub(super) fn arrangement_run_command(request: &ExecutionRequest) -> Option<&str> {
+    request
+        .extra
+        .get("runtime_command_id")?
+        .as_str()?
+        .strip_prefix(ARRANGEMENT_RUN_COMMAND_PREFIX)
 }
 
 fn arrangement_error(message: impl Into<String>) -> AppIpcError {
