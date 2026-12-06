@@ -4284,12 +4284,11 @@ class LoopItemExecutionService:
         limits = _agent_limits(
             db, {execution.agent_id for execution in rows if execution.agent_id}
         )
+        workspace_id = workspace_id_for_project(db, project_id) if rows else None
         items = [
             {
                 "id": execution.id,
-                "workspace_id": workspace_id_for_project(
-                    db, execution.cloud_project_id
-                ),
+                "workspace_id": workspace_id,
                 "loop_item_id": execution.loop_item_id,
                 "cloud_project_id": execution.cloud_project_id,
                 "task_title": None,

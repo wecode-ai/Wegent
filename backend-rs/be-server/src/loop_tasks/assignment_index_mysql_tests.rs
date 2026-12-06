@@ -373,7 +373,10 @@ async fn assert_automation_maintains_index(mysql: &MysqlService) {
             .list_active_assignment_comments("issue-1")
             .await
             .unwrap();
-        let history = repository.list_item_comments("issue-1").await.unwrap();
+        let history = repository
+            .list_assignment_comments("issue-1")
+            .await
+            .unwrap();
         let authoritative = active_events(&history);
         assert_eq!(
             indexed.len(),

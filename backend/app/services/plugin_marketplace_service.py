@@ -389,12 +389,7 @@ class PluginMarketplaceService:
             user_id=user_id,
             grants_by_plugin_id=grants_by_plugin_id,
         )
-        installed_kind_ids = [row.id for row in installed_by_plugin_id.values()]
-        device_rows_by_kind_id: dict[int, PluginDeviceInstallation] = {}
-        if device_id and installed_kind_ids and user_id is not None:
-            device_rows_by_kind_id = plugin_device_rows(db, user_id, device_id)
-
-        items: list[PluginMarketplaceItem] = []
+        selected = []
         for plugin in rows:
             if not self._can_access_plugin(
                 db,
@@ -413,7 +408,17 @@ class PluginMarketplaceService:
             release = releases_by_id.get(plugin.latest_release_id)
             if not release:
                 continue
-            installed = installed_by_plugin_id.get(plugin.id)
+            selected.append((plugin, release, installed_by_plugin_id.get(plugin.id)))
+
+        installed_kind_ids = [installed.id for _, _, installed in selected if installed]
+        device_rows_by_kind_id: dict[int, PluginDeviceInstallation] = {}
+        if device_id and installed_kind_ids and user_id is not None:
+            device_rows_by_kind_id = plugin_device_rows(
+                db, user_id, device_id, installed_ids=installed_kind_ids
+            )
+
+        items: list[PluginMarketplaceItem] = []
+        for plugin, release, installed in selected:
             items.append(
                 self._to_marketplace_item(
                     db,
@@ -2359,9 +2364,9 @@ class PluginMarketplaceService:
         installed = db.get(Kind, installed_kind_id)
         if installed is None:
             return None
-        return plugin_device_rows(db, installed.user_id, device_id).get(
-            installed_kind_id
-        )
+        return plugin_device_rows(
+            db, installed.user_id, device_id, installed_ids=[installed_kind_id]
+        ).get(installed_kind_id)
 
     def _installed_payload(self, plugin: Plugin, release: PluginRelease) -> dict:
         components = components_with_manifest_account_auth(

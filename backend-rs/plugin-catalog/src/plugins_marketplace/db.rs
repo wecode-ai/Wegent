@@ -586,26 +586,30 @@ impl UserRepository {
             .await
     }
 
-    /// Load all device installations owned by one user.
-    ///
-    /// Source `plugin_device_rows`: `WHERE user_id = ?`, then the caller
-    /// coalesces rows and filters by the canonical device id resolved from the
-    /// requested device. The full labeled column list matches the recorded
-    /// SQLAlchemy exchange.
-    pub async fn list_device_installations_by_user<M>(
+    /// Load installation state only for marketplace entries in this response.
+    pub async fn list_device_installations_by_kind_ids<M>(
         mysql: &M,
         user_id: i64,
+        installed_kind_ids: &[i64],
     ) -> MysqlResult<Vec<DeviceInstallationRow>>
     where
         M: Mysql,
     {
+        if installed_kind_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = vec!["?"; installed_kind_ids.len()].join(", ");
+        let args: Vec<i64> = std::iter::once(user_id)
+            .chain(installed_kind_ids.iter().copied())
+            .collect();
         mysql
             .fetch_all(
                 format!(
                     "SELECT {DEVICE_COLUMNS} FROM plugin_device_installations WHERE \
-                     plugin_device_installations.user_id = ?"
+                     plugin_device_installations.user_id = ? AND \
+                     plugin_device_installations.installed_kind_id IN ({placeholders})"
                 ),
-                (user_id,),
+                args,
             )
             .await
     }

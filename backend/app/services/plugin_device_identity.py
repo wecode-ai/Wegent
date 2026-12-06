@@ -1,7 +1,8 @@
 """Use owned logical device identities for plugin installation state."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import datetime
+from itertools import chain
 
 from sqlalchemy.orm import Session
 
@@ -117,18 +118,33 @@ def _state_order(row: PluginDeviceInstallation, canonical_id: str) -> tuple:
 
 
 def plugin_device_rows(
-    db: Session, user_id: int, device_id: str
+    db: Session,
+    user_id: int,
+    device_id: str,
+    *,
+    installed_ids: Collection[int] | None = None,
 ) -> dict[int, PluginDeviceInstallation]:
-    canonical_id = plugin_device_id(db, user_id, device_id)
-    rows = (
-        db.query(PluginDeviceInstallation)
-        .filter(PluginDeviceInstallation.user_id == user_id)
-        .all()
+    from app.services.plugin_device_snapshot import PluginDeviceSnapshot
+
+    query = db.query(PluginDeviceInstallation).filter(
+        PluginDeviceInstallation.user_id == user_id
     )
+    if installed_ids is not None:
+        query = query.filter(
+            PluginDeviceInstallation.installed_kind_id.in_(installed_ids)
+        )
+    rows = query.all()
+    if not rows:
+        return {}
+    snapshot = PluginDeviceSnapshot.load(
+        db,
+        chain([(user_id, device_id)], ((row.user_id, row.device_id) for row in rows)),
+    )
+    canonical_id = snapshot.resolve(user_id, device_id)
     return {
         installed_id: row
-        for (installed_id, row_device_id), row in coalesce_plugin_device_rows(
-            db, rows
+        for (installed_id, row_device_id), row in coalesce_plugin_device_rows_resolved(
+            rows, snapshot.resolve
         ).items()
         if row_device_id == canonical_id
     }

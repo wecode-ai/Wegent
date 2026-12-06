@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 
 from fastapi import HTTPException, status
+from sqlalchemy import true
 from sqlalchemy.orm import Query, Session, load_only
 
 from app.db.timezone import database_datetime_as_utc
@@ -578,7 +579,7 @@ class IssueAssignmentService:
         db: Session, issue_ids: list[str]
     ) -> Query[LoopItemComment]:
         comment = LoopItemComment
-        query = (
+        return (
             db.query(comment)
             .options(
                 load_only(
@@ -594,19 +595,10 @@ class IssueAssignmentService:
             .filter(
                 comment.loop_item_id.in_(issue_ids),
                 loop_datetime_is_unset(comment.deleted_at),
-                comment.metadata_json["event_type"].as_string()
-                == ASSIGNMENT_EVENT_TYPE,
+                comment.__table__.c.assignment_event == true(),
             )
             .order_by(comment.created_at, comment.id)
         )
-        if len(issue_ids) > 1:
-            # Keep batched history reads on the Issue FK instead of scanning comments.
-            # This hint leaves older servers and alternate index names usable.
-            query = query.prefix_with(
-                "/*+ JOIN_INDEX(loop_items ix_loop_items_loop_item_id) */",
-                dialect="mysql",
-            )
-        return query
 
     def _reduce_events(
         self, comments: list[LoopItemComment]

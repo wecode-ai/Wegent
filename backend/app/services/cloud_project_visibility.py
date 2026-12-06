@@ -15,7 +15,7 @@ from sqlalchemy import (
     select,
     union_all,
 )
-from sqlalchemy.orm import Query, Session
+from sqlalchemy.orm import Query, Session, with_expression
 from sqlalchemy.sql import Select
 from sqlalchemy.sql.selectable import CTE
 
@@ -174,6 +174,7 @@ def project_access_query(
     )
     return (
         db.query(CloudProject, roles.c.priority)
+        .options(with_expression(CloudProject.workspace_id, parents.c.workspace_id))
         .join(roles, CloudProject.id == roles.c.project_id)
         .join(parents, parents.c.project_id == cast(CloudProject.id, Integer))
         .join(Kind, Kind.id == parents.c.workspace_id)

@@ -6,6 +6,7 @@ from sqlalchemy import (
     JSON,
     Boolean,
     Column,
+    Computed,
     DateTime,
     Index,
     Integer,
@@ -20,7 +21,21 @@ from app.db.base import Base
 
 class WeworkNotification(Base):
     __tablename__ = "wework_notifications"
+    __mapper_args__ = {"exclude_properties": ["inbox_is_collaboration"]}
     __table_args__ = (
+        Index(
+            "idx_wework_notifications_category_page",
+            "user_id",
+            "inbox_is_collaboration",
+            "created_at",
+            "id",
+        ),
+        Index(
+            "idx_wework_notifications_unread",
+            "user_id",
+            "is_read",
+            "inbox_is_collaboration",
+        ),
         Index("idx_wework_notifications_inbox", "user_id", "created_at", "id"),
         {
             "comment": "Persistent Wework inbox notifications",
@@ -71,6 +86,18 @@ class WeworkNotification(Base):
         nullable=False,
         server_default=text("CURRENT_TIMESTAMP"),
         comment="Read state transition time in UTC",
+    )
+
+    # The Rust inbox has its own established classification for historical kinds.
+    inbox_is_collaboration = Column(
+        Boolean,
+        Computed(
+            "kind IN ('assignment', 'mention', 'execution', "
+            "'issue_dispatch_assignment', 'issue_shared')",
+            persisted=False,
+        ),
+        nullable=False,
+        comment="Category used by the Wework inbox",
     )
 
     @property

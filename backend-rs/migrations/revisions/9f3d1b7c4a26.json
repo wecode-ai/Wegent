@@ -1,0 +1,65 @@
+{
+  "revision": "9f3d1b7c4a26",
+  "parents": [
+    "d91c4a7e2b50"
+  ],
+  "source": "20261207_9f3d1b7c4a26_index_execution_reads.py",
+  "upgrade": [
+    {
+      "sql": [
+        "ALTER TABLE loop_item_executions ALGORITHM=INPLACE, LOCK=NONE, ADD INDEX idx_exec_item_latest (loop_item_id, id), ADD INDEX idx_exec_project_status (cloud_project_id, status), ADD INDEX idx_exec_status_lease (status, lease_expires_at)"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_item_executions' AND INDEX_NAME='idx_exec_item_latest'",
+        "nonzero": false
+      }
+    },
+    {
+      "sql": [
+        "ALTER TABLE loop_items ALGORITHM=INPLACE, LOCK=NONE, ADD COLUMN assignment_event TINYINT GENERATED ALWAYS AS (CASE WHEN resource_type = 'comment' AND JSON_EXTRACT(metadata, '$.event_type') = 'assignment' THEN 1 ELSE 0 END) VIRTUAL"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND COLUMN_NAME='assignment_event'",
+        "nonzero": false
+      }
+    },
+    {
+      "sql": [
+        "ALTER TABLE loop_items ALGORITHM=INPLACE, LOCK=NONE, ADD INDEX idx_loop_items_assignment_history (loop_item_id, resource_type, assignment_event)"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND INDEX_NAME='idx_loop_items_assignment_history'",
+        "nonzero": false
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "ALTER TABLE loop_items ALGORITHM=INPLACE, LOCK=NONE, DROP INDEX idx_loop_items_assignment_history"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND INDEX_NAME='idx_loop_items_assignment_history'",
+        "nonzero": true
+      }
+    },
+    {
+      "sql": [
+        "ALTER TABLE loop_items ALGORITHM=INPLACE, LOCK=NONE, DROP COLUMN assignment_event"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND COLUMN_NAME='assignment_event'",
+        "nonzero": true
+      }
+    },
+    {
+      "sql": [
+        "ALTER TABLE loop_item_executions ALGORITHM=INPLACE, LOCK=NONE, DROP INDEX idx_exec_item_latest, DROP INDEX idx_exec_project_status, DROP INDEX idx_exec_status_lease"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_item_executions' AND INDEX_NAME='idx_exec_item_latest'",
+        "nonzero": true
+      }
+    }
+  ]
+}

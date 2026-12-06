@@ -247,8 +247,24 @@ where
     Q: MysqlQuery,
     R: ReconcileRow + Clone + FromMysqlRow + Send,
 {
-    let mut rows: Vec<R> = query.fetch_all(RECONCILE_SELECT_QUERY, (user_id,)).await?;
-    rows.retain(|row| installed_ids.is_none_or(|ids| ids.contains(&row.installed_kind_id())));
+    let rows: Vec<R> = match installed_ids {
+        Some([]) => return Ok(Vec::new()),
+        Some(ids) => {
+            let placeholders = vec!["?"; ids.len()].join(", ");
+            let args: Vec<i64> = std::iter::once(user_id)
+                .chain(ids.iter().copied())
+                .collect();
+            query
+                .fetch_all(
+                    format!(
+                        "{RECONCILE_SELECT_QUERY} AND installed_kind_id IN ({placeholders}) ORDER BY id"
+                    ),
+                    args,
+                )
+                .await?
+        }
+        None => query.fetch_all(RECONCILE_SELECT_QUERY, (user_id,)).await?,
+    };
     let selected = coalesce_plugin_device_rows_on(query, rows.clone()).await?;
     converge_plugin_device_rows(query, rows, &selected, guard).await
 }

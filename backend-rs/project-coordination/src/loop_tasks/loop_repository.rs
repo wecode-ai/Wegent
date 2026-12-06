@@ -39,39 +39,25 @@ pub fn has_permission(user_role: &str, required_role: &str) -> bool {
 
 /// Shared ordered assignment-event query for transactional and ordinary reads.
 pub fn item_comments_query() -> String {
-    ordered_comments_query("")
-}
-
-fn ordered_comments_query(comment_filter: &str) -> String {
     format!(
         "SELECT {CLOUD_CONTEXT_COLUMNS} \nFROM loop_items \n\
                      WHERE loop_items.loop_item_id = ? \
                      AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
                          ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
                      AND loop_items.resource_type IN ('comment') \
-                     {comment_filter} \
                      ORDER BY loop_items.created_at, loop_items.id",
     )
 }
 
-/// `issue_assignment_service._assignment_comments(for_update=False)`: the
-/// shared read form every `active_for_issues` caller uses. SQLAlchemy renders
-/// the item ids as inlined quoted literals in an `IN (...)` list and the
-/// `event_type` JSON access through the `CASE ... WHEN 'null'` coalesce form.
-pub fn assignment_comments_query(item_ids: &[String]) -> String {
-    let quoted = item_ids
-        .iter()
-        .map(|id| format!("'{id}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
+/// Ordered assignment-event projection for single or batched Issue reads.
+fn assignment_comments_query(size: usize) -> String {
+    let placeholders = vec!["?"; size].join(", ");
     format!(
         "SELECT {CLOUD_CONTEXT_COLUMNS} \nFROM loop_items \n\
-         WHERE loop_items.loop_item_id IN ({quoted}) \
+         WHERE loop_items.loop_item_id IN ({placeholders}) \
          AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
              ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
-         AND CASE JSON_EXTRACT(loop_items.metadata, '$.\\\"event_type\\\"') \
-         WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, \
-         '$.\\\"event_type\\\"')) END = 'assignment' \
+         AND loop_items.assignment_event = TRUE \
          AND loop_items.resource_type IN ('comment') \
          ORDER BY loop_items.created_at, loop_items.id"
     )
