@@ -6,6 +6,7 @@
 use super::context_compaction::context_compaction_outcome;
 use super::context_compaction::wait_for_context_compaction;
 use super::stand_in_task_permissions::{InitialStandInPermissions, StandInPermissionAdmission};
+use super::stand_in_tasks::ScopedFollowupAdmission;
 use super::turns::{ControlAccountScope, StandInPermissionSource, TurnAdmission};
 use super::*;
 use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
@@ -17,6 +18,11 @@ pub(super) enum OwnerMessage {
     Direct,
     Interrupt,
     AuthenticatedControl(ControlAccountScope),
+}
+
+enum StandInSendAdmission {
+    RetryRole(u64),
+    ScopedFollowup(ScopedFollowupAdmission),
 }
 
 enum MessageDispatch {
@@ -1255,7 +1261,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: Value,
     ) -> Result<Value, AppIpcError> {
-        self.send_message_with_task_gate(payload, None, true, None)
+        self.send_message_with_task_gate(payload, None, true, None, None)
             .await
     }
 
@@ -1268,6 +1274,7 @@ impl RuntimeWorkRpcHandler {
             payload,
             Some(OwnerMessage::AuthenticatedControl(scope)),
             false,
+            None,
             None,
         )
         .await
@@ -1335,8 +1342,15 @@ impl RuntimeWorkRpcHandler {
                 delegation["retrying"] == true,
             )?;
         }
-        self.send_message_with_activity_checks(payload, false, None, false, None, Some(attempt))
-            .await
+        self.send_message_with_activity_checks(
+            payload,
+            false,
+            None,
+            false,
+            None,
+            Some(StandInSendAdmission::RetryRole(attempt)),
+        )
+        .await
     }
 
     pub(super) async fn send_message_from_owner(
@@ -1364,7 +1378,16 @@ impl RuntimeWorkRpcHandler {
                 .advance_personal_pipeline(&task, Some(&payload["expectedStage"]))
                 .await;
         }
-        self.send_message_with_task_gate(payload, owner, false, submitted)
+        self.send_message_with_task_gate(payload, owner, false, submitted, None)
+            .await
+    }
+
+    pub(super) async fn send_stand_in_followup(
+        &self,
+        payload: Value,
+        scope: Option<ScopedFollowupAdmission>,
+    ) -> Result<Value, AppIpcError> {
+        self.send_message_with_task_gate(payload, None, false, None, scope)
             .await
     }
 
@@ -1374,6 +1397,7 @@ impl RuntimeWorkRpcHandler {
         owner_message: Option<OwnerMessage>,
         from_event: bool,
         submitted: Option<&Value>,
+        scope: Option<ScopedFollowupAdmission>,
     ) -> Result<Value, AppIpcError> {
         let local_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
@@ -1384,7 +1408,7 @@ impl RuntimeWorkRpcHandler {
         let _binding = self
             .stage_submitted_send(&mut payload, submitted, &local_task_id)
             .await?;
-        if !from_event && prepared.is_none() {
+        if scope.is_none() && !from_event && prepared.is_none() {
             if let Some(receipt) = self
                 .append_followup_to_message_sequence(&local_task_id, &payload)
                 .await?
@@ -1398,7 +1422,7 @@ impl RuntimeWorkRpcHandler {
             owner_message,
             from_event,
             prepared,
-            None,
+            scope.map(StandInSendAdmission::ScopedFollowup),
         )
         .await
     }
@@ -1534,7 +1558,7 @@ impl RuntimeWorkRpcHandler {
         owner_message: Option<OwnerMessage>,
         from_event: bool,
         prepared: Option<PreparedQuestionReply>,
-        role_retry_attempt: Option<u64>,
+        stand_in_admission: Option<StandInSendAdmission>,
     ) -> Result<Value, AppIpcError> {
         // All callers hold the task send gate until acceptance is recorded.
         let question = self.unanswered_async_question_reply(&payload)?;
@@ -1545,7 +1569,7 @@ impl RuntimeWorkRpcHandler {
                 owner_message,
                 from_event,
                 prepared,
-                role_retry_attempt,
+                stand_in_admission,
             )
         })
         .await?;
@@ -1592,8 +1616,13 @@ impl RuntimeWorkRpcHandler {
         owner_message: Option<OwnerMessage>,
         from_event: bool,
         prepared: Option<PreparedQuestionReply>,
-        role_retry_attempt: Option<u64>,
+        stand_in_admission: Option<StandInSendAdmission>,
     ) -> Result<MessageDispatch, AppIpcError> {
+        let (role_retry_attempt, scoped_followup) = match stand_in_admission {
+            Some(StandInSendAdmission::RetryRole(attempt)) => (Some(attempt), None),
+            Some(StandInSendAdmission::ScopedFollowup(scope)) => (None, Some(scope)),
+            None => (None, None),
+        };
         let requested_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         let local_task_id = self.canonical_local_task_id(&requested_task_id);
@@ -2177,6 +2206,7 @@ impl RuntimeWorkRpcHandler {
         let turn = SpawnTurnRequest {
             // A verified retry already restored its origin and advanced only the attempt.
             // Rebinding at admission would replace it with the preceding attempt.
+            scoped_followup,
             platform_command: None,
             task_kind: role_retry_attempt.map(|_| RuntimeTaskKind::StandIn),
             local_task_id: local_task_id.clone(),
@@ -2536,6 +2566,7 @@ impl RuntimeWorkRpcHandler {
         };
         self.schedule_turn(
             SpawnTurnRequest {
+                scoped_followup: None,
                 platform_command: None,
                 task_kind: None,
                 local_task_id: local_task_id.clone(),

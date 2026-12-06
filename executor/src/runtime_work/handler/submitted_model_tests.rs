@@ -601,6 +601,7 @@ fn submitted_interface_encrypted_queue_also_contains_no_model_credentials() {
     let handler = RuntimeWorkRpcHandler::new("target", "unused");
     let request = bind(&handler);
     let turn = SpawnTurnRequest {
+        scoped_followup: None,
         platform_command: None,
         task_kind: None,
         local_task_id: "remote-task".into(),

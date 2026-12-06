@@ -27,8 +27,26 @@ impl CodexTurnRequestContext {
         params: Value,
         launch_config: &CodexLaunchConfig,
     ) -> Result<Value, String> {
+        self.request_with_admission(client, method, params, launch_config, None)
+            .await
+    }
+
+    pub(super) async fn request_with_admission(
+        &mut self,
+        client: &CodexAppServerClient,
+        method: &str,
+        params: Value,
+        launch_config: &CodexLaunchConfig,
+        admission: Option<&CodexInputAdmission>,
+    ) -> Result<Value, String> {
         client
-            .request_for_launch_config_with_recovery(method, params, launch_config, Some(self))
+            .request_for_launch_config_with_recovery(
+                method,
+                params,
+                launch_config,
+                Some(self),
+                admission,
+            )
             .await
     }
 
@@ -37,6 +55,7 @@ impl CodexTurnRequestContext {
         client: &CodexAppServerClient,
         method: &str,
         launch_config: &CodexLaunchConfig,
+        admission: Option<&CodexInputAdmission>,
     ) -> Result<(), String> {
         let thread_id = self.resume_params["threadId"]
             .as_str()
@@ -48,10 +67,11 @@ impl CodexTurnRequestContext {
             .await?;
         if method != "thread/resume" {
             let response = client
-                .request_for_launch_config_once(
+                .request_with_thread_admission(
                     "thread/resume",
                     self.resume_params.clone(),
-                    launch_config,
+                    Some(launch_config),
+                    admission,
                 )
                 .await?;
             validate_restored_permissions(&self.resume_params, &response)?;
@@ -100,9 +120,10 @@ impl CodexAppServerClient {
         params: Value,
         launch_config: &CodexLaunchConfig,
         recovery: Option<&mut CodexTurnRequestContext>,
+        admission: Option<&CodexInputAdmission>,
     ) -> Result<Value, String> {
         let result = self
-            .request_for_launch_config_once(method, params.clone(), launch_config)
+            .request_with_thread_admission(method, params.clone(), Some(launch_config), admission)
             .await;
         let Err(error) = &result else {
             return result;
@@ -121,9 +142,11 @@ impl CodexAppServerClient {
             return result;
         }
         if let Some(recovery) = recovery {
-            recovery.restore(self, method, launch_config).await?;
+            recovery
+                .restore(self, method, launch_config, admission)
+                .await?;
         }
-        self.request_for_launch_config_once(method, params, launch_config)
+        self.request_with_thread_admission(method, params, Some(launch_config), admission)
             .await
     }
 }

@@ -420,6 +420,7 @@ mod tests {
         request.extra.insert("user_id".into(), json!(7));
         apply_runtime_payload_metadata(&mut request, &payload);
         SpawnTurnRequest {
+            scoped_followup: None,
             platform_command: None,
             task_kind: None,
             local_task_id: "waiting-work".into(),

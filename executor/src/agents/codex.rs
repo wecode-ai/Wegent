@@ -219,6 +219,8 @@ pub type CodexInputAdmission = Box<dyn Fn() -> Result<(), String> + Send + Sync 
 pub struct CodexAppServerTurnOptions {
     pub input_admission: Option<CodexInputAdmission>,
     #[doc(hidden)]
+    pub scoped_input_admission: Option<CodexInputAdmission>,
+    #[doc(hidden)]
     pub gateway_credentials: Option<local_model_proxy::GatewayCredentials>,
     #[doc(hidden)]
     pub event_goal: Option<EventGoalAdmission>,
@@ -523,7 +525,19 @@ impl CodexAppServerClient {
     }
 
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
-        let result = self.request_once(method, params.clone()).await;
+        self.request_with_input_admission(method, params, None)
+            .await
+    }
+
+    async fn request_with_input_admission(
+        &self,
+        method: &str,
+        params: Value,
+        admission: Option<&CodexInputAdmission>,
+    ) -> Result<Value, String> {
+        let result = self
+            .request_with_thread_admission(method, params.clone(), None, admission)
+            .await;
         if let Err(error) = &result {
             if is_codex_cloud_config_error(error)
                 && self
@@ -536,14 +550,17 @@ impl CodexAppServerClient {
                     )
                     .await?
             {
-                return self.request_once(method, params).await;
+                return self
+                    .request_with_thread_admission(method, params, None, admission)
+                    .await;
             }
         }
         result
     }
 
+    #[cfg(test)]
     async fn request_once(&self, method: &str, params: Value) -> Result<Value, String> {
-        self.request_with_thread_admission(method, params, None)
+        self.request_with_thread_admission(method, params, None, None)
             .await
     }
 
@@ -567,7 +584,7 @@ impl CodexAppServerClient {
         params: Value,
         launch_config: &CodexLaunchConfig,
     ) -> Result<Value, String> {
-        self.request_for_launch_config_with_recovery(method, params, launch_config, None)
+        self.request_for_launch_config_with_recovery(method, params, launch_config, None, None)
             .await
     }
 
@@ -577,7 +594,7 @@ impl CodexAppServerClient {
         params: Value,
         launch_config: &CodexLaunchConfig,
     ) -> Result<Value, String> {
-        self.request_with_thread_admission(method, params, Some(launch_config))
+        self.request_with_thread_admission(method, params, Some(launch_config), None)
             .await
     }
 
@@ -675,6 +692,7 @@ impl CodexAppServerClient {
         request_id: u64,
         handle: CodexAppServerHandle,
         response_rx: oneshot::Receiver<Result<Value, String>>,
+        admission: Option<&CodexInputAdmission>,
     ) -> Result<Value, String> {
         let _read = auth_mode::request_is_read_only(method).then(|| PendingCodexRequest {
             request_id,
@@ -685,7 +703,7 @@ impl CodexAppServerClient {
             "id": request_id,
             "params": params,
         });
-        if let Err(error) = handle.write_message(message).await {
+        if let Err(error) = handle.write_admitted_message(message, admission).await {
             handle.remove_pending(request_id).await;
             return Err(error);
         }
@@ -2052,8 +2070,21 @@ struct CodexAppServerHandle {
 
 impl CodexAppServerHandle {
     async fn write_message(&self, message: Value) -> Result<(), String> {
+        self.write_admitted_message(message, None).await
+    }
+
+    async fn write_admitted_message(
+        &self,
+        message: Value,
+        admission: Option<&CodexInputAdmission>,
+    ) -> Result<(), String> {
         let line = Self::encode_message(message)?;
-        Self::write_line(&mut *self.stdin.lock().await, &line).await
+        let mut writer = self.stdin.lock().await;
+        // The request is only admitted once it owns the native writer.
+        if let Some(admit) = admission {
+            admit()?;
+        }
+        Self::write_line(&mut writer, &line).await
     }
 
     fn encode_message(message: Value) -> Result<Vec<u8>, String> {
@@ -2788,6 +2819,7 @@ async fn drive_codex_turn(
     let CodexAppServerTurnOptions {
         mut event_goal,
         input_admission,
+        scoped_input_admission,
         gateway_credentials,
         recover_usage_limits,
         quota_resume,
@@ -2906,6 +2938,7 @@ async fn drive_codex_turn(
                         params,
                         &launch_config,
                         early_request_context.as_mut(),
+                        scoped_input_admission.as_ref(),
                     )
                     .await?;
                 let thread_id = thread_id_from_response(
@@ -3029,6 +3062,7 @@ async fn drive_codex_turn(
         if let Some(admission) = event_goal.as_mut() {
             ensure_codex_turn_not_cancelled(&mut cancellation)?;
             if let Some(admit) = input_admission.as_ref() { admit()?; }
+            if let Some(admit) = scoped_input_admission.as_ref() { admit()?; }
             let response = admission.activate_shared(client, &launch_config, &mut turn_request_context, &thread_id).await?;
             sync_goal_status_from_response(&mut state, &response);
         } else if awaits_initial_goal_turn {
@@ -3056,7 +3090,10 @@ async fn drive_codex_turn(
             }
             ensure_codex_turn_not_cancelled(&mut cancellation)?;
             let goal_response = turn_request_context
-                .request(client, "thread/goal/set", goal_params, &launch_config)
+                .request_with_admission(
+                    client, "thread/goal/set", goal_params, &launch_config,
+                    scoped_input_admission.as_ref(),
+                )
                 .await?;
             sync_goal_status_from_response(&mut state, &goal_response);
         } else if !request.ephemeral && thread_plan.resume_requested && (private_owner.is_none() || resume_goal_only) {
@@ -3093,7 +3130,7 @@ async fn drive_codex_turn(
                 &mut startup_deadline,
                 startup_timeout_seconds,
                 &mut cancellation,
-                turn_recovery::resume_goal(client, &thread_id, goal),
+                turn_recovery::resume_goal(client, &thread_id, goal, scoped_input_admission.as_ref()),
             ).await?;
             let runtime = client.existing_process().await?.notifications;
             turn_recovery::sync_goal_snapshot(
@@ -3142,7 +3179,7 @@ async fn drive_codex_turn(
                 &mut startup_deadline,
                 startup_timeout_seconds,
                 &mut cancellation,
-                turn_request_context.request(
+                turn_request_context.request_with_admission(
                     client,
                     "turn/start",
                     if continuation {
@@ -3153,6 +3190,7 @@ async fn drive_codex_turn(
                         turn_start_params(&thread_id, request, &launch_config, turn_input)
                     },
                     &launch_config,
+                    scoped_input_admission.as_ref(),
                 ),
             )
             .await?;
@@ -3197,6 +3235,7 @@ async fn drive_codex_turn(
                 active_turn_started,
                 active_turn_finished,
                 overload_turn_recovering,
+                scoped_input_admission,
                 wait_for_goal_continuation,
                 mcp_tool_approval,
                 auto_approve_commands: codex_auto_approve_commands(request),
@@ -3343,6 +3382,7 @@ fn codex_outcome_name(outcome: &ExecutionOutcome) -> &'static str {
 }
 
 struct SharedTurnNotificationOptions {
+    scoped_input_admission: Option<CodexInputAdmission>,
     defer_interactive_forms: bool,
     recover_usage_limits: bool,
     runtime_notifications: Option<CodexNotificationHub>,
@@ -3704,12 +3744,17 @@ async fn read_shared_turn_notifications(
                     startup_deadline =
                         Instant::now() + Duration::from_secs(startup_timeout_seconds);
                     let restoring_goal = goal.is_some();
+                    let admission = options.scoped_input_admission.as_ref();
                     let continuation = async {
                         if let Some(goal) = goal {
-                            turn_recovery::resume_goal(client, thread_id, &goal).await
+                            turn_recovery::resume_goal(client, thread_id, &goal, admission).await
                         } else {
                             client
-                                .request("turn/start", options.overload_continuation_params.clone())
+                                .request_with_input_admission(
+                                    "turn/start",
+                                    options.overload_continuation_params.clone(),
+                                    admission,
+                                )
                                 .await
                                 .map(|response| (response, true))
                         }

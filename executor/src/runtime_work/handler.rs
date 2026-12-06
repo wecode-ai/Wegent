@@ -376,6 +376,8 @@ fn worktree_error_code(error: &str) -> &'static str {
 #[serde(rename_all = "camelCase")]
 struct SpawnTurnRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    scoped_followup: Option<stand_in_tasks::ScopedFollowupAdmission>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     platform_command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     task_kind: Option<RuntimeTaskKind>,

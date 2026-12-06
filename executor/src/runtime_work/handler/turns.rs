@@ -448,6 +448,17 @@ impl RuntimeWorkRpcHandler {
         previous: Option<&RuntimeTurnScheduler>,
         starting: &[SpawnTurnRequest],
     ) -> Result<(), AppIpcError> {
+        self.persist_turn_queue_with_owner(turns, previous, starting, None)
+            .await
+    }
+
+    async fn persist_turn_queue_with_owner(
+        &self,
+        turns: VecDeque<SpawnTurnRequest>,
+        previous: Option<&RuntimeTurnScheduler>,
+        starting: &[SpawnTurnRequest],
+        scoped_owner: Option<(String, stand_in_tasks::ScopedFollowupAdmission)>,
+    ) -> Result<(), AppIpcError> {
         for turn in starting {
             self.queue_isolation
                 .check(&turn.local_task_id)
@@ -575,7 +586,8 @@ impl RuntimeWorkRpcHandler {
                     .map(|owner| (turn.local_task_id.clone(), owner.clone()))
             })
             .collect();
-        self.commit_queue_changes(changes).await?;
+        self.commit_queue_changes_with_owner(changes, scoped_owner)
+            .await?;
         for turn in starting {
             if turn.request.extra.contains_key(quota_recovery::MARKER) {
                 let durable_dispatch = quota_recovery::recheck_key(turn).is_some()
@@ -987,6 +999,10 @@ impl RuntimeWorkRpcHandler {
         delivery: Option<((String, String), Arc<platform_turns::Delivery>)>,
     ) -> Result<(Option<SpawnTurnRequest>, Option<Value>), AppIpcError> {
         let local_task_id = turn.local_task_id.clone();
+        let scoped_owner = turn
+            .scoped_followup
+            .clone()
+            .map(|scope| (local_task_id.clone(), scope));
         let (previous, turn_to_start, queued_turns, mut admission_diagnostics) = {
             let mut scheduler = self
                 .turn_scheduler
@@ -1052,8 +1068,13 @@ impl RuntimeWorkRpcHandler {
             // projects the queued follow-up onto native execution state.
             diagnostics["ownership"] = self.turn_admission_ownership(&local_task_id);
         }
-        self.commit_reserved_turns(previous, queued_turns, turn_to_start.as_slice())
-            .await?;
+        self.commit_reserved_turns_with_owner(
+            previous,
+            queued_turns,
+            turn_to_start.as_slice(),
+            scoped_owner,
+        )
+        .await?;
         Ok((turn_to_start, admission_diagnostics))
     }
 
@@ -1215,6 +1236,7 @@ impl RuntimeWorkRpcHandler {
                 .and_then(|link| link.thread_id)
         });
         let persisted_turn = SpawnTurnRequest {
+            scoped_followup: None,
             platform_command: None,
             task_kind: None,
             local_task_id: local_task_id.to_owned(),
@@ -1405,7 +1427,15 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn commit_queue_changes(
         &self,
+        changes: turn_queue_store::Changes,
+    ) -> Result<(), AppIpcError> {
+        self.commit_queue_changes_with_owner(changes, None).await
+    }
+
+    async fn commit_queue_changes_with_owner(
+        &self,
         mut changes: turn_queue_store::Changes,
+        scoped_owner: Option<(String, stand_in_tasks::ScopedFollowupAdmission)>,
     ) -> Result<(), AppIpcError> {
         if self.queue_restore_failed {
             return Err(AppIpcError::new(
@@ -1427,12 +1457,25 @@ impl RuntimeWorkRpcHandler {
             .collect();
         changes.isolation = self.queue_isolation.clone();
         let path = self.turn_queue_path.clone();
+        let scoped_owner = scoped_owner.map(|(task, scope)| (self.clone(), task, scope));
         tokio::task::spawn_blocking(move || {
-            turn_queue_store::write(&path, changes).map_err(|error| error.to_string())
+            // The queue lock serializes newer parent requests. Keep cancellation
+            // outside this synchronous write as well until the receipt is durable.
+            let _lifecycle = if let Some((handler, task, scope)) = &scoped_owner {
+                let lifecycle = handler
+                    .stand_in_lifecycle_gate
+                    .lock()
+                    .expect("stand-in lifecycle gate poisoned");
+                scope.validate_admission(handler, task)?;
+                Some(lifecycle)
+            } else {
+                None
+            };
+            turn_queue_store::write(&path, changes)
+                .map_err(|error| AppIpcError::new("runtime_queue_failed", error.to_string()))
         })
         .await
-        .map_err(|error| AppIpcError::new("runtime_queue_failed", error.to_string()))?
-        .map_err(|error| AppIpcError::new("runtime_queue_failed", error))?;
+        .map_err(|error| AppIpcError::new("runtime_queue_failed", error.to_string()))??;
         if !legacy.is_empty() {
             let mut index = self
                 .legacy_owner_replays
@@ -2675,7 +2718,12 @@ impl RuntimeWorkRpcHandler {
             return None;
         }
         self.take_issue_grant_preparation(&turn);
-        if !self.stand_in_owner_request_matches(&turn.request, &turn.local_task_id) {
+        if !self.stand_in_owner_request_matches(&turn.request, &turn.local_task_id)
+            || turn
+                .scoped_followup
+                .as_ref()
+                .is_some_and(|scope| !scope.is_after_last_stop(self))
+        {
             let handler = self.clone();
             tokio::spawn(async move {
                 handler
@@ -2821,6 +2869,7 @@ impl RuntimeWorkRpcHandler {
             .as_ref()
             .is_some_and(|payload| payload[super::control::connection_events::OWNER_INPUT] == true);
         let SpawnTurnRequest {
+            scoped_followup,
             platform_command: _,
             task_kind: _,
             local_task_id,
@@ -3249,6 +3298,8 @@ impl RuntimeWorkRpcHandler {
                                 request.clone(),
                                 CodexAppServerTurnOptions {
                                     gateway_credentials,
+                                    scoped_input_admission: scoped_followup
+                                        .map(|scope| scope.native_admission(handler.clone())),
                                     input_admission: handler
                                         .automatic_input_admission(&turn_local_task_id, &request),
                                     event_goal,
@@ -3699,8 +3750,19 @@ impl RuntimeWorkRpcHandler {
         remaining: VecDeque<SpawnTurnRequest>,
         starting: &[SpawnTurnRequest],
     ) -> Result<(), AppIpcError> {
+        self.commit_reserved_turns_with_owner(previous, remaining, starting, None)
+            .await
+    }
+
+    async fn commit_reserved_turns_with_owner(
+        &self,
+        previous: RuntimeTurnScheduler,
+        remaining: VecDeque<SpawnTurnRequest>,
+        starting: &[SpawnTurnRequest],
+        scoped_owner: Option<(String, stand_in_tasks::ScopedFollowupAdmission)>,
+    ) -> Result<(), AppIpcError> {
         if let Err(error) = self
-            .persist_turn_queue(remaining, Some(&previous), starting)
+            .persist_turn_queue_with_owner(remaining, Some(&previous), starting, scoped_owner)
             .await
         {
             *self.turn_scheduler.lock().expect("turn scheduler poisoned") = previous;

@@ -6,6 +6,79 @@ use crate::workbench_control::ControlContext;
 
 mod execution_selection;
 
+#[derive(Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+pub(super) struct ScopedFollowupAdmission {
+    expected_owner: Value,
+    read_sources: Value,
+}
+
+impl ScopedFollowupAdmission {
+    pub(super) fn is_after_last_stop(&self, handler: &RuntimeWorkRpcHandler) -> bool {
+        self.expected_owner["taskId"]
+            .as_str()
+            .is_some_and(|parent| {
+                handler.stand_in_followup_is_after_last_stop(parent, &self.expected_owner)
+            })
+    }
+
+    pub(super) fn native_admission(
+        self,
+        handler: RuntimeWorkRpcHandler,
+    ) -> crate::agents::CodexInputAdmission {
+        Box::new(move || {
+            let _lifecycle = handler
+                .stand_in_lifecycle_gate
+                .lock()
+                .expect("stand-in lifecycle gate poisoned");
+            if self.is_after_last_stop(&handler) {
+                Ok(())
+            } else {
+                Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned())
+            }
+        })
+    }
+
+    pub(super) fn validate_admission(
+        &self,
+        handler: &RuntimeWorkRpcHandler,
+        task: &str,
+    ) -> Result<(), AppIpcError> {
+        use super::stand_in_proposal_continuations::OWNER;
+        use super::stand_in_role_delegation::denied;
+
+        let owner = &self.expected_owner;
+        let parent = owner["taskId"].as_str().ok_or_else(denied)?;
+        let command = owner["commandId"].as_str().ok_or_else(denied)?;
+        let child_matches = handler
+            .store
+            .read_task(task, |link| {
+                let origin = &link.runtime_handle["origin"];
+                let request = &link.runtime_handle["executionRequest"];
+                let delegation = &request["standInDelegation"];
+                allows_ordinary_followup(link)
+                    && !link.ephemeral
+                    && origin["type"] == "stand_in_task"
+                    && origin["standInId"] == "@primary"
+                    && origin["deviceId"] == handler.device_id
+                    && origin["sourceTaskId"] == parent
+                    && origin["userId"] == owner["userId"]
+                    && request["user_id"] == owner["userId"]
+                    && delegation["sourceTaskId"] == parent
+                    && delegation["userId"] == owner["userId"]
+                    && delegation["readSources"] == self.read_sources
+            })
+            .unwrap_or(false);
+        let parent_matches = handler.local_task_link(parent).is_some_and(|actor| {
+            actor.runtime_handle["executionRequest"][OWNER] == *owner
+                && handler.role_owner_request_is_current(&actor, Some(command))
+        });
+        if !child_matches || !parent_matches || !self.is_after_last_stop(handler) {
+            return Err(denied());
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn owns_task(link: &RuntimeTaskLink, user: i64) -> bool {
     link.runtime_handle["executionRequest"]["user_id"].as_i64() == Some(user)
         && link.runtime_handle["origin"]["type"] != "stand_in_coordinator"
@@ -375,11 +448,10 @@ impl RuntimeWorkRpcHandler {
         self.validate_primary_task_followup(identity.user, &link)
             .await?;
         let saved_delegation = &link.runtime_handle["executionRequest"]["standInDelegation"];
-        if saved_delegation["readSources"]
+        let source_scoped = saved_delegation["readSources"]
             .as_array()
-            .is_some_and(|sources| !sources.is_empty())
-            && !self.role_owner_request_is_current(&actor, caller_command)
-        {
+            .is_some_and(|sources| !sources.is_empty());
+        if source_scoped && !self.role_owner_request_is_current(&actor, caller_command) {
             return Err(super::stand_in_role_delegation::denied());
         }
         self.validate_continued_read_sources(&identity, &link, &args)?;
@@ -406,9 +478,16 @@ impl RuntimeWorkRpcHandler {
             delegation
         };
         let request = resume_saved_stand_in_request(&link, &json!(message), delegation)?;
+        let scope = source_scoped.then(|| ScopedFollowupAdmission {
+            expected_owner: actor.runtime_handle["executionRequest"]
+                [super::stand_in_proposal_continuations::OWNER]
+                .clone(),
+            read_sources: saved_delegation["readSources"].clone(),
+        });
         use sha2::{Digest, Sha256};
         let command = format!("stand-in-task:{:x}", Sha256::digest(client.as_bytes()));
-        Box::pin(self.send_message(json!({"taskId":id,"message":message,"executionRequest":request,"clientUserMessageId":client,"commandId":command,"queueIfBusy":true,"automaticStandIn":true}))).await
+        let payload = json!({"taskId":id,"message":message,"executionRequest":request,"clientUserMessageId":client,"commandId":command,"queueIfBusy":true,"automaticStandIn":true});
+        Box::pin(self.send_stand_in_followup(payload, scope)).await
     }
 
     pub(super) async fn validate_primary_task_followup(
@@ -484,9 +563,11 @@ impl RuntimeWorkRpcHandler {
                 return Err(super::stand_in_role_delegation::denied());
             }
         }
-        // Explicit execution selection uses the role protocol for either transport.
-        // Continue using that protocol for requests already recorded in its ledger.
-        if args.get("execution").is_some() || has_delegation {
+        // The role ledger admits selected sources and follow-ups under the current owner command.
+        let source_scoped = args["readSources"]
+            .as_array()
+            .is_some_and(|sources| !sources.is_empty());
+        if args.get("execution").is_some() || source_scoped || has_delegation {
             let owner_request =
                 owner_request.ok_or_else(super::stand_in_role_delegation::denied)?;
             return Box::pin(self.submit_owner_primary_task(
