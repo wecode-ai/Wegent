@@ -1,6 +1,7 @@
 //! One durable background conversation coordinates device-owned stand-in work.
 use super::runtime_owner::runtime_user;
 use super::stand_in::settings_error;
+use super::stand_in_conversations::is_primary_stand_in_origin;
 use super::*;
 use crate::task_runtime::personal_stand_in::IssueIntakeTrigger;
 use crate::task_runtime::personal_stand_in::{
@@ -255,12 +256,41 @@ impl RuntimeWorkRpcHandler {
                 {
                     continue;
                 }
-            } else if self
-                .validate_followup_role(store, user, role, &link)
-                .await
-                .is_err()
-            {
-                continue;
+            } else {
+                let delegation = &link.runtime_handle["executionRequest"]["standInDelegation"];
+                // Role attempts share the execution envelope with source-message tasks.
+                // Include them in inventory so continue_task can verify the saved ledger and grant.
+                let ledger_task = role["id"] == "@primary"
+                    && crate::task_runtime::personal_stand_in::supports_task_derivation(origin)
+                    && super::stand_in_role_delegation::owned_role_task(
+                        &link,
+                        user,
+                        &self.device_id,
+                    )
+                    && delegation.get("sourceMessageId").is_none()
+                    && delegation["roleDelegation"] == origin["roleDelegation"]
+                    && origin["sourceTaskId"].as_str().is_some_and(|source| {
+                        self.store
+                            .read_task(source, |parent| {
+                                let parent_origin = &parent.runtime_handle["origin"];
+                                is_primary_stand_in_origin(parent_origin)
+                                    && parent_origin["conversationScope"].is_null()
+                                    && super::stand_in_role_delegation::owned_role_task(
+                                        parent,
+                                        user,
+                                        &self.device_id,
+                                    )
+                            })
+                            .unwrap_or(false)
+                    });
+                if !ledger_task
+                    && self
+                        .validate_followup_role(store, user, role, &link)
+                        .await
+                        .is_err()
+                {
+                    continue;
+                }
             }
             works.push(json!({"taskId":link.local_task_id,"title":link.title,"roleId":link.runtime_handle["origin"]["standInId"],"origin":link.runtime_handle["origin"],"status":link.status,"interactionStatus":link.interaction_status}));
         }

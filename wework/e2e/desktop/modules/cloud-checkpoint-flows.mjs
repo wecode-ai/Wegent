@@ -76,6 +76,7 @@ import {
   verifyActiveGoalIdleUnreadLifecycle,
   verifyBusyTurnGoalHandoff,
   verifyCloudGoalRestartRecoveryLifecycle,
+  verifyMissingGoalSnapshotReconciliation,
   verifyTaskSupervisorLifecycle,
 } from './goal-flows.mjs'
 
@@ -1198,6 +1199,17 @@ async function verifyCloudCheckpoint({
         composerSelector,
         control,
         executorLogPath: remoteExecutorLogPath,
+      })
+      setPhase('cloud-goal-missing-clear-snapshot')
+      await verifyMissingGoalSnapshotReconciliation({
+        newChatSelector,
+        verifyTaskOwner,
+        composerSelector,
+        control,
+        clearGoal: address =>
+          withCloudRuntimeRequest(cloudEnvironment, request =>
+            request('runtime.tasks.goal.clear', { address }, CLOUD_DEVICE_ID)
+          ),
       })
       setPhase('cloud-goal-restart-recovery')
       await verifyCloudGoalRestartRecoveryLifecycle({

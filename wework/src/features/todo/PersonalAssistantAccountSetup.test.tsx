@@ -554,8 +554,18 @@ test('keeps a conflicting device definition in the local backup and projects the
 
 test('saving and retrying a new shared role never uploads a device-only profile', async () => {
   const local = { ...newStandInRole('mac', 'local'), name: 'Private device role' }
-  const newRole = { ...newStandInRole('mac', 'new'), name: 'New shared role', prompt: 'Review' }
-  const definitionSettings = { enabled: false, collaborationPolicy: newRole.collaboration.policy }
+  const channelTaskPolicy = { issue: { crossDevice: false } }
+  const newRole = {
+    ...newStandInRole('mac', 'new'),
+    name: 'New shared role',
+    prompt: 'Review',
+    channelTaskPolicy,
+  }
+  const definitionSettings = {
+    enabled: false,
+    collaborationPolicy: newRole.collaboration.policy,
+    channelTaskPolicy,
+  }
   let device = { ...blank, roles: [local] }
   const updateDefinitions = vi.fn().mockRejectedValueOnce(new Error('Offline'))
   const current = {
@@ -569,7 +579,7 @@ test('saving and retrying a new shared role never uploads a device-only profile'
       },
     ],
   }
-  updateDefinitions.mockResolvedValueOnce({
+  const updated = {
     ...current,
     revision: 'updated',
     definitions: [
@@ -582,7 +592,9 @@ test('saving and retrying a new shared role never uploads a device-only profile'
         settings: definitionSettings,
       },
     ],
-  })
+  }
+  updateDefinitions.mockResolvedValueOnce(updated)
+  let latestAccount = current
   const services = {
     personalAssistantAccountApi: { updateDefinitions, get: async () => current },
     standInApi: {
@@ -593,7 +605,7 @@ test('saving and retrying a new shared role never uploads a device-only profile'
       },
     },
   } as unknown as WorkbenchServices
-  const api = personalAssistantDeviceSettings(services, () => current, vi.fn()).standInApi!
+  const api = personalAssistantDeviceSettings(services, () => latestAccount, vi.fn()).standInApi!
   const settings = await api.personalGet(7, 'mac')
   await api.personalSave(7, settings, 'mac')
   expect(updateDefinitions).not.toHaveBeenCalled()
@@ -617,6 +629,13 @@ test('saving and retrying a new shared role never uploads a device-only profile'
       settings: definitionSettings,
     },
   ])
+  latestAccount = updated
+  device = { ...device, roles: [local] }
+  expect(
+    (await api.personalGet(7, 'mac')).roles.find(role => role.id === newRole.id)
+  ).toMatchObject({
+    channelTaskPolicy,
+  })
 })
 
 test('reopening a stopped profile completes a locally committed deletion after cloud failure', async () => {

@@ -94,10 +94,9 @@ impl RuntimeWorkRpcHandler {
             || actor.ephemeral
             || actor.status == "archived"
             || self.archived_link_is_deleted(&actor)
-            || origin["type"] != "stand_in_identity"
+            || !super::stand_in_conversations::is_primary_stand_in_origin(origin)
             || origin["userId"] != user
             || origin["deviceId"] != self.device_id
-            || !(origin["standInId"].is_null() || origin["standInId"] == "@primary")
             || actor.runtime_handle["executionRequest"]["user_id"] != user
         {
             return Err(denied());

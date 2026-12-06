@@ -256,6 +256,28 @@ impl RuntimeWorkRpcHandler {
                 "Automatic work belongs to another user",
             ));
         }
+        if let Some(delegation) = turn
+            .request
+            .extra
+            .get("standInDelegation")
+            .filter(|delegation| delegation["followupSourcePolicy"] == true)
+        {
+            let row = store
+                .stand_in_role_request(&turn.local_task_id, user)
+                .map_err(super::stand_in::settings_error)?
+                .filter(|row| {
+                    row["intent"]["followupSourcePolicy"] == true
+                        && row["attempt"].is_u64()
+                        && row["attempt"] == delegation["attempt"]
+                        && row["intent"]["followupRequestId"] == delegation["followupRequestId"]
+                        && row["cancelRequested"] != true
+                        && row["cancelGroup"] != true
+                        && row["terminalError"].is_null()
+                })
+                .ok_or_else(super::stand_in_role_delegation::denied)?;
+            self.validate_local_role_attempt_binding(&link, &row["intent"], user)?;
+            self.validate_local_primary_followup(&row["intent"])?;
+        }
         if source_authorized {
             return Ok(());
         }

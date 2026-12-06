@@ -12,6 +12,15 @@ use super::*;
 
 pub(super) use stand_in_task_permissions::{task_permissions, TASK_PERMISSIONS};
 
+pub(super) fn inherited_task_permission_inputs_match(
+    observed: &RuntimeTaskLink,
+    current: &RuntimeTaskLink,
+) -> bool {
+    task_permissions(observed) == task_permissions(current)
+        && observed.runtime_handle.get("standInTaskPermissionsAccount")
+            == current.runtime_handle.get("standInTaskPermissionsAccount")
+}
+
 pub(super) struct IssueTaskPermissions {
     pub(super) grant: Option<StandInTaskPermissions>,
     baseline: StandInPermissionMode,
@@ -20,6 +29,7 @@ pub(super) struct IssueTaskPermissions {
 pub(super) struct InitialStandInPermissions {
     pub(super) permissions: StandInTaskPermissions,
     pub(super) account: Option<ControlAccountScope>,
+    pub(super) source: Option<Box<RuntimeTaskLink>>,
 }
 
 impl InitialStandInPermissions {
@@ -31,6 +41,7 @@ impl InitialStandInPermissions {
         Self {
             permissions,
             account: ControlAccountScope::new(user, backend),
+            source: None,
         }
     }
 }
@@ -239,6 +250,72 @@ fn account_role_permissions_response(
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) async fn inherited_task_permissions(
+        &self,
+        actor: &RuntimeTaskLink,
+        connection: Option<&ConnectionConfig>,
+    ) -> Result<InitialStandInPermissions, AppIpcError> {
+        use super::stand_in_role_delegation::{denied, owned_role_task};
+        let origin = &actor.runtime_handle["origin"];
+        let user = origin["userId"].as_i64().ok_or_else(denied)?;
+        if !owned_role_task(actor, user, &self.device_id)
+            || matches!(actor.status.as_str(), "archived" | "cancelled")
+            || connection.is_some_and(|connection| connection.authenticated_user_id != Some(user))
+        {
+            return Err(denied());
+        }
+        let account = connection.and_then(ControlAccountScope::from_connection);
+        let role = origin["standInId"].as_str().unwrap_or("@primary");
+        let permissions = match origin["type"].as_str() {
+            Some("stand_in_identity") => match connection {
+                Some(connection) => self
+                    .verified_account_role_permissions_on(connection, role)
+                    .await?
+                    .unwrap_or_default(),
+                None if user == 0 => LocalTaskStore::open(self.task_store_path.as_ref())
+                    .map_err(super::stand_in::settings_error)?
+                    .stored_assistant_task_permissions(user, role)
+                    .map_err(super::stand_in::settings_error)?
+                    .map(|(permissions, _)| permissions)
+                    .unwrap_or_default(),
+                None => return Err(denied()),
+            },
+            Some("issue_dispatch") => {
+                if task_permissions(actor).is_some() {
+                    self.validate_saved_issue_override_account(origin)?;
+                }
+                let grant = match self.bound_issue_account_role(&actor.local_task_id) {
+                    Some(role) => Some(self.read_issue_account_grant(role).await?),
+                    None => None,
+                };
+                self.resolve_issue_permissions_with_account(
+                    &actor.local_task_id,
+                    origin,
+                    task_permissions(actor),
+                    grant.as_ref(),
+                )
+                .ok_or_else(denied)?
+                .displayed()
+            }
+            Some("stand_in_task") => {
+                if user != 0
+                    && !account.as_ref().is_some_and(|scope| {
+                        control_target_saved_permissions(actor, scope, &self.device_id)
+                    })
+                {
+                    return Err(denied());
+                }
+                task_permissions(actor).ok_or_else(denied)?
+            }
+            _ => return Err(denied()),
+        };
+        Ok(InitialStandInPermissions {
+            permissions,
+            account,
+            source: None,
+        })
+    }
+
     fn saved_issue_grant_account(&self, origin: &Value, identity: &str) -> Option<Value> {
         let backend = issue_source_backend(origin)?;
         let user = origin["userId"].as_i64().filter(|user| *user > 0)?;
@@ -569,6 +646,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(Some(InitialStandInPermissions {
                 permissions: StandInTaskPermissions::from_role(role),
                 account: None,
+                source: None,
             }));
         }
         let connection = self.require_runtime_connection()?;
@@ -593,16 +671,7 @@ impl RuntimeWorkRpcHandler {
         user: i64,
         role_id: &str,
     ) -> Result<Option<StandInTaskPermissions>, AppIpcError> {
-        let denied = super::stand_in_role_delegation::denied;
-        let verified = self
-            .verified_grant_connection()
-            .await?
-            .filter(|verified| {
-                verified.backend_url == connection.backend_url
-                    && verified.auth_token == connection.auth_token
-                    && verified.authenticated_user_id == Some(user)
-            })
-            .ok_or_else(denied)?;
+        let verified = self.verify_role_grant_connection(connection, user).await?;
         self.verified_account_role_permissions_on(&verified, role_id)
             .await
     }
@@ -874,6 +943,7 @@ impl RuntimeWorkRpcHandler {
             .map_err(|_| AppIpcError::new("bad_request", "Invalid Stand-in task permissions"))?;
         let gate = self.task_send_gate(task);
         let _guard = gate.lock().await;
+        let permission_connection = self.backend_connection_snapshot()?;
         let (origin, issue_origin, account, stored, revision) = self
             .store
             .read_task(task, |link| {
@@ -957,6 +1027,9 @@ impl RuntimeWorkRpcHandler {
             return Ok(json!({"taskPermissions":permissions,"snapshotRevision":revision}));
         }
 
+        if self.backend_connection_snapshot()? != permission_connection {
+            return Err(super::stand_in_role_delegation::denied());
+        }
         let mut saved = false;
         let updated = self
             .store
@@ -1002,6 +1075,142 @@ mod tests {
             "taskPermissions":{"permissionMode":"workspace-write","commandApproval":"ai"},
         });
         link
+    }
+
+    #[tokio::test]
+    async fn derived_tasks_keep_the_parents_saved_permission_and_account_boundary() {
+        let (handler, _root) =
+            super::super::tests::isolated_runtime_work_handler("derived-task-grant");
+        let backend = "https://original.example";
+        let mut parent = task_with_saved_role_grant(&handler.device_id, backend);
+        parent.runtime_handle["origin"]["standInId"] = json!("@primary");
+        let expected = StandInTaskPermissions::deserialize(
+            &json!({"permissionMode":"workspace-write","commandApproval":"ai"}),
+        )
+        .unwrap();
+        let connection = ConnectionConfig {
+            backend_url: backend.into(),
+            auth_token: "authenticated-test-connection".into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        };
+        let inherited = handler
+            .inherited_task_permissions(&parent, Some(&connection))
+            .await
+            .unwrap();
+        assert_eq!(inherited.permissions, expected);
+        assert!(inherited.account == ControlAccountScope::new(7, backend));
+
+        let other_account = ConnectionConfig {
+            authenticated_user_id: Some(8),
+            ..connection.clone()
+        };
+        let other_backend = ConnectionConfig {
+            backend_url: "https://replacement.example".into(),
+            ..connection.clone()
+        };
+        for connection in [None, Some(&other_account), Some(&other_backend)] {
+            let error = handler
+                .inherited_task_permissions(&parent, connection)
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(error.code, "permission_denied");
+        }
+
+        let mut foreign = parent.clone();
+        foreign.runtime_handle["origin"]["deviceId"] = json!("another-device");
+        let error = handler
+            .inherited_task_permissions(&foreign, Some(&connection))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "permission_denied");
+
+        parent.runtime_handle["origin"]["userId"] = json!(0);
+        parent.runtime_handle["executionRequest"]["user_id"] = json!(0);
+        parent.runtime_handle["executionRequest"]["standInDelegation"]["userId"] = json!(0);
+        parent
+            .runtime_handle
+            .as_object_mut()
+            .unwrap()
+            .remove("standInTaskPermissionsAccount");
+        let local = handler
+            .inherited_task_permissions(&parent, None)
+            .await
+            .unwrap();
+        assert_eq!(local.permissions, expected);
+        assert!(local.account.is_none());
+    }
+
+    #[tokio::test]
+    async fn project_bound_primary_tasks_apply_and_pass_on_their_saved_permission() {
+        let (handler, _root) =
+            super::super::tests::isolated_runtime_work_handler("project-bound-task-grant");
+        let backend = "https://original.example";
+        let connection = ConnectionConfig {
+            backend_url: backend.into(),
+            auth_token: "authenticated-test-connection".into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        };
+        let expected = StandInTaskPermissions::deserialize(
+            &json!({"permissionMode":"workspace-write","commandApproval":"ai"}),
+        )
+        .unwrap();
+        for project_store in ["local", "cloud"] {
+            let mut parent = task_with_saved_role_grant(&handler.device_id, backend);
+            let branch =
+                json!({"root":"branch","ancestors":["parent"],"roles":["@owner","@primary"]});
+            let origin = &mut parent.runtime_handle["origin"];
+            origin["standInId"] = json!("@primary");
+            origin["cloudProjectId"] = json!("project");
+            origin["projectStore"] = json!(project_store);
+            origin["roleDelegation"] = branch.clone();
+            parent.runtime_handle["executionRequest"]["standInDelegation"]["roleDelegation"] =
+                branch;
+            let inherited = handler
+                .inherited_task_permissions(&parent, Some(&connection))
+                .await
+                .unwrap();
+            assert_eq!(inherited.permissions, expected);
+            assert!(inherited.account == ControlAccountScope::new(7, backend));
+
+            handler.store.upsert_task(parent.clone());
+            let mut request = ExecutionRequest::default();
+            request
+                .extra
+                .insert("origin".into(), parent.runtime_handle["origin"].clone());
+            let source = StandInPermissionAdmission::NewTask {
+                input: TaskStartInput::Other,
+                has_grant: true,
+            };
+            let mut turn = SpawnTurnRequest::new("task".into(), "codex".into(), request);
+            if let Some(value) = source.permission_source(&turn).queued_value() {
+                turn.request
+                    .extra
+                    .insert("useSavedStandInTaskPermissions".into(), value);
+            }
+            handler.bind_saved_task_grant_account(&mut turn, true);
+            handler
+                .apply_stand_in_turn_permissions(&mut turn, None)
+                .unwrap();
+            assert_eq!(turn.request.stand_in_task_permissions, Some(expected));
+
+            let mut unrelated = parent.clone();
+            unrelated.runtime_handle["origin"]["standInId"] = json!("specialist");
+            assert!(task_permissions(&unrelated).is_none());
+            unrelated = parent.clone();
+            unrelated.runtime_handle["executionRequest"]["standInDelegation"]["roleDelegation"] =
+                json!({"root":"unrelated-branch"});
+            assert!(task_permissions(&unrelated).is_none());
+            parent
+                .runtime_handle
+                .as_object_mut()
+                .unwrap()
+                .remove(TASK_PERMISSIONS);
+            assert!(task_permissions(&parent).is_none());
+        }
     }
 
     #[tokio::test]
@@ -1663,7 +1872,23 @@ mod tests {
             json!({"permissionMode":"read-only"})
         );
 
-        let updated_task = handler.local_task_link("issue-chat").unwrap();
+        let current_task = handler.local_task_link("issue-chat").unwrap();
+        assert!(!inherited_task_permission_inputs_match(
+            &updated_task,
+            &current_task,
+        ));
+        let child = RuntimeTaskLink::new_pending("child".into(), "".into(), "Child".into());
+        assert!(handler
+            .store
+            .try_upsert_task_if_source_matches(child, Some("issue-chat"), None, |current| {
+                current.is_some_and(|current| {
+                    inherited_task_permission_inputs_match(&updated_task, current)
+                })
+            })
+            .unwrap()
+            .is_none());
+        assert!(handler.local_task_link("child").is_none());
+        let updated_task = current_task;
         assert_eq!(
             handler
                 .project_issue_account_permissions(&updated_task, &cloud_grant)
