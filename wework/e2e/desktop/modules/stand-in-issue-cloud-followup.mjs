@@ -70,6 +70,8 @@ export function createStandInIssueCloudFollowup() {
       const readTask = async () => (await localRpc('runtime.tasks.get', { taskId })).task
       const original = await readTask()
       assert.ok(original.threadId, 'The assigned Issue must already have a native thread')
+      const executionRequest = original.runtimeHandle.executionRequest
+      assert.ok(executionRequest, 'The bound Issue must expose its saved execution request')
       const targetDefaults = await request('/v1/personal-assistant?roleId=%40primary')
       const permissions = {
         permissionMode:
@@ -90,6 +92,7 @@ export function createStandInIssueCloudFollowup() {
             taskId,
             message,
             clientUserMessageId: crypto.randomUUID(),
+            executionRequest,
           })
           assert.equal(receipt.accepted, true, JSON.stringify(receipt))
         },

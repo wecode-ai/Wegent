@@ -383,13 +383,23 @@ impl RuntimeWorkRpcHandler {
         Ok(Some((key, row)))
     }
 
-    pub(super) async fn revalidate_inherited_issue_grant(
-        &self,
-        actor: &RuntimeTaskLink,
-        intent: &Value,
-    ) -> Result<(), AppIpcError> {
-        self.revalidate_issue_grant_within(actor, intent, role_issue_budget(None), false)
-            .await
+    pub(super) fn revalidate_inherited_issue_grant<'a>(
+        &'a self,
+        actor: &'a RuntimeTaskLink,
+        intent: &'a Value,
+    ) -> impl Future<Output = Result<(), AppIpcError>> + Send + 'a {
+        // Build the recursive relay future only for callers with an Issue grant.
+        let verification = intent.get(ISSUE_GRANT).map(|_| {
+            super::dispatch::boxed_rpc(|| {
+                self.revalidate_issue_grant_within(actor, intent, role_issue_budget(None), false)
+            })
+        });
+        async move {
+            match verification {
+                Some(verification) => verification.await,
+                None => Ok(()),
+            }
+        }
     }
 
     pub(super) async fn authorize_derived_task_device_catalog(
