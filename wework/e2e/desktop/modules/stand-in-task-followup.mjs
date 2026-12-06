@@ -135,7 +135,9 @@ export function standInTaskFollowup({
           searchCallId: deviceCatalogCall + '-search',
         }).events
       }
-      const catalog = JSON.parse(readMcpToolOutput(body, deviceCatalogCall))
+      const output = readMcpToolOutput(body, deviceCatalogCall)
+      assert.match(output, /^\s*\{/, 'The device catalog MCP call must return a catalog')
+      const catalog = JSON.parse(output)
       const selected = catalog.items?.find(
         device =>
           device.device_type === 'cloud' &&

@@ -157,7 +157,10 @@ impl RuntimeWorkRpcHandler {
             .await?;
         let replayed = reservation["alreadyAccepted"] == true;
         let row = if local && !replayed {
-            self.release_dependent_role(store, id, &reservation).await?;
+            super::super::dispatch::boxed_rpc(|| {
+                self.release_dependent_role(store, id, &reservation)
+            })
+            .await?;
             store
                 .stand_in_role_request(id, identity.user)
                 .map_err(super::super::stand_in::settings_error)?

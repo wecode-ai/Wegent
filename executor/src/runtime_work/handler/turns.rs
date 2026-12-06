@@ -817,7 +817,8 @@ impl RuntimeWorkRpcHandler {
             }
             let mut turn = turn;
             self.begin_personal_pipeline(&mut turn)?;
-            let Some((reserved, diagnostics)) = self.reserve_local_request(turn, admission).await?
+            let Some((reserved, diagnostics)) =
+                super::dispatch::boxed_rpc(|| self.reserve_local_request(turn, admission)).await?
             else {
                 return Ok((false, TaskStatus::Running));
             };
@@ -966,9 +967,10 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
-        let (turn_to_start, admission_diagnostics) = match self
-            .reserve_authorized_turn(turn, admission, queue_only, None)
-            .await
+        let (turn_to_start, admission_diagnostics) = match super::dispatch::boxed_rpc(|| {
+            self.reserve_authorized_turn(turn, admission, queue_only, None)
+        })
+        .await
         {
             Ok(reservation) => reservation,
             Err(error) => {
@@ -1069,12 +1071,14 @@ impl RuntimeWorkRpcHandler {
             // projects the queued follow-up onto native execution state.
             diagnostics["ownership"] = self.turn_admission_ownership(&local_task_id);
         }
-        self.commit_reserved_turns_with_owner(
-            previous,
-            queued_turns,
-            turn_to_start.as_slice(),
-            scoped_owner,
-        )
+        super::dispatch::boxed_rpc(|| {
+            self.commit_reserved_turns_with_owner(
+                previous,
+                queued_turns,
+                turn_to_start.as_slice(),
+                scoped_owner,
+            )
+        })
         .await?;
         Ok((turn_to_start, admission_diagnostics))
     }

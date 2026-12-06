@@ -224,9 +224,10 @@ impl RuntimeWorkRpcHandler {
             name,
             "list_delegate_roles" | "delegate_role_task" | "list_role_tasks"
         ) {
-            return self
-                .role_delegation_operation(&identity, name, &args, caller_command)
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.role_delegation_operation(&identity, name, &args, caller_command)
+            })
+            .await;
         }
         if matches!(
             name,
@@ -476,9 +477,10 @@ impl RuntimeWorkRpcHandler {
             {
                 return Err(super::stand_in_role_delegation::denied());
             }
-            return self
-                .create_primary_task(&identity, &args, owner_request, caller_command)
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.create_primary_task(&identity, &args, owner_request, caller_command)
+            })
+            .await;
         }
         let id = required(&args, "taskId")?;
         let gate = self.task_send_gate(&format!("stand-in-task-operation:{id}"));
@@ -491,14 +493,16 @@ impl RuntimeWorkRpcHandler {
                         supports_task_derivation(&link.runtime_handle["origin"])
                     })))
         {
-            return Box::pin(self.continue_assistant_task(
-                &identity,
-                &actor,
-                &args,
-                caller_command,
-                &processing,
-                &mut processing_guard,
-            ))
+            return super::dispatch::boxed_rpc(|| {
+                self.continue_assistant_task(
+                    &identity,
+                    &actor,
+                    &args,
+                    caller_command,
+                    &processing,
+                    &mut processing_guard,
+                )
+            })
             .await;
         }
         let link = link
@@ -643,14 +647,16 @@ impl RuntimeWorkRpcHandler {
             }
         }
         if let Some(owner_request) = owner_request {
-            return Box::pin(self.submit_assistant_task(
-                identity,
-                args,
-                owner_request,
-                caller_command,
-                &id,
-                &store,
-            ))
+            return super::dispatch::boxed_rpc(|| {
+                self.submit_assistant_task(
+                    identity,
+                    args,
+                    owner_request,
+                    caller_command,
+                    &id,
+                    &store,
+                )
+            })
             .await;
         }
         if has_delegation
@@ -702,9 +708,10 @@ impl RuntimeWorkRpcHandler {
                 &mut payload,
                 user.ok_or_else(super::stand_in_role_delegation::denied)?,
             )?;
-            let result = self
-                .send_prepared_role_attempt(args, payload, attempt)
-                .await;
+            let result = super::dispatch::boxed_rpc(|| {
+                self.send_prepared_role_attempt(args, payload, attempt)
+            })
+            .await;
             super::submitted_model::retain_accepted_binding(binding, &result);
             return result;
         }
@@ -830,7 +837,9 @@ impl RuntimeWorkRpcHandler {
         attempt: u64,
     ) -> Result<Value, AppIpcError> {
         payload["queueIfBusy"] = json!(true);
-        let result = Box::pin(self.send_stand_in_role_retry(intent, payload, attempt)).await?;
+        let result =
+            super::dispatch::boxed_rpc(|| self.send_stand_in_role_retry(intent, payload, attempt))
+                .await?;
         super::stand_in_execution::accepted_stand_in_result(result)
     }
 }

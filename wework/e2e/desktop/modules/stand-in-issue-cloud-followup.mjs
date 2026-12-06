@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { readMcpInteractions } from './mcp-elicitation-evidence.mjs'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
 import {
   assistantMessage,
@@ -89,6 +90,8 @@ export function createStandInIssueCloudFollowup() {
       await control.command('openWeworkScheme', 'body', {
         value: `wework://tasks/${encodeURIComponent(deviceId)}/${encodeURIComponent(taskId)}`,
       })
+      const approvals = new Map()
+      const approvalKey = item => JSON.stringify([item.interactionScope, item.requestId])
       const issueConversation = {
         send: message =>
           sendStandInNotificationFollowUp(
@@ -98,7 +101,30 @@ export function createStandInIssueCloudFollowup() {
           ),
         async waitForReply(marker) {
           await until(
-            () => request(commentPath),
+            async () => {
+              const pending = (await readMcpInteractions(control, taskId)).find(
+                item => item.interactionStatus === 'pending' && !approvals.has(approvalKey(item))
+              )
+              if (pending) {
+                assert.equal(pending.serverName, 'wework_stand_in')
+                assert.ok(
+                  ['list_task_execution_options', 'create_task', 'continue_task'].includes(
+                    pending.toolName
+                  )
+                )
+                const reply = await localRpc('runtime.tasks.send', {
+                  taskId,
+                  requestUserInputResponse: {
+                    requestId: pending.requestId,
+                    interactionScope: pending.interactionScope,
+                    answers: { __mcp_approval: { answers: ['Allow'] } },
+                  },
+                })
+                assert.equal(reply.success, true, JSON.stringify(reply))
+                approvals.set(approvalKey(pending), pending.toolName)
+              }
+              return request(commentPath)
+            },
             comments => comments.some(comment => comment.body?.includes(marker)),
             modelResponseTimeoutMs,
             `The cloud task result ${marker} must return to its original Issue`
@@ -160,7 +186,17 @@ export function createStandInIssueCloudFollowup() {
       )
       await writeFile(
         join(resultDir, 'stand-in-issue-cloud-followup-evidence.json'),
-        JSON.stringify({ issueId, sourceTaskId: taskId, ...evidence, channelDenied: true }, null, 2)
+        JSON.stringify(
+          {
+            issueId,
+            sourceTaskId: taskId,
+            ...evidence,
+            channelDenied: true,
+            nativeApprovals: [...approvals.values()],
+          },
+          null,
+          2
+        )
       )
     },
   }
