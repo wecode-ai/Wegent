@@ -24,7 +24,13 @@ import { verifyRemoteStandInProjectScope } from '../modules/stand-in-project-con
 import { createRemoteControlAuthProbe } from '../modules/remote-control-auth.mjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID } from '../modules/shared.mjs'
+import {
+  CLOUD_DEVICE_ID,
+  REMOTE_DOCKER_DEVICE_ID,
+  processIsAlive,
+  waitForExecutorRuntimeEvidence,
+} from '../modules/shared.mjs'
+import { withTimeout } from '../modules/wait.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { standInDelegationRecovery } from '../modules/stand-in-delegation-recovery.mjs'
 import { createStandInIssueCloudFollowup } from '../modules/stand-in-issue-cloud-followup.mjs'
@@ -62,6 +68,8 @@ const MARKER = `STAND_IN_CLOUD_${process.pid}`
 const NOTIFICATION_FOLLOW_UP = MARKER + '_NOTIFICATION_FOLLOW_UP'
 const NOTIFICATION_REPLY = '云端原任务已收到追问。'
 const REVERSE_WORKER_ROLE = 'reciprocal-desktop-worker'
+const REVERSE_WORKER_TITLE = '本机反向验收'
+const REVERSE_WORKER_MESSAGE = '请在本机执行反向验收，并委派给云端整理与复核。'
 const REVERSE_OWNER_ROLE = 'reciprocal-cloud-owner'
 const REVERSE_OWNER_TITLE = '云端验收发起人'
 const REVERSE_REQUEST = '在云端发起跨设备反向验收。'
@@ -118,6 +126,10 @@ export function createDesktopScenario({
   let snapshotResourceUsage
   let assignmentPlanDatabaseUrl
   let remoteExecutorRuntimeLogPath
+  let restartDesktopApp
+  let reverseWorkerRequests = 0
+  const reverseDispatchReady = Promise.withResolvers()
+  const releaseReverseDispatch = Promise.withResolvers()
   let authToken
   let deviceKey
   let socket
@@ -130,10 +142,14 @@ export function createDesktopScenario({
     owner: { roleId: REVERSE_OWNER_ROLE, title: REVERSE_OWNER_TITLE },
     worker: {
       roleId: REVERSE_WORKER_ROLE,
-      title: '本机反向验收',
-      message: '请在本机执行反向验收，并委派给云端整理与复核。',
+      title: REVERSE_WORKER_TITLE,
+      message: REVERSE_WORKER_MESSAGE,
     },
     message: REVERSE_REQUEST,
+    beforeWorkerDispatch() {
+      reverseDispatchReady.resolve()
+      return releaseReverseDispatch.promise
+    },
   })
   const reverseRecovery = standInDelegationRecovery()
   const issueCloudFollowup = createStandInIssueCloudFollowup()
@@ -244,10 +260,14 @@ export function createDesktopScenario({
         join(cloud.runtimeWorkspaceRoot, 'cloud-stand-in-confirmation')
       )
     },
+    setRestartDesktopApp(restart) {
+      restartDesktopApp = restart
+    },
     prepareRemoteEnvironment({ dockerEnvironment }) {
       dockerEnvironment.WEGENT_AUTH_TOKEN = deviceKey
     },
     async cleanup() {
+      releaseReverseDispatch.resolve()
       reverseRecovery.release()
       reverseReciprocal.release()
       if (process.env.GITHUB_ACTIONS !== 'true' || !project || !user) return
@@ -299,6 +319,7 @@ export function createDesktopScenario({
       const body = await readRequestBody(request)
       const input = Array.isArray(body.input) ? body.input : []
       const latest = JSON.stringify(input.filter(item => item.role === 'user').at(-1) ?? '')
+      if (latest.includes(REVERSE_WORKER_MESSAGE)) reverseWorkerRequests++
       const reply = (response, resultEvents) => {
         const resultId = `${MARKER}-result-${crypto.randomUUID()}`
         response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
@@ -735,6 +756,22 @@ export function createDesktopScenario({
         reverseWorkerDeviceId = localIdentity.backendDeviceId
         const reverseRole = `${CONTENT} [data-testid="stand-in-overview-role-${REVERSE_OWNER_ROLE}"]`
         const reverseConversation = `${CONTENT} [data-testid="stand-in-conversation"]`
+        const openReverseConversation = async () => {
+          await control.command(
+            'clickWhenEnabled',
+            '[data-testid="workspace-tab-select-fixed-task"]',
+            { timeoutMs: uiTimeoutMs }
+          )
+          await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]', {
+            timeoutMs: uiTimeoutMs,
+          })
+          await control.command('clickWhenEnabled', reverseRole, { timeoutMs: uiTimeoutMs })
+          await control.command('waitFor', `${reverseRole}[aria-current="page"]`, {
+            visible: true,
+            timeoutMs: uiTimeoutMs,
+          })
+        }
+        const executorLogPath = join(resultDir, 'executor.log')
         await runReciprocalDelegation({
           delegation: reverseReciprocal,
           fixture: {
@@ -754,28 +791,119 @@ export function createDesktopScenario({
           },
           evidencePath: join(resultDir, 'stand-in-reverse-reciprocal-delegation-evidence.json'),
           async start() {
-            await control.command(
-              'clickWhenEnabled',
-              '[data-testid="workspace-tab-select-fixed-task"]',
-              { timeoutMs: uiTimeoutMs }
-            )
-            await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]', {
-              timeoutMs: uiTimeoutMs,
-            })
-            await control.command('clickWhenEnabled', reverseRole, { timeoutMs: uiTimeoutMs })
-            await control.command('waitFor', `${reverseRole}[aria-current="page"]`, {
-              visible: true,
-              timeoutMs: uiTimeoutMs,
-            })
-            const input = `${reverseConversation} [data-testid="chat-message-input"]`
-            await control.command('waitFor', input, { timeoutMs: uiTimeoutMs })
-            await control.command('fill', input, { value: REVERSE_REQUEST })
-            await control.command(
-              'clickWhenEnabled',
-              `${reverseConversation} [data-testid="send-message-button"]`,
-              { timeoutMs: uiTimeoutMs }
-            )
-            return { parent: `stand-in-chat-${user.id}-role-${REVERSE_OWNER_ROLE}` }
+            try {
+              await openReverseConversation()
+              const input = `${reverseConversation} [data-testid="chat-message-input"]`
+              await control.command('waitFor', input, { timeoutMs: uiTimeoutMs })
+              await control.command('fill', input, { value: REVERSE_REQUEST })
+              await control.command(
+                'clickWhenEnabled',
+                `${reverseConversation} [data-testid="send-message-button"]`,
+                { timeoutMs: uiTimeoutMs }
+              )
+              const parent = `stand-in-chat-${user.id}-role-${REVERSE_OWNER_ROLE}`
+              await withTimeout(
+                reverseDispatchReady.promise,
+                modelResponseTimeoutMs,
+                'The Cloud owner did not prepare its first worker dispatch'
+              )
+              const sourcePid = cloudEnvironment.remoteExecutor.pid
+              const previousPid = (await waitForExecutorRuntimeEvidence(control, executorLogPath))
+                .processIds.at(-1)
+              assert.ok(processIsAlive(previousPid))
+              assert.ok(processIsAlive(sourcePid))
+              const localApp = (await cloudEnvironment.devices()).find(
+                device =>
+                  device.device_type === 'app' &&
+                  device.execution_target_id === localIdentity.backendDeviceId
+              )
+              assert.ok(localApp?.device_id, 'The reciprocal worker must have a registered App record')
+              assert.equal(localApp.status, 'online')
+              const readCloudOwner = async () =>
+                (await cloudRpc('runtime.tasks.get', { taskId: parent })).task
+              const { threadId } = await readCloudOwner()
+              assert.ok(threadId, 'The Cloud owner must have a native thread before delegating')
+              let worker
+              let modelRequestsWhileOffline
+              const startedAt = performance.now()
+              await restartDesktopApp({
+                async afterStop() {
+                  assert.equal(processIsAlive(previousPid), false)
+                  const offline = await cloudEnvironment.waitForDeviceStatus(
+                    localApp.device_id,
+                    'offline',
+                    executorLogPath
+                  )
+                  assert.equal(offline.id, localApp.id)
+                  assert.equal(offline.execution_target_id, localIdentity.backendDeviceId)
+                  assert.equal(cloudEnvironment.remoteExecutor.pid, sourcePid)
+                  assert.ok(processIsAlive(sourcePid))
+                  releaseReverseDispatch.resolve()
+                  worker = await until(
+                    () =>
+                      cloudRpc('runtime.stand_in.role_task.branches', {
+                        userId: user.id,
+                        taskId: parent,
+                      }),
+                    ({ items }) =>
+                      items.find(
+                        branch =>
+                          branch.title === REVERSE_WORKER_TITLE &&
+                          branch.parentTaskId === parent &&
+                          branch.deviceId === localIdentity.backendDeviceId &&
+                          branch.status === 'waiting_for_device'
+                      ),
+                    uiTimeoutMs,
+                    'The reciprocal worker did not wait for the offline local Executor'
+                  )
+                  assert.ok(worker.taskId, 'The queued worker must have a durable task ID')
+                  assert.ok(worker.root, 'The queued worker must have a durable delegation root')
+                  modelRequestsWhileOffline = reverseWorkerRequests
+                  assert.equal(
+                    modelRequestsWhileOffline,
+                    0,
+                    'The offline worker must not run the model'
+                  )
+                },
+              })
+              const currentPid = (await waitForExecutorRuntimeEvidence(control, executorLogPath))
+                .processIds.at(-1)
+              assert.notEqual(currentPid, previousPid)
+              assert.ok(processIsAlive(currentPid))
+              const online = await cloudEnvironment.waitForDeviceStatus(
+                localApp.device_id,
+                'online',
+                executorLogPath
+              )
+              assert.equal(online.id, localApp.id)
+              assert.equal(online.execution_target_id, localIdentity.backendDeviceId)
+              assert.equal(cloudEnvironment.remoteExecutor.pid, sourcePid)
+              assert.ok(processIsAlive(sourcePid))
+              assert.equal((await readCloudOwner()).threadId, threadId)
+              const restartDurationMs = Math.round(performance.now() - startedAt)
+              await openReverseConversation()
+              await writeFile(
+                join(resultDir, 'stand-in-reverse-reciprocal-offline-evidence.json'),
+                JSON.stringify(
+                  {
+                    parent,
+                    threadId,
+                    worker,
+                    previousPid,
+                    currentPid,
+                    sourcePid,
+                    registeredAppId: localApp.device_id,
+                    modelRequestsWhileOffline,
+                    restartDurationMs,
+                  },
+                  null,
+                  2
+                )
+              )
+              return { parent, intermediate: worker.taskId, intermediateRoot: worker.root }
+            } finally {
+              releaseReverseDispatch.resolve()
+            }
           },
           async waitForOwnerResult() {
             await reverseReciprocal.waitForOwnerResult(modelResponseTimeoutMs)
