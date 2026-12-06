@@ -1075,6 +1075,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saved_claude_learning_model_uses_cloud_text_without_codex() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("no-codex");
+        let mut handler = RuntimeWorkRpcHandler::new("local", missing.to_str().unwrap());
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        store.materialize_implicit_primary(7, "local").unwrap();
+        let mut settings = store.personal_stand_in(7, "local").unwrap();
+        let reference =
+            json!({"name":"learning","type":"public","namespace":"default","resource_user_id":0});
+        let model = json!({"runtime":"claude_code","source":"cloud","provider":"anthropic",
+            "model_id":"claude", "cloud_model":reference});
+        settings["primary"]["selfLearningModel"] = json!({"model":model});
+        store.save_personal_stand_in(7, "local", settings).unwrap();
+
+        let saved = store.personal_stand_in(7, "local").unwrap();
+        let (_, transport) = handler
+            .prepare_learning_transport(7, &saved["primary"])
+            .await
+            .unwrap();
+        assert!(matches!(transport, EvaluationTransport::Cloud(selected) if selected == reference));
+        assert!(saved["primary"]["reviewModel"].is_null());
+
+        let mut invalid = saved;
+        invalid["primary"]["selfLearningModel"]["model"]["source"] = json!("native");
+        assert!(store.save_personal_stand_in(7, "local", invalid).is_err());
+    }
+
+    #[tokio::test]
     async fn manual_learning_checks_selected_assistant_and_its_executor() {
         let root = tempfile::tempdir().unwrap();
         let mut handler = RuntimeWorkRpcHandler::new("local", "unused");

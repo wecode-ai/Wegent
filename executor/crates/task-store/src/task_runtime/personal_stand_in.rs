@@ -522,7 +522,11 @@ pub(super) fn validate_role(role: &Value) -> Result<(), TaskRuntimeError> {
 
 fn validate_learning_model(identity: &Value) -> Result<(), TaskRuntimeError> {
     if let Some(selection) = identity.get("selfLearningModel") {
-        if selection["model"]["runtime"] != "codex" {
+        let model = &selection["model"];
+        let claude_cloud_text = model["runtime"] == "claude_code"
+            && model["source"] == "cloud"
+            && crate::runner_routing::cloud_model_reference(&model["cloud_model"]).is_some();
+        if model["runtime"] != "codex" && !claude_cloud_text {
             return Err(TaskRuntimeError::Invalid("invalid learning model".into()));
         }
         super::stand_in::validate_execution_settings(selection)?;
