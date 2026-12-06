@@ -601,7 +601,11 @@ while IFS= read -r line; do
         while [ -f "$directory/hold-account" ]; do sleep 0.01; done
       fi
       result=$(cat "$directory/account.json");;
-    *'"method":"account/rateLimits/read"'*) result=$(cat "$directory/limits.json");;
+    *'"method":"account/rateLimits/read"'*)
+      result=$(cat "$directory/limits.json")
+      if [ -f "$directory/next-limits.json" ]; then
+        mv "$directory/next-limits.json" "$directory/limits.json"
+      fi;;
     *'"method":"thread/turns/list"'*) result=$(cat "$directory/turns.json");;
     *'"method":"thread/read"'*) result='{"thread":{"id":"thread","status":{"type":"idle"}}}';;
     *'"method":"thread/goal/get"'*) result=$(cat "$directory/goal.json");;
@@ -644,6 +648,22 @@ done
             let turn = queued_wait("waiting", 0);
             let mut state = wait(&turn).unwrap();
             state.account = account_identity(&account);
+            assert_eq!(
+                handler.check_quota_turn(&turn, &state).await.unwrap(),
+                Some(Some(deadline))
+            );
+            let expired = r#"{"rateLimits":{"primary":{"usedPercent":100,"resetsAt":1}}}"#;
+            fs::write(home.path().join("limits.json"), expired).unwrap();
+            assert_eq!(
+                handler.check_quota_turn(&turn, &state).await.unwrap(),
+                Some(None)
+            );
+            fs::write(
+                home.path().join("next-limits.json"),
+                json!({"rateLimits":{"primary":{"usedPercent":100,"resetsAt":deadline / 1000}}})
+                    .to_string(),
+            )
+            .unwrap();
             assert_eq!(
                 handler.check_quota_turn(&turn, &state).await.unwrap(),
                 Some(Some(deadline))

@@ -666,17 +666,25 @@ impl RuntimeWorkRpcHandler {
             .request("account/rateLimits/read", Value::Null)
             .await
             .map_err(quota_error)?;
-        let (blocked, reset_at) = quota_deadline(&limits, &turn.request.model_config);
-        let reset_pending = reset_at.is_none_or(|at| at > now_ms());
+        let (mut blocked, mut reset_at) = quota_deadline(&limits, &turn.request.model_config);
+        if blocked && reset_at.is_some_and(|at| at <= now_ms()) {
+            // A response sampled before reset can arrive after its deadline.
+            let fresh_limits = client
+                .request("account/rateLimits/read", Value::Null)
+                .await
+                .map_err(quota_error)?;
+            (blocked, reset_at) = quota_deadline(&fresh_limits, &turn.request.model_config);
+        }
+        let reset_at = reset_at.filter(|at| *at > now_ms());
         log_executor_event(
             "quota recovery limit rechecked",
             &[
                 ("task_id", turn.local_task_id.clone()),
                 ("blocked", blocked.to_string()),
-                ("reset_pending", reset_pending.to_string()),
+                ("reset_pending", reset_at.is_some().to_string()),
             ],
         );
-        if blocked && reset_pending {
+        if blocked {
             return Ok(Some(reset_at));
         }
         Ok(None)
