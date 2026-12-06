@@ -207,6 +207,29 @@ export function createQueuedIssueDelegationRevocation() {
           (await peer.rpc('runtime.tasks.get', { taskId: blockerId })).task
         const runningBlocker = await readBlocker()
         assert.equal(runningBlocker.running, true, 'The real blocker must occupy the target slot')
+        const readBranch = async () => {
+          const { items } = await local.rpc('runtime.stand_in.role_task.branches', {
+            userId,
+            taskId: binding.task_id,
+          })
+          return items.find(branch => branch.taskId === accepted.taskId)
+        }
+        // The source receipt reserves the child ID before the target accepts the task.
+        const branch = await until(
+          readBranch,
+          row => {
+            assert.notEqual(row?.status, 'failed', `Child dispatch failed: ${row?.errorCode}`)
+            return Boolean(row?.taskAddress)
+          },
+          timeoutMs,
+          'The source Runtime must record target acceptance of the queued child'
+        )
+        assert.equal(branch.taskAddress.taskId, accepted.taskId)
+        assert.equal(branch.taskAddress.deviceId, peer.deviceId)
+        assert.ok(branch?.root)
+        assert.equal(branch.parentTaskId, binding.task_id)
+        assert.equal(branch.deviceId, peer.deviceId)
+
         const readChild = async () =>
           (await peer.rpc('runtime.tasks.get', { taskId: accepted.taskId })).task
         const queued = await readChild()
@@ -225,18 +248,6 @@ export function createQueuedIssueDelegationRevocation() {
         const beforeReceipt = await readReceipt()
         assert.equal(beforeReceipt.state, 'queued')
         assert.ok(beforeReceipt.commandFingerprint && beforeReceipt.acceptedAt)
-
-        const readBranch = async () => {
-          const { items } = await local.rpc('runtime.stand_in.role_task.branches', {
-            userId,
-            taskId: binding.task_id,
-          })
-          return items.find(branch => branch.taskId === accepted.taskId)
-        }
-        const branch = await readBranch()
-        assert.ok(branch?.root)
-        assert.equal(branch.parentTaskId, binding.task_id)
-        assert.equal(branch.deviceId, peer.deviceId)
 
         phase = 'revoke-project-execution'
         const before = await request(path)
