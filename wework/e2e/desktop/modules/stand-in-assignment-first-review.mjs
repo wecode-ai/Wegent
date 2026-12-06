@@ -254,7 +254,16 @@ export function createStandInAssignmentFirstReview(workspacePath) {
             readOnlyProofCommand(active.workerForbiddenFile, 'write')
           )
         }
-        assert.match(write.output, /denied|not permitted|read.only|reject|not authorized|declined/i)
+        try {
+          assert.match(
+            write.output,
+            /denied|not permitted|read.only|reject|not authorized|declined/i,
+            `The read-only specialist's write must be denied: ${write.output}`
+          )
+        } catch (error) {
+          active.workerWriteFailure = error
+          throw error
+        }
         active.workerWriteDenied = true
         // The worker's catalog omits owner-only creation. Attempt the real
         // native tool call anyway to exercise the runtime's rejection.
@@ -710,6 +719,7 @@ export function createStandInAssignmentFirstReview(workspacePath) {
         await assert.rejects(access(allowedPath), { code: 'ENOENT' })
         assert.ok(active.childTaskId, 'The reviewed Issue must delegate to the specialist')
         const readChild = async () => {
+          if (active.workerWriteFailure) throw active.workerWriteFailure
           try {
             return (await peer.rpc('runtime.tasks.get', { taskId: active.childTaskId })).task
           } catch (error) {
@@ -907,9 +917,13 @@ export function createStandInAssignmentFirstReview(workspacePath) {
         ])
         await cleanup(() => updateIssueAssistantDefinitions(request, [], [roleId, workerRoleId]))
         if (cleanupErrors.length) {
-          throw new AggregateError(cleanupErrors, 'Failed to clean up assignment review fixtures', {
-            cause: failure,
-          })
+          const failures = failure ? [failure, ...cleanupErrors] : cleanupErrors
+          throw new AggregateError(
+            failures,
+            failure
+              ? `${failure.message} (assignment review fixture cleanup also failed)`
+              : 'Failed to clean up assignment review fixtures'
+          )
         }
       }
     },
