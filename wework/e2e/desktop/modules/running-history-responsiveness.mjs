@@ -110,7 +110,7 @@ async function browseIdleRunningHistory(control, taskId, cursor, scrolledCursors
     scrolledCursors.add(cursor)
     await control.command(
       'scrollToRatioAsUser',
-      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-chat-scroll"]`,
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-workbench-content"]`,
       { value: '0' }
     )
   }
