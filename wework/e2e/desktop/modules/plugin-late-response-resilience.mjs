@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { lstat, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib'
@@ -318,11 +319,11 @@ export async function verifyPluginLateResponseResilience({
     apiProxy.rule = entry => {
       if (!delayedEntry && entry.method === 'GET' && entry.path === '/api/plugins/installed') {
         delayedEntry = entry
+        entry.responseTimingId = randomUUID()
         return 'hold-response'
       }
       return null
     }
-    const olderReadStartedAt = Date.now()
     await control.command('click', testId('plugins-refresh-button'))
     await until(
       () => delayedEntry?.committedResponseHeld,
@@ -339,7 +340,6 @@ export async function verifyPluginLateResponseResilience({
       fixtureAbsent: true,
       requestIndex: apiProxy.requests.indexOf(delayedEntry),
     }
-    const heldReadyAt = Date.now()
 
     await control.command(
       'clickWhenEnabled',
@@ -382,8 +382,7 @@ export async function verifyPluginLateResponseResilience({
         const timings = await completedApiResourceTimings(control, '/api/plugins/installed')
         const matches = timings.filter(
           timing =>
-            timing.startedAt >= olderReadStartedAt - 100 &&
-            timing.startedAt <= heldReadyAt &&
+            timing.responseTimingId === delayedEntry.responseTimingId &&
             timing.completedAt >= releasedAt
         )
         assert.ok(matches.length <= 1, 'Delayed response timing is ambiguous')
