@@ -139,12 +139,14 @@ export function createCollaborationAppState(initial: CollaborationAppInput) {
         notifiedProjects = next.projects
         next.host.onProjectsChange?.(next.projects)
       }
-      const refreshChanged =
-        refreshedKey !== next.refreshProjectRequestKey || refreshCommands !== next.commands
-      refreshedKey = next.refreshProjectRequestKey
-      refreshCommands = next.commands
-      if (next.project && next.refreshProjectRequestKey > 0 && refreshChanged) {
-        void next.commands.loadProjectSnapshot(next.project.id, { invalidate: true })
+      if (next.project) {
+        const refreshChanged =
+          refreshedKey !== next.refreshProjectRequestKey || refreshCommands !== next.commands
+        refreshedKey = next.refreshProjectRequestKey
+        refreshCommands = next.commands
+        if (next.refreshProjectRequestKey > 0 && refreshChanged) {
+          void next.commands.loadProjectSnapshot(next.project.id, { invalidate: true })
+        }
       }
       return () => {
         observers.delete(listener)

@@ -130,6 +130,41 @@ function render(overrides: Partial<FixtureProps> = {}) {
 }
 
 describe('grouped project shell', () => {
+  it('refreshes once when the project arrives after a refresh request', () => {
+    const loadProjectSnapshot = vi.fn().mockResolvedValue(null)
+    const input: CollaborationAppInput = {
+      api: {} as CollaborationAppInput['api'],
+      project: null,
+      projects: [],
+      issues: [],
+      host: {
+        capabilities: {},
+        location: { projectId: 'fixture-project', issueId: null, view: 'board' },
+        navigate: vi.fn(),
+      },
+      commands: { loadProjectSnapshot } as CollaborationAppInput['commands'],
+      refreshProjectRequestKey: 1,
+      messages: collaborationMessages.en,
+      translate: createCollaborationTranslator('en'),
+      acceptProjectOptions: () => {},
+    }
+    const owner = createCollaborationAppState(input)
+    const releaseLoading = owner.subscribe(input, vi.fn())
+    expect(loadProjectSnapshot).not.toHaveBeenCalled()
+
+    const loaded = {
+      ...input,
+      project: { id: 'fixture-project', ...props.project } as CollaborationAppInput['project'],
+    }
+    const releaseLoaded = owner.subscribe(loaded, vi.fn())
+    expect(loadProjectSnapshot).toHaveBeenCalledWith('fixture-project', { invalidate: true })
+    const releaseUnchanged = owner.subscribe(loaded, vi.fn())
+    expect(loadProjectSnapshot).toHaveBeenCalledTimes(1)
+    releaseUnchanged()
+    releaseLoaded()
+    releaseLoading()
+  })
+
   it.each(['grouped', 'partial', 'ungrouped'] as const)(
     'retains available extensions without their ordering anchor (%s)',
     metadataKind => {
