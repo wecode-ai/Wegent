@@ -9,7 +9,7 @@ const SAVE = '[data-testid="stand-in-save"]'
 const PERMISSION =
   '[data-testid="stand-in-task-permissions"] [data-testid="permission-mode-menu-button"]'
 const WORKSPACE_WRITE = { permissionMode: 'workspace-write' }
-const READ_ONLY = { permissionMode: 'read-only' }
+const READ_ONLY = { permissionMode: 'read-only', commandApproval: 'ai' }
 const FULL_ACCESS_AI = { permissionMode: 'full-access', commandApproval: 'ai' }
 
 const ACCOUNT_PATH = '/v1/personal-assistant'

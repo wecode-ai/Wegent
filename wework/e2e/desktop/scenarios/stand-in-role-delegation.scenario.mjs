@@ -930,6 +930,7 @@ export function createDesktopScenario({
         await browserChecks.verify({
           control,
           rpc,
+          userId: USER,
           uiTimeoutMs,
           modelResponseTimeoutMs,
           writingTaskId,

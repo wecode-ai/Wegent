@@ -35,7 +35,7 @@ const BROWSER_APPROVAL_FIXTURE = '/role-browser-approval-fixture'
 const BROWSER_COOKIE = 'wework_role_browser_e2e=present'
 
 export function createNativeProfileWaiter(executorLog, uiTimeoutMs) {
-  return (taskId, profile, fromOffset = 0, { reviewer = 'user', threadId } = {}) =>
+  return (taskId, profile, fromOffset = 0, { reviewer = 'auto_review', threadId } = {}) =>
     storyUntil(
       async () =>
         (await readFile(executorLog, 'utf8'))
@@ -332,6 +332,7 @@ export function createStandInRoleBrowserChecks(reply) {
     async verify({
       control,
       rpc,
+      userId,
       uiTimeoutMs,
       modelResponseTimeoutMs,
       reopenDelegatedTask,
@@ -532,6 +533,16 @@ export function createStandInRoleBrowserChecks(reply) {
       }
 
       // 1. In read-only mode, mutating browser calls must still require native runtime MCP approval.
+      const setReadOnlyReviewer = async commandApproval => {
+        const taskPermissions = { permissionMode: 'read-only', commandApproval }
+        const saved = await rpc('runtime.tasks.permissions.set', {
+          userId,
+          taskId: writingTaskId,
+          taskPermissions,
+        })
+        assert.deepEqual(saved.taskPermissions, taskPermissions)
+      }
+      await setReadOnlyReviewer('manual')
       await control.command(
         'fill',
         `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input"][contenteditable="true"]`,
@@ -559,6 +570,7 @@ export function createStandInRoleBrowserChecks(reply) {
         modelResponseTimeoutMs,
         'The declined read-only browser check must report back to the parent conversation'
       )
+      await setReadOnlyReviewer('ai')
 
       // 2. Compare an ordinary task and the delegated task side-by-side under Read-Only and Full Access authorization.
       await control.command('click', '[data-testid="new-chat-button"]')

@@ -534,7 +534,11 @@ export function createDesktopScenario({
         userId: USER,
         settings: {
           ...current,
-          primary: { ...current.primary, enabled: false },
+          primary: {
+            ...current.primary,
+            enabled: false,
+            taskPermissions: originalSettings.primary?.taskPermissions,
+          },
           roles: [...current.roles.filter(item => item.id !== role.id), role],
         },
       })

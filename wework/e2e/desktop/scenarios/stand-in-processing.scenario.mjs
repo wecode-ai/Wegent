@@ -65,9 +65,9 @@ function assertNativeThreadPermission(log, threadId, profile, networkAccess) {
         line.includes(String.raw`\"id\":\"${profile}\"`) &&
         (networkAccess === undefined ||
           line.includes(String.raw`\"networkAccess\":${networkAccess}`)) &&
-        line.includes(String.raw`reviewer="\"user\""`)
+        line.includes(String.raw`reviewer="\"auto_review\""`)
     ),
-    `Native Codex thread ${threadId} must apply ${profile} with the human reviewer and expected network access (${networkAccess ?? 'any'}). Observed: ${applied.join('\n') || 'no application'}`
+    `Native Codex thread ${threadId} must apply ${profile} with AI review and expected network access (${networkAccess ?? 'any'}). Observed: ${applied.join('\n') || 'no application'}`
   )
 }
 
