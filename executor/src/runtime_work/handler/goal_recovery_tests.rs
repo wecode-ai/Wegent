@@ -57,14 +57,39 @@ fn recovered_native_goal_clears_attention_and_survives_late_cleanup() {
             store_runtime_execution_request(&mut link.runtime_handle, &request);
         });
         assert!(handler.ensure_active_goal_turn("task-1", None));
-        handler.mark_active_goal_turn_needs_attention("task-1");
+        handler.route_codex_notification(notification("turn/started", "failed-turn"));
+        handler.settle_native_request_journal("task-1", Some("failed-turn"), true);
+        assert_eq!(
+            handler
+                .local_task_link("task-1")
+                .unwrap()
+                .goal_execution_status
+                .as_deref(),
+            Some("needsAttention")
+        );
 
+        let mut failed = notification("turn/completed", "failed-turn");
+        failed["params"]["turn"]["status"] = json!("failed");
+        handler.route_codex_notification(failed);
         handler.route_codex_notification(notification("turn/started", "resumed-turn"));
         handler.settle_native_request_journal("task-1", Some("failed-turn"), true);
 
         let task = handler.local_task_link("task-1").unwrap();
         assert!(task.running);
         assert_eq!(task.goal_execution_status.as_deref(), Some("running"));
+        let mut completed = notification("turn/completed", "resumed-turn");
+        completed["params"]["turn"]["status"] = json!("failed");
+        handler.route_codex_notification(completed);
+        assert!(!handler.local_task_link("task-1").unwrap().running);
+        handler.settle_native_request_journal("task-1", Some("failed-turn"), true);
+        assert_eq!(
+            handler
+                .local_task_link("task-1")
+                .unwrap()
+                .goal_execution_status
+                .as_deref(),
+            Some("running")
+        );
         let goals = handler.active_goal_turns.lock().unwrap();
         assert!(!goals["task-1"]
             .request

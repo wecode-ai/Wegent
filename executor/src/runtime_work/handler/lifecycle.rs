@@ -288,12 +288,22 @@ impl RuntimeWorkRpcHandler {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let settle = self.store.read_task(task_id, |link| {
-            !native_execution_state(link).is_some_and(|state| {
-                state.phase != NativeExecutionPhase::Idle
-                    || completed_turn_id
-                        .zip(state.latest_turn_id.as_deref())
+            link.goal_status.as_deref() == Some("active")
+                && native_execution_state(link).is_none_or(|state| {
+                    let latest_turn = state.latest_turn_id.as_deref();
+                    if completed_turn_id
+                        .zip(latest_turn)
                         .is_some_and(|(completed, latest)| completed != latest)
-            })
+                    {
+                        return false;
+                    }
+                    // The final request result can beat its queued native completion.
+                    state.phase == NativeExecutionPhase::Idle
+                        || (needs_attention
+                            && state.phase == NativeExecutionPhase::Running
+                            && completed_turn_id.is_some()
+                            && state.turn_id.as_deref() == completed_turn_id)
+                })
         });
         if settle == Some(true) {
             if needs_attention {
