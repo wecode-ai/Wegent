@@ -62,6 +62,8 @@ const MARKER = `STAND_IN_CLOUD_${process.pid}`
 const NOTIFICATION_FOLLOW_UP = MARKER + '_NOTIFICATION_FOLLOW_UP'
 const NOTIFICATION_REPLY = '云端原任务已收到追问。'
 const REVERSE_WORKER_ROLE = 'reciprocal-desktop-worker'
+const REVERSE_OWNER_ROLE = 'reciprocal-cloud-owner'
+const REVERSE_OWNER_TITLE = '云端验收发起人'
 const REVERSE_REQUEST = '在云端发起跨设备反向验收。'
 const REVERSE_WORKER_RESULT = '本机核验完成，云端清单与复核均通过。'
 const REVERSE_FINAL = '云端原会话已收到反向验收结果。'
@@ -125,7 +127,7 @@ export function createDesktopScenario({
   let assignmentFirstReviews
   const assignmentFirstReview = createStandInAssignmentFirstReview(workspacePath)
   const reverseReciprocal = createReciprocalDelegation(REVERSE_WORKER_RESULT, REVERSE_FINAL, {
-    owner: { roleId: 'reciprocal-cloud-owner', title: '云端验收发起人' },
+    owner: { roleId: REVERSE_OWNER_ROLE, title: REVERSE_OWNER_TITLE },
     worker: {
       roleId: REVERSE_WORKER_ROLE,
       title: '本机反向验收',
@@ -731,6 +733,8 @@ export function createDesktopScenario({
         }
         const cloudExecutor = { label: 'cloud', rpc: cloudRpc, deviceId: CLOUD_DEVICE_ID }
         reverseWorkerDeviceId = localIdentity.backendDeviceId
+        const reverseRole = `${CONTENT} [data-testid="stand-in-overview-role-${REVERSE_OWNER_ROLE}"]`
+        const reverseConversation = `${CONTENT} [data-testid="stand-in-conversation"]`
         await runReciprocalDelegation({
           delegation: reverseReciprocal,
           fixture: {
@@ -750,12 +754,36 @@ export function createDesktopScenario({
           },
           evidencePath: join(resultDir, 'stand-in-reverse-reciprocal-delegation-evidence.json'),
           async start() {
-            const address = await reverseReciprocal.startOwner(user.id)
-            assert.equal(address.deviceId, CLOUD_DEVICE_ID)
-            assert.ok(address.taskId)
-            return { parent: address.taskId }
+            await control.command(
+              'clickWhenEnabled',
+              '[data-testid="workspace-tab-select-fixed-task"]',
+              { timeoutMs: uiTimeoutMs }
+            )
+            await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]', {
+              timeoutMs: uiTimeoutMs,
+            })
+            await control.command('clickWhenEnabled', reverseRole, { timeoutMs: uiTimeoutMs })
+            await control.command('waitFor', `${reverseRole}[aria-current="page"]`, {
+              visible: true,
+              timeoutMs: uiTimeoutMs,
+            })
+            const input = `${reverseConversation} [data-testid="chat-message-input"]`
+            await control.command('waitFor', input, { timeoutMs: uiTimeoutMs })
+            await control.command('fill', input, { value: REVERSE_REQUEST })
+            await control.command(
+              'clickWhenEnabled',
+              `${reverseConversation} [data-testid="send-message-button"]`,
+              { timeoutMs: uiTimeoutMs }
+            )
+            return { parent: `stand-in-chat-${user.id}-role-${REVERSE_OWNER_ROLE}` }
           },
-          waitForOwnerResult: () => reverseReciprocal.waitForOwnerResult(modelResponseTimeoutMs),
+          async waitForOwnerResult() {
+            await reverseReciprocal.waitForOwnerResult(modelResponseTimeoutMs)
+            await control.command('waitFor', reverseConversation, {
+              text: REVERSE_FINAL,
+              timeoutMs: modelResponseTimeoutMs,
+            })
+          },
           async afterVerify({ parent }) {
             const evidence = await reverseRecovery.verify({
               target: localRpc,
@@ -803,6 +831,11 @@ export function createDesktopScenario({
             )
           },
         })
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="workspace-tab-select-fixed-board"]',
+          { timeoutMs: uiTimeoutMs }
+        )
         const beforeLocal = await captureAssignmentResources(snapshotResourceUsage)
         const local = await verifyStandInAssignmentDelivery(localExecutor, context)
         const between = await captureAssignmentResources(snapshotResourceUsage)
