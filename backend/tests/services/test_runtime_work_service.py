@@ -2352,12 +2352,18 @@ def test_runtime_send_response_distinguishes_persisted_message_sequences():
     from app.services.runtime_work_service import _runtime_send_response
 
     response = _runtime_send_response(
-        {"accepted": True, "status": "queued", "sequenceQueued": True},
+        {
+            "accepted": True,
+            "status": "queued",
+            "sequenceQueued": True,
+            "sequenceRevision": 7,
+        },
         "task-1",
     ).model_dump(by_alias=True)
 
     assert response["status"] == "queued"
     assert response["sequenceQueued"] is True
+    assert response["sequenceRevision"] == 7
 
 
 @pytest.mark.asyncio

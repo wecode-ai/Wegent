@@ -4,6 +4,7 @@ import {
   type ComposerMessageSequenceTarget,
 } from './composer/useComposerMessageSequence'
 import type { CloudProject } from '@/api/deliveries'
+import type { RuntimeMessageSequenceStep } from '@/api/runtimeMessageSequence'
 import { Button } from '@/components/ui/button'
 import { X } from 'lucide-react'
 import type { QuickPhrase } from '@/desktop/appPreferences'
@@ -69,6 +70,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { ConversationQueuePanel } from './ConversationQueuePanel'
+import { ComposerMessageSequenceQueue } from './composer/ComposerMessageSequenceQueue'
 import { QuotaWaitStatus } from './QuotaWaitStatus'
 import { CompactChatComposer } from './composer/CompactChatComposer'
 import { ComposerPluginIcon } from './composer/ComposerPluginIcon'
@@ -446,6 +448,22 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   const sendKey = workbench?.state?.user?.preferences?.send_key ?? 'enter'
   const followUpBehavior = workbench?.state?.user?.preferences?.follow_up_behavior ?? 'queue'
   const [pendingQueuedSend, setPendingQueuedSend] = useState<PendingQueuedSend | null>(null)
+  const [queuedEdit, setQueuedEdit] = useState<{
+    scope: string
+    step: RuntimeMessageSequenceStep
+    value: string
+    saving?: boolean
+    error?: string
+  } | null>(null)
+  const sequenceSteps = messageSequenceTarget?.queue?.snapshot.steps
+  const sequencePositions = useMemo(
+    () => new Map(sequenceSteps?.map((step, index) => [step.id, index])),
+    [sequenceSteps]
+  )
+  const activeQueuedEdit = queuedEdit?.scope === messageSequenceTarget?.scope ? queuedEdit : null
+  const changeComposerValue = activeQueuedEdit
+    ? (value: string) => setQueuedEdit(edit => (edit && !edit.saving ? { ...edit, value } : edit))
+    : onChange
   const [pendingModelSelection, setPendingModelSelection] = useState<PendingModelSelection | null>(
     null
   )
@@ -470,14 +488,56 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   // Apply through the live composer handle so BufferedChatInput's debounced parent
   // onChange path cannot leave ProseMirror on the pre-apply draft for ~300ms.
   const applyRefinedPrompt = (prompt: string) => {
+    if (activeQueuedEdit?.saving) return
     const next = buildRefinedPluginPrompt(composerRef.current?.getValue() ?? value, prompt)
     composerRef.current?.setValue(next)
-    onChange(next)
+    changeComposerValue(next)
   }
 
   const handleEditQueuedMessage = (id: string) => {
     onEditQueuedMessage?.(id)
     composerRef.current?.focus()
+  }
+
+  function editSequenceStep(step: RuntimeMessageSequenceStep) {
+    if (!messageSequenceTarget || activeQueuedEdit?.saving) return
+    setQueuedEdit({ scope: messageSequenceTarget.scope, step, value: step.content })
+    composerRef.current?.focus()
+  }
+
+  async function saveSequenceStep(content: string) {
+    if (!activeQueuedEdit || activeQueuedEdit.saving || !content) return
+    const edit = { ...activeQueuedEdit, value: content }
+    const queue = messageSequenceTarget?.queue
+    const index = sequencePositions.get(edit.step.id)
+    const current = index === undefined ? undefined : sequenceSteps?.[index]
+    if (
+      !queue ||
+      !current ||
+      current.content !== edit.step.content ||
+      (queue.snapshot.started && current.id === queue.snapshot.steps[0]?.id)
+    ) {
+      setQueuedEdit({ ...edit, error: t('workbench.message_sequence_edit_reopen') })
+      return
+    }
+    const pending = { ...edit, saving: true, error: undefined }
+    setQueuedEdit(pending)
+    try {
+      await queue.change({ action: 'edit', step: { ...current, content } }, queue.snapshot.revision)
+      setQueuedEdit(value => (value === pending ? null : value))
+    } catch (cause) {
+      setQueuedEdit(value =>
+        value === pending
+          ? {
+              ...edit,
+              error:
+                cause instanceof Error
+                  ? cause.message
+                  : t('workbench.message_sequence_submit_failed'),
+            }
+          : value
+      )
+    }
   }
 
   const displayedGoal = visibleRuntimeGoal(goal)
@@ -543,11 +603,12 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       ? currentRuntimeProject?.aiSettings?.quickPhrases
       : undefined)
   const applyTrialTemplate = (template: PluginPathComponent) => {
+    if (activeQueuedEdit?.saving) return
     const editor = composerRef.current
     if (!editor) return
     const next = buildTrialTemplatePrompt(editor.getValue(), template, controls.trialPluginName)
     editor.setValue(next)
-    onChange(next)
+    changeComposerValue(next)
     editor.focus()
   }
   const mentionWork = conversationMentionSource
@@ -665,6 +726,10 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   const unsupportedPermission = supportedPermissionModes?.includes(permissionMode) === false
 
   const handleSubmit = (valueOverride?: string, options?: ChatSubmitOptions) => {
+    if (activeQueuedEdit) {
+      void saveSequenceStep((valueOverride ?? activeQueuedEdit.value).trim())
+      return
+    }
     if (unsupportedPermission || messageSequence?.draftOpen) return
     const submittedValue = (valueOverride ?? value).trim()
     if (queuePaused && queuedMessages.length > 0 && submittedValue) {
@@ -698,27 +763,32 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
 
   const composerProps = {
     presentation,
-    value,
-    onChange,
-    onBlur,
-    onCompositionStart,
-    onCompositionEnd,
+    value: activeQueuedEdit?.value ?? value,
+    onChange: changeComposerValue,
+    onBlur: activeQueuedEdit ? undefined : onBlur,
+    onCompositionStart: activeQueuedEdit ? undefined : onCompositionStart,
+    onCompositionEnd: activeQueuedEdit ? undefined : onCompositionEnd,
     onSubmit: handleSubmit,
-    disabled,
-    submitDisabled:
-      unsupportedPermission ||
-      messageSequence?.draftOpen ||
-      (submitDisabled && !messageSequence?.pending),
-    requireText,
-    allowEmptySubmit,
+    disabled: disabled || Boolean(activeQueuedEdit?.saving),
+    submitDisabled: activeQueuedEdit
+      ? Boolean(activeQueuedEdit.saving || !activeQueuedEdit.value.trim())
+      : unsupportedPermission ||
+        messageSequence?.draftOpen ||
+        (submitDisabled && !messageSequence?.pending),
+    requireText: activeQueuedEdit ? true : requireText,
+    allowEmptySubmit: activeQueuedEdit ? false : allowEmptySubmit,
     disabledReason,
     placeholder: disabledReason ? '' : inputPlaceholder,
     inputTestId,
     nativeEmptyCaret,
     submitButtonTestId,
-    submitLabel,
-    showSubmitButton: messageSequence?.draftOpen ? false : showSubmitButton,
-    showAttachmentActions,
+    submitLabel: activeQueuedEdit ? t('common.save', '保存') : submitLabel,
+    showSubmitButton: activeQueuedEdit
+      ? true
+      : messageSequence?.draftOpen
+        ? false
+        : showSubmitButton,
+    showAttachmentActions: activeQueuedEdit ? false : showAttachmentActions,
     onOpenSkillFile,
     workspaceTarget,
     workspaceFileApi,
@@ -771,21 +841,32 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       }
     />
   )
-  const queuePanel = (
-    <ConversationQueuePanel
-      queuedMessages={queuedMessages}
-      guidanceMessages={guidanceMessages}
-      onCancelQueuedMessage={onCancelQueuedMessage}
-      onForceStartQueuedMessage={onForceStartQueuedMessage}
-      onSendQueuedAsGuidance={onSendQueuedAsGuidance}
-      onInterruptAndSendQueuedMessage={onInterruptAndSendQueuedMessage}
-      onEditQueuedMessage={onEditQueuedMessage ? handleEditQueuedMessage : undefined}
-      onReorderQueuedMessages={onReorderQueuedMessages}
-      queuePaused={queuePaused}
-      onResumeQueue={onResumeQueue}
-      onCancelGuidanceMessage={onCancelGuidanceMessage}
-    />
-  )
+  const queue = {
+    queuedMessages,
+    guidanceMessages,
+    onCancelQueuedMessage,
+    onForceStartQueuedMessage,
+    onSendQueuedAsGuidance,
+    onInterruptAndSendQueuedMessage,
+    onEditQueuedMessage: onEditQueuedMessage ? handleEditQueuedMessage : undefined,
+    onReorderQueuedMessages,
+    queuePaused,
+    onResumeQueue,
+    onCancelGuidanceMessage,
+  }
+  const queuePanel =
+    variant === 'desktop' ? (
+      <ComposerMessageSequenceQueue
+        key={controls.scopeKey}
+        conversation={queue}
+        sequence={messageSequenceTarget?.queue}
+        positions={sequencePositions}
+        admission={messageSequence?.pending}
+        onEditStep={editSequenceStep}
+      />
+    ) : (
+      <ConversationQueuePanel {...queue} />
+    )
   const queueResumeDialog = pendingQueuedSend ? (
     <QueueResumeDialog
       t={tChat}
@@ -860,9 +941,11 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             parallelSelection={controls.parallelSelection}
             modelSelectorOpenSignal={controls.modelSelectorOpenSignal}
             onModelSelectorOpenChange={controls.onModelSelectorOpenChange}
-            isModelSelectionReady={controls.isModelSelectionReady ?? true}
-            attachments={controls.attachments}
-            codeComments={codeComments}
+            isModelSelectionReady={
+              Boolean(activeQueuedEdit) || (controls.isModelSelectionReady ?? true)
+            }
+            attachments={activeQueuedEdit ? [] : controls.attachments}
+            codeComments={activeQueuedEdit ? undefined : codeComments}
             uploadingFiles={controls.uploadingFiles}
             attachmentErrors={controls.errors}
             onDismissAttachmentError={controls.dismissAttachmentError}
@@ -871,7 +954,9 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             onSelectModelAndOptions={(model, options) => requestModelSelection(model, options)}
             onSelectModelOption={controls.setSelectedModelOption}
             onBlockedModelSelect={controls.onBlockedModelSelect}
-            onFileSelect={files => controls.handleFileSelect(files)}
+            onFileSelect={files => {
+              if (!activeQueuedEdit) controls.handleFileSelect(files)
+            }}
             planModeActive={planModeActive}
             onSetPlanMode={handleSetPlanMode}
             onClearPlanMode={handleClearPlanMode}
@@ -959,11 +1044,31 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
               )
             }
             inputLeadingContext={
-              messageSequence?.panel || messageSequence?.pending ? (
+              activeQueuedEdit ? (
+                <div className="w-full min-w-0 space-y-1">
+                  {inputLeadingContext}
+                  <div className="px-2">
+                    <div className="flex items-center justify-between gap-2 text-sm text-text-secondary">
+                      <span>{t('workbench.message_sequence_edit_pending')}</span>
+                      <Button
+                        data-testid="cancel-sequence-composer-edit"
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={activeQueuedEdit.saving}
+                        onClick={() => setQueuedEdit(null)}
+                      >
+                        {t('workbench.cancel', 'Cancel')}
+                      </Button>
+                    </div>
+                    <ComposerErrorBanner error={activeQueuedEdit.error} />
+                  </div>
+                </div>
+              ) : messageSequence?.panel || messageSequence?.cancelFailedAdmission ? (
                 <div className="w-full min-w-0 space-y-1">
                   {inputLeadingContext}
                   {messageSequence.panel}
-                  {messageSequence.pending}
+                  {messageSequence.cancelFailedAdmission}
                 </div>
               ) : (
                 inputLeadingContext
@@ -972,7 +1077,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             onDismissInputLeadingContext={onDismissInputLeadingContext}
             toolbarLeadingContext={toolbarLeadingContext}
             conversationToolSelector={conversationToolSelector}
-            messageSequenceAction={messageSequence?.action}
+            messageSequenceAction={activeQueuedEdit ? undefined : messageSequence?.action}
           />
           {queueResumeDialog}
           {modelSwitchWarningDialog}
