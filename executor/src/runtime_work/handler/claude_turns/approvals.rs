@@ -270,11 +270,21 @@ impl ToolApproval for ShellRuntimeEventSink {
     ) -> Pin<Box<dyn Future<Output = std::io::Result<wegent_subprocess::GroupedChild>> + Send + 'a>>
     {
         Box::pin(async move {
+            // Dispatch and edits take the arrangement gate before the task gate.
+            let _schedule = self
+                .handler
+                .lock_schedule_operation_for_request(&self.request)
+                .await;
             // Use the setter's gate through process creation, including resume retries.
             let gate = self
                 .handler
                 .task_send_gate_for_canonical_id(&self.local_task_id);
             let _guard = gate.lock().await;
+            self.handler
+                .validate_protected_schedule_authority(&self.request, &self.local_task_id)
+                .map_err(|error| {
+                    std::io::Error::new(std::io::ErrorKind::PermissionDenied, error)
+                })?;
             // Permission edits commit into this same live task index under the gate.
             if !self
                 .handler

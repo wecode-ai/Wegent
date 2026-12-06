@@ -240,6 +240,10 @@ impl ShellRuntimeEventSink {
         }
 
         let (mut child, claim) = {
+            let _schedule = self
+                .handler
+                .lock_schedule_operation_for_request(&self.request)
+                .await;
             let _guard = gate.lock().await;
             if self.hosted_command_binding()? != binding {
                 return Err("The approved command or workspace changed".into());
@@ -313,6 +317,8 @@ impl ShellRuntimeEventSink {
         {
             return Err("The approved command's turn already ended".into());
         }
+        self.handler
+            .validate_protected_schedule_authority(&self.request, &self.local_task_id)?;
         let binding = self
             .handler
             .store

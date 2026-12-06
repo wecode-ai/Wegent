@@ -245,6 +245,71 @@ impl RuntimeWorkRpcHandler {
         })
     }
 
+    pub(super) async fn lock_schedule_operation_for_request(
+        &self,
+        request: &ExecutionRequest,
+    ) -> Option<super::collection::TaskSendGuard> {
+        let id = request.extra.get("standInSchedule")?["id"].as_str()?;
+        Some(
+            self.task_send_gate(&format!("automation-operation:{id}"))
+                .lock_owned()
+                .await,
+        )
+    }
+
+    pub(super) fn validate_protected_schedule_authority(
+        &self,
+        request: &ExecutionRequest,
+        task_id: &str,
+    ) -> Result<(), String> {
+        let origin = request.extra.get("origin").unwrap_or(&Value::Null);
+        let Some(schedule) = request.extra.get("standInSchedule") else {
+            return if origin["type"] == "stand_in_schedule" {
+                Err("Protected execution requires its saved arrangement".into())
+            } else {
+                Ok(())
+            };
+        };
+        let AuthorizedStandInSchedule {
+            automation,
+            run,
+            user,
+        } = self.authorize_stand_in_schedule(request, schedule, task_id)?;
+        let run = run.ok_or("Protected execution requires the original arrangement command")?;
+        if origin["type"] != "stand_in_schedule"
+            || origin["initiatedBy"] != "stand_in"
+            || origin["automationId"] != automation.id
+            || origin["userId"] != user
+            || request.extra.get("user_id") != Some(&schedule["userId"])
+            || origin["standInId"] != schedule["roleId"]
+            || origin["deviceId"] != self.device_id
+            || automation.task_request["deviceId"] != self.device_id
+            || origin["askBeforeAct"] != true
+            || schedule["askBeforeAct"] != true
+            || schedule["continuation"] == true
+            || origin["weeklyReview"] == true
+            || origin["memoryReview"] == true
+        {
+            return Err("The arrangement no longer authorizes this protected execution".into());
+        }
+        let task_bound = self.store.read_loaded_task(task_id, |link| {
+            super::super::util::runtime_origin(&link.runtime_handle) == Some(origin)
+                && link.runtime_handle["executionRequest"]["standInSchedule"] == *schedule
+        });
+        if task_bound != Some(true) {
+            return Err("The protected execution no longer belongs to the scheduled task".into());
+        }
+        if run.trigger != "manual"
+            && !wegent_automation::scheduled_dispatch_allowed(
+                &automation.schedule,
+                chrono::Utc::now(),
+            )?
+        {
+            return Err("Scheduled execution skipped on a China non-workday".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn reject_stand_in_schedule_turn(
         &self,
         request: &ExecutionRequest,
@@ -1220,8 +1285,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let handler = fixture(root.path());
         let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
-        let settings = store.personal_stand_in(7, "mac").unwrap();
-        let automation: Automation = serde_json::from_value(json!({"id":"once","version":0,"name":"Once","prompt":"Review","taskPayload":{"runtime":"codex"},"schedule":{"type":"one_time","execute_at":"2000-01-01T00:00:00Z"},"taskRequest":{"standInOwner":{"userId":7,"roleId":"@primary"}}})).unwrap();
+        let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        settings["primary"] = json!({"enabled":true,"prompt":"","preferences":""});
+        settings["primary"]["calendar"] = json!({"policy":{"automatic":true,"askBeforeAct":true}});
+        let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+        let automation: Automation = serde_json::from_value(json!({"id":"once","version":0,"name":"Once","prompt":"Review","taskPayload":{"runtime":"codex"},"schedule":{"type":"one_time","execute_at":"2000-01-01T00:00:00Z"},"taskRequest":{"deviceId":"mac","standInOwner":{"userId":7,"roleId":"@primary"}}})).unwrap();
         handler.automation_store.create(automation).unwrap();
         let (current, run) = handler
             .automation_store
@@ -1232,14 +1300,48 @@ mod tests {
         assert!(!current.enabled);
         let task_id = &run.coordination.as_ref().unwrap().task_id;
         let mut request: ExecutionRequest = serde_json::from_value(
-            json!({"task_id":task_id,"subtask_id":"turn","prompt":"Review"}),
+            json!({"task_id":task_id,"subtask_id":"turn","prompt":"Review","user_id":7}),
         )
         .unwrap();
-        request.extra.insert("standInSchedule".into(), json!({"id":current.id,"version":current.version,"runId":run.id,"userId":7,"roleId":"@primary","claimedOneTime":true,"settingsVersion":settings["version"]}));
+        request.extra.insert("standInSchedule".into(), json!({"id":current.id,"version":current.version,"runId":run.id,"userId":7,"roleId":"@primary","claimedOneTime":true,"askBeforeAct":true,"settingsVersion":settings["version"]}));
         request.extra.insert(
             "runtime_command_id".into(),
             json!(format!("arrangement-run:{}", run.id)),
         );
+        request.extra.insert(
+            "origin".into(),
+            json!({
+                "type":"stand_in_schedule",
+                "initiatedBy":"stand_in",
+                "automationId":current.id,
+                "userId":7,
+                "standInId":"@primary",
+                "deviceId":"mac",
+                "askBeforeAct":true
+            }),
+        );
+        assert!(handler
+            .validate_protected_schedule_authority(&request, task_id)
+            .is_err());
+        let mut task = RuntimeTaskLink::new_pending(task_id.clone(), "".into(), "Review".into());
+        task.runtime_handle = json!({
+            "origin":request.extra["origin"],
+            "executionRequest":{"standInSchedule":request.extra["standInSchedule"]}
+        });
+        handler.store.upsert_task(task);
+        assert!(handler
+            .validate_protected_schedule_authority(&request, task_id)
+            .is_ok());
+        let schedule = request.extra.remove("standInSchedule").unwrap();
+        assert!(handler
+            .validate_protected_schedule_authority(&request, task_id)
+            .is_err());
+        request.extra.insert("standInSchedule".into(), schedule);
+        request.extra.get_mut("origin").unwrap()["deviceId"] = json!("different-device");
+        assert!(handler
+            .validate_protected_schedule_authority(&request, task_id)
+            .is_err());
+        request.extra.get_mut("origin").unwrap()["deviceId"] = json!("mac");
         let authorized = handler
             .authorize_stand_in_schedule(&request, &request.extra["standInSchedule"], task_id)
             .unwrap();
@@ -1283,6 +1385,10 @@ mod tests {
                 .unwrap_err(),
             "The arrangement no longer owns this execution"
         );
+
+        assert!(handler
+            .validate_protected_schedule_authority(&request, task_id)
+            .is_err());
 
         // An answer uses the saved execution profile and a new owner command.
         request
