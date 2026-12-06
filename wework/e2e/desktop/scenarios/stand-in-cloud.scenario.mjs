@@ -1,5 +1,8 @@
 import { createCloudActionConfirmation } from '../modules/stand-in-cloud-action-confirmation.mjs'
-import { join } from 'node:path'
+import { execFile } from 'node:child_process'
+import { delimiter, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { writeFile } from 'node:fs/promises'
 import { verifyArchivedStandInNotification } from '../modules/stand-in-archived-notification.mjs'
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
@@ -50,6 +53,8 @@ import {
 } from '../modules/response-protocol.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
+const run = promisify(execFile)
+const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url))
 const MARKER = `STAND_IN_CLOUD_${process.pid}`
 
 const NOTIFICATION_FOLLOW_UP = MARKER + '_NOTIFICATION_FOLLOW_UP'
@@ -208,9 +213,41 @@ export function createDesktopScenario({
     prepareRemoteEnvironment({ dockerEnvironment }) {
       dockerEnvironment.WEGENT_AUTH_TOKEN = deviceKey
     },
-    cleanup() {
+    async cleanup() {
       reverseRecovery.release()
       reverseReciprocal.release()
+      if (process.env.GITHUB_ACTIONS !== 'true' || !project || !user) return
+      // The runner finalizes the resource budget before scenario cleanup.
+      try {
+        const { stdout } = await run(
+          'uv',
+          [
+            'run',
+            '--no-sync',
+            'python',
+            join(repoRoot, 'wework/e2e/desktop/support/assignment-history-query-plan.py'),
+            String(project.id),
+            String(user.id),
+          ],
+          {
+            cwd: join(repoRoot, 'backend'),
+            env: {
+              ...process.env,
+              PYTHONPATH: [join(repoRoot, 'backend'), repoRoot, process.env.PYTHONPATH]
+                .filter(Boolean)
+                .join(delimiter),
+              WEWORK_E2E_DATABASE_URL: cloudEnvironment.databaseUrl,
+            },
+            timeout: 20_000,
+          }
+        )
+        await writeFile(join(resultDir, 'assignment-history-query-plan.json'), stdout)
+      } catch (error) {
+        console.warn('[assignment-history-query-plan] capture failed', {
+          code: error.code,
+          signal: error.signal,
+        })
+      }
     },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
