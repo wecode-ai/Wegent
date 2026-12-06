@@ -33,12 +33,6 @@ fn source_requires_send_confirmation(origin: &Value) -> bool {
 pub(super) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str> {
     if uses_source_reviewer(request) {
         let origin = request.extra.get("origin").unwrap_or(&Value::Null);
-        // Issue admission already resolves the account grant or conversation override.
-        let role_approval = if origin["type"] == "issue_dispatch" {
-            None
-        } else {
-            request.stand_in_command_approval
-        };
         let manual = super::external_work::git_work(request)
             || crate::runtime_work::calendar_confirmation(request) == Some(true)
             // Codex selects a reviewer per turn. One-time source sends must reach the owner.
@@ -46,7 +40,7 @@ pub(super) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str
             || request
                 .stand_in_task_permissions
                 .and_then(|permissions| permissions.command_approval)
-                .or(role_approval)
+                .or(request.stand_in_command_approval)
                 == Some(crate::protocol::StandInCommandApproval::Manual);
         return Some(if manual { "user" } else { "auto_review" });
     }
@@ -431,8 +425,10 @@ mod tests {
             "origin": {"type":"issue_dispatch","initiatedBy":"stand_in","askBeforeAct":false}
         }))
         .unwrap();
-        request.stand_in_command_approval = Some(StandInCommandApproval::Manual);
         assert_eq!(native_reviewer(&request), Some("auto_review"));
+        request.stand_in_command_approval = Some(StandInCommandApproval::Manual);
+        assert_eq!(native_reviewer(&request), Some("user"));
+        request.stand_in_command_approval = None;
         let servers = [
             "mcp_servers.wework_stand_in.url=\"http://localhost\"".into(),
             "mcp_servers.user_tool.command=\"tool\"".into(),

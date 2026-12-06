@@ -132,7 +132,7 @@ pub struct ExecutionRequest {
     /// Derived by the owning Runtime from its trusted task record before launch.
     #[serde(skip)]
     pub stand_in_task_permissions: Option<StandInTaskPermissions>,
-    /// Read from the verified assistant profile without granting its filesystem permissions.
+    /// Derived from verified settings without granting filesystem permissions.
     #[serde(skip)]
     pub stand_in_command_approval: Option<StandInCommandApproval>,
     /// Set at launch for a trusted owner turn in a private assistant chat.
