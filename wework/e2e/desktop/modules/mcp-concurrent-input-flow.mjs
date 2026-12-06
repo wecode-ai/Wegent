@@ -68,7 +68,7 @@ async function assertWaiting(control, runtime, taskId, waiting, remainingCard) {
     // Check both cards and the sidebar in one renderer round trip after reload.
     await visible(
       control,
-      `body:has([data-testid="${waitingId}"]):not(:has(${remainingCard.settled})) ${remainingCard.option}`
+      `body:has([data-testid="${waitingId}"]):not(:has([data-testid="request-user-input-card"] ${remainingCard.settledOption})) ${remainingCard.option}`
     )
     return
   }
@@ -89,7 +89,7 @@ async function assertRemaining(control, runtime, taskId, original, ordinaryFirst
   const [, mcp] = await Promise.all([
     assertWaiting(control, runtime, taskId, true, {
       option: ordinaryFirst ? mcpOption : ordinaryOption,
-      settled: ordinaryFirst ? ordinaryCard : mcpCard,
+      settledOption: ordinaryFirst ? ordinaryOption : mcpOption,
     }),
     ordinaryFirst
       ? readMcp()
