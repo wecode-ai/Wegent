@@ -1922,6 +1922,9 @@ impl RuntimeWorkRpcHandler {
                 restore_pipeline_definition(&mut request, link, &saved);
             }
             restore_personal_conversation_team(&mut request, link);
+            if !start_new_session && !request.legacy_session_fallback {
+                restore_bound_team_home(&mut request, link)?;
+            }
             self.refresh_identity_conversation_origin(&mut request, link)?;
             self.apply_shared_stand_in_prompt(&mut request, payload["assistantPrompt"].as_str())?;
             self.refresh_shared_conversation_request(&mut request)

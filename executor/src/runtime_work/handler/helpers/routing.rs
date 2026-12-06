@@ -527,6 +527,77 @@ fn restore_request_home_identity(request: &mut ExecutionRequest, link: &RuntimeT
     }
 }
 
+/// Bind a generic Codex follow-up to the backend Team Home that owns its thread.
+fn restore_bound_team_home(
+    request: &mut ExecutionRequest,
+    link: &RuntimeTaskLink,
+) -> Result<(), AppIpcError> {
+    let Some(team_id) = link.runtime_handle["wegentTeam"]["id"]
+        .as_u64()
+        .filter(|id| *id > 0)
+    else {
+        return Ok(());
+    };
+    if request.extra.get("team_id") != Some(&json!(0))
+        || !is_codex_runtime(&link.runtime)
+        || link.thread_id.is_none()
+    {
+        return Ok(());
+    }
+    let invalid_home = || {
+        AppIpcError::new(
+            "permission_denied",
+            "The saved Team Home does not match this conversation",
+        )
+    };
+    let saved = execution_request(&link.runtime_handle).ok_or_else(invalid_home)?;
+    let owner = runtime_owner::request_user_id(request);
+    if saved.extra.get("team_id") != Some(&json!(team_id))
+        || !owner.is_some_and(|id| id > 0 && Some(id) == runtime_owner::request_user_id(&saved))
+        || request.user_name != saved.user_name
+        || request.resolved_shell_type() != saved.resolved_shell_type()
+    {
+        return Err(invalid_home());
+    }
+    let home = crate::agents::instance_home::request_home(&saved)
+        .filter(|home| home.is_absolute())
+        .ok_or_else(invalid_home)?;
+    let saved_bot = saved
+        .bot
+        .as_array()
+        .and_then(|bots| bots.first())
+        .unwrap_or(&saved.bot);
+    let target = if request.bot.is_array() {
+        request.bot.get_mut(0)
+    } else {
+        Some(&mut request.bot)
+    }
+    .filter(|bot| bot.get("id") == Some(&json!(0)))
+    .ok_or_else(invalid_home)?;
+    if let Some(id) = saved_bot.get("id") {
+        target["id"] = id.clone();
+    }
+    request.team_namespace = saved.team_namespace.clone();
+    request.extra.insert("team_id".into(), json!(team_id));
+    request
+        .extra
+        .insert("team_name".into(), saved.extra["team_name"].clone());
+    if saved
+        .extra
+        .get("collaboration_model")
+        .and_then(Value::as_str)
+        == Some("pipeline")
+    {
+        request
+            .extra
+            .insert("collaboration_model".into(), json!("pipeline"));
+    }
+    if crate::agents::instance_home::request_home(request) != Some(home) {
+        return Err(invalid_home());
+    }
+    Ok(())
+}
+
 fn runtime_event_request_from_link(link: &RuntimeTaskLink) -> ExecutionRequest {
     let mut request = link
         .runtime_handle
