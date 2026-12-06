@@ -10,7 +10,7 @@ impl CodexAppServerClient {
         method: &'a str,
         params: Value,
         launch_config: Option<&'a CodexLaunchConfig>,
-        admission: Option<&'a CodexInputAdmission>,
+        admission: Option<&'a CodexScopedInputAdmission>,
     ) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
             let timeout_seconds = codex_rpc_timeout_seconds();

@@ -874,6 +874,34 @@ impl RuntimeWorkStore {
         self.index.lock().ok()?.tasks.get(local_task_id).map(read)
     }
 
+    // The caller has already refreshed the index outside the native writer.
+    // Recheck freshness under the store locks before inspecting the selected task.
+    pub(super) fn try_read_current_task<T>(
+        &self,
+        local_task_id: &str,
+        read: impl FnOnce(&RuntimeTaskLink) -> T,
+    ) -> io::Result<Option<T>> {
+        fn unavailable<T>(error: std::sync::TryLockError<T>) -> io::Error {
+            match error {
+                std::sync::TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),
+                std::sync::TryLockError::Poisoned(_) => {
+                    io::Error::other("Runtime index lock poisoned")
+                }
+            }
+        }
+        let _write = self.write_lock.try_lock().map_err(unavailable)?;
+        let index = self.index.try_lock().map_err(unavailable)?;
+        let file = self.index_file.try_lock().map_err(unavailable)?;
+        let signature = index_file_signature(&self.index_path);
+        if file.signature != signature {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if signature.is_none() || !file.readable {
+            return Ok(None);
+        }
+        Ok(index.tasks.get(local_task_id).map(read))
+    }
+
     pub(super) fn read_retained_task<T>(
         &self,
         local_task_id: &str,

@@ -215,11 +215,37 @@ pub type CodexActiveTurnCallback = Box<dyn Fn(String, String) + Send + 'static>;
 pub type CodexActiveTurnFinishedCallback = Box<dyn Fn() + Send + 'static>;
 pub type CodexInputAdmission = Box<dyn Fn() -> Result<(), String> + Send + Sync + 'static>;
 
+pub struct CodexScopedInputAdmission {
+    pub(crate) prepare: Arc<dyn Fn() + Send + Sync>,
+    pub(crate) try_admit: Box<dyn Fn() -> Result<bool, String> + Send + Sync>,
+}
+
+const SCOPED_ADMISSION_ATTEMPTS: usize = 3;
+
+impl CodexScopedInputAdmission {
+    async fn prepare(&self) -> Result<(), String> {
+        let prepare = Arc::clone(&self.prepare);
+        tokio::task::spawn_blocking(move || prepare())
+            .await
+            .map_err(|error| format!("failed to prepare Codex input admission: {error}"))
+    }
+
+    async fn check(&self) -> Result<(), String> {
+        for _ in 0..SCOPED_ADMISSION_ATTEMPTS {
+            self.prepare().await?;
+            if (self.try_admit)()? {
+                return Ok(());
+            }
+        }
+        Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned())
+    }
+}
+
 #[derive(Default)]
 pub struct CodexAppServerTurnOptions {
     pub input_admission: Option<CodexInputAdmission>,
     #[doc(hidden)]
-    pub scoped_input_admission: Option<CodexInputAdmission>,
+    pub scoped_input_admission: Option<CodexScopedInputAdmission>,
     #[doc(hidden)]
     pub gateway_credentials: Option<local_model_proxy::GatewayCredentials>,
     #[doc(hidden)]
@@ -533,7 +559,7 @@ impl CodexAppServerClient {
         &self,
         method: &str,
         params: Value,
-        admission: Option<&CodexInputAdmission>,
+        admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<Value, String> {
         let result = self
             .request_with_thread_admission(method, params.clone(), None, admission)
@@ -692,7 +718,7 @@ impl CodexAppServerClient {
         request_id: u64,
         handle: CodexAppServerHandle,
         response_rx: oneshot::Receiver<Result<Value, String>>,
-        admission: Option<&CodexInputAdmission>,
+        admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<Value, String> {
         let _read = auth_mode::request_is_read_only(method).then(|| PendingCodexRequest {
             request_id,
@@ -2076,15 +2102,22 @@ impl CodexAppServerHandle {
     async fn write_admitted_message(
         &self,
         message: Value,
-        admission: Option<&CodexInputAdmission>,
+        admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<(), String> {
         let line = Self::encode_message(message)?;
-        let mut writer = self.stdin.lock().await;
-        // The request is only admitted once it owns the native writer.
-        if let Some(admit) = admission {
-            admit()?;
+        let Some(admission) = admission else {
+            return Self::write_line(&mut *self.stdin.lock().await, &line).await;
+        };
+        for _ in 0..SCOPED_ADMISSION_ATTEMPTS {
+            admission.prepare().await?;
+            let mut writer = self.stdin.lock().await;
+            // This is the dispatch admission point. A changed index or busy
+            // lifecycle gate must be resolved without holding the native writer.
+            if (admission.try_admit)()? {
+                return Self::write_line(&mut writer, &line).await;
+            }
         }
-        Self::write_line(&mut writer, &line).await
+        Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned())
     }
 
     fn encode_message(message: Value) -> Result<Vec<u8>, String> {
@@ -3062,7 +3095,7 @@ async fn drive_codex_turn(
         if let Some(admission) = event_goal.as_mut() {
             ensure_codex_turn_not_cancelled(&mut cancellation)?;
             if let Some(admit) = input_admission.as_ref() { admit()?; }
-            if let Some(admit) = scoped_input_admission.as_ref() { admit()?; }
+            if let Some(admit) = scoped_input_admission.as_ref() { admit.check().await?; }
             let response = admission.activate_shared(client, &launch_config, &mut turn_request_context, &thread_id).await?;
             sync_goal_status_from_response(&mut state, &response);
         } else if awaits_initial_goal_turn {
@@ -3382,7 +3415,7 @@ fn codex_outcome_name(outcome: &ExecutionOutcome) -> &'static str {
 }
 
 struct SharedTurnNotificationOptions {
-    scoped_input_admission: Option<CodexInputAdmission>,
+    scoped_input_admission: Option<CodexScopedInputAdmission>,
     defer_interactive_forms: bool,
     recover_usage_limits: bool,
     runtime_notifications: Option<CodexNotificationHub>,

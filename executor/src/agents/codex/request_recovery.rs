@@ -37,7 +37,7 @@ impl CodexTurnRequestContext {
         method: &str,
         params: Value,
         launch_config: &CodexLaunchConfig,
-        admission: Option<&CodexInputAdmission>,
+        admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<Value, String> {
         client
             .request_for_launch_config_with_recovery(
@@ -55,7 +55,7 @@ impl CodexTurnRequestContext {
         client: &CodexAppServerClient,
         method: &str,
         launch_config: &CodexLaunchConfig,
-        admission: Option<&CodexInputAdmission>,
+        admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<(), String> {
         let thread_id = self.resume_params["threadId"]
             .as_str()
@@ -120,7 +120,7 @@ impl CodexAppServerClient {
         params: Value,
         launch_config: &CodexLaunchConfig,
         recovery: Option<&mut CodexTurnRequestContext>,
-        admission: Option<&CodexInputAdmission>,
+        admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<Value, String> {
         let result = self
             .request_with_thread_admission(method, params.clone(), Some(launch_config), admission)

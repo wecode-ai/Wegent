@@ -24,18 +24,37 @@ impl ScopedFollowupAdmission {
     pub(super) fn native_admission(
         self,
         handler: RuntimeWorkRpcHandler,
-    ) -> crate::agents::CodexInputAdmission {
-        Box::new(move || {
-            let _lifecycle = handler
-                .stand_in_lifecycle_gate
-                .lock()
-                .expect("stand-in lifecycle gate poisoned");
-            if self.is_after_last_stop(&handler) {
-                Ok(())
-            } else {
-                Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned())
-            }
-        })
+    ) -> crate::agents::CodexScopedInputAdmission {
+        let prepare_handler = handler.clone();
+        crate::agents::CodexScopedInputAdmission {
+            prepare: std::sync::Arc::new(move || {
+                // Wait for a concurrent turn-queue transaction without occupying stdin.
+                drop(prepare_handler.stand_in_lifecycle_gate.lock());
+                prepare_handler.store.refresh_index_from_disk_if_changed();
+            }),
+            try_admit: Box::new(move || {
+                use super::stand_in_proposal_continuations::owner_revision_is_after_last_stop;
+                use std::sync::TryLockError;
+
+                let denied = || CODEX_APP_SERVER_TURN_CANCELLED.to_owned();
+                let parent = self.expected_owner["taskId"].as_str().ok_or_else(denied)?;
+                let revision = self.expected_owner["revision"]
+                    .as_u64()
+                    .ok_or_else(denied)?;
+                let _lifecycle = match handler.stand_in_lifecycle_gate.try_lock() {
+                    Ok(lifecycle) => lifecycle,
+                    Err(TryLockError::WouldBlock) => return Ok(false),
+                    Err(TryLockError::Poisoned(_)) => return Err(denied()),
+                };
+                match handler.store.try_read_current_task(parent, |link| {
+                    owner_revision_is_after_last_stop(link, revision)
+                }) {
+                    Ok(Some(true)) => Ok(true),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
+                    _ => Err(denied()),
+                }
+            }),
+        }
     }
 
     pub(super) fn validate_admission(

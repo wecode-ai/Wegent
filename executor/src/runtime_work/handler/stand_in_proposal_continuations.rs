@@ -11,6 +11,12 @@ const EXPECTED: &str = "standInExpectedOwnerRequest";
 #[path = "stand_in_proposal_continuations_tests.rs"]
 mod tests;
 
+pub(super) fn owner_revision_is_after_last_stop(link: &RuntimeTaskLink, revision: u64) -> bool {
+    link.runtime_handle[OWNER_STOPPED_THROUGH]
+        .as_u64()
+        .is_none_or(|stopped_through| revision > stopped_through)
+}
+
 fn denied() -> AppIpcError {
     AppIpcError::new(
         "owner_request_changed",
@@ -262,9 +268,7 @@ impl RuntimeWorkRpcHandler {
         };
         self.store
             .read_task(task, |link| {
-                link.runtime_handle[OWNER_STOPPED_THROUGH]
-                    .as_u64()
-                    .is_none_or(|stopped_through| revision > stopped_through)
+                owner_revision_is_after_last_stop(link, revision)
             })
             .unwrap_or(false)
     }

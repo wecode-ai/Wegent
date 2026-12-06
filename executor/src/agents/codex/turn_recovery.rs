@@ -259,7 +259,7 @@ pub(super) async fn resume_goal(
     client: &super::CodexAppServerClient,
     thread_id: &str,
     expected: &Value,
-    admission: Option<&super::CodexInputAdmission>,
+    admission: Option<&super::CodexScopedInputAdmission>,
 ) -> Result<(Value, bool), String> {
     // Codex has no conditional Goal update. Share the lifecycle gate with user
     // mutations so a pause or clear cannot land between this read and write.
