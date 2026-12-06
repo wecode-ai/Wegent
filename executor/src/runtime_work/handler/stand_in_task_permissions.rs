@@ -12,6 +12,15 @@ use super::*;
 
 pub(super) use stand_in_task_permissions::{task_permissions, TASK_PERMISSIONS};
 
+pub(super) fn inherited_task_permission_inputs_match(
+    observed: &RuntimeTaskLink,
+    current: &RuntimeTaskLink,
+) -> bool {
+    task_permissions(observed) == task_permissions(current)
+        && observed.runtime_handle.get("standInTaskPermissionsAccount")
+            == current.runtime_handle.get("standInTaskPermissionsAccount")
+}
+
 pub(super) struct IssueTaskPermissions {
     pub(super) grant: Option<StandInTaskPermissions>,
     baseline: StandInPermissionMode,
@@ -20,6 +29,7 @@ pub(super) struct IssueTaskPermissions {
 pub(super) struct InitialStandInPermissions {
     pub(super) permissions: StandInTaskPermissions,
     pub(super) account: Option<ControlAccountScope>,
+    pub(super) source: Option<Box<RuntimeTaskLink>>,
 }
 
 impl InitialStandInPermissions {
@@ -31,6 +41,7 @@ impl InitialStandInPermissions {
         Self {
             permissions,
             account: ControlAccountScope::new(user, backend),
+            source: None,
         }
     }
 }
@@ -301,6 +312,7 @@ impl RuntimeWorkRpcHandler {
         Ok(InitialStandInPermissions {
             permissions,
             account,
+            source: None,
         })
     }
 
@@ -634,6 +646,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(Some(InitialStandInPermissions {
                 permissions: StandInTaskPermissions::from_role(role),
                 account: None,
+                source: None,
             }));
         }
         let connection = self.require_runtime_connection()?;
@@ -939,6 +952,7 @@ impl RuntimeWorkRpcHandler {
             .map_err(|_| AppIpcError::new("bad_request", "Invalid Stand-in task permissions"))?;
         let gate = self.task_send_gate(task);
         let _guard = gate.lock().await;
+        let permission_connection = self.backend_connection_snapshot()?;
         let (origin, issue_origin, account, stored, revision) = self
             .store
             .read_task(task, |link| {
@@ -1022,6 +1036,9 @@ impl RuntimeWorkRpcHandler {
             return Ok(json!({"taskPermissions":permissions,"snapshotRevision":revision}));
         }
 
+        if self.backend_connection_snapshot()? != permission_connection {
+            return Err(super::stand_in_role_delegation::denied());
+        }
         let mut saved = false;
         let updated = self
             .store
@@ -1794,7 +1811,23 @@ mod tests {
             json!({"permissionMode":"read-only"})
         );
 
-        let updated_task = handler.local_task_link("issue-chat").unwrap();
+        let current_task = handler.local_task_link("issue-chat").unwrap();
+        assert!(!inherited_task_permission_inputs_match(
+            &updated_task,
+            &current_task,
+        ));
+        let child = RuntimeTaskLink::new_pending("child".into(), "".into(), "Child".into());
+        assert!(handler
+            .store
+            .try_upsert_task_if_source_matches(child, Some("issue-chat"), None, |current| {
+                current.is_some_and(|current| {
+                    inherited_task_permission_inputs_match(&updated_task, current)
+                })
+            })
+            .unwrap()
+            .is_none());
+        assert!(handler.local_task_link("child").is_none());
+        let updated_task = current_task;
         assert_eq!(
             handler
                 .project_issue_account_permissions(&updated_task, &cloud_grant)

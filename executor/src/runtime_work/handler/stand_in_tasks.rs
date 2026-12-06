@@ -407,19 +407,17 @@ impl RuntimeWorkRpcHandler {
             return Err(denied());
         }
         let cross_device = if issue_execution && name != "continue_task" {
-            let device = args["execution"]["deviceId"]
-                .as_str()
-                .or(args["deviceId"].as_str());
+            let device = if name == "list_task_execution_options" {
+                self.assistant_execution_catalog_device(&args)
+            } else {
+                args["execution"]["deviceId"].as_str()
+            };
             let cross_device = self
                 .authorize_issue_task_execution(&actor, identity.user, device)
                 .await?;
             cross_device
         } else if task_execution && name == "list_task_execution_options" {
-            let target = if args["kind"] == "devices" {
-                None
-            } else {
-                Some(args["deviceId"].as_str().unwrap_or(&self.device_id))
-            };
+            let target = self.assistant_execution_catalog_device(&args);
             self.authorize_derived_task_device_catalog(&actor, identity.user, target)
                 .await?
         } else {
@@ -529,10 +527,14 @@ impl RuntimeWorkRpcHandler {
         }
         let id = required(&args, "taskId")?;
         let link = self.local_task_link(id);
-        if let Some(store) = coordinator_store.as_ref().filter(|_| name == "continue_task") {
-            if let Some(target) = link.as_ref().filter(|target| {
-                supports_task_derivation(&target.runtime_handle["origin"])
-            }) {
+        if let Some(store) = coordinator_store
+            .as_ref()
+            .filter(|_| name == "continue_task")
+        {
+            if let Some(target) = link
+                .as_ref()
+                .filter(|target| supports_task_derivation(&target.runtime_handle["origin"]))
+            {
                 if !coordinator_task_in_scope {
                     return Err(denied());
                 }

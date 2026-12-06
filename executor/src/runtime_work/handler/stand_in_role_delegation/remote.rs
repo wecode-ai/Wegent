@@ -5,7 +5,9 @@ use super::super::stand_in_role_dependencies::{
     enabled_role_attempt_target, role_settings_changed,
 };
 use super::super::stand_in_role_results::matches_role_reply;
-use super::super::stand_in_task_permissions::InitialStandInPermissions;
+use super::super::stand_in_task_permissions::{
+    inherited_task_permission_inputs_match, InitialStandInPermissions,
+};
 use super::super::stand_in_tasks::required;
 use super::*;
 
@@ -469,15 +471,36 @@ impl RuntimeWorkRpcHandler {
             .await?;
             let mut result = json!({"verified":true,"roleDirectory":[],"retrying":role_request_is_retry(&request),
                 "roleGrantAuthorized":self.role_grant_is_authorized(&actor, intent)});
-            if !continuing && payload["resolveTaskPermissions"] == true {
+            let resolve_permissions = !continuing && payload["resolveTaskPermissions"] == true;
+            if resolve_permissions {
                 result["taskPermissions"] = json!(
                     self.inherited_task_permissions(&actor, Some(&connection))
                         .await?
                         .permissions
                 );
             }
+            // The live index read is the source's admission point for this attempt.
+            let issue_identity = supports_issue_role_delegation(origin).then(|| {
+                super::super::stand_in_task_permissions::issue_conversation_identity(origin)
+            });
+            let current = self
+                .store
+                .read_task_with_conversation_bindings(source, |link, bindings, _| {
+                    issue_identity
+                        .as_ref()
+                        .is_none_or(|identity| bindings.get(identity) == Some(&link.local_task_id))
+                        .then(|| link.list_summary())
+                })
+                .flatten();
+            if resolve_permissions
+                && current
+                    .as_ref()
+                    .is_some_and(|current| !inherited_task_permission_inputs_match(&actor, current))
+            {
+                return Err(role_settings_changed());
+            }
             if self.backend_connection_snapshot()?.as_ref() != Some(&connection)
-                || !self.local_task_link(source).is_some_and(|current| {
+                || !current.is_some_and(|current| {
                     current.runtime_handle["origin"] == *origin
                         && !matches!(current.status.as_str(), "archived" | "cancelled")
                         && self.assistant_task_intent_is_authorized(&current, intent)

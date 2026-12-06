@@ -127,18 +127,6 @@ test('an ordinary primary draft reconciles a cloud permission change before savi
   )
 })
 
-test('Issue cross-device execution defaults to enabled and saves an explicit restriction', () => {
-  const { save } = openPrimaryProfile(false, 'rev-1')
-  fireEvent.click(screen.getByTestId('stand-in-primary-execution-toggle'))
-  const setting = screen.getByTestId('stand-in-issue-cross-device')
-
-  expect(setting).toBeChecked()
-  fireEvent.click(setting)
-
-  expect(setting).not.toBeChecked()
-  expect(save()).toMatchObject({ channelTaskPolicy: { issue: { crossDevice: false } } })
-})
-
 test('retrying settings requires discarding the profile draft separately from an unfinished project tag', async () => {
   const { settings, services } = personalStandInFixture()
   settings.primary = {

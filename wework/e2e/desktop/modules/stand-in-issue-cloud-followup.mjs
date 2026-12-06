@@ -87,9 +87,11 @@ export function createStandInIssueCloudFollowup() {
       })
       assert.deepEqual(saved.taskPermissions, permissions)
       const commentPath = `/v1/cloud-projects/${projectId}/loop-items/${issueId}/activity-comments`
-      await control.command('openWeworkScheme', 'body', {
-        value: `wework://tasks/${encodeURIComponent(deviceId)}/${encodeURIComponent(taskId)}`,
-      })
+      const openIssueTask = () =>
+        control.command('openWeworkScheme', 'body', {
+          value: `wework://tasks/${encodeURIComponent(deviceId)}/${encodeURIComponent(taskId)}`,
+        })
+      await openIssueTask()
       const approvals = new Map()
       const approvalKey = item => JSON.stringify([item.interactionScope, item.requestId])
       const issueConversation = {
@@ -145,39 +147,54 @@ export function createStandInIssueCloudFollowup() {
           .map(branch => branch.taskId)
           .sort()
       const previousBranches = await readBranches()
-      const readSettings = () => localRpc('runtime.stand_in.personal.get', { userId })
-      const saveSettings = settings =>
-        localRpc('runtime.stand_in.personal.save', { userId, settings })
-      const settings = await readSettings()
       const roleId = original.runtimeHandle.origin.standInId
-      const role =
-        roleId === '@primary' ? settings.primary : settings.roles.find(row => row.id === roleId)
-      assert.ok(role, 'The issue must belong to an active local assistant')
-      const previousPolicy = role.channelTaskPolicy
-      const updateRole = (current, change) =>
-        roleId === '@primary'
-          ? { ...current, primary: change(current.primary) }
-          : {
-              ...current,
-              roles: current.roles.map(role => (role.id === roleId ? change(role) : role)),
-            }
-      await saveSettings(
-        updateRole(settings, role => ({
-          ...role,
-          channelTaskPolicy: { ...previousPolicy, issue: { crossDevice: false } },
-        }))
-      )
+      const primary = roleId === '@primary'
+      const readRole = async () => {
+        const settings = await localRpc('runtime.stand_in.personal.get', { userId })
+        return primary ? settings.primary : settings.roles.find(role => role.id === roleId)
+      }
+      const saveCrossDevicePolicy = async enabled => {
+        await control.command('navigate', 'body', {
+          value: `/stand-in?${new URLSearchParams({
+            deviceId,
+            profileId: roleId,
+            settingsRequest: crypto.randomUUID(),
+          })}`,
+        })
+        const executionSettings = primary
+          ? 'stand-in-primary-execution-toggle'
+          : 'stand-in-advanced-open'
+        await control.command('clickWhenEnabled', `[data-testid="${executionSettings}"]`)
+        const toggle = '[data-testid="stand-in-issue-cross-device"]'
+        await control.command('waitFor', toggle, { visible: true })
+        assert.equal(
+          await control.command('getAttribute', toggle, { value: 'aria-checked' }),
+          String(!enabled)
+        )
+        await control.command('clickWhenEnabled', toggle)
+        const save = primary ? 'stand-in-primary-save' : 'stand-in-save'
+        await control.command('clickWhenEnabled', `[data-testid="${save}"]`)
+        await until(
+          readRole,
+          role => role?.channelTaskPolicy?.issue?.crossDevice === enabled,
+          modelResponseTimeoutMs,
+          'The assistant must persist the Issue cross-device switch'
+        )
+        const close = primary
+          ? '[data-testid="stand-in-primary-profile-close"]'
+          : '[data-testid="stand-in-close"]'
+        await control.command('waitFor', `${close}:disabled`, { visible: false })
+        await control.command('clickIfPresent', close)
+        await control.command('waitFor', close, { visible: false })
+        await openIssueTask()
+      }
+      await saveCrossDevicePolicy(false)
       try {
         await issueConversation.send(ISSUE_POLICY_REQUEST)
         await issueConversation.waitForReply(ISSUE_POLICY_DENIED)
         assert.deepEqual(await readBranches(), previousBranches)
       } finally {
-        await saveSettings(
-          updateRole(await readSettings(), role => ({
-            ...role,
-            channelTaskPolicy: previousPolicy,
-          }))
-        )
+        await saveCrossDevicePolicy(true)
       }
       assert.equal((await readTask()).threadId, original.threadId)
       assert.deepEqual(

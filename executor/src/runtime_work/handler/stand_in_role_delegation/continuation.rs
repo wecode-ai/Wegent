@@ -7,7 +7,8 @@ use super::*;
 pub(in crate::runtime_work::handler) struct RoleContinuationAdmission<'a, 'lock, 'guard> {
     pub(in crate::runtime_work::handler) store: &'a LocalTaskStore,
     pub(in crate::runtime_work::handler) processing: &'lock tokio::sync::Mutex<()>,
-    pub(in crate::runtime_work::handler) guard: &'guard mut Option<tokio::sync::MutexGuard<'lock, ()>>,
+    pub(in crate::runtime_work::handler) guard:
+        &'guard mut Option<tokio::sync::MutexGuard<'lock, ()>>,
     pub(in crate::runtime_work::handler) source_policy: bool,
 }
 
@@ -223,14 +224,7 @@ impl RuntimeWorkRpcHandler {
             "message":message, "requestBrief":message,
         });
         let result = super::super::dispatch::boxed_rpc(|| {
-            self.continue_role_task(
-                &source,
-                &role,
-                input,
-                None,
-                Some(saved),
-                admission,
-            )
+            self.continue_role_task(&source, &role, input, None, Some(saved), admission)
         })
         .await?;
         Ok(Self::assistant_task_receipt(result, id))
@@ -332,8 +326,10 @@ impl RuntimeWorkRpcHandler {
             }
         }
         if super::has_bound_role_grant(&intent) {
-            let connection = self.require_runtime_connection()?;
-            self.verify_role_grant_connection(&connection, user).await?;
+            if user != 0 {
+                let connection = self.require_runtime_connection()?;
+                self.verify_role_grant_connection(&connection, user).await?;
+            }
             if !self.role_grant_is_authorized(actor, &intent) {
                 return Err(denied());
             }

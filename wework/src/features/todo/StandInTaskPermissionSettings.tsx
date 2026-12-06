@@ -6,13 +6,15 @@ import { useTranslation } from '@/hooks/useTranslation'
 export function StandInTaskPermissionSettings({
   value,
   channelPolicy,
-  disabled,
+  permissionsDisabled,
+  channelPolicyDisabled,
   onChange,
   onChannelPolicyChange,
 }: {
   value?: StandInTaskPermissions
   channelPolicy?: StandInChannelTaskPolicy
-  disabled: boolean
+  permissionsDisabled: boolean
+  channelPolicyDisabled: boolean
   onChange(value: StandInTaskPermissions): void
   onChannelPolicyChange(value: StandInChannelTaskPolicy): void
 }) {
@@ -30,7 +32,7 @@ export function StandInTaskPermissionSettings({
           value={value?.permissionMode ?? 'read-only'}
           commandApproval={value?.commandApproval ?? 'manual'}
           defaultFullAccessCommandApproval="automatic"
-          disabled={disabled}
+          disabled={permissionsDisabled}
           showChevron
           onChange={(permissionMode, commandApproval) => {
             const approval =
@@ -53,7 +55,7 @@ export function StandInTaskPermissionSettings({
           data-testid="stand-in-issue-cross-device"
           aria-label={issueCrossDeviceLabel}
           checked={channelPolicy?.issue?.crossDevice !== false}
-          disabled={disabled}
+          disabled={channelPolicyDisabled}
           onCheckedChange={crossDevice =>
             onChannelPolicyChange({
               ...channelPolicy,

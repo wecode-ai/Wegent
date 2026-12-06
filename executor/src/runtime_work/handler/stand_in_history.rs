@@ -1144,19 +1144,37 @@ mod tests {
         for (task, source, read_sources, project, expected) in [
             ("owner-worker", OWNER_GRANT, json!([]), Value::Null, true),
             ("issue-worker", ISSUE_GRANT, json!([]), Value::Null, false),
-            ("source-worker", OWNER_GRANT, json!([{"id":"selected-source"}]), Value::Null, false),
-            ("project-worker", OWNER_GRANT, json!([]), json!({"space_id":"project","store":"local"}), false),
+            (
+                "source-worker",
+                OWNER_GRANT,
+                json!([{"id":"selected-source"}]),
+                Value::Null,
+                false,
+            ),
+            (
+                "project-worker",
+                OWNER_GRANT,
+                json!([]),
+                json!({"space_id":"project","store":"local"}),
+                false,
+            ),
         ] {
             let branch = json!({"root":task,"ancestors":["primary"],"roles":["@owner","@primary"],"rootDevice":"mac"});
-            let mut worker = link(task, 7, json!({"type":"stand_in_task","userId":7,
-                "deviceId":"mac","standInId":"@primary","sourceTaskId":"primary","roleDelegation":branch}));
+            let mut worker = link(
+                task,
+                7,
+                json!({"type":"stand_in_task","userId":7,
+                "deviceId":"mac","standInId":"@primary","sourceTaskId":"primary","roleDelegation":branch}),
+            );
             worker.runtime_handle["executionRequest"]["standInDelegation"] =
                 json!({"sourceTaskId":"primary","userId":7,"roleDelegation":branch});
             let mut intent = json!({"sourceTaskId":"primary","roleId":"@primary",
                 "sourceDevice":"mac","targetDevice":"mac","roleDelegation":branch,
                 "readSources":read_sources,"execution":{"projectSpace":project}});
             intent[source] = json!({"root":task,"rootTaskId":"primary","userId":7});
-            store.reserve_stand_in_role_request(task, 7, task, &intent, 16).unwrap();
+            store
+                .reserve_stand_in_role_request(task, 7, task, &intent, 16)
+                .unwrap();
             handler.upsert_local_task(worker);
             identity.task_id = task.into();
             let page = handler
@@ -1164,11 +1182,19 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(
-                page["items"].as_array().unwrap().iter().any(|row| row["taskId"] == "primary"),
+                page["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["taskId"] == "primary"),
                 expected,
                 "{task}"
             );
-            assert!(page["items"].as_array().unwrap().iter().all(|row| row["canContinue"] == false));
+            assert!(page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["canContinue"] == false));
         }
         identity.task_id = "owner-worker".into();
         for field in ["userId", "deviceId", "type", "standInId"] {

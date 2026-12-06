@@ -305,7 +305,7 @@ pub(crate) fn stand_in_mcp_client_config(
         .is_some_and(|delegation| delegation["followupSourcePolicy"] == true);
     context.stand_in_task_derivation = !source_policy
         && crate::task_runtime::personal_stand_in::supports_task_derivation(origin)
-            && context.stand_in_caller_command.is_some();
+        && context.stand_in_caller_command.is_some();
     context.stand_in_scheduled_read = ScheduledRead::from_origin(origin);
     context.stand_in_delegated_source_read = origin["type"] == "stand_in_task"
         && origin["standInId"] == "@primary"

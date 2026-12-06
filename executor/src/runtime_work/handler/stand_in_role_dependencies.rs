@@ -4,7 +4,9 @@ use super::stand_in_role_delegation::{
     actor_role_directory, denied, owned_role_task, retryable_role_dispatch, role_attempt,
     role_intent_matches_link, role_request_is_retry,
 };
-use super::stand_in_task_permissions::{AssistantPermissionAuthority, InitialStandInPermissions};
+use super::stand_in_task_permissions::{
+    inherited_task_permission_inputs_match, AssistantPermissionAuthority, InitialStandInPermissions,
+};
 use super::*;
 use crate::task_runtime::personal_stand_in::stand_in_identities;
 use crate::task_runtime::personal_stand_in::supports_issue_role_delegation;
@@ -187,6 +189,7 @@ impl PreparedRoleAttempt<'_> {
                 .map_err(settings_error)?;
             if settings["version"] != *settings_version
                 || current_actor.runtime_handle["origin"] != actor.runtime_handle["origin"]
+                || (primary && !inherited_task_permission_inputs_match(&actor, &current_actor))
             {
                 return Err(role_settings_changed());
             }
@@ -195,7 +198,12 @@ impl PreparedRoleAttempt<'_> {
                 handler.validate_issue_delegation_source(&current_actor, &settings, user)?;
             }
             let grant = if handler.role_grant_is_authorized(&current_actor, intent) {
-                grant?
+                grant?.map(|mut grant| {
+                    if primary {
+                        grant.source = Some(Box::new(actor));
+                    }
+                    grant
+                })
             } else if role["id"] == "@primary"
                 || super::stand_in_role_delegation::has_bound_role_grant(intent)
             {

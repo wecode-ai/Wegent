@@ -484,11 +484,16 @@ mod tests {
         store
             .record_stand_in_role_task_address("A", 7, 1, "mac")
             .unwrap();
-        newer_duty.as_object_mut().unwrap().remove("followupSourcePolicy");
+        newer_duty
+            .as_object_mut()
+            .unwrap()
+            .remove("followupSourcePolicy");
         let (owner_followup, _) = store
             .continue_stand_in_role_request("A", 7, "root", &newer_duty, Some(1))
             .unwrap();
-        assert!(owner_followup["intent"].get("followupSourcePolicy").is_none());
+        assert!(owner_followup["intent"]
+            .get("followupSourcePolicy")
+            .is_none());
     }
 
     #[test]

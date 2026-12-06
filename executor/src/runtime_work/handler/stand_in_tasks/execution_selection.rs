@@ -120,24 +120,28 @@ impl RuntimeWorkRpcHandler {
         });
         intent["execution"]["deviceId"] = json!(device);
         let origin = &actor.runtime_handle["origin"];
-        if identity.user > 0 {
-            let connection = self.require_runtime_connection()?;
-            let mut grant = json!({"root":root,"rootTaskId":identity.task_id,"userId":identity.user,"backend":connection.backend_url});
-            match origin["type"].as_str() {
-                Some("issue_dispatch") => intent[ISSUE_GRANT] = grant,
-                Some("stand_in_task") => {
-                    let (key, parent) = self
-                        .admitted_delegation_request(store, actor, identity.user)?
-                        .ok_or_else(denied)?;
+        match origin["type"].as_str() {
+            Some("issue_dispatch") => {
+                intent[ISSUE_GRANT] =
+                    self.issue_delegation_grant(identity.user, &identity.task_id, root)?;
+            }
+            Some("stand_in_task") => {
+                if let Some((key, parent)) =
+                    self.admitted_delegation_request(store, actor, identity.user)?
+                {
                     intent[key] = parent["intent"][key].clone();
                     self.revalidate_inherited_issue_grant(actor, &intent)
                         .await?;
-                }
-                _ => {
-                    grant["ownerRequest"] = owner.clone();
-                    intent[OWNER_GRANT] = grant;
+                } else if identity.user != 0 || !self.role_grant_is_authorized(actor, &intent) {
+                    return Err(denied());
                 }
             }
+            _ if identity.user != 0 => {
+                let connection = self.require_runtime_connection()?;
+                intent[OWNER_GRANT] = json!({"root":root,"rootTaskId":identity.task_id,
+                    "userId":identity.user,"backend":connection.backend_url,"ownerRequest":owner});
+            }
+            _ => {}
         }
         if local {
             intent["readSources"] = json!(sources);
@@ -172,6 +176,13 @@ impl RuntimeWorkRpcHandler {
         Ok(Self::assistant_task_receipt(result, id))
     }
 
+    pub(super) fn assistant_execution_catalog_device<'a>(
+        &'a self,
+        args: &'a Value,
+    ) -> Option<&'a str> {
+        (args["kind"] != "devices").then(|| args["deviceId"].as_str().unwrap_or(&self.device_id))
+    }
+
     pub(super) async fn list_assistant_task_execution_options(
         &self,
         identity: &StandInMcpIdentity,
@@ -179,7 +190,6 @@ impl RuntimeWorkRpcHandler {
         cross_device: bool,
     ) -> Result<Value, AppIpcError> {
         let kind = required(args, "kind")?;
-        let device = args["deviceId"].as_str().unwrap_or(&self.device_id);
         let context = self.assistant_creation_context(identity.user, &identity.task_id);
         if kind == "devices" {
             self.verify_runtime_user(&json!({"userId":identity.user}))
@@ -203,6 +213,9 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
         };
+        let device = self
+            .assistant_execution_catalog_device(args)
+            .ok_or_else(denied)?;
         if self.stand_in_device_runs_here(device) {
             return match kind {
                 "projects" => self.control_list_projects(&payload["codeProjects"], true),

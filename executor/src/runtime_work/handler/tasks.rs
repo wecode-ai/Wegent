@@ -1043,7 +1043,22 @@ impl RuntimeWorkRpcHandler {
             if link.runtime_handle["origin"]["type"] == "stand_in_task"
                 && link.runtime_handle["origin"]["roleDelegation"].is_object()
             {
-                let link = self.store.try_upsert_task(link).map_err(|error| {
+                let source = initial_permissions
+                    .as_ref()
+                    .and_then(|grant| grant.source.as_deref());
+                let issue_identity = source
+                    .and_then(|source| self.owned_issue_origin(source))
+                    .map(super::stand_in_task_permissions::issue_conversation_identity);
+                let link = self.store.try_upsert_task_if_source_matches(
+                    link,
+                    source.map(|source| source.local_task_id.as_str()),
+                    issue_identity.as_deref(),
+                    |current| source.is_none_or(|source| current.is_some_and(|current| {
+                        !matches!(current.status.as_str(), "archived" | "cancelled")
+                            && current.runtime_handle["origin"] == source.runtime_handle["origin"]
+                            && super::stand_in_task_permissions::inherited_task_permission_inputs_match(source, current)
+                    })),
+                ).map_err(|error| {
                     log_executor_event(
                         "Specialist task persistence failed",
                         &[
@@ -1052,7 +1067,7 @@ impl RuntimeWorkRpcHandler {
                         ],
                     );
                     AppIpcError::new("runtime_task_save_failed", "Could not save delegated task")
-                })?;
+                })?.ok_or_else(super::stand_in_role_dependencies::role_settings_changed)?;
                 self.retain_runtime_model_config(&local_task_id, &request.model_config);
                 self.project_runtime_link_status(&link);
             } else {
