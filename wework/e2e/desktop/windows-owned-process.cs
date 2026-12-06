@@ -164,6 +164,8 @@ public static class WeworkE2EOwnedProcess
             if (completed == 1) return 1;
             uint code;
             Require(GetExitCodeProcess(process.Process, out code));
+            Console.Error.WriteLine(
+                "[desktop-e2e-windows-launch] stage=application-exited code=0x{0:X8}", code);
             return unchecked((int)code);
         }
         finally

@@ -104,13 +104,13 @@ impl LocalTaskStore {
                 if started.elapsed() >= budget || commits >= MAX_COMMITS {
                     break;
                 }
+                // Reserve the writer only for this bounded chunk. With a deferred
+                // transaction, a foreground commit between planning and applying
+                // invalidates the snapshot and can starve every maintenance pass.
                 let tx = rusqlite::Transaction::new_unchecked(
                     connection,
-                    TransactionBehavior::Deferred,
+                    TransactionBehavior::Immediate,
                 )?;
-                // Plan against one WAL read snapshot without holding the writer.
-                // A foreground commit invalidates snapshot promotion instead of
-                // allowing stale reference decisions to be applied.
                 let mut changes = Vec::new();
                 for (id, _) in chunk {
                     if let Some(change) = Self::plan_history_record(&tx, at, id)? {
