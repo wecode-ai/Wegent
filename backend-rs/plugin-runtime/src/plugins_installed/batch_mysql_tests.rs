@@ -116,6 +116,21 @@ async fn marketplace_missing_device_has_constant_reads() {
             mysql.execute("UPDATE plugins SET visibility='personal',owner_user_id=8 WHERE id=1",()).await.unwrap();
             let result=list_plugins(&observed,None,&resolvers,Some(&user),&MarketplaceQuery { device_id:Some("unknown".into()),q:Some("plugin-1".into()),..Default::default() }).await.unwrap();
             assert!(result.items.iter().all(|item| item.id != 1));
+            let candidates = UserRepository::list_published_plugins(&observed, Some(7), None).await.unwrap();
+            assert!(candidates.iter().all(|plugin| plugin.id != 1));
+            mysql.execute("UPDATE plugins SET owner_user_id=7 WHERE id=1", ()).await.unwrap();
+            let owned = UserRepository::list_published_plugins(&observed, Some(7), None).await.unwrap();
+            assert!(owned.iter().any(|plugin| plugin.id == 1));
+            mysql.execute("UPDATE plugins SET owner_user_id=8,visibility='workspace' WHERE id=1", ()).await.unwrap();
+            let workspace = UserRepository::list_published_plugins(&observed, Some(7), None).await.unwrap();
+            assert!(workspace.iter().any(|plugin| plugin.id == 1));
+            mysql.execute("UPDATE plugins SET visibility='personal' WHERE id=1", ()).await.unwrap();
+            mysql.execute(
+                "INSERT INTO resource_members (id,resource_type,resource_id,entity_type,entity_id,status)
+                 VALUES (1,'PLUGIN',1,'user','7','APPROVED')", (),
+            ).await.unwrap();
+            let shared = list_plugins(&observed, None, &resolvers, Some(&user), &MarketplaceQuery::default()).await.unwrap();
+            assert!(shared.items.iter().any(|item| item.id == 1));
         }).await;
     }
 }

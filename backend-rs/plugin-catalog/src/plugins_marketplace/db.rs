@@ -404,16 +404,28 @@ impl UserRepository {
     /// Use the discovery and listing indexes to narrow the initial catalog read.
     pub async fn list_published_plugins<M>(
         mysql: &M,
-        public_only: bool,
+        user_id: Option<i64>,
         listing_type: Option<&str>,
     ) -> MysqlResult<Vec<PluginRow>>
     where
         M: Mysql,
     {
-        let visibility = if public_only {
-            "plugins.visibility = 'public'"
+        let visibility = if let Some(user_id) = user_id {
+            // A personal plugin requires ownership or an approved grant.
+            // Grant interpretation stays with the caller and its resolvers.
+            format!(
+                "plugins.visibility IN ('personal', 'workspace', 'public') AND (
+                    plugins.visibility <> 'personal' OR plugins.owner_user_id = {user_id}
+                    OR EXISTS (
+                        SELECT 1 FROM resource_members AS catalog_grant
+                        WHERE catalog_grant.resource_id = plugins.id
+                          AND catalog_grant.resource_type IN ('Plugin', 'PLUGIN')
+                          AND catalog_grant.status IN ('approved', 'APPROVED')
+                    )
+                )"
+            )
         } else {
-            "plugins.visibility IN ('personal', 'workspace', 'public')"
+            "plugins.visibility = 'public'".to_owned()
         };
         let order =
             "ORDER BY plugins.featured_rank = 0, plugins.featured_rank DESC, plugins.id DESC";

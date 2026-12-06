@@ -430,12 +430,9 @@ where
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    let mut rows = UserRepository::list_published_plugins(
-        mysql,
-        user_id.is_none(),
-        query.listing_type.as_deref(),
-    )
-    .await?;
+    let mut rows =
+        UserRepository::list_published_plugins(mysql, user_id, query.listing_type.as_deref())
+            .await?;
     rows.retain(|plugin| {
         query
             .source
