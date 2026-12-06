@@ -5,8 +5,46 @@ const CLEANUP_BATCH: usize = 100;
 const COMMIT_BATCH: usize = 25;
 const MAX_COMMITS: usize = 4;
 const CLEANUP_BUDGET: Duration = Duration::from_millis(100);
-const EXPIRED: &str = "l.resource_type IN ('stand_in_event','stand_in_action','stand_in_route')
-    AND julianday(l.updated_at) < julianday(?1)";
+const PLAN_HISTORY_RECORD: &str = "
+    SELECT CASE
+      WHEN h.id IS NULL THEN 'delete'
+      WHEN h.resource_type='stand_in_action' AND h.status IN ('succeeded','failed','cancelled')
+        AND h.kind!='run_arrangement'
+        AND NOT EXISTS (SELECT 1 FROM stand_in_history s
+          WHERE s.user_id=h.user_id AND s.resource_type='stand_in_processing' AND s.batch_id=h.batch_id)
+        AND NOT EXISTS (SELECT 1 FROM stand_in_history s
+          WHERE s.user_id=h.user_id AND s.resource_type='stand_in_processing' AND s.error_command_id=h.id)
+        AND NOT EXISTS (
+          SELECT 1 FROM stand_in_history_refs r JOIN stand_in_history e ON e.id=r.event_id
+          WHERE r.owner_id=h.id AND e.user_id=h.user_id AND e.resource_type='stand_in_event'
+            AND e.status='pending' AND h.status='failed'
+            AND NOT EXISTS (
+              SELECT 1 FROM stand_in_history_refs newer_ref
+              JOIN stand_in_history newer ON newer.id=newer_ref.owner_id
+              JOIN loop_items newer_item ON newer_item.id=newer.id
+              WHERE newer_ref.event_id=e.id AND newer.user_id=h.user_id
+                AND newer.resource_type='stand_in_action' AND newer.status='failed' AND newer.kind=h.kind
+                AND (newer_item.created_at>l.created_at OR (newer_item.created_at=l.created_at AND newer.id>h.id))
+            )
+        ) THEN 'delete'
+      WHEN h.resource_type='stand_in_route'
+        AND NOT EXISTS (SELECT 1 FROM stand_in_history a WHERE a.user_id=h.user_id
+          AND a.resource_type IN ('stand_in_action','stand_in_processing') AND a.batch_id=h.batch_id)
+        AND NOT EXISTS (SELECT 1 FROM stand_in_history s WHERE s.user_id=h.user_id
+          AND s.resource_type='stand_in_processing' AND s.router_batch_id=h.batch_id)
+        THEN 'delete'
+      WHEN h.resource_type='stand_in_event' AND h.status IN ('handled','cancelled','migrated')
+        AND h.compacted=0
+        AND NOT EXISTS (
+          SELECT 1 FROM stand_in_history_refs r JOIN stand_in_history owner ON owner.id=r.owner_id
+          WHERE r.event_id=h.id AND owner.user_id=h.user_id
+            AND owner.resource_type IN ('stand_in_action','stand_in_processing')
+        ) THEN 'compact'
+      ELSE NULL
+    END, h.user_id, h.status, h.event_created_at
+    FROM loop_items l LEFT JOIN stand_in_history h ON h.id=l.id
+    WHERE l.id=?2 AND l.resource_type IN ('stand_in_event','stand_in_action','stand_in_route')
+      AND julianday(l.updated_at)<julianday(?1)";
 
 #[cfg(test)]
 #[path = "stand_in_retention_tests.rs"]
@@ -66,6 +104,7 @@ impl LocalTaskStore {
                 Ok((kind,cursor))
             }).collect::<Result<Vec<_>,rusqlite::Error>>()?;
         kinds.sort_by(|a, b| a.1 .2.cmp(&b.1 .2));
+        let cutoff = (at - chrono::Duration::days(7)).to_rfc3339();
         let mut scanned = 0;
         let mut commits = 0;
         for (kind, (jd, id, _)) in kinds {
@@ -82,13 +121,7 @@ impl LocalTaskStore {
                 )?;
                 let rows = query
                     .query_map(
-                        params![
-                            kind,
-                            (at - chrono::Duration::days(7)).to_rfc3339(),
-                            jd,
-                            id,
-                            CLEANUP_BATCH - scanned
-                        ],
+                        params![kind, cutoff, jd, id, CLEANUP_BATCH - scanned],
                         |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?)),
                     )?
                     .collect::<Result<Vec<_>, _>>()?;
@@ -104,19 +137,22 @@ impl LocalTaskStore {
                 if started.elapsed() >= budget || commits >= MAX_COMMITS {
                     break;
                 }
+                // Reserve the writer before reading ownership and expiry. The
+                // zero busy timeout yields immediately if foreground work owns it.
                 let tx = rusqlite::Transaction::new_unchecked(
                     connection,
-                    TransactionBehavior::Deferred,
+                    TransactionBehavior::Immediate,
                 )?;
-                // Plan against one WAL read snapshot without holding the writer.
-                // A foreground commit invalidates snapshot promotion instead of
-                // allowing stale reference decisions to be applied.
-                let mut changes = Vec::new();
-                for (id, _) in chunk {
-                    if let Some(change) = Self::plan_history_record(&tx, at, id)? {
-                        changes.push(change);
+                let changes = {
+                    let mut plan = tx.prepare_cached(PLAN_HISTORY_RECORD)?;
+                    let mut changes = Vec::new();
+                    for (id, _) in chunk {
+                        if let Some(change) = Self::plan_history_record(&mut plan, &cutoff, id)? {
+                            changes.push(change);
+                        }
                     }
-                }
+                    changes
+                };
                 let count = Self::apply_history_changes(&tx, changes)?;
                 let (id, jd) = chunk.last().expect("nonempty retention chunk");
                 Self::save_retention_cursor(&tx, kind, *jd, id, at)?;
@@ -145,83 +181,25 @@ impl LocalTaskStore {
     }
 
     fn plan_history_record(
-        tx: &Connection,
-        at: chrono::DateTime<Utc>,
+        plan: &mut rusqlite::Statement<'_>,
+        cutoff: &str,
         id: &str,
     ) -> Result<Option<HistoryChange>, TaskRuntimeError> {
-        let cutoff = (at - chrono::Duration::days(7)).to_rfc3339();
-        // Legacy rows have no indexed facts. The owner explicitly chose expiry
-        // rather than parsing/backfilling their historical payloads.
-        let mut deletable = tx.query_row(
-            &format!(
-                "SELECT EXISTS (
-               SELECT l.id FROM loop_items l WHERE {EXPIRED} AND l.id=?2
-               AND NOT EXISTS (SELECT 1 FROM stand_in_history h WHERE h.id=l.id) )"
-            ),
-            params![cutoff, id],
-            |row| row.get::<_, bool>(0),
-        )?;
-        deletable |= tx.query_row(&format!(
-            "SELECT EXISTS (
-               SELECT l.id FROM loop_items l JOIN stand_in_history h ON h.id=l.id
-               WHERE {EXPIRED} AND l.id=?2 AND h.resource_type='stand_in_action'
-               AND h.status IN ('succeeded','failed','cancelled') AND h.kind!='run_arrangement'
-               AND NOT EXISTS (SELECT 1 FROM stand_in_history s
-                 WHERE s.user_id=h.user_id AND s.resource_type='stand_in_processing' AND s.batch_id=h.batch_id)
-               AND NOT EXISTS (SELECT 1 FROM stand_in_history s
-                 WHERE s.user_id=h.user_id AND s.resource_type='stand_in_processing' AND s.error_command_id=h.id)
-               AND NOT EXISTS (
-                 SELECT 1 FROM stand_in_history_refs r JOIN stand_in_history e ON e.id=r.event_id
-                 WHERE r.owner_id=h.id AND e.user_id=h.user_id AND e.resource_type='stand_in_event' AND e.status='pending'
-                 AND NOT EXISTS (
-                   SELECT 1 FROM stand_in_history_refs newer_ref
-                   JOIN stand_in_history newer ON newer.id=newer_ref.owner_id
-                   JOIN loop_items newer_item ON newer_item.id=newer.id
-                   WHERE newer_ref.event_id=e.id AND newer.user_id=h.user_id
-                     AND newer.resource_type='stand_in_action' AND newer.status='failed' AND newer.kind=h.kind
-                     AND (newer_item.created_at>l.created_at OR (newer_item.created_at=l.created_at AND newer.id>h.id))
-                 ) AND h.status='failed'
-               ) )"
-        ), params![cutoff, id], |row| row.get::<_,bool>(0))?;
-        deletable |= tx.query_row(&format!(
-            "SELECT EXISTS (
-               SELECT l.id FROM loop_items l JOIN stand_in_history h ON h.id=l.id
-               WHERE {EXPIRED} AND l.id=?2 AND h.resource_type='stand_in_route'
-               AND NOT EXISTS (SELECT 1 FROM stand_in_history a WHERE a.user_id=h.user_id
-                 AND a.resource_type IN ('stand_in_action','stand_in_processing') AND a.batch_id=h.batch_id)
-               AND NOT EXISTS (SELECT 1 FROM stand_in_history s WHERE s.user_id=h.user_id
-                 AND s.resource_type='stand_in_processing' AND s.router_batch_id=h.batch_id) )"
-        ), params![cutoff, id], |row| row.get::<_,bool>(0))?;
-        if deletable {
-            return Ok(Some(HistoryChange::Delete(id.to_owned())));
-        }
-        let events = {
-            let mut query = tx.prepare(&format!(
-                "SELECT h.id,h.user_id,h.status,h.event_created_at FROM loop_items l
-                 JOIN stand_in_history h ON h.id=l.id WHERE {EXPIRED} AND l.id=?2
-                 AND h.resource_type='stand_in_event' AND h.status IN ('handled','cancelled','migrated') AND h.compacted=0
-                 AND NOT EXISTS (SELECT 1 FROM stand_in_history_refs r
-                   JOIN stand_in_history owner ON owner.id=r.owner_id
-                   WHERE r.event_id=h.id AND owner.user_id=h.user_id
-                     AND owner.resource_type IN ('stand_in_action','stand_in_processing')) "
-            ))?;
-            let rows = query
-                .query_map(params![cutoff, id], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            rows
-        };
-        if let Some((id, user, status, created_at)) = events.into_iter().next() {
-            let marker = json!({"id":id,"userId":user,"status":status,"createdAt":created_at,"roleScoped":true,"compacted":true});
-            return Ok(Some(HistoryChange::Compact(id, marker.to_string())));
-        }
-        Ok(None)
+        let change = plan.query_row(params![cutoff, id], |row| {
+            match row.get::<_, Option<String>>(0)?.as_deref() {
+                // Expiry deletes unindexed legacy rows without parsing payloads.
+                Some("delete") => Ok(Some(HistoryChange::Delete(id.to_owned()))),
+                Some("compact") => {
+                    let user: i64 = row.get(1)?;
+                    let status: String = row.get(2)?;
+                    let created_at: Option<String> = row.get(3)?;
+                    let marker = json!({"id":id,"userId":user,"status":status,"createdAt":created_at,"roleScoped":true,"compacted":true});
+                    Ok(Some(HistoryChange::Compact(id.to_owned(), marker.to_string())))
+                }
+                _ => Ok(None),
+            }
+        }).optional()?.flatten();
+        Ok(change)
     }
 
     fn apply_history_changes(

@@ -489,9 +489,11 @@ fn opening_existing_database_adds_indexes_without_backfilling_payloads() {
         .unwrap();
     assert_eq!(metadata, "not JSON");
     let plan: Vec<String> = connection
-        .prepare(&format!(
-            "EXPLAIN QUERY PLAN SELECT l.id FROM loop_items l WHERE {EXPIRED} LIMIT ?2"
-        ))
+        .prepare(
+            "EXPLAIN QUERY PLAN SELECT l.id FROM loop_items l
+             WHERE l.resource_type IN ('stand_in_event','stand_in_action','stand_in_route')
+             AND julianday(l.updated_at)<julianday(?1) LIMIT ?2",
+        )
         .unwrap()
         .query_map(params![Utc::now().to_rfc3339(), 100], |row| row.get(3))
         .unwrap()
@@ -640,9 +642,14 @@ fn foreground_reference_write_invalidates_cleanup_snapshot_before_deletion() {
     );
     let tx =
         rusqlite::Transaction::new_unchecked(&connection, TransactionBehavior::Deferred).unwrap();
-    let change = LocalTaskStore::plan_history_record(&tx, at, "action")
-        .unwrap()
-        .unwrap();
+    let cutoff = (at - chrono::Duration::days(7)).to_rfc3339();
+    let change = LocalTaskStore::plan_history_record(
+        &mut tx.prepare(PLAN_HISTORY_RECORD).unwrap(),
+        &cutoff,
+        "action",
+    )
+    .unwrap()
+    .unwrap();
     let writer = Connection::open(&path).unwrap();
     writer.busy_timeout(Duration::ZERO).unwrap();
     indexed(
@@ -667,4 +674,52 @@ fn foreground_reference_write_invalidates_cleanup_snapshot_before_deletion() {
             .unwrap(),
         1
     );
+}
+
+#[test]
+fn foreground_commit_cannot_invalidate_a_retention_chunk() {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static COMPETING_WRITER: RefCell<Option<Connection>> = const { RefCell::new(None) };
+        static COMPETING_WRITE: RefCell<Option<rusqlite::Result<usize>>> = const { RefCell::new(None) };
+    }
+
+    fn try_foreground_write(sql: &str) {
+        if !sql.contains("FROM loop_items l LEFT JOIN stand_in_history h") {
+            return;
+        }
+        if let Some(writer) = COMPETING_WRITER.take() {
+            COMPETING_WRITE.replace(Some(writer.execute(
+                "INSERT INTO loop_items(id,resource_type,metadata,created_at,updated_at)
+                 VALUES ('foreground-write','stand_in_event','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+                [],
+            )));
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("tasks.sqlite");
+    let store = LocalTaskStore::open(&path).unwrap();
+    let mut connection = store.connection().unwrap();
+    let at = Utc::now();
+    insert(
+        &connection,
+        "expired",
+        "stand_in_action",
+        &(at - chrono::Duration::days(8)).to_rfc3339(),
+    );
+    let writer = Connection::open(&path).unwrap();
+    writer.busy_timeout(Duration::ZERO).unwrap();
+    COMPETING_WRITER.replace(Some(writer));
+    connection.trace(Some(try_foreground_write));
+
+    let changed = LocalTaskStore::prune_stand_in_history(&connection, at, Duration::from_secs(10));
+    connection.trace(None);
+    COMPETING_WRITER.take();
+    let competing_result = COMPETING_WRITE.take().expect("foreground write attempted");
+    assert!(
+        matches!(competing_result, Err(rusqlite::Error::SqliteFailure(code, _)) if code.code == rusqlite::ErrorCode::DatabaseBusy)
+    );
+    assert_eq!(changed.unwrap(), 1);
 }
