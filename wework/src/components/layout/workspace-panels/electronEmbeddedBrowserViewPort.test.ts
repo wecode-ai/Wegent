@@ -327,3 +327,31 @@ test('releases native slide gate and restores unclipped fixed layout when a tran
     vi.useRealTimers()
   }
 })
+
+test('lays out a concealed guest before revealing it in the same viewport', async () => {
+  const placeholder = document.createElement('div')
+  document.body.append(placeholder)
+  vi.spyOn(placeholder, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 30, 430, 320))
+  const port = createElectronEmbeddedBrowserViewPort()
+  const metadata = { active: true, interactionBlocked: false, label: 'loading-smart-app' }
+  let release = port.bind(placeholder, { ...metadata, contentHidden: true })
+  const native = document.querySelector<HTMLElement>(
+    '[data-wework-browser-webview="loading-smart-app"]'
+  )!
+
+  expect(native.style.width).toBe('430px')
+  expect(native.style.height).toBe('320px')
+  expect(native.style.opacity).toBe('0')
+  expect(native.style.pointerEvents).toBe('none')
+  expect(native.inert).toBe(true)
+
+  const guest = native.querySelector('webview')
+  release()
+  release = port.bind(placeholder, metadata)
+  expect(native.querySelector('webview')).toBe(guest)
+  expect(native.style.width).toBe('430px')
+  expect(native.style.opacity).toBe('1')
+  expect(native.inert).toBe(false)
+  release()
+  await Promise.resolve()
+})

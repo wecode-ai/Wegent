@@ -2,7 +2,7 @@ import type { HarnessAppInstallation } from '@/api/local/harnessApps'
 import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 
-const runningApps = new Map<string, HarnessAppInstallation>()
+import { getHarnessAppTabState, updateHarnessAppTabState } from './harnessAppLaunchState'
 
 export function harnessAppKey(installationId: string): string {
   return `harness-${installationId}`
@@ -15,32 +15,17 @@ export function harnessAppRoute(installationId: string): string {
 export function registerHarnessAppTab(installation: HarnessAppInstallation): string {
   const key = harnessAppKey(installation.id)
   if (!installation.webUrl) throw new Error('Harness app is not running')
-  runningApps.set(installation.id, installation)
+  updateHarnessAppTabState(installation.id, { installation })
   return key
 }
 
 export function unregisterHarnessAppTab(installationId: string): void {
-  runningApps.delete(installationId)
-}
-
-export function resolveRunningHarnessApp(
-  key: string
-): { key: string; nativeLabel: string; title: string; url: string } | null {
-  if (!key.startsWith('harness-')) return null
-  const installationId = key.slice('harness-'.length)
-  const installation = runningApps.get(installationId)
-  if (!installation?.webUrl) return null
-  return {
-    key,
-    nativeLabel: `smart-app:${installationId}`,
-    title: installation.manifest.displayName,
-    url: installation.webUrl,
-  }
+  updateHarnessAppTabState(installationId, { installation: null })
 }
 
 export function resolveRunningHarnessAppInstallation(key: string): HarnessAppInstallation | null {
   if (!key.startsWith('harness-')) return null
-  return runningApps.get(key.slice('harness-'.length)) ?? null
+  return getHarnessAppTabState(key.slice('harness-'.length)).installation
 }
 
 export function openHarnessAppTab(
