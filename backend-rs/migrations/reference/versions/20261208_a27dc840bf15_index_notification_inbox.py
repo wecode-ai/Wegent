@@ -14,33 +14,21 @@ branch_labels = None
 depends_on = None
 
 
-def _exists(column: bool = False) -> bool:
-    inspector = sa.inspect(op.get_bind())
-    if column:
-        entries = inspector.get_columns("wework_notifications")
-        name = "inbox_is_collaboration"
-    else:
-        entries = inspector.get_indexes("wework_notifications")
-        name = "idx_wework_notifications_category_page"
-    return any(entry["name"] == name for entry in entries)
+def _exists() -> bool:
+    return any(
+        index["name"] == "idx_wework_notifications_kind_page"
+        for index in sa.inspect(op.get_bind()).get_indexes("wework_notifications")
+    )
 
 
 def upgrade() -> None:
-    if context.is_offline_mode() or not _exists(column=True):
-        op.execute(
-            "ALTER TABLE wework_notifications ALGORITHM=INPLACE, LOCK=NONE, "
-            "ADD COLUMN inbox_is_collaboration BOOL GENERATED ALWAYS AS ("
-            "kind IN ('assignment', 'mention', 'execution', "
-            "'issue_dispatch_assignment', 'issue_shared')) VIRTUAL NOT NULL "
-            "COMMENT 'Category used by the Wework inbox'"
-        )
     if context.is_offline_mode() or not _exists():
         op.execute(
             "ALTER TABLE wework_notifications ALGORITHM=INPLACE, LOCK=NONE, "
-            "ADD INDEX idx_wework_notifications_category_page "
-            "(user_id, inbox_is_collaboration, created_at, id), "
+            "ADD INDEX idx_wework_notifications_kind_page "
+            "(user_id, kind, created_at, id), "
             "ADD INDEX idx_wework_notifications_unread "
-            "(user_id, is_read, inbox_is_collaboration)"
+            "(user_id, is_read, kind)"
         )
 
 
@@ -48,11 +36,6 @@ def downgrade() -> None:
     if context.is_offline_mode() or _exists():
         op.execute(
             "ALTER TABLE wework_notifications ALGORITHM=INPLACE, LOCK=NONE, "
-            "DROP INDEX idx_wework_notifications_category_page, "
+            "DROP INDEX idx_wework_notifications_kind_page, "
             "DROP INDEX idx_wework_notifications_unread"
-        )
-    if context.is_offline_mode() or _exists(column=True):
-        op.execute(
-            "ALTER TABLE wework_notifications ALGORITHM=INPLACE, LOCK=NONE, "
-            "DROP COLUMN inbox_is_collaboration"
         )

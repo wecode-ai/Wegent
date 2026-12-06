@@ -34,6 +34,14 @@ enum Category {
     General,
 }
 
+const COLLABORATION_KINDS: [&str; 5] = [
+    "'assignment'",
+    "'mention'",
+    "'execution'",
+    "'issue_dispatch_assignment'",
+    "'issue_shared'",
+];
+
 impl Category {
     /// FastAPI `Literal` coercion: an absent value stays `None`, a value inside
     /// the literal set maps to its variant, and anything else is a 422
@@ -55,11 +63,15 @@ impl Category {
         }
     }
 
-    fn predicate(self) -> &'static str {
-        match self {
-            Self::Collaboration => " AND wework_notifications.inbox_is_collaboration = TRUE",
-            Self::General => " AND wework_notifications.inbox_is_collaboration = FALSE",
-        }
+    fn predicate(self) -> String {
+        let operator = match self {
+            Self::Collaboration => "IN",
+            Self::General => "NOT IN",
+        };
+        format!(
+            " AND wework_notifications.kind {operator} ({})",
+            COLLABORATION_KINDS.join(", ")
+        )
     }
 }
 
@@ -263,12 +275,38 @@ fn inbox_view(
 /// offset/limit. Replay matches the text form; the user id, offset, and limit
 /// are authenticated integers, so inlining is injection-safe.
 fn list_sql(user_id: i64, offset: i64, limit_plus_one: i64, category: Option<Category>) -> String {
+    if category == Some(Category::Collaboration) {
+        return collaboration_list_sql(user_id, offset, limit_plus_one);
+    }
     let kind = category.map(Category::predicate).unwrap_or_default();
     format!(
         "SELECT {NOTIFICATION_COLUMNS} \nFROM wework_notifications \n\
          WHERE wework_notifications.user_id = {user_id}{kind} \
          ORDER BY wework_notifications.created_at DESC, \
          wework_notifications.id DESC \n LIMIT {offset}, {limit_plus_one}",
+    )
+}
+
+/// The global page cannot include a row beyond the first offset + limit
+/// entries of any kind. Select keys first so only the final page needs payloads.
+fn collaboration_list_sql(user_id: i64, offset: i64, limit_plus_one: i64) -> String {
+    let candidate_limit = offset.saturating_add(limit_plus_one);
+    let candidates = COLLABORATION_KINDS
+        .iter()
+        .map(|kind| {
+            format!(
+                "(SELECT id, created_at FROM wework_notifications \
+                 WHERE user_id = {user_id} AND kind = {kind} \
+                 ORDER BY created_at DESC, id DESC LIMIT {candidate_limit})"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    format!(
+        "SELECT {NOTIFICATION_COLUMNS} FROM (\
+         SELECT id, created_at FROM ({candidates}) AS candidates \
+         ORDER BY created_at DESC, id DESC LIMIT {offset}, {limit_plus_one}         ) AS page JOIN wework_notifications ON wework_notifications.id = page.id \
+         ORDER BY page.created_at DESC, page.id DESC"
     )
 }
 
@@ -444,20 +482,22 @@ mod tests {
     }
 
     #[test]
-    fn list_sql_collaboration_uses_inbox_category() {
-        let expected = format!(
-            "SELECT {RECORDED_COLUMNS} \nFROM wework_notifications \nWHERE wework_notifications.user_id = 151 AND wework_notifications.inbox_is_collaboration = TRUE ORDER BY wework_notifications.created_at DESC, wework_notifications.id DESC \n LIMIT 0, 51"
-        );
-        assert_eq!(
-            list_sql(151, 0, 51, Some(Category::Collaboration)),
-            expected
-        );
+    fn list_sql_collaboration_limits_each_kind_before_paging() {
+        let sql = list_sql(151, 10, 51, Some(Category::Collaboration));
+        for kind in COLLABORATION_KINDS {
+            assert!(sql.contains(&format!(
+                "WHERE user_id = 151 AND kind = {kind} ORDER BY created_at DESC, id DESC LIMIT 61)"
+            )));
+        }
+        assert_eq!(sql.matches(" UNION ALL ").count(), 4);
+        assert!(sql.contains("LIMIT 10, 51"));
+        assert!(sql.ends_with("ORDER BY page.created_at DESC, page.id DESC"));
     }
 
     #[test]
     fn list_sql_general_uses_inbox_category() {
         let expected = format!(
-            "SELECT {RECORDED_COLUMNS} \nFROM wework_notifications \nWHERE wework_notifications.user_id = 151 AND wework_notifications.inbox_is_collaboration = FALSE ORDER BY wework_notifications.created_at DESC, wework_notifications.id DESC \n LIMIT 0, 51"
+            "SELECT {RECORDED_COLUMNS} \nFROM wework_notifications \nWHERE wework_notifications.user_id = 151 AND wework_notifications.kind NOT IN ('assignment', 'mention', 'execution', 'issue_dispatch_assignment', 'issue_shared') ORDER BY wework_notifications.created_at DESC, wework_notifications.id DESC \n LIMIT 0, 51"
         );
         assert_eq!(list_sql(151, 0, 51, Some(Category::General)), expected);
     }
@@ -470,7 +510,7 @@ mod tests {
 
     #[test]
     fn unread_count_sql_collaboration_uses_both_predicates() {
-        let expected = "SELECT count(*) AS count_1 FROM wework_notifications WHERE wework_notifications.user_id = 151 AND wework_notifications.inbox_is_collaboration = TRUE AND wework_notifications.is_read = FALSE";
+        let expected = "SELECT count(*) AS count_1 FROM wework_notifications WHERE wework_notifications.user_id = 151 AND wework_notifications.kind IN ('assignment', 'mention', 'execution', 'issue_dispatch_assignment', 'issue_shared') AND wework_notifications.is_read = FALSE";
         assert_eq!(
             unread_count_sql(151, Some(Category::Collaboration)),
             expected

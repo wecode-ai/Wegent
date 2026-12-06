@@ -107,11 +107,7 @@ async fn seed(mysql: &MysqlService) {
     mysql
         .execute(
             format!(
-                "CREATE TABLE loop_items ({},
-                    assignment_event TINYINT GENERATED ALWAYS AS (
-                        CASE WHEN resource_type='comment' AND JSON_EXTRACT(metadata, '$.event_type')='assignment'
-                        THEN 1 ELSE 0 END) VIRTUAL,
-                    FOREIGN KEY (cloud_project_id)
+                "CREATE TABLE loop_items ({}, FOREIGN KEY (cloud_project_id)
                     REFERENCES loop_items(id) ON DELETE CASCADE) ENGINE=InnoDB",
                 columns.join(",")
             ),

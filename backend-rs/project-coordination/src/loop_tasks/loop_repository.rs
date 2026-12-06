@@ -57,7 +57,7 @@ fn assignment_comments_query(size: usize) -> String {
          WHERE loop_items.loop_item_id IN ({placeholders}) \
          AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
              ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
-         AND loop_items.assignment_event = TRUE \
+         AND JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, '$.event_type')) = 'assignment' \
          AND loop_items.resource_type IN ('comment') \
          ORDER BY loop_items.created_at, loop_items.id"
     )

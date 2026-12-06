@@ -12,7 +12,6 @@ from datetime import datetime, timezone
 from hashlib import sha256
 
 from fastapi import HTTPException, status
-from sqlalchemy import true
 from sqlalchemy.orm import Query, Session, load_only
 
 from app.db.timezone import database_datetime_as_utc
@@ -595,7 +594,8 @@ class IssueAssignmentService:
             .filter(
                 comment.loop_item_id.in_(issue_ids),
                 loop_datetime_is_unset(comment.deleted_at),
-                comment.__table__.c.assignment_event == true(),
+                comment.metadata_json["event_type"].as_string()
+                == ASSIGNMENT_EVENT_TYPE,
             )
             .order_by(comment.created_at, comment.id)
         )
