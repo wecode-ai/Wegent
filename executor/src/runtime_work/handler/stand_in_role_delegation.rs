@@ -30,6 +30,14 @@ pub(super) struct VerifiedIssueRoleLaunch {
     attempt: u64,
 }
 
+pub(super) struct AssistantTaskReservation<'a> {
+    pub store: &'a LocalTaskStore,
+    pub task_id: &'a str,
+    pub user: i64,
+    pub root: &'a str,
+    pub intent: &'a Value,
+}
+
 pub(super) fn has_bound_role_grant(intent: &Value) -> bool {
     intent.get(OWNER_GRANT).is_some() || intent.get(ISSUE_GRANT).is_some()
 }
@@ -63,6 +71,35 @@ pub(super) fn role_intent_matches_link(link: &RuntimeTaskLink, intent: &Value) -
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) async fn reserve_initial_assistant_task(
+        &self,
+        actor: &RuntimeTaskLink,
+        caller_command: Option<&str>,
+        reservation: AssistantTaskReservation<'_>,
+    ) -> Result<Value, AppIpcError> {
+        self.with_current_delegation_command(actor, caller_command, false, || {
+            reservation.store.reserve_stand_in_role_request(
+                reservation.task_id,
+                reservation.user,
+                reservation.root,
+                reservation.intent,
+                MAX_ROLE_TASKS,
+            )
+        })
+        .await
+    }
+
+    pub(super) async fn assistant_dispatch_connection(
+        &self,
+        user: i64,
+    ) -> Result<ConnectionConfig, AppIpcError> {
+        let connection = self.require_runtime_connection()?;
+        if self.connected_runtime_user(&connection).await? != user {
+            return Err(denied());
+        }
+        Ok(connection)
+    }
+
     pub(super) fn is_bound_issue_conversation(&self, link: &RuntimeTaskLink, user: i64) -> bool {
         let origin = &link.runtime_handle["origin"];
         let issue_identity = super::stand_in::stand_in_issue_identity(
@@ -760,15 +797,17 @@ impl RuntimeWorkRpcHandler {
                     intent[key] = saved_intent[key].clone();
                 }
                 let reservation = self
-                    .with_current_delegation_command(&actor, caller_command, false, || {
-                        store.reserve_stand_in_role_request(
-                            &id,
-                            identity.user,
+                    .reserve_initial_assistant_task(
+                        &actor,
+                        caller_command,
+                        AssistantTaskReservation {
+                            store: &store,
+                            task_id: &id,
+                            user: identity.user,
                             root,
-                            &intent,
-                            MAX_ROLE_TASKS,
-                        )
-                    })
+                            intent: &intent,
+                        },
+                    )
                     .await?;
                 if let Some(response) = self
                     .replay_initial_role_submission(
@@ -849,11 +888,7 @@ impl RuntimeWorkRpcHandler {
         let connection = if target == self.device_id {
             None
         } else {
-            let connection = self.require_runtime_connection()?;
-            if self.connected_runtime_user(&connection).await? != identity.user {
-                return Err(denied());
-            }
-            Some(connection)
+            Some(self.assistant_dispatch_connection(identity.user).await?)
         };
         let source_route = connection
             .as_ref()
@@ -873,15 +908,17 @@ impl RuntimeWorkRpcHandler {
             }
             previous
         } else {
-            self.with_current_delegation_command(&actor, caller_command, false, || {
-                store.reserve_stand_in_role_request(
-                    &id,
-                    identity.user,
+            self.reserve_initial_assistant_task(
+                &actor,
+                caller_command,
+                AssistantTaskReservation {
+                    store: &store,
+                    task_id: &id,
+                    user: identity.user,
                     root,
-                    &intent,
-                    MAX_ROLE_TASKS,
-                )
-            })
+                    intent: &intent,
+                },
+            )
             .await?
         };
         if !replay_checked {

@@ -1,6 +1,6 @@
 use super::*;
 use crate::runtime_work::handler::stand_in_role_delegation::{
-    delegation_metadata, denied, MAX_ROLE_TASKS,
+    delegation_metadata, denied, AssistantTaskReservation,
 };
 
 impl RuntimeWorkRpcHandler {
@@ -99,10 +99,7 @@ impl RuntimeWorkRpcHandler {
                 .map_err(super::super::stand_in::settings_error)?;
             (None, None)
         } else {
-            let connection = self.require_runtime_connection()?;
-            if self.connected_runtime_user(&connection).await? != identity.user {
-                return Err(denied());
-            }
+            let connection = self.assistant_dispatch_connection(identity.user).await?;
             self.control_assert_device_available(
                 &self.assistant_creation_context(identity.user, &identity.task_id),
                 device,
@@ -125,15 +122,17 @@ impl RuntimeWorkRpcHandler {
             intent["readSources"] = json!(sources);
         }
         let reservation = self
-            .with_current_delegation_command(actor, caller_command, false, || {
-                store.reserve_stand_in_role_request(
-                    id,
-                    identity.user,
+            .reserve_initial_assistant_task(
+                actor,
+                caller_command,
+                AssistantTaskReservation {
+                    store,
+                    task_id: id,
+                    user: identity.user,
                     root,
-                    &intent,
-                    MAX_ROLE_TASKS,
-                )
-            })
+                    intent: &intent,
+                },
+            )
             .await?;
         let replayed = reservation["alreadyAccepted"] == true;
         let row = if local && !replayed {
@@ -178,10 +177,7 @@ impl RuntimeWorkRpcHandler {
                 _ => self.runner_catalog().await,
             };
         }
-        let connection = self.require_runtime_connection()?;
-        if self.connected_runtime_user(&connection).await? != identity.user {
-            return Err(denied());
-        }
+        let connection = self.assistant_dispatch_connection(identity.user).await?;
         self.control_assert_device_available(&context, device)
             .await?;
         let relay = super::super::stand_in_role_delegation::connect_role_relay(&connection).await?;
