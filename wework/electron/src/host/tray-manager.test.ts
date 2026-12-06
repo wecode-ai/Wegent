@@ -288,7 +288,7 @@ describe('ElectronTrayManager', () => {
     )
   })
 
-  test('does not rebuild the tray for an unchanged native status', () => {
+  test('only updates tray appearance when native status changes', () => {
     const applyIcon = vi.fn()
     const { buildMenu, manager, tray } = setup('darwin', applyIcon)
     manager.create()
@@ -301,12 +301,14 @@ describe('ElectronTrayManager', () => {
     manager.setNativeStatus(status)
     manager.setNativeStatus({ ...status })
 
-    expect(buildMenu).toHaveBeenCalledTimes(2)
+    expect(buildMenu).toHaveBeenCalledTimes(1)
     expect(applyIcon).toHaveBeenCalledTimes(2)
     expect(tray.setToolTip).toHaveBeenCalledTimes(2)
 
     manager.setNativeStatus({ ...status, runningCount: 1 })
-    expect(buildMenu).toHaveBeenCalledTimes(3)
+    expect(buildMenu).toHaveBeenCalledTimes(1)
+    expect(applyIcon).toHaveBeenCalledTimes(3)
+    expect(tray.setToolTip).toHaveBeenCalledTimes(3)
     expect(applyIcon).toHaveBeenLastCalledWith(tray, expect.objectContaining({ runningCount: 1 }))
   })
 

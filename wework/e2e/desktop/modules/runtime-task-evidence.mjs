@@ -1,7 +1,6 @@
 import { readFileSync, statSync } from 'node:fs'
 import { readFile, readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { until } from './plugin-regression-fixture.mjs'
 
 export function waitForBackendRuntimeTerminal(cloud, deviceId, taskId, timeoutMs) {
@@ -63,6 +62,7 @@ export function findRuntimeWorkTask(runtimeWork, taskId) {
 export function readPersistedRuntimeWorkTask(executorHome, taskId) {
   const databasePath = join(executorHome, 'data', 'tasks.sqlite')
   if (statSync(databasePath, { throwIfNoEntry: false })) {
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite')
     const database = new DatabaseSync(databasePath, { readOnly: true })
     try {
       // Executor selects SQLite only when its runtime-work migration marker exists.
@@ -95,6 +95,7 @@ export function readPersistedRuntimeWorkTask(executorHome, taskId) {
 }
 
 export function readPersistedRuntimeWorkPresentations(executorHome, taskIds) {
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite')
   const database = new DatabaseSync(join(executorHome, 'data', 'tasks.sqlite'), { readOnly: true })
   try {
     const select = database.prepare(
