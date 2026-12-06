@@ -243,6 +243,7 @@ export function createDesktopScenario(options) {
       await notifications.verify(cloud, control)
       await questions.verify(cloud, control)
 
+      await control.command('navigate', 'body', { value: '/' })
       const goalWorkspace = join(cloud.runtimeWorkspaceRoot, 'goal-overload-recovery')
       await mkdir(goalWorkspace, { recursive: true })
       const { projectRowSelector } = await createCloudProjectFixture(control, goalWorkspace)
