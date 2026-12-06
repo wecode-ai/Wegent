@@ -3948,8 +3948,8 @@ fn local_app_command(command_key: &str) -> Option<LocalAppCommandDefinition> {
             None,
         )),
         "git_status_porcelain" => Some(command_definition(
-            "git status --porcelain",
-            &["git", "status", "--porcelain"],
+            "git --no-optional-locks status --porcelain",
+            &["git", "--no-optional-locks", "status", "--porcelain"],
             None,
         )),
         "git_push_remote_url" => Some(command_definition(
