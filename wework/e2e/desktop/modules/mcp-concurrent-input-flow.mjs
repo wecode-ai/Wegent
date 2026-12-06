@@ -181,10 +181,11 @@ async function verifyConcurrentCases(control, runtime) {
       await waitForRestoredTranscript(control, taskId, WORKBENCH_READY_TIMEOUT_MS)
       await visible(control, ordinaryFirst ? ordinaryOption : mcpOption)
       await assertWaiting(control, runtime, taskId, true)
-      const interactions = await readMcpInteractions(control, taskId, runtime.transcript)
+      const transcript = await runtime.transcript(taskId)
+      const interactions = await readMcpInteractions(control, taskId, () => transcript)
       await writeFile(
         join(resultDir, `permission-concurrent-${action}-transcript.json`),
-        JSON.stringify(await runtime.transcript(taskId))
+        JSON.stringify(transcript)
       )
       const original = interactions.find(
         payload => payload.interactionKind === 'mcp_form' && payload.interactionStatus === 'pending'
@@ -199,10 +200,14 @@ async function verifyConcurrentCases(control, runtime) {
       assert.notEqual(String(ordinary.requestId), String(original.requestId))
       assert.equal(ordinary.interactionStatus, 'pending')
       assert.equal(ordinary.response, undefined)
-      await captureVerificationScreenshot(
-        control,
-        `permission-concurrent-${action}-both-pending.png`
-      )
+      // The ordinary-first case keeps the real MCP timer running through both reloads.
+      // Its pending state is recorded in the transcript and checked again after each reload.
+      if (!ordinaryFirst) {
+        await captureVerificationScreenshot(
+          control,
+          `permission-concurrent-${action}-both-pending.png`
+        )
+      }
 
       const status =
         action === 'timeout' ? 'expired' : action === 'cancel' ? 'cancelled' : 'answered'
@@ -222,13 +227,14 @@ async function verifyConcurrentCases(control, runtime) {
       } else await settleMcp(control, action)
       await reloadMainWindow(control, 'Reload failed after settling only one concurrent request')
       await assertRemaining(control, runtime, taskId, original, ordinaryFirst, status)
-      await captureVerificationScreenshot(
-        control,
-        `permission-concurrent-${action}-one-pending-reloaded.png`
-      )
-
       if (ordinaryFirst) await settleMcp(control, action)
-      else await control.command('click', ordinaryOption)
+      else {
+        await captureVerificationScreenshot(
+          control,
+          `permission-concurrent-${action}-one-pending-reloaded.png`
+        )
+        await control.command('click', ordinaryOption)
+      }
       releaseMcp()
       await control.awaitScenarioRequestCount(CONCURRENT_SCENARIO, (index + 1) * 5)
       // Assert before allowing the model to finish: turn completion cannot clear waiting for us.
