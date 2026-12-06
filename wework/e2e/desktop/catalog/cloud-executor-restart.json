@@ -1,0 +1,19 @@
+{
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": { "expected": 2165, "max": 3248 },
+    "mysqlRowsExamined": { "expected": 420, "max": 630 },
+    "redisCommands": { "expected": 24818, "max": 37227 },
+    "reason": "Use the existing quota-recovery reference for the separated Cloud restart checkpoint until its first observation."
+  },
+  "order": 151300,
+  "scenario": "./scenarios/cloud-executor-restart.scenario.mjs",
+  "scenarioOnly": true,
+  "paths": [
+    "wework/e2e/desktop/modules/cloud-config-model-service.mjs",
+    "wework/e2e/desktop/modules/cloud-interrupted-task-recovery.mjs",
+    "wework/e2e/desktop/modules/interrupted-task-recovery.mjs",
+    "wework/e2e/desktop/modules/queued-control-restart.mjs"
+  ],
+  "ci": { "cloud": { "order": 45500, "shard": 6, "position": 6500 } }
+}

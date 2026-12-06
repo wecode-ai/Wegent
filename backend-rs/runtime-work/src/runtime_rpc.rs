@@ -633,7 +633,9 @@ fn runtime_request_envelope(
             task_id = Some(id);
         }
     }
-    let command_id = identifier(&payload, "commandId")
+    let client_command = identifier(&payload, "commandId");
+    let generated_command = client_command.is_none();
+    let command_id = client_command
         .unwrap_or_else(|| format!("remote-command-{}", super::runtime_request::uuid4()));
     payload["commandId"] = json!(command_id);
     Ok(json!({
@@ -641,6 +643,7 @@ fn runtime_request_envelope(
         "modelBinding":{
             "kind":"submitted_interface", "actorUserId":user_id, "deviceId":runtime_device_id,
             "taskId":task_id, "commandId":command_id, "modelConfig":config,
+            "generatedCommandId":generated_command,
         },
     }))
 }

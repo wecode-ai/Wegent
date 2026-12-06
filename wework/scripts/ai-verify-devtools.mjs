@@ -53,12 +53,16 @@ export async function readLocalSourceMap(
   return readFile(path, 'utf8')
 }
 
-export async function readProtocolStream(command, handle) {
+export async function readProtocolStream(command, handle, maxBytes = Infinity) {
   const chunks = []
+  let size = 0
   try {
     for (;;) {
       const part = await command('IO.read', { handle, size: 1024 * 1024 })
-      chunks.push(Buffer.from(part.data, part.base64Encoded ? 'base64' : 'utf8'))
+      const chunk = Buffer.from(part.data, part.base64Encoded ? 'base64' : 'utf8')
+      size += chunk.length
+      if (size > maxBytes) throw new Error(`Trace stream exceeds ${maxBytes} bytes`)
+      chunks.push(chunk)
       if (part.eof) return Buffer.concat(chunks).toString('utf8')
     }
   } finally {
@@ -377,7 +381,9 @@ export async function readCompletedPerformanceTrace(client, command, target, sta
     if (!complete) await new Promise(resolve => setTimeout(resolve, 50))
   }
   if (!complete.params.stream) throw new Error('Trace did not return a stream')
-  const trace = JSON.parse(await readProtocolStream(command, complete.params.stream))
+  const trace = JSON.parse(
+    await readProtocolStream(command, complete.params.stream, state.maxBytes)
+  )
   return { trace, traceDataLoss: complete.params.dataLossOccurred ?? false, events, cursor, lost }
 }
 

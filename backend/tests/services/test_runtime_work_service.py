@@ -2443,6 +2443,7 @@ async def test_send_runtime_message_normalizes_runtime_rpc_failure_without_task_
         timeout_seconds=600,
         allow_app_device_task_messaging=False,
         via_control_task=False,
+        compiled_continuation=True,
     )
     assert test_db.query(TaskResource).count() == 0
 

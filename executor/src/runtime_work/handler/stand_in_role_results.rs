@@ -597,6 +597,14 @@ impl RuntimeWorkRpcHandler {
                 )
                 .map_err(super::stand_in::settings_error);
         }
+        if metadata["terminalError"].is_string()
+            && !metadata["pendingResult"].is_object()
+            && result_from_stop.is_none()
+        {
+            return self
+                .publish_role_dispatch_failure(store, user, id, metadata)
+                .await;
+        }
         let Some(parent) = self.local_task_link(parent_id).filter(|link| {
             owned_role_task(link, user, &self.device_id)
                 && !matches!(link.status.as_str(), "archived" | "cancelled")
@@ -623,9 +631,6 @@ impl RuntimeWorkRpcHandler {
             result
         } else if metadata["pendingResult"].is_object() {
             metadata["pendingResult"].clone()
-        } else if let Some(code) = metadata["terminalError"].as_str() {
-            let failure = json!({"status":"failed","errorCode":code,"attempt":metadata["attempt"]});
-            json!({"taskId":id,"status":"failed","errorCode":code,"resultId":result_command(id,&failure)})
         } else {
             let target = intent["targetDevice"].as_str().ok_or_else(denied)?;
             match relay
@@ -645,7 +650,7 @@ impl RuntimeWorkRpcHandler {
             .await
     }
 
-    pub(super) async fn publish_local_role_dispatch_failure(
+    pub(super) async fn publish_role_dispatch_failure(
         &self,
         store: &LocalTaskStore,
         user: i64,
@@ -671,7 +676,7 @@ impl RuntimeWorkRpcHandler {
         };
         if parent.interaction_status.is_some() || parent.thread_id.is_none() {
             return store
-                .record_remote_stand_in_role_result(id, user, attempt, "failed", None)
+                .record_remote_stand_in_role_result(id, user, attempt, "waiting_for_parent", None)
                 .map_err(super::stand_in::settings_error);
         }
         let failure = json!({"status":"failed","errorCode":request["terminalError"],"attempt":request["attempt"]});

@@ -4,6 +4,12 @@ import { waitForValue } from './workspace-agent-setup.mjs'
 
 export const RECOVERY_ASSISTANT = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`
 
+export async function verifyRestoredQueuedTask({ readQueuedTask, originalThreadId, plan }) {
+  const restored = await readQueuedTask()
+  assert.equal(restored.threadId, originalThreadId, 'Restart replaced the queued task thread')
+  assert.equal(plan.count, 1, 'The queued task ran before its restored wait was observed')
+}
+
 function waitForReceipt(story, state, reason) {
   return waitForValue(
     story.receipt,

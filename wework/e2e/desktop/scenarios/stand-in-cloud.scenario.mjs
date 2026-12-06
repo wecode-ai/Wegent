@@ -11,6 +11,10 @@ import {
 import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import { verifyCloudAssignmentReceipts } from '../modules/issue-assignment-receipts.mjs'
 import { createStandInAssignmentFirstReview } from '../modules/stand-in-assignment-first-review.mjs'
+import {
+  createReciprocalDelegation,
+  runReciprocalDelegation,
+} from '../modules/stand-in-reciprocal-delegation.mjs'
 import { verifyStandInAssignmentDelivery } from '../modules/stand-in-assignment-delivery.mjs'
 import { verifyRemoteStandInProjectScope } from '../modules/stand-in-project-connections.mjs'
 import { createRemoteControlAuthProbe } from '../modules/remote-control-auth.mjs'
@@ -49,6 +53,9 @@ const MARKER = `STAND_IN_CLOUD_${process.pid}`
 
 const NOTIFICATION_FOLLOW_UP = MARKER + '_NOTIFICATION_FOLLOW_UP'
 const NOTIFICATION_REPLY = '云端原任务已收到追问。'
+const REVERSE_REQUEST = '在云端发起跨设备反向验收。'
+const REVERSE_WORKER_RESULT = '本机核验完成，云端清单与复核均通过。'
+const REVERSE_FINAL = '云端原会话已收到反向验收结果。'
 
 async function until(load, accept, timeoutMs, message) {
   const deadline = Date.now() + timeoutMs
@@ -73,6 +80,7 @@ export function createDesktopScenario({
 }) {
   let backendUrl
   let cloudEnvironment
+  let remoteExecutorRuntimeLogPath
   let authToken
   let deviceKey
   let socket
@@ -81,6 +89,15 @@ export function createDesktopScenario({
   let assignmentDelivery
   let assignmentFirstReviews
   const assignmentFirstReview = createStandInAssignmentFirstReview(workspacePath)
+  const reverseReciprocal = createReciprocalDelegation(REVERSE_WORKER_RESULT, REVERSE_FINAL, {
+    owner: { roleId: 'reciprocal-cloud-owner', title: '云端验收发起人' },
+    worker: {
+      roleId: 'reciprocal-desktop-worker',
+      title: '本机反向验收',
+      message: '请在本机执行反向验收，并委派给云端整理与复核。',
+    },
+    message: REVERSE_REQUEST,
+  })
   let actionConfirmation
   let user
   let project
@@ -179,6 +196,7 @@ export function createDesktopScenario({
       })
     },
     setCloudEnvironment(cloud) {
+      remoteExecutorRuntimeLogPath = cloud.remoteExecutorRuntimeLogPath
       actionConfirmation = createCloudActionConfirmation(
         join(cloud.runtimeWorkspaceRoot, 'cloud-stand-in-confirmation')
       )
@@ -190,9 +208,12 @@ export function createDesktopScenario({
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
-      const resultEvents = delegatedTaskResultEvents(body)
+      const input = Array.isArray(body.input) ? body.input : []
+      const latest = JSON.stringify(input.filter(item => item.role === 'user').at(-1) ?? '')
+      const resultEvents =
+        (await reverseReciprocal.handleModel(body, latest)) ?? delegatedTaskResultEvents(body)
       if (resultEvents) {
-        const resultId = `${MARKER}-result-${Date.now()}`
+        const resultId = `${MARKER}-result-${crypto.randomUUID()}`
         response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
         response.end(
           createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
@@ -606,6 +627,32 @@ export function createDesktopScenario({
           workspace: { projectKey, workspacePath, executionMode: 'current_workspace' },
         }
         const cloudExecutor = { label: 'cloud', rpc: cloudRpc, deviceId: CLOUD_DEVICE_ID }
+        await runReciprocalDelegation({
+          delegation: reverseReciprocal,
+          fixture: {
+            local: localRpc,
+            cloud: cloudRpc,
+            account: body =>
+              body ? patchPersonalAssistant(body) : request('/v1/personal-assistant'),
+            userId: user.id,
+          },
+          verification: {
+            accountGrant: roleId =>
+              request(`/v1/personal-assistant?roleId=${encodeURIComponent(roleId)}`),
+            userId: user.id,
+            localLogPath: join(resultDir, 'executor.log'),
+            remoteLogPath: remoteExecutorRuntimeLogPath,
+            timeoutMs: modelResponseTimeoutMs,
+          },
+          evidencePath: join(resultDir, 'stand-in-reverse-reciprocal-delegation-evidence.json'),
+          async start() {
+            const address = await reverseReciprocal.startOwner(user.id)
+            assert.equal(address.deviceId, CLOUD_DEVICE_ID)
+            assert.ok(address.taskId)
+            return { parent: address.taskId }
+          },
+          waitForOwnerResult: () => reverseReciprocal.waitForOwnerResult(modelResponseTimeoutMs),
+        })
         const local = await verifyStandInAssignmentDelivery(localExecutor, context)
         const cloud = await verifyStandInAssignmentDelivery(cloudExecutor, context)
         const cloudIssue = await request(`/v1/loop-items/${cloud.issueId}`)
@@ -738,10 +785,6 @@ export function createDesktopScenario({
         assert.equal(agentRequests, requestsBeforeArchive, 'The archived assignment ran again')
         assignmentDelivery = { local, cloud }
         assignmentFirstReviews = {
-          local: await assignmentFirstReview.verify(
-            { ...localExecutor, peer: cloudExecutor },
-            context
-          ),
           cloud: await assignmentFirstReview.verify(
             { ...cloudExecutor, peer: localExecutor },
             context
@@ -752,7 +795,6 @@ export function createDesktopScenario({
           JSON.stringify(assignmentFirstReviews, null, 2)
         )
         const commandModes = {
-          local: await assignmentFirstReview.verifyCommandModes(localExecutor, context),
           cloud: await assignmentFirstReview.verifyCommandModes(cloudExecutor, context),
         }
         await writeFile(

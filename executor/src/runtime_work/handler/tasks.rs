@@ -5,8 +5,8 @@
 #[cfg(test)]
 use super::context_compaction::context_compaction_outcome;
 use super::context_compaction::wait_for_context_compaction;
-use super::stand_in_task_permissions::StandInPermissionAdmission;
-use super::turns::{StandInPermissionSource, TurnAdmission};
+use super::stand_in_task_permissions::{InitialStandInPermissions, StandInPermissionAdmission};
+use super::turns::{ControlAccountScope, StandInPermissionSource, TurnAdmission};
 use super::*;
 use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
 
@@ -16,7 +16,7 @@ mod startup_recovery;
 pub(super) enum OwnerMessage {
     Direct,
     Interrupt,
-    AuthenticatedControl(i64),
+    AuthenticatedControl(ControlAccountScope),
 }
 
 enum MessageDispatch {
@@ -30,11 +30,11 @@ enum MessageDispatch {
     },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum TaskStartInput {
     Owner,
     Activity,
-    PersonalControl,
+    PersonalControl(ControlAccountScope),
     Other,
 }
 
@@ -484,10 +484,11 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn create_personal_control_task(
         &self,
         payload: Value,
+        scope: Option<ControlAccountScope>,
     ) -> Result<Value, AppIpcError> {
         self.create_task_with_initial_permissions(
             payload,
-            TaskStartInput::PersonalControl,
+            scope.map_or(TaskStartInput::Other, TaskStartInput::PersonalControl),
             None,
             None,
         )
@@ -498,9 +499,12 @@ impl RuntimeWorkRpcHandler {
         &self,
         mut payload: Value,
         input: TaskStartInput,
-        initial_permissions: Option<crate::protocol::StandInTaskPermissions>,
+        initial_permissions: Option<InitialStandInPermissions>,
         owner_request: Option<&RuntimeTaskLink>,
     ) -> Result<Value, AppIpcError> {
+        if !matches!(input, TaskStartInput::Activity) && payload.get("commandId").is_none() {
+            self.store.refresh_index_from_disk_if_changed();
+        }
         self.bind_stand_in_owner_command(&mut payload, matches!(input, TaskStartInput::Activity));
         normalize_user_message_presentation(&mut payload)?;
         let command_gate = payload
@@ -521,7 +525,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         mut payload: Value,
         input: TaskStartInput,
-        initial_permissions: Option<crate::protocol::StandInTaskPermissions>,
+        initial_permissions: Option<InitialStandInPermissions>,
         owner_request: Option<&RuntimeTaskLink>,
     ) -> Result<Value, AppIpcError> {
         let schema_version = payload
@@ -856,18 +860,50 @@ impl RuntimeWorkRpcHandler {
         link.project_instructions = request.system_prompt.clone();
         link.project_plugin_ids = project_plugin_ids(&request);
         set_runtime_handle_model_selection(&mut link.runtime_handle, &payload);
-        if matches!(input, TaskStartInput::PersonalControl)
-            && !crate::workbench_control::restricted_request(&request)
-        {
-            link.runtime_handle["personalRuntimeControl"] = json!(true);
+        if let Some(previous) = failed_start.as_ref() {
+            for key in [
+                "personalRuntimeControl",
+                "personalRuntimeControlScope",
+                "standInTaskPermissionsAccount",
+            ] {
+                if let Some(value) = previous.runtime_handle.get(key) {
+                    link.runtime_handle[key] = value.clone();
+                }
+            }
+        } else if let TaskStartInput::PersonalControl(scope) = &input {
+            if !crate::workbench_control::restricted_request(&request)
+                && request
+                    .extra
+                    .get("user_id")
+                    .is_none_or(|user| user.as_i64() == Some(scope.user))
+            {
+                request.extra.insert("user_id".into(), json!(scope.user));
+                link.runtime_handle["personalRuntimeControl"] = json!(true);
+                link.runtime_handle["personalRuntimeControlScope"] =
+                    StandInPermissionSource::ControlSavedTask(scope.clone())
+                        .queued_value()
+                        .expect("control account scope is serializable");
+            }
         }
         store_runtime_execution_request(&mut link.runtime_handle, &request);
         apply_runtime_profile_handle(&mut link.runtime_handle, &payload);
         if is_codex_runtime(&runtime) {
-            let permissions = failed_start
+            let saved_permissions = failed_start
                 .as_ref()
-                .and_then(super::stand_in_task_permissions::task_permissions)
-                .or(initial_permissions);
+                .and_then(super::stand_in_task_permissions::task_permissions);
+            if saved_permissions.is_none() {
+                if let Some(account) = initial_permissions
+                    .as_ref()
+                    .and_then(|grant| grant.account.clone())
+                    .and_then(|account| {
+                        StandInPermissionSource::ControlSavedTask(account).queued_value()
+                    })
+                {
+                    link.runtime_handle["standInTaskPermissionsAccount"] = account;
+                }
+            }
+            let permissions = saved_permissions
+                .or_else(|| initial_permissions.as_ref().map(|grant| grant.permissions));
             if let Some(permissions) = permissions {
                 link.runtime_handle[super::stand_in_task_permissions::TASK_PERMISSIONS] =
                     json!(permissions);
@@ -1186,18 +1222,20 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: Value,
     ) -> Result<Value, AppIpcError> {
-        self.send_message_with_task_gate(payload, None, true).await
+        self.send_message_with_task_gate(payload, None, true, None)
+            .await
     }
 
     pub(super) async fn send_control_continuation(
         &self,
         payload: Value,
-        user: i64,
+        scope: ControlAccountScope,
     ) -> Result<Value, AppIpcError> {
         self.send_message_with_task_gate(
             payload,
-            Some(OwnerMessage::AuthenticatedControl(user)),
+            Some(OwnerMessage::AuthenticatedControl(scope)),
             false,
+            None,
         )
         .await
     }
@@ -1273,32 +1311,46 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
         owner_input: bool,
     ) -> Result<Value, AppIpcError> {
-        if owner_input && payload["action"] == "pipeline:confirm" {
+        self.send_owner_message(payload, owner_input.then_some(OwnerMessage::Direct), None)
+            .await
+    }
+
+    pub(super) async fn send_owner_message(
+        &self,
+        payload: Value,
+        owner: Option<OwnerMessage>,
+        submitted: Option<&Value>,
+    ) -> Result<Value, AppIpcError> {
+        if matches!(owner, Some(OwnerMessage::Direct)) && payload["action"] == "pipeline:confirm" {
+            if let Some(binding) = submitted {
+                self.validate_submitted_interface(&payload, binding)?;
+            }
             let task = runtime_task_id(&payload)
                 .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
             return self
                 .advance_personal_pipeline(&task, Some(&payload["expectedStage"]))
                 .await;
         }
-        self.send_message_with_task_gate(
-            payload,
-            owner_input.then_some(OwnerMessage::Direct),
-            false,
-        )
-        .await
+        self.send_message_with_task_gate(payload, owner, false, submitted)
+            .await
     }
 
     async fn send_message_with_task_gate(
         &self,
-        payload: Value,
+        mut payload: Value,
         owner_message: Option<OwnerMessage>,
         from_event: bool,
+        submitted: Option<&Value>,
     ) -> Result<Value, AppIpcError> {
         let local_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         let prepared = self.prepare_question_reply(&payload).await?;
-        let gate = self.task_send_gate(&self.canonical_local_task_id(&local_task_id));
+        let local_task_id = self.canonical_local_task_id(&local_task_id);
+        let gate = self.task_send_gate(&local_task_id);
         let _guard = gate.lock().await;
+        let _binding = self
+            .stage_submitted_send(&mut payload, submitted, &local_task_id)
+            .await?;
         self.send_message_with_activity_checks(
             payload,
             false,
@@ -2040,23 +2092,23 @@ impl RuntimeWorkRpcHandler {
             activity,
             direct_owner_input,
         )?;
-        let control_target_user = match &owner_message {
-            Some(OwnerMessage::AuthenticatedControl(user))
+        let control_target_scope = match &owner_message {
+            Some(OwnerMessage::AuthenticatedControl(scope))
                 if link_for_send.is_some_and(|link| {
                     super::stand_in_task_permissions::control_target_saved_permissions(
                         link,
-                        *user,
+                        scope,
                         &self.device_id,
                     )
                 }) =>
             {
-                Some(*user)
+                Some(scope.clone())
             }
             _ => None,
         };
         let permission_admission = StandInPermissionAdmission::Message {
             owner: owner_message,
-            control_target_user,
+            control_target_scope,
             reply: reply_input,
             role_attempt: role_retry_attempt.is_some(),
             role_result: activity
@@ -2684,7 +2736,9 @@ impl RuntimeWorkRpcHandler {
             Some("no_active_turn" | "user_input_pending" | "conversation_context_mismatch") => {
                 if presentation.is_some() {
                     self.store.update_task_without_snapshot(task, |link| {
-                        if let Some(messages) = link.runtime_handle["userMessagePresentations"].as_array_mut() {
+                        if let Some(messages) =
+                            link.runtime_handle["userMessagePresentations"].as_array_mut()
+                        {
                             messages.retain(|message| message["clientUserMessageId"] != id);
                         }
                     });
@@ -2699,13 +2753,20 @@ impl RuntimeWorkRpcHandler {
                     presentation["turnId"] = result["turnId"].clone();
                     self.store.update_task_without_snapshot(task, |link| {
                         retain_stand_in_guidance_source(link, &result["turnId"], &presentation);
-                        append_runtime_handle_user_message_presentation(&mut link.runtime_handle, presentation);
+                        append_runtime_handle_user_message_presentation(
+                            &mut link.runtime_handle,
+                            presentation,
+                        );
                     });
                     emit_runtime_work_changed(&self.event_tx, &self.device_id, task);
                 }
                 if let Some(command) = command {
                     let key = command.key();
-                    self.persist_guidance_command(&key, Some(command.settle_guidance(string_field(&result, "turnId")))).await?;
+                    self.persist_guidance_command(
+                        &key,
+                        Some(command.settle_guidance(string_field(&result, "turnId"))),
+                    )
+                    .await?;
                 }
                 result["guided"] = json!(true);
                 Ok(Some(result))

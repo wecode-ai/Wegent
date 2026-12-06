@@ -1491,7 +1491,7 @@ class RealCloudEnvironment {
       .find(task => task.taskId === taskId)
   }
 
-  async updateRuntimeSettings(maxConcurrentTasks, deviceId = CLOUD_DEVICE_ID) {
+  async updateRuntimeSettings(settings, deviceId = CLOUD_DEVICE_ID) {
     return fetchJson(
       `${this.backendUrl}/api/devices/${encodeURIComponent(deviceId)}/runtime-settings`,
       {
@@ -1500,7 +1500,7 @@ class RealCloudEnvironment {
           Authorization: `Bearer ${this.authToken}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ max_concurrent_tasks: maxConcurrentTasks }),
+        body: JSON.stringify(settings),
       }
     )
   }

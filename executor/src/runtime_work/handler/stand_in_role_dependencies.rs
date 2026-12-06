@@ -4,7 +4,7 @@ use super::stand_in_role_delegation::{
     actor_role_directory, denied, owned_role_task, retryable_role_dispatch, role_attempt,
     role_intent_matches_link, role_request_is_retry,
 };
-use super::stand_in_task_permissions::AssistantPermissionAuthority;
+use super::stand_in_task_permissions::{AssistantPermissionAuthority, InitialStandInPermissions};
 use super::*;
 use crate::task_runtime::personal_stand_in::stand_in_identities;
 use crate::task_runtime::personal_stand_in::supports_issue_role_delegation;
@@ -180,6 +180,9 @@ impl PreparedRoleAttempt<'_> {
                         .validate_issue_delegation_context(store, &actor, &settings, user)
                         .await?;
                 }
+                handler
+                    .revalidate_inherited_issue_grant(&actor, intent)
+                    .await?;
                 Ok::<_, AppIpcError>((actor, grant))
             }
             .await;
@@ -192,7 +195,14 @@ impl PreparedRoleAttempt<'_> {
             if row["taskAddress"].is_object() {
                 return Ok(json!({"accepted":true,"taskId":id,"alreadyExists":true}));
             }
-            if handler.backend_connection_snapshot()?.as_ref() != Some(&connection) {
+            let current_connection = handler.require_runtime_connection()?;
+            if current_connection.backend_url != connection.backend_url
+                || current_connection.auth_token != connection.auth_token
+                || super::runtime_owner::cached_connection_owner(
+                    &handler.verified_connection_owner,
+                    &current_connection,
+                ) != Some(Some(user))
+            {
                 return Err(denied());
             }
             let (actor, grant) = lookup?;
@@ -223,12 +233,16 @@ impl PreparedRoleAttempt<'_> {
             }
             let grant = if handler.role_grant_is_authorized(&current_actor, intent) {
                 grant?
-            } else if role["id"] == "@primary" {
+            } else if role["id"] == "@primary"
+                || super::stand_in_role_delegation::has_bound_role_grant(intent)
+            {
                 return Err(denied());
             } else {
                 None
             };
-            AssistantPermissionAuthority::Resolved(grant)
+            AssistantPermissionAuthority::Resolved(grant.map(|permissions| {
+                InitialStandInPermissions::from_backend(permissions, user, &connection.backend_url)
+            }))
         } else {
             authority
         };
@@ -330,7 +344,7 @@ impl RuntimeWorkRpcHandler {
                 let Some(delegation) = command.turn.request.extra.get("standInDelegation") else {
                     return false;
                 };
-                delegation["attempt"] == attempt
+                delegation["attempt"].as_u64().unwrap_or_default() == attempt
                     && delegation["userId"] == user
                     && delegation["sourceTaskId"] == link.runtime_handle["origin"]["sourceTaskId"]
                     && delegation["roleDelegation"]
@@ -471,7 +485,7 @@ impl RuntimeWorkRpcHandler {
         }
         if request["terminalError"].is_string() {
             return self
-                .publish_local_role_dispatch_failure(store, user, id, &request)
+                .publish_role_dispatch_failure(store, user, id, &request)
                 .await;
         }
         let intent = &request["intent"];
@@ -593,6 +607,11 @@ impl RuntimeWorkRpcHandler {
         self.validate_role_attempt_state(link.as_ref(), intent, user, attempt, retrying)?;
         if role["id"] == "@primary"
             && intent["followupRequestId"].is_null()
+            && !self.role_grant_is_authorized(actor, intent)
+        {
+            return Err(denied());
+        }
+        if super::stand_in_role_delegation::has_bound_role_grant(intent)
             && !self.role_grant_is_authorized(actor, intent)
         {
             return Err(denied());

@@ -616,7 +616,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn copy_stand_in_share(&self, payload: Value) -> Result<Value, AppIpcError> {
         let user = super::runtime_owner::runtime_user(&payload)?;
         let connection = self.require_runtime_connection()?;
-        if Self::connected_runtime_user(&connection).await? != user {
+        if self.connected_runtime_user(&connection).await? != user {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Share recipient must match the connected account",
@@ -674,7 +674,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let user = super::runtime_owner::runtime_user(&payload)?;
         let connection = self.require_runtime_connection()?;
-        if Self::connected_runtime_user(&connection).await? != user {
+        if self.connected_runtime_user(&connection).await? != user {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Share account must match the connected account",

@@ -9,7 +9,10 @@ import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automa
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { CLOUD_DEVICE_ID, fetchJson, waitForLogPattern } from '../modules/shared.mjs'
 import { storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
-import { createReciprocalDelegation } from '../modules/stand-in-reciprocal-delegation.mjs'
+import {
+  createReciprocalDelegation,
+  runReciprocalDelegation,
+} from '../modules/stand-in-reciprocal-delegation.mjs'
 import { standInTaskFollowup } from '../modules/stand-in-task-followup.mjs'
 import {
   assistantMessage,
@@ -29,6 +32,20 @@ const TEAM_REQUEST = '请组内发布工程验收周五上线计划。'
 const TEAM_BRIEF = '核对周五的发布编号并回传。'
 const TEAM_RESULT = '本次发布编号为 T-715。'
 const TEAM_QUEUED = '团队任务等待云设备上线。'
+const TEAM_RESTART_WORK = [
+  {
+    request: '团队重启验收：先安排保留执行槽位。',
+    brief: '占用团队重启验收槽位。',
+    accepted: '团队占位任务已接收。',
+    result: '团队占位已结束。',
+  },
+  {
+    request: '团队重启验收：排队校对交付编号。',
+    brief: '校对团队重启验收交付编号。',
+    accepted: '团队校对已接收。',
+    result: '团队重启验收交付编号为 T-716。',
+  },
+]
 const REQUEST = '请交给跨设备发布工程，核实周五的发布窗口。'
 const BRIEF = '核实周五发布窗口，并回报环境及可用时间。'
 const QUEUED = '跨设备发布工程的任务已排队，设备上线后自动开始。'
@@ -41,9 +58,6 @@ const CHAT = `${ROOT} ${testId('stand-in-conversation')}`
 const CARD = `${CHAT} ${testId('stand-in-delegated-work')}`
 const TOGGLE = `${CARD} [data-testid="stand-in-delegated-work-toggle"]`
 const ROW = `${CARD} ${testId('stand-in-delegated-work-open')}`
-const REVERSE_REQUEST = '在云端发起跨设备反向验收。'
-const REVERSE_WORKER_RESULT = '本机核验完成，云端清单与复核均通过。'
-const REVERSE_FINAL = '云端原会话已收到反向验收结果。'
 const CANCEL_REQUEST = '请交给跨设备发布工程，核对下周一的发布窗口。'
 const CANCEL_BRIEF = '核对下周一的独立排期。'
 const DEPENDENCY_REQUEST = '先准备一份记录，再复核其内容，并将复核意见交回原任务。'
@@ -66,15 +80,6 @@ export function createDesktopScenario({
 }) {
   const cloudTeam = createCloudTeamMemberStory()
   const reciprocal = createReciprocalDelegation(RESULT, FINAL)
-  const reverseReciprocal = createReciprocalDelegation(REVERSE_WORKER_RESULT, REVERSE_FINAL, {
-    owner: { roleId: 'reciprocal-cloud-owner', title: '云端验收发起人' },
-    worker: {
-      roleId: 'reciprocal-desktop-worker',
-      title: '本机反向验收',
-      message: '请在本机执行反向验收，并委派给云端整理与复核。',
-    },
-    message: REVERSE_REQUEST,
-  })
   let localDeviceId
   const localFollowup = standInTaskFollowup({
     name: 'local',
@@ -109,6 +114,13 @@ export function createDesktopScenario({
   let roleId
   let taskId
   let teamChildId
+  let queuedTeamBranch
+  let teamWorkerTurns = 0
+  let teamDeliveries = 0
+  const teamRestartIds = new Map()
+  const teamRestartModelCalls = [0, 0]
+  let teamRestartDeliveries = 0
+  const releaseTeamSlot = Promise.withResolvers()
   let workerTurns = 0
   let deliveries = 0
   let sequence = 0
@@ -132,8 +144,8 @@ export function createDesktopScenario({
     cleanup() {
       work.resolve()
       releaseReview.resolve()
+      releaseTeamSlot.resolve()
       reciprocal.release()
-      reverseReciprocal.release()
     },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname)) {
@@ -157,6 +169,49 @@ export function createDesktopScenario({
       if (cloudTeamEvents) {
         reply(response, cloudTeamEvents)
         return true
+      }
+      for (const [index, work] of TEAM_RESTART_WORK.entries()) {
+        if (latest.includes(work.request)) {
+          const id = `team-cloud-restart-${index}`
+          if (requestContainsToolOutput(body, id)) {
+            const receipt = JSON.parse(readMcpToolOutput(body, id))
+            assert.equal(receipt.deviceId, CLOUD_DEVICE_ID)
+            assert.ok(receipt.taskId)
+            teamRestartIds.set(index, receipt.taskId)
+            reply(response, [assistantMessage(work.accepted)])
+          } else {
+            reply(
+              response,
+              mcpToolRequestEvents(body, {
+                toolName: 'delegate_role_task',
+                directToolName: 'mcp__wework_stand_in__delegate_role_task',
+                argumentsValue: { roleId, requestId: id, title: work.brief, message: work.brief },
+                toolCallId: id,
+                searchCallId: `${id}-search`,
+              }).events
+            )
+          }
+          return true
+        }
+        if (
+          latest.includes('A specialist task on another device has finished.') &&
+          teamRestartIds.has(index) &&
+          latest.includes(teamRestartIds.get(index))
+        ) {
+          if (index === 1) {
+            assert.ok(latest.includes(work.result))
+            teamRestartDeliveries += 1
+          }
+          reply(response, [assistantMessage(index === 1 ? work.result : '团队占位任务已处理。')])
+          return true
+        }
+        if (latest.includes(work.brief)) {
+          assert.ok(JSON.stringify(input).includes(dirname(cloud.remoteCodexHome)))
+          teamRestartModelCalls[index] += 1
+          if (index === 0 && teamRestartModelCalls[0] === 1) await releaseTeamSlot.promise
+          if (!response.destroyed) reply(response, [assistantMessage(work.result)])
+          return true
+        }
       }
       if (latest.includes(TEAM_REQUEST)) {
         const id = 'team-cloud-review'
@@ -186,17 +241,17 @@ export function createDesktopScenario({
         latest.includes(TEAM_RESULT)
       ) {
         assert.ok(latest.includes(teamChildId))
+        teamDeliveries += 1
         reply(response, [assistantMessage(TEAM_RESULT)])
         return true
       }
       if (latest.includes(TEAM_BRIEF)) {
         assert.ok(JSON.stringify(input).includes(dirname(cloud.remoteCodexHome)))
+        teamWorkerTurns += 1
         reply(response, [assistantMessage(TEAM_RESULT)])
         return true
       }
-      const reciprocalEvents =
-        (await reciprocal.handleModel(body, latest)) ??
-        (await reverseReciprocal.handleModel(body, latest))
+      const reciprocalEvents = await reciprocal.handleModel(body, latest)
       if (reciprocalEvents) {
         reply(response, reciprocalEvents)
         return true
@@ -475,6 +530,9 @@ export function createDesktopScenario({
       const { teams } = await rpc('runtime.stand_in.personal.get', { userId })
       const sourceTeam = teams.find(team => team.name === TEAM_NAME)
       assert.equal(sourceTeam.memberRoutes[roleId].executionDeviceId, CLOUD_DEVICE_ID)
+      const teamTaskId = `stand-in-team-chat-${userId}-${sourceTeam.id}-@primary`
+      const readTeamBranches = () =>
+        rpc('runtime.stand_in.role_task.branches', { userId, taskId: teamTaskId })
       await click('stand-in-teams-dialog-close')
       const accountRequest = (query = '', body) =>
         fetchJson(`${cloud.backendUrl}/api/v1/personal-assistant${query}`, {
@@ -499,93 +557,70 @@ export function createDesktopScenario({
         remoteLogPath: cloud.remoteExecutorRuntimeLogPath,
         timeoutMs: modelResponseTimeoutMs,
       }
-      let reciprocalVerified = false
-      try {
-        await reciprocal.prepare(reciprocalFixture)
-        await cloud.restartCloudExecutor({
-          async beforeSpawn() {
-            await control.command('fill', input, { value: REQUEST })
-            await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
-            await control.command('waitFor', CHAT, {
-              text: QUEUED,
-              timeoutMs: modelResponseTimeoutMs,
-            })
-            assert.ok(taskId)
-            assert.equal(workerTurns, 0)
-            await selectDelegation(branch => branch.taskId === taskId, '核实周五发布窗口')
-            await expandDelegation()
-            await control.command('waitFor', `${row}:disabled`, {
-              text: english ? 'Waiting for device' : '等待设备上线',
-              timeoutMs: uiTimeoutMs,
-            })
-            await captureScreenshot(control, '01-role-device-offline.png', ROOT)
-            await click('stand-in-teams-open')
-            await click(`stand-in-team-open-${sourceTeam.id}`)
-            await control.command('fill', input, { value: TEAM_REQUEST })
-            await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
-            await control.command('waitFor', CHAT, {
-              text: TEAM_QUEUED,
-              timeoutMs: modelResponseTimeoutMs,
-            })
-            await click('stand-in-back-to-assistants')
-            await click('stand-in-primary-open')
-          },
-        })
-        try {
-          await control.command('waitFor', `${row}:enabled`, {
-            text: english ? 'In progress' : '进行中',
-            timeoutMs: modelResponseTimeoutMs,
+      await runReciprocalDelegation({
+        delegation: reciprocal,
+        fixture: reciprocalFixture,
+        verification: reciprocalVerification,
+        evidencePath: join(resultDir, 'stand-in-reciprocal-delegation-evidence.json'),
+        async start() {
+          await cloud.restartCloudExecutor({
+            async beforeSpawn() {
+              await control.command('fill', input, { value: REQUEST })
+              await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
+              await control.command('waitFor', CHAT, {
+                text: QUEUED,
+                timeoutMs: modelResponseTimeoutMs,
+              })
+              assert.ok(taskId)
+              assert.equal(workerTurns, 0)
+              await selectDelegation(branch => branch.taskId === taskId, '核实周五发布窗口')
+              await expandDelegation()
+              await control.command('waitFor', `${row}:disabled`, {
+                text: english ? 'Waiting for device' : '等待设备上线',
+                timeoutMs: uiTimeoutMs,
+              })
+              await captureScreenshot(control, '01-role-device-offline.png', ROOT)
+              await click('stand-in-teams-open')
+              await click(`stand-in-team-open-${sourceTeam.id}`)
+              await control.command('fill', input, { value: TEAM_REQUEST })
+              await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
+              await control.command('waitFor', CHAT, {
+                text: TEAM_QUEUED,
+                timeoutMs: modelResponseTimeoutMs,
+              })
+              queuedTeamBranch = (await readTeamBranches()).items.find(
+                branch => branch.taskId === teamChildId
+              )
+              assert.equal(queuedTeamBranch?.status, 'waiting_for_device')
+              assert.equal(queuedTeamBranch.deviceId, CLOUD_DEVICE_ID)
+              assert.equal(queuedTeamBranch.parentTaskId, teamTaskId)
+              assert.ok(queuedTeamBranch.root)
+              assert.equal(teamWorkerTurns, 0, 'The offline Team branch must remain queued')
+              await click('stand-in-back-to-assistants')
+              await click('stand-in-primary-open')
+            },
           })
-          await captureScreenshot(control, '02-role-running-on-assigned-device.png', ROOT)
-        } finally {
-          work.resolve()
-        }
-        await reciprocal.waitForDispatch(modelResponseTimeoutMs)
-        await reciprocal.waitForBranchResults(modelResponseTimeoutMs)
-        await control.command('waitFor', CHAT, { text: FINAL, timeoutMs: modelResponseTimeoutMs })
-        assert.equal(workerTurns, 1)
-        assert.equal(deliveries, 1)
-        const reciprocalEvidence = await reciprocal.verify({
-          ...reciprocalVerification,
-          parent: `stand-in-chat-${userId}-primary`,
-          intermediate: taskId,
-          workerRoleId: roleId,
-        })
-        await writeFile(
-          join(resultDir, 'stand-in-reciprocal-delegation-evidence.json'),
-          JSON.stringify(reciprocalEvidence, null, 2)
-        )
-        reciprocalVerified = true
-      } finally {
-        await reciprocal.cleanup(reciprocalFixture).catch(error => {
-          if (reciprocalVerified) throw error
-          console.error('Reciprocal delegation fixture cleanup also failed', error)
-        })
-      }
-      let reverseVerified = false
-      try {
-        await reverseReciprocal.prepare(reciprocalFixture)
-        const address = await reverseReciprocal.startOwner(userId)
-        assert.equal(address.deviceId, CLOUD_DEVICE_ID)
-        assert.ok(address.taskId)
-        await reverseReciprocal.waitForDispatch(modelResponseTimeoutMs)
-        await reverseReciprocal.waitForBranchResults(modelResponseTimeoutMs)
-        await reverseReciprocal.waitForOwnerResult(modelResponseTimeoutMs)
-        const evidence = await reverseReciprocal.verify({
-          ...reciprocalVerification,
-          parent: address.taskId,
-        })
-        await writeFile(
-          join(resultDir, 'stand-in-reverse-reciprocal-delegation-evidence.json'),
-          JSON.stringify(evidence, null, 2)
-        )
-        reverseVerified = true
-      } finally {
-        await reverseReciprocal.cleanup(reciprocalFixture).catch(error => {
-          if (reverseVerified) throw error
-          console.error('Reverse reciprocal delegation fixture cleanup also failed', error)
-        })
-      }
+          try {
+            await control.command('waitFor', `${row}:enabled`, {
+              text: english ? 'In progress' : '进行中',
+              timeoutMs: modelResponseTimeoutMs,
+            })
+            await captureScreenshot(control, '02-role-running-on-assigned-device.png', ROOT)
+          } finally {
+            work.resolve()
+          }
+          return {
+            parent: `stand-in-chat-${userId}-primary`,
+            intermediate: taskId,
+            workerRoleId: roleId,
+          }
+        },
+        async waitForOwnerResult() {
+          await control.command('waitFor', CHAT, { text: FINAL, timeoutMs: modelResponseTimeoutMs })
+          assert.equal(workerTurns, 1)
+          assert.equal(deliveries, 1)
+        },
+      })
       await control.command('waitFor', `${row}:enabled`, {
         text: english ? 'Completed' : '已完成',
         timeoutMs: uiTimeoutMs,
@@ -600,34 +635,152 @@ export function createDesktopScenario({
       await control.command('navigate', 'body', { value: '/stand-in' })
       await control.command('clickWhenEnabled', PRIMARY)
       await control.command('waitFor', input, { visible: true, timeoutMs: uiTimeoutMs })
-      await cloud.restartCloudExecutor({
-        async beforeSpawn() {
-          await control.command('fill', input, { value: CANCEL_REQUEST })
+      const previousSettings = await cloud.runtimeSettings()
+      const previousPid = cloud.remoteExecutor.pid
+      try {
+        await cloud.updateRuntimeSettings({ max_concurrent_stand_in_tasks: 1 })
+        await click('stand-in-teams-open')
+        await click(`stand-in-team-open-${sourceTeam.id}`)
+        for (const [index, work] of TEAM_RESTART_WORK.entries()) {
+          await control.command('fill', input, { value: work.request })
           await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
-          await selectDelegation(
-            branch => branch.title === '核对下周一发布窗口',
-            '核对下周一发布窗口'
-          )
-          await control.command('waitFor', toggle, {
-            text: english ? 'Waiting for device' : '等待设备上线',
+          await control.command('waitFor', CHAT, {
+            text: work.accepted,
             timeoutMs: modelResponseTimeoutMs,
           })
-          await expandDelegation()
-          await control.command(
-            'clickWhenEnabled',
-            `${card} ${testId('stand-in-delegated-work-cancel-all')}`
+          if (index === 0) {
+            await storyUntil(
+              () => teamRestartModelCalls[0],
+              count => count === 1,
+              modelResponseTimeoutMs,
+              'Team blocker did not occupy the target slot'
+            )
+          }
+        }
+        const queuedId = teamRestartIds.get(1)
+        const sourceBranch = (await readTeamBranches()).items.find(
+          branch => branch.taskId === queuedId
+        )
+        assert.ok(sourceBranch?.root)
+        assert.equal(sourceBranch.deviceId, CLOUD_DEVICE_ID)
+        assert.equal(sourceBranch.parentTaskId, teamTaskId)
+        assert.equal(sourceBranch.attempt, 0)
+        const teamGrant = await reciprocalVerification.accountGrant(roleId)
+        assert.ok(teamGrant.taskPermissions, 'The Team specialist must have a saved account grant')
+        const commandId = `${queuedId}:create`
+        const receiptParams = { taskId: queuedId, commandId, userId }
+        const targetQueue = await withCloudRuntimeRequest(cloud, async request => {
+          const { task } = await request('runtime.tasks.get', { taskId: queuedId }, CLOUD_DEVICE_ID)
+          assert.equal(task.status, 'queued')
+          assert.equal(task.running, false)
+          assert.ok(task.queuePosition > 0)
+          assert.equal(task.runtimeHandle.origin.sourceTaskId, teamTaskId)
+          assert.deepEqual(task.runtimeHandle.taskPermissions, teamGrant.taskPermissions)
+          const receipt = await request(
+            'runtime.tasks.commands.get',
+            receiptParams,
+            CLOUD_DEVICE_ID
           )
-          await control.command(
-            'clickWhenEnabled',
-            testId('stand-in-delegated-work-confirm-cancel')
+          assert.equal(receipt.commandId, commandId)
+          assert.equal(receipt.state, 'queued')
+          assert.ok(receipt.commandFingerprint)
+          assert.equal(teamRestartModelCalls[1], 0)
+          return {
+            taskId: queuedId,
+            queuePosition: task.queuePosition,
+            workspacePath: task.workspacePath,
+            sourceBranch,
+            receipt,
+          }
+        })
+        await click('stand-in-back-to-assistants')
+        await click('stand-in-primary-open')
+        await cloud.restartCloudExecutor({
+          async beforeSpawn() {
+            assert.equal(teamRestartModelCalls[1], 0, 'Team child ran in the old target process')
+            releaseTeamSlot.resolve()
+            await control.command('fill', input, { value: CANCEL_REQUEST })
+            await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
+            await selectDelegation(
+              branch => branch.title === '核对下周一发布窗口',
+              '核对下周一发布窗口'
+            )
+            await control.command('waitFor', toggle, {
+              text: english ? 'Waiting for device' : '等待设备上线',
+              timeoutMs: modelResponseTimeoutMs,
+            })
+            await expandDelegation()
+            await control.command(
+              'clickWhenEnabled',
+              `${card} ${testId('stand-in-delegated-work-cancel-all')}`
+            )
+            await control.command(
+              'clickWhenEnabled',
+              testId('stand-in-delegated-work-confirm-cancel')
+            )
+            await control.command('waitFor', row, {
+              text: english ? 'Waiting for device to confirm cancellation' : '等待设备上线确认取消',
+              timeoutMs: uiTimeoutMs,
+            })
+            await captureScreenshot(control, '05-cancel-while-device-offline.png', ROOT)
+          },
+        })
+        const restartedPid = cloud.remoteExecutor.pid
+        assert.ok(restartedPid && restartedPid !== previousPid)
+        const resumed = await withCloudRuntimeRequest(cloud, request =>
+          storyUntil(
+            async () =>
+              (await request('runtime.tasks.get', { taskId: queuedId }, CLOUD_DEVICE_ID)).task,
+            task => task?.status === 'done' && Boolean(task.threadId),
+            modelResponseTimeoutMs,
+            'The admitted Team child did not finish on the restarted target'
           )
-          await control.command('waitFor', row, {
-            text: english ? 'Waiting for device to confirm cancellation' : '等待设备上线确认取消',
-            timeoutMs: uiTimeoutMs,
-          })
-          await captureScreenshot(control, '05-cancel-while-device-offline.png', ROOT)
-        },
-      })
+        )
+        assert.equal(resumed.taskId, queuedId)
+        assert.equal(resumed.workspacePath, targetQueue.workspacePath)
+        assert.deepEqual(resumed.runtimeHandle.taskPermissions, teamGrant.taskPermissions)
+        const receipt = await remote('runtime.tasks.commands.get', receiptParams)
+        assert.equal(receipt.commandId, commandId)
+        assert.equal(receipt.commandFingerprint, targetQueue.receipt.commandFingerprint)
+        assert.equal(receipt.acceptedAt, targetQueue.receipt.acceptedAt)
+        await storyUntil(
+          () => teamRestartDeliveries,
+          count => count === 1,
+          modelResponseTimeoutMs,
+          'The resumed target did not return exactly one original Team result'
+        )
+        assert.equal(teamRestartModelCalls[1], 1)
+        const completedBranch = await storyUntil(
+          async () => (await readTeamBranches()).items.find(branch => branch.taskId === queuedId),
+          branch => branch?.status === 'done',
+          modelResponseTimeoutMs,
+          'The source Team did not settle the original branch'
+        )
+        assert.equal(completedBranch.root, sourceBranch.root)
+        assert.equal(completedBranch.attempt, sourceBranch.attempt)
+        await writeFile(
+          join(resultDir, 'stand-in-team-target-queue-evidence.json'),
+          JSON.stringify(
+            {
+              previousPid,
+              restartedPid,
+              targetQueue,
+              taskPermissions: teamGrant.taskPermissions,
+              completedBranch,
+              resumed: { taskId: resumed.taskId, threadId: resumed.threadId, receipt },
+              executions: teamRestartModelCalls[1],
+              deliveries: teamRestartDeliveries,
+            },
+            null,
+            2
+          )
+        )
+      } finally {
+        releaseTeamSlot.resolve()
+        await cloud.updateRuntimeSettings({
+          max_concurrent_stand_in_tasks: previousSettings.max_concurrent_stand_in_tasks,
+        })
+      }
       await control.command('waitFor', row, {
         text: english ? 'Cancelled' : '已取消',
         timeoutMs: modelResponseTimeoutMs,
@@ -754,12 +907,31 @@ export function createDesktopScenario({
         text: TEAM_RESULT,
         timeoutMs: modelResponseTimeoutMs,
       })
-      const teamBranches = await rpc('runtime.stand_in.role_task.branches', {
-        userId,
-        taskId: `stand-in-team-chat-${userId}-${sourceTeam.id}-@primary`,
-      })
-      assert.ok(
-        teamBranches.items.some(branch => branch.taskId === teamChildId && branch.status === 'done')
+      const teamBranches = await readTeamBranches()
+      const resumedTeamBranch = teamBranches.items.find(branch => branch.taskId === teamChildId)
+      assert.equal(resumedTeamBranch?.status, 'done')
+      assert.equal(resumedTeamBranch.root, queuedTeamBranch.root)
+      assert.equal(resumedTeamBranch.attempt, queuedTeamBranch.attempt)
+      assert.equal(resumedTeamBranch.deviceId, queuedTeamBranch.deviceId)
+      assert.equal(resumedTeamBranch.parentTaskId, teamTaskId)
+      assert.equal(teamWorkerTurns, 1, 'Reconnecting must start the queued Team branch once')
+      assert.equal(teamDeliveries, 1, 'The Team must receive the original result once')
+      const { task: resumedTeamTask } = await remote('runtime.tasks.get', { taskId: teamChildId })
+      assert.equal(resumedTeamTask.taskId, teamChildId)
+      assert.ok(resumedTeamTask.threadId, 'The resumed branch must have a native thread')
+      await writeFile(
+        join(resultDir, 'stand-in-team-offline-queue-evidence.json'),
+        JSON.stringify(
+          {
+            queuedTeamBranch,
+            resumedTeamBranch,
+            threadId: resumedTeamTask.threadId,
+            teamWorkerTurns,
+            teamDeliveries,
+          },
+          null,
+          2
+        )
       )
       await withCloudRuntimeRequest(cloud, remoteRpc =>
         cloudTeam.verify({

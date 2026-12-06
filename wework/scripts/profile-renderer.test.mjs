@@ -2,8 +2,16 @@
 import { runInNewContext } from 'node:vm'
 import { expect, test } from 'vitest'
 import { formatRendererThreadTiming, installTurnUpdateProbe } from './profile-renderer.mjs'
-import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
-import { readRendererCatalogActivity } from './renderer-profile-diagnostics.mjs'
+import {
+  concurrentPercent,
+  parseCpuCounters,
+  peakTenSecondCpu,
+  peakTenSecondWindow,
+} from './profile-renderer-cpu.mjs'
+import {
+  readRendererCatalogActivity,
+  summarizeRendererGc,
+} from './renderer-profile-diagnostics.mjs'
 
 test('exports only allowlisted renderer trace timing and preserves missing thread duration', () => {
   const primary = { pid: 10, tid: 2 }
@@ -220,15 +228,43 @@ test('measures executor concurrency against the same windows as the renderer', (
 })
 
 test('uses full ten-second windows to measure the concurrent CPU peak', () => {
-  expect(
-    peakTenSecondCpu([
-      { time: 0, seconds: 10 },
-      { time: 5_000, seconds: 12.5 },
-      { time: 10_000, seconds: 13 },
-      { time: 15_000, seconds: 17.5 },
-    ])
-  ).toBe(50)
+  const samples = [
+    { time: 0, seconds: 10 },
+    { time: 5_000, seconds: 12.5 },
+    { time: 10_000, seconds: 13 },
+    { time: 15_000, seconds: 17.5 },
+  ]
+  expect(peakTenSecondCpu(samples)).toBe(50)
+  expect(peakTenSecondWindow(samples)).toEqual({
+    start: samples[1],
+    end: samples[3],
+    percent: 50,
+  })
   expect(() => peakTenSecondCpu([{ time: 0, seconds: 10 }])).toThrow('ten-second CPU window')
+})
+
+test('attributes contained GC CPU to the measured peak without double-counting nested spans', () => {
+  const trace = {
+    traceDataLoss: false,
+    lostEvents: 0,
+    traceEvents: [
+      { pid: 10, tid: 2, ph: 'X', ts: 4_500, dur: 2_000, tts: 5, tdur: 800 },
+      { pid: 10, tid: 2, ph: 'X', ts: 4_700, dur: 1_000, tts: 50, tdur: 600 },
+      { pid: 10, tid: 3, ph: 'X', ts: 4_500, dur: 1_000, tts: 5, tdur: 500 },
+      { pid: 10, tid: 3, ph: 'X', ts: 6_000, dur: 300, tdur: 100 },
+      { pid: 10, tid: 2, ph: 'X', ts: 6_600, dur: 600, tts: 900, tdur: 500 },
+    ],
+  }
+  const peak = { start: { atUnixMs: 103 }, end: { atUnixMs: 106 } }
+  expect(summarizeRendererGc(trace, peak, 100, 108, { start: 1_000, end: 9_002 })).toEqual({
+    fullyContainedGcCpuMs: 1.3,
+    boundaryEvents: 1,
+    eventsWithoutThreadTime: 1,
+    traceCoversWindow: true,
+    clockDeltaMs: 0.002,
+    traceDataLoss: false,
+    lostEvents: 0,
+  })
 })
 
 test('attributes a main-thread long task to the matching native turn update', async () => {

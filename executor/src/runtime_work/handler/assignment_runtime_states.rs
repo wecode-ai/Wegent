@@ -126,7 +126,7 @@ impl RuntimeWorkRpcHandler {
         let connection = self.backend_connection_snapshot()?.ok_or_else(|| {
             AppIpcError::new("cloud_unavailable", "Cloud connection is unavailable")
         })?;
-        let owner = Self::connected_runtime_user(&connection).await?;
+        let owner = self.connected_runtime_user(&connection).await?;
         if context["userId"].as_i64() != Some(owner) {
             self.log_stand_in_decision(
                 context,

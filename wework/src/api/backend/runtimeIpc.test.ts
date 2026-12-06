@@ -107,4 +107,43 @@ describe('desktop runtime IPC adapter', () => {
       vi.unstubAllEnvs()
     }
   })
+
+  it('loses an acknowledgement only after the Socket operation succeeds', async () => {
+    vi.stubEnv('VITE_WEWORK_E2E', 'true')
+    try {
+      const result = { accepted: true, taskId: 'task-1' }
+      const request = vi.fn().mockResolvedValue(result)
+      vi.mocked(createSharedCloudRuntimeIpcClient).mockReturnValueOnce({
+        request,
+        subscribe: vi.fn(),
+        reconnect: vi.fn(),
+        dispose: vi.fn(),
+      })
+      const client = createCloudRuntimeIpcClient({
+        socketBaseUrl: 'https://cloud.example.com',
+        socketPath: '/socket.io',
+        token: 'desktop-token',
+      })
+      const method = 'runtime.tasks.send'
+      const params = { taskId: 'task-1' }
+      armRuntimeTransportGate({
+        id: 'lost-cloud-ack',
+        kind: 'response',
+        name: method,
+        drop: true,
+      })
+
+      await expect(client.request(method, params, 'cloud-device')).rejects.toThrow(
+        `${method} timed out`
+      )
+      expect(request).toHaveBeenCalledExactlyOnceWith(method, params, 'cloud-device', undefined)
+      expect(readRuntimeTransportGate('lost-cloud-ack')).toMatchObject({
+        dropped: true,
+        value: { params, result, deviceId: 'cloud-device' },
+      })
+    } finally {
+      resetRuntimeTransportGates()
+      vi.unstubAllEnvs()
+    }
+  })
 })

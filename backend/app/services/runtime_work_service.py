@@ -949,6 +949,11 @@ async def _dispatch_runtime_send(
             timeout_seconds=RUNTIME_SEND_TIMEOUT_SECONDS,
             allow_app_device_task_messaging=allow_app_device_task_messaging,
             via_control_task=via_control_task,
+            **(
+                {"compiled_continuation": True}
+                if request.request_user_input_response is None
+                else {}
+            ),
         )
     except RuntimeRpcError as exc:
         raise HTTPException(

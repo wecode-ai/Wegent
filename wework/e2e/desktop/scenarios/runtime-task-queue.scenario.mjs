@@ -4,12 +4,15 @@ import {
   verifyBackgroundConversationQueues,
   waitForRequestCount,
   verifyCapacityBlockedQueueActions,
+  verifyQueuedWorktreeStartsWhenSlotOpens,
   verifyRuntimeQueuePriority,
+  verifyQueueStaysBlockedAtCapacity,
 } from '../modules/runtime-queue-controls.mjs'
 import { createConcurrencyExecutionVerification } from '../modules/runtime-concurrency-execution.mjs'
 import { createGoalConcurrencyVerification } from '../modules/runtime-goal-concurrency.mjs'
 import { createBoardRefreshVerification } from '../modules/board-refresh-isolation.mjs'
 import { verifyIndependentConcurrencySettings } from '../modules/runtime-concurrency-settings.mjs'
+import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readRequestBody } from '../modules/response-protocol.mjs'
 import assert from 'node:assert/strict'
 import { access } from 'node:fs/promises'
@@ -391,23 +394,27 @@ export function createDesktopScenario({
 
       releases.get(PROMPTS.first)?.()
       await new Promise(resolve => setTimeout(resolve, 500))
-      assert.equal(
-        requests.length,
-        2,
-        'Completing one overcommitted task incorrectly released another queued task'
-      )
-      releases.get(PROMPTS.third)?.()
-      await waitForRequestCount(requests, 3, uiTimeoutMs)
-      assert.deepEqual(
-        requests,
-        [PROMPTS.first, PROMPTS.third, PROMPTS.second],
-        'The reordered queue did not determine the next execution order'
-      )
-      assert.equal(
-        await pathExists(queuedWorktreePath),
-        true,
-        'The queued worktree was not created after the task acquired a concurrency slot'
-      )
+      await verifyQueueStaysBlockedAtCapacity({
+        readCapacity: async () =>
+          (await requestExecutor(control, 'runtime.capacity.get', {}, uiTimeoutMs)).categories
+            .personal,
+        readModelCount: () => requests.length,
+        expectedModelCount: 2,
+        remainingTaskId: third.taskId,
+        timeoutMs: uiTimeoutMs,
+      })
+      await verifyQueuedWorktreeStartsWhenSlotOpens({
+        releaseRunningTask: () => releases.get(PROMPTS.third)?.(),
+        async waitForQueuedModelRequest() {
+          await waitForRequestCount(requests, 3, uiTimeoutMs)
+          assert.deepEqual(
+            requests,
+            [PROMPTS.first, PROMPTS.third, PROMPTS.second],
+            'The reordered queue did not determine the next execution order'
+          )
+        },
+        worktreeExists: () => pathExists(queuedWorktreePath),
+      })
       releases.get(PROMPTS.second)?.()
       await control.command('click', `${sidebarSelector} [data-testid="${second.rowTestId}"]`)
       await control.command(
@@ -596,7 +603,13 @@ export function createDesktopScenario({
     },
 
     diagnostics() {
-      return { active, requests, cancelledRequests, goalConcurrency: goalConcurrency.diagnostics() }
+      return {
+        active,
+        requests,
+        cancelledRequests,
+        ownerConcurrency: ownerConcurrency.diagnostics(),
+        goalConcurrency: goalConcurrency.diagnostics(),
+      }
     },
   }
 }

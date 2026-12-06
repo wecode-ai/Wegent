@@ -184,10 +184,17 @@ impl RuntimeWorkRpcHandler {
 
         if !intent["sourceRoute"].is_null() {
             let connection = self.require_runtime_connection()?;
-            if Self::connected_runtime_user(&connection).await? != user
+            if self.connected_runtime_user(&connection).await? != user
                 || intent["backendUrl"] != connection.backend_url
                 || intent["sourceRoute"] != self.cloud_device_id()?
             {
+                return Err(denied());
+            }
+        }
+        if super::has_bound_role_grant(&intent) {
+            let connection = self.require_runtime_connection()?;
+            self.verify_role_grant_connection(&connection, user).await?;
+            if !self.role_grant_is_authorized(actor, &intent) {
                 return Err(denied());
             }
         }
@@ -229,28 +236,8 @@ impl RuntimeWorkRpcHandler {
                     .map_err(settings_error)?;
             }
         }
-        let prepared = if intent["sourceRoute"].is_null() && intent["dependsOn"].is_null() {
-            let mut attempt = RoleAttemptInput {
-                user,
-                attempt: Some(next),
-                retrying: false,
-                role_directory: &actor.runtime_handle["executionRequest"]["standInDelegation"]
-                    ["roleDirectory"],
-                evidence: &Value::Null,
-            }
-            .prepare(&intent, role);
-            if role["id"] == "@primary" {
-                attempt.delegation["readSources"] = intent["readSources"].clone();
-            }
-            Some(
-                self.prepare_delegated_turn(attempt.args.as_ref(), id, role, attempt.delegation)
-                    .await?,
-            )
-        } else {
-            None
-        };
-        // Release the queue and lifecycle guards before entering the scheduler.
-        // The local delegation caller retains its processing guard through the outcome write.
+        // Commit the same continuation receipt before either device prepares
+        // execution. Preparation errors belong to the newly admitted attempt.
         let (row, replayed) = self
             .with_current_delegation_command(actor, caller_command, later_message, || {
                 store.continue_stand_in_role_request(
@@ -262,22 +249,44 @@ impl RuntimeWorkRpcHandler {
                 )
             })
             .await?;
-        if let Some(payload) = prepared.filter(|_| !replayed) {
-            let result = self
-                .send_prepared_role_attempt(&row["intent"], payload, next)
-                .await;
+        let admitted_intent = &row["intent"];
+        if !replayed
+            && admitted_intent["sourceRoute"].is_null()
+            && admitted_intent["dependsOn"].is_null()
+        {
+            let mut prepared = RoleAttemptInput {
+                user,
+                attempt: Some(next),
+                retrying: false,
+                role_directory: &actor.runtime_handle["executionRequest"]["standInDelegation"]
+                    ["roleDirectory"],
+                evidence: &Value::Null,
+            }
+            .prepare(admitted_intent, role);
+            if role["id"] == "@primary" {
+                prepared.delegation["readSources"] = admitted_intent["readSources"].clone();
+            }
+            let result = match self
+                .prepare_delegated_turn(prepared.args.as_ref(), id, role, prepared.delegation)
+                .await
+            {
+                Ok(payload) => {
+                    self.send_prepared_role_attempt(admitted_intent, payload, next)
+                        .await
+                }
+                Err(error) => Err(error),
+            };
             self.record_local_role_attempt_outcome(
                 store,
                 id,
                 user,
                 next,
-                &row["intent"],
+                admitted_intent,
                 result
                     .as_ref()
                     .map(|_| ())
                     .map_err(|error| error.code.as_str()),
             )?;
-            result?;
         }
         Ok(self.role_submission_response(user, id, &row, replayed))
     }

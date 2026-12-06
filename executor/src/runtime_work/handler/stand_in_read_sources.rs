@@ -432,6 +432,150 @@ mod tests {
         }
     }
 
+    async fn complete_first_attempt(handler: &RuntimeWorkRpcHandler, child: &StandInMcpIdentity) {
+        assert!(handler.remove_queued_turn(&child.task_id).await.unwrap());
+        handler
+            .store
+            .update_task(&child.task_id, |link| {
+                super::super::execution_control::settle_local_execution_link(
+                    link,
+                    Some("child-thread".into()),
+                    "done",
+                );
+                link.runtime_handle["standInResultReceipt"] = json!(
+                    super::super::stand_in_task_results::stand_in_result_command(
+                        link,
+                        link.completed_at.unwrap(),
+                        "done",
+                    )
+                );
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn local_continuation_keeps_a_replayable_receipt_when_model_preparation_fails() {
+        let _lock = crate::test_env::lock();
+        let (root, handler, parent, source) = fixture();
+        let _homes = ["WEGENT_EXECUTOR_HOME", "WEGENT_CODEX_HOME"]
+            .map(|key| super::super::tests::ScalarEnv::set(key, root.path().to_str().unwrap()));
+        let _workspace = super::super::tests::ScalarEnv::set(
+            "WEGENT_STANDALONE_WORKSPACE_ROOT",
+            root.path().to_str().unwrap(),
+        );
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let child = create(&handler, &parent, &source).await;
+                complete_first_attempt(&handler, &child).await;
+                handler
+                    .store
+                    .update_task(&child.task_id, |link| {
+                        link.runtime_handle["executionRequest"]["submittedModelBinding"] =
+                            json!({"kind": "submitted_interface"});
+                    })
+                    .unwrap();
+                let args = json!({
+                    "taskId":child.task_id,
+                    "requestId":"continue-without-credentials",
+                    "message":"Continue",
+                });
+                let caller = Some("owner-read-request");
+                let processing =
+                    handler.task_send_gate(&format!("stand-in-processing:{}", parent.user));
+                let recovery = processing.lock().await;
+                let continuation = handler.stand_in_task_operation_from_command(
+                    parent.clone(),
+                    "continue_task",
+                    args.clone(),
+                    caller,
+                );
+                tokio::pin!(continuation);
+                assert!(futures_util::poll!(&mut continuation).is_pending());
+                let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+                let before = store
+                    .stand_in_role_request(&child.task_id, parent.user)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(before["attempt"], 0);
+                drop(recovery);
+                let accepted = continuation.await.unwrap();
+                assert_eq!(accepted["accepted"], true);
+                assert_eq!(accepted["attempt"], 1);
+                let replay = handler
+                    .stand_in_task_operation_from_command(
+                        parent.clone(),
+                        "continue_task",
+                        args,
+                        caller,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(replay["alreadyAccepted"], true);
+                assert_eq!(replay["accepted"], false);
+                assert_eq!(replay["attempt"], 1);
+                assert_eq!(replay["errorCode"], "RUNNER_MODEL_UNAVAILABLE");
+                let load_attempt = || {
+                    store
+                        .stand_in_role_request(&child.task_id, child.user)
+                        .unwrap()
+                        .unwrap()
+                };
+                let failed = load_attempt();
+                handler
+                    .publish_role_dispatch_failure(&store, child.user, &child.task_id, &failed)
+                    .await
+                    .unwrap();
+                let waiting = load_attempt();
+                assert_eq!(waiting["resultStatus"], "waiting_for_parent");
+                assert!(waiting["resultReceipt"].is_null());
+                let parent_id = &parent.task_id;
+                handler
+                    .store
+                    .update_task(parent_id, |link| {
+                        super::super::execution_control::settle_local_execution_link(
+                            link,
+                            Some("parent-thread".into()),
+                            "done",
+                        );
+                    })
+                    .unwrap();
+                for _ in 0..2 {
+                    handler
+                        .publish_role_dispatch_failure(&store, child.user, &child.task_id, &failed)
+                        .await
+                        .unwrap();
+                }
+                let published = load_attempt();
+                assert_eq!(published["resultStatus"], "failed");
+                let receipt = published["resultReceipt"].as_str().unwrap();
+                assert!(handler
+                    .parent_role_result_receipt(parent_id, child.user, receipt)
+                    .await
+                    .unwrap()
+                    .is_some());
+                let queued_results = {
+                    let scheduler = handler.turn_scheduler.lock().unwrap();
+                    scheduler
+                        .queued_turns
+                        .iter()
+                        .filter(|turn| {
+                            turn.local_task_id == *parent_id
+                                && turn.request.extra["runtime_command_id"] == receipt
+                        })
+                        .count()
+                };
+                assert_eq!(queued_results, 1);
+                handler
+                    .codex_app_server
+                    .request("test/stop", json!({}))
+                    .await
+                    .unwrap();
+            });
+    }
+
     #[test]
     fn native_create_captures_only_selected_refs_and_never_inherits_new_connections() {
         let _lock = crate::test_env::lock();
@@ -503,17 +647,7 @@ mod tests {
         );
         // The fixture never runs Codex. Settle attempt zero and acknowledge
         // its result before asking the real scheduler to admit the followup.
-        assert!(handler.remove_queued_turn(&child.task_id).await.unwrap());
-        handler.store.update_task(&child.task_id, |link| {
-            super::super::execution_control::settle_local_execution_link(
-                link, Some("child-thread".into()), "done",
-            );
-            link.runtime_handle["standInResultReceipt"] = json!(
-                super::super::stand_in_task_results::stand_in_result_command(
-                    link, link.completed_at.unwrap(), "done",
-                )
-            );
-        }).unwrap();
+        complete_first_attempt(&handler, &child).await;
         let continued = handler.stand_in_task_operation_from_command(
             parent, "continue_task",
             json!({"taskId":child.task_id,"requestId":"same-scope","message":"Continue the same scope"}),

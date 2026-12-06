@@ -40,6 +40,8 @@ pub trait PlatformTurn: Send + Sync {
 pub type SocketConnectionBinding = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
 pub trait RuntimeWorkHandler: Send + Sync {
+    fn backend_connection_changed(&self) {}
+
     fn handle_socket_role_result_ready(
         &self,
         _payload: Value,
@@ -52,6 +54,22 @@ pub trait RuntimeWorkHandler: Send + Sync {
     }
 
     fn handle_runtime_rpc<'a>(&'a self, data: Value) -> BoxFuture<'a, Result<Value, AppIpcError>>;
+
+    fn handle_app_runtime_rpc<'a>(
+        &'a self,
+        data: Value,
+    ) -> BoxFuture<'a, Result<Value, AppIpcError>> {
+        self.handle_runtime_rpc(data)
+    }
+
+    fn handle_socket_runtime_rpc<'a>(
+        &'a self,
+        data: Value,
+        _backend_url: String,
+        _binding: SocketConnectionBinding,
+    ) -> BoxFuture<'a, Result<Value, AppIpcError>> {
+        self.handle_runtime_rpc(data)
+    }
 
     fn running_platform_task_ids(&self, _scope: &str) -> Vec<String> {
         Vec::new()

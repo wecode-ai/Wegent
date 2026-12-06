@@ -9,6 +9,9 @@ import { createDesktopScenario as createArchivedForkCleanup } from '../scenarios
 import { createDesktopScenario as createArchivedWorktreeCleanup } from '../scenarios/archived-worktree-cleanup.scenario.mjs'
 import { createGoalResumeRouteStory } from '../scenarios/goal-resume-route.scenario.mjs'
 import { createDesktopScenario as createGoalNativeCommand } from '../scenarios/goal-native-command.scenario.mjs'
+import { createGoalConcurrencyVerification } from './runtime-goal-concurrency.mjs'
+import { createConcurrencyExecutionVerification } from './runtime-concurrency-execution.mjs'
+import { createBoardRefreshVerification } from './board-refresh-isolation.mjs'
 import { createDesktopScenario as createMcpResumeRecovery } from '../scenarios/mcp-resume-recovery.scenario.mjs'
 import { createDesktopScenario as createMcpApps } from '../scenarios/mcp-apps.scenario.mjs'
 import { createDesktopScenario as createInputAnswerPersistence } from '../scenarios/runtime-input-answer-persistence.scenario.mjs'
@@ -60,6 +63,7 @@ import { verifyCloudFileChunkIntegrity } from './workspace-file-chunks-flow.mjs'
 import { verifyCloudGitReview } from './workspace-git-review-flow.mjs'
 import { verifyCloudConversationMenu } from './conversation-menu-flow.mjs'
 import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
+import { handleEmptyReplyPrediction, readRequestBody } from './response-protocol.mjs'
 import {
   createCloudAttachmentVerification,
   readCloudProjectTask,
@@ -983,6 +987,52 @@ async function verifyCloudCheckpoint({
       control.setDesktopScenario(desktopScenario)
     }
   }
+  async function verifyOwnedRuntimeScenario(name, scenario) {
+    const owner = await fetchJson(`${cloudEnvironment.backendUrl}/api/users/me`, {
+      headers: { Authorization: `Bearer ${cloudEnvironment.authToken}` },
+    })
+    assert.ok(
+      Number.isInteger(owner.id) && owner.id > 0,
+      'The Cloud Runtime fixture needs its owner'
+    )
+    let passed = false
+    try {
+      await withCloudRuntimeRequest(cloudEnvironment, request =>
+        withScenario(
+          {
+            async handleHttp(request, response, url) {
+              if (
+                request.method !== 'POST' ||
+                !['/responses', '/v1/responses'].includes(url.pathname)
+              ) {
+                return false
+              }
+              return scenario.handleBody(await readRequestBody(request), response)
+            },
+          },
+          () =>
+            scenario.verify(control, {
+              request: (method, params) => request(method, params, CLOUD_DEVICE_ID),
+              userId: owner.id,
+            })
+        )
+      )
+      passed = true
+    } finally {
+      scenario.cleanup()
+      await writeFile(
+        join(resultDir, `cloud-${name}.json`),
+        JSON.stringify(
+          { deviceId: CLOUD_DEVICE_ID, userId: owner.id, passed, ...scenario.diagnostics() },
+          null,
+          2
+        )
+      ).catch(error => {
+        if (passed) throw error
+        console.error(`Failed to write Cloud ${name} evidence`, error)
+      })
+    }
+  }
   switch (checkpoint) {
     case 'cloud-git-worktree':
     case 'cloud-worktree-capability':
@@ -1000,6 +1050,39 @@ async function verifyCloudCheckpoint({
         setPhase,
         workspacePath,
       })
+      if (checkpoint === 'cloud-worktree-queued-cancel') {
+        setPhase('cloud-owner-concurrency')
+        await verifyOwnedRuntimeScenario(
+          'owner-concurrency',
+          createConcurrencyExecutionVerification({
+            workspacePath,
+            uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+            submittedModelServerUrl: cloudEnvironment.modelServerUrl,
+          })
+        )
+        setPhase('cloud-board-refresh-isolation')
+        await verifyOwnedRuntimeScenario(
+          'board-refresh-isolation',
+          createBoardRefreshVerification({
+            workspacePath,
+            resultDir,
+            uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+            cloud: {
+              deviceId: CLOUD_DEVICE_ID,
+              executorHome: dirname(cloudEnvironment.remoteCodexHome),
+              createProject: name =>
+                fetchJson(`${cloudEnvironment.backendUrl}/api/v1/cloud-projects`, {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${cloudEnvironment.authToken}`,
+                    'Content-Type': 'application/json',
+                  },
+                  body: JSON.stringify({ name, project_key: 'BRI' }),
+                }),
+            },
+          })
+        )
+      }
       if (checkpoint === 'cloud-worktree-archive-restore') {
         await withCloudRuntimeRequest(cloudEnvironment, async request => {
           const rpc = (method, params) => request(method, params, CLOUD_DEVICE_ID)
@@ -1171,6 +1254,11 @@ async function verifyCloudCheckpoint({
         })
         await withScenario(nativeCommand, () => nativeCommand.verify(control))
       })
+      setPhase('cloud-goal-concurrency')
+      await verifyOwnedRuntimeScenario(
+        'goal-concurrency',
+        createGoalConcurrencyVerification({ workspacePath, uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+      )
       return
     }
     case 'supervisor-lifecycle':
@@ -1325,8 +1413,6 @@ async function verifyCloudCheckpoint({
         verifyBackgroundConversationQueues,
         waitForRequestCount,
       } = await import('./runtime-queue-controls.mjs')
-      const { handleEmptyReplyPrediction, readRequestBody } =
-        await import('./response-protocol.mjs')
       const sourcePrompt = 'QUEUE_CLOUD_SOURCE_WEWORK_DESKTOP_E2E'
       const queueModel = createHeldQueueModel({
         sourcePrompt,

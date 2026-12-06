@@ -68,8 +68,10 @@ export function createStandInAssignmentFirstReview(workspacePath) {
     reviewApproval(body) {
       if (!active) return null
       if (active.commandMode) {
+        const input = JSON.stringify(body.input ?? [])
         assert.ok(
-          !JSON.stringify(body.input ?? []).includes(active.proofName),
+          !input.includes(active.proofName) &&
+            (!active.forbiddenName || !input.includes(active.forbiddenName)),
           `${active.commandMode} must not invoke the AI reviewer`
         )
         return null
@@ -97,6 +99,45 @@ export function createStandInAssignmentFirstReview(workspacePath) {
       if (!active || ['prewarm', 'compaction'].includes(codexRequestKind(body))) return null
       const latest = latestModelInputText(body)
       if (active.commandMode) {
+        if (active.commandMode === 'read-only') {
+          const denied = accountCommandResult(body.input, active.outsideCall)
+          if (denied?.sessionId)
+            return shellCommandPollResponse(body, denied.pollId, denied.sessionId)
+          if (denied) {
+            assert.match(denied.output, /denied|not permitted|read.only|reject|not authorized/i)
+            active.writeDenied = true
+            return [assistantMessage(commandModeCompletion)]
+          }
+          const read = accountCommandResult(body.input, active.callId)
+          if (read?.sessionId)
+            return shellCommandPollResponse(body, read.pollId, read.sessionId)
+          if (read) {
+            assert.match(read.output, /^(?:Process exited with code 0|Exit code: 0)\r?$/m)
+            assert.ok(
+              read.output.includes(proofContents),
+              'Read-only Issue must read the real proof file'
+            )
+            active.cwd = read.output.match(/^WEWORK_E2E_CWD=(.+)$/m)?.[1].trim()
+            assert.ok(active.cwd && isAbsolute(active.cwd), 'The native read must report its cwd')
+            active.proofRead = true
+            return shellCommandResponse(
+              body,
+              active.outsideCall,
+              readOnlyProofCommand(active.forbiddenName, 'write')
+            )
+          }
+          if (active.issued || !latest.includes(active.marker)) return null
+          active.issued = true
+          const cwdMarker =
+            process.platform === 'win32'
+              ? `Write-Output ('WEWORK_E2E_CWD=' + (Get-Location).Path);`
+              : `printf 'WEWORK_E2E_CWD=%s\\n' "$(pwd -P)";`
+          return shellCommandResponse(
+            body,
+            active.callId,
+            `${cwdMarker} ${readOnlyProofCommand(active.proofFile, 'read')}`
+          )
+        }
         if (active.commandMode === 'workspace-write') {
           const denied = accountCommandResult(body.input, active.outsideCall)
           if (denied?.sessionId)
@@ -291,10 +332,11 @@ export function createStandInAssignmentFirstReview(workspacePath) {
           userId,
           settings: { ...initial, roles: [...initial.roles, role] },
         })
-        for (const commandMode of ['manual', 'automatic', 'workspace-write']) {
+        for (const commandMode of ['manual', 'automatic', 'workspace-write', 'read-only']) {
           const workspaceWrite = commandMode === 'workspace-write'
-          const grant = workspaceWrite
-            ? { permissionMode: 'workspace-write' }
+          const readOnly = commandMode === 'read-only'
+          const grant = workspaceWrite || readOnly
+            ? { permissionMode: commandMode }
             : { permissionMode: 'full-access', commandApproval: commandMode }
           await updateIssueAssistantDefinitions(request, [
             { ...role, executionDeviceId: deviceId, taskPermissions: grant },
@@ -312,6 +354,11 @@ export function createStandInAssignmentFirstReview(workspacePath) {
               proofName: basename(proofPath),
               marker: `${marker}_COMMAND_MODE_${label}_${commandMode}`,
               callId: `command-mode-${label}-${commandMode}`,
+              ...(readOnly && {
+                proofFile,
+                forbiddenName: `read-only-write-${basename(proofPath)}.txt`,
+                outsideCall: `read-only-write-${label}`,
+              }),
               ...(workspaceWrite && {
                 insideName: `workspace-write-${basename(proofPath)}.txt`,
                 outsideFile: join(proofPath, 'outside-write.txt'),
@@ -357,6 +404,36 @@ export function createStandInAssignmentFirstReview(workspacePath) {
               )
               await control.command('waitFor', question, { visible: false })
             }
+            if (readOnly) {
+              const probe = await until(
+                readTask,
+                task => {
+                  assert.notEqual(task?.status, 'failed', `${label} read-only assignment failed`)
+                  if (task?.interactionStatus === 'waitingForUserInput' || task?.status === 'done')
+                    return task
+                  return null
+                },
+                modelResponseTimeoutMs,
+                `${label} read-only assignment must reach its native write probe`
+              )
+              assert.equal(active.proofRead, true, 'The read must succeed without escalation')
+              if (probe.interactionStatus === 'waitingForUserInput') {
+                await control.command('activateSystemNotification', 'body', {
+                  value: `wework://tasks/${[deviceId, binding.task_id].map(encodeURIComponent).join('/')}`,
+                })
+                const question = '[data-testid="request-user-input-question-__codex_approval"]'
+                await control.command('waitFor', question, {
+                  text: active.forbiddenName,
+                  timeoutMs: uiTimeoutMs,
+                })
+                await control.command(
+                  'clickElementWithText',
+                  '[data-testid^="request-user-input-option-__codex_approval-"]',
+                  { text: '拒绝', visible: true, timeoutMs: uiTimeoutMs }
+                )
+                await control.command('waitFor', question, { visible: false })
+              }
+            }
             const task = await until(
               readTask,
               task => {
@@ -373,6 +450,7 @@ export function createStandInAssignmentFirstReview(workspacePath) {
             assert.deepEqual(task.runtimeHandle.taskPermissions, grant)
             assert.ok(task.threadId)
             if (pending) assert.equal(task.threadId, pending.threadId)
+            let deniedWrite
             if (workspaceWrite) {
               assert.ok(active.cwd)
               const insideFile = join(active.cwd, active.insideName)
@@ -383,6 +461,18 @@ export function createStandInAssignmentFirstReview(workspacePath) {
               await rm(insideFile)
               await assert.rejects(access(active.outsideFile), { code: 'ENOENT' })
               assert.equal(await readFile(proofFile, 'utf8'), proofContents)
+            } else if (readOnly) {
+              assert.equal(active.proofRead, true)
+              assert.equal(active.writeDenied, true)
+              assert.equal(await readFile(proofFile, 'utf8'), proofContents)
+              const cwd = await realpath(active.cwd)
+              const taskWorkspace = await realpath(task.workspacePath)
+              deniedWrite = join(cwd, active.forbiddenName)
+              assert.ok(
+                containsPath(taskWorkspace, deniedWrite),
+                'The write probe must target the task workspace'
+              )
+              await assert.rejects(access(deniedWrite), { code: 'ENOENT' })
             } else {
               await assert.rejects(access(proofPath), { code: 'ENOENT' })
             }
@@ -419,6 +509,7 @@ export function createStandInAssignmentFirstReview(workspacePath) {
               taskId: binding.task_id,
               threadId: task.threadId,
               issueId: issue.id,
+              ...(readOnly && { verifiedRead: proofFile, deniedWrite }),
               ...(workspaceWrite && {
                 workspace: active.cwd,
                 allowedWrite: active.insideName,

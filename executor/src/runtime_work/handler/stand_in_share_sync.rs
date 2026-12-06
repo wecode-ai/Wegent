@@ -21,7 +21,7 @@ impl RuntimeWorkRpcHandler {
         }) else {
             return Ok(());
         };
-        let user = Self::connected_runtime_user(&connection).await?;
+        let user = self.connected_runtime_user(&connection).await?;
         let backend = connection.backend_url.as_str();
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         for receipt in store

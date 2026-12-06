@@ -3,6 +3,7 @@ use super::super::runtime_owner::runtime_user;
 use super::super::stand_in::settings_error;
 use super::super::stand_in_role_dependencies::role_settings_changed;
 use super::super::stand_in_role_results::matches_role_reply;
+use super::super::stand_in_task_permissions::InitialStandInPermissions;
 use super::super::stand_in_tasks::required;
 use super::*;
 
@@ -38,7 +39,7 @@ impl RuntimeWorkRpcHandler {
         if connection.auth_token.is_empty() || connection.backend_url.is_empty() {
             return Ok(());
         }
-        let user = Self::connected_runtime_user(&connection).await?;
+        let user = self.connected_runtime_user(&connection).await?;
         let gate = self.task_send_gate(&format!("stand-in-role-relay:{user}"));
         let _guard = gate.lock().await;
         if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
@@ -183,9 +184,6 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let user = runtime_user(payload)?;
         let connection = self.require_runtime_connection()?;
-        if Self::connected_runtime_user(&connection).await? != user {
-            return Err(denied());
-        }
         let id = required(payload, "taskId")?;
         let intent = &payload["intent"];
         let attempt = payload["attempt"].as_u64().unwrap_or(0);
@@ -199,6 +197,14 @@ impl RuntimeWorkRpcHandler {
         let needs_new_grant = intent["followupRequestId"].is_null()
             && intent["execution"].get("projectSpace").is_none()
             && self.local_task_link(id).is_none();
+        let connection = if has_bound_role_grant(intent) {
+            self.verify_role_grant_connection(&connection, user).await?
+        } else {
+            if self.connected_runtime_user(&connection).await? != user {
+                return Err(denied());
+            }
+            connection
+        };
         let grant = if needs_new_grant {
             self.verified_account_role_permissions_on(&connection, role_id)
                 .await
@@ -303,7 +309,13 @@ impl RuntimeWorkRpcHandler {
                 &role,
                 None,
                 if needs_new_grant && (primary_task || verified["roleGrantAuthorized"] == true) {
-                    AssistantPermissionAuthority::Resolved(Some(grant?.unwrap_or_default()))
+                    AssistantPermissionAuthority::Resolved(Some(
+                        InitialStandInPermissions::from_backend(
+                            grant?.unwrap_or_default(),
+                            user,
+                            &connection.backend_url,
+                        ),
+                    ))
                 } else {
                     AssistantPermissionAuthority::SourcePolicy
                 },
@@ -330,16 +342,37 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: &Value,
     ) -> Result<Value, AppIpcError> {
+        let issue_budget = role_issue_budget(payload["issueGrantTimeoutMs"].as_u64());
+        issue_budget
+            .read(
+                &self.device_id,
+                "verify_remote_role_task",
+                self.verify_remote_role_task_within(payload, issue_budget),
+            )
+            .await
+    }
+
+    async fn verify_remote_role_task_within(
+        &self,
+        payload: &Value,
+        issue_budget: ReadBudget,
+    ) -> Result<Value, AppIpcError> {
         let user = runtime_user(payload)?;
         let connection = self.require_runtime_connection()?;
-        if Self::connected_runtime_user(&connection).await? != user {
-            return Err(denied());
-        }
         let id = required(payload, "taskId")?;
         let intent = &payload["intent"];
         validate_remote_intent(intent, id)?;
         let source = intent["sourceTaskId"].as_str().ok_or_else(denied)?;
         let cancelling = payload["cancel"] == true;
+        let bound_grant = has_bound_role_grant(intent) && !cancelling;
+        let connection = if bound_grant {
+            self.verify_role_grant_connection(&connection, user).await?
+        } else {
+            if self.connected_runtime_user(&connection).await? != user {
+                return Err(denied());
+            }
+            connection
+        };
         let actor = self
             .local_task_link(source)
             .filter(|link| {
@@ -451,9 +484,33 @@ impl RuntimeWorkRpcHandler {
             .collect::<Vec<_>>();
         let evidence = &request["dependencyEvidence"];
         let retrying = role_request_is_retry(&request);
+        let role_grant_authorized = self.role_grant_is_authorized(&actor, intent);
+        if bound_grant && !role_grant_authorized {
+            return Ok(json!({"verified":false}));
+        }
+        Box::pin(self.revalidate_issue_grant_within(&actor, intent, issue_budget)).await?;
+        if bound_grant || issue_delegation {
+            let current = store
+                .matching_stand_in_role_request(id, user, intent, Some(false))
+                .map_err(settings_error)?;
+            let source_is_current = self.local_task_link(source).is_some_and(|current| {
+                current.runtime_handle["origin"] == actor.runtime_handle["origin"]
+                    && !matches!(current.status.as_str(), "archived" | "cancelled")
+            });
+            if self.backend_connection_snapshot()?.as_ref() != Some(&connection)
+                || !source_is_current
+                || current.is_none_or(|current| {
+                    current["cancelGroup"] == true
+                        || current["attempt"].as_u64().unwrap_or(0) != attempt
+                        || current["dependencyEvidence"] != request["dependencyEvidence"]
+                })
+            {
+                return Ok(json!({"verified":false}));
+            }
+        }
         Ok(
             json!({"verified":true,"roleDirectory":routes,"dependencyEvidence":evidence,"retrying":retrying,
-                "roleGrantAuthorized":self.role_grant_is_authorized(&actor, intent)}),
+                "roleGrantAuthorized":role_grant_authorized}),
         )
     }
 }

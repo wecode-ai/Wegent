@@ -6,7 +6,11 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { expandDesktopCheckpoints } from '../../wework/e2e/desktop/checkpoints.mjs'
-import { balanceWindowsMatrix, checkpointSeconds } from './balance-wework-windows-e2e.mjs'
+import {
+  balanceWindowsMatrix,
+  checkpointSeconds,
+  selectWindowsCheckpoints,
+} from './balance-wework-windows-e2e.mjs'
 
 const root = new URL('../../', import.meta.url)
 function classifiedCoreMatrix() {
@@ -27,7 +31,8 @@ function classifiedCoreMatrix() {
   }
 }
 
-const completeMatrix = classifiedCoreMatrix()
+const classifiedMatrix = classifiedCoreMatrix()
+const completeMatrix = selectWindowsCheckpoints(classifiedMatrix)
 // Improvement requires measured inputs. The full production matrix below also
 // verifies that unknown checkpoints keep their runner without pinning measured work.
 const original = {
@@ -46,6 +51,19 @@ const checkpoints = matrix =>
   matrix.include.flatMap(shard => expandDesktopCheckpoints(shard.segments.split(',')))
 const measuredLoad = shard =>
   shard.segments.split(',').reduce((total, segment) => total + (checkpointSeconds(segment) ?? 0), 0)
+
+test('Windows preserves Core coverage except the Unix-only reciprocal delegation checkpoint', () => {
+  const unixScenario = 'stand-in-role-delegation-cross-device'
+  const classified = segments(classifiedMatrix)
+  assert.ok(classified.includes(unixScenario), 'The Linux Core checkpoint must remain classified')
+  assert.deepEqual(
+    segments(balanceWindowsMatrix(classifiedMatrix)).sort(),
+    classified.filter(segment => segment !== unixScenario).sort()
+  )
+  assert.deepEqual(balanceWindowsMatrix({ include: [{ id: 'core-7', segments: unixScenario }] }), {
+    include: [],
+  })
+})
 
 test('an unmeasured checkpoint stays put without pinning unrelated measured work', () => {
   const matrix = {

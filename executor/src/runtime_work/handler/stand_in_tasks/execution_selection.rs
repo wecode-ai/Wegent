@@ -14,7 +14,7 @@ impl RuntimeWorkRpcHandler {
         let mut context = self.assistant_creation_context(user, "");
         context.use_runtime_backend =
             if let Some(connection) = self.backend_connection_snapshot()? {
-                Self::connected_runtime_user(&connection).await.ok() == Some(user)
+                self.connected_runtime_user(&connection).await.ok() == Some(user)
             } else {
                 false
             };
@@ -100,7 +100,7 @@ impl RuntimeWorkRpcHandler {
             (None, None)
         } else {
             let connection = self.require_runtime_connection()?;
-            if Self::connected_runtime_user(&connection).await? != identity.user {
+            if self.connected_runtime_user(&connection).await? != identity.user {
                 return Err(denied());
             }
             self.control_assert_device_available(
@@ -180,7 +180,7 @@ impl RuntimeWorkRpcHandler {
             };
         }
         let connection = self.require_runtime_connection()?;
-        if Self::connected_runtime_user(&connection).await? != identity.user {
+        if self.connected_runtime_user(&connection).await? != identity.user {
             return Err(denied());
         }
         self.control_assert_device_available(&context, device)
@@ -197,7 +197,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         mut payload: Value,
         project: &Value,
-        initial_permissions: Option<crate::protocol::StandInTaskPermissions>,
+        initial_permissions: Option<InitialStandInPermissions>,
         owner_request: Option<&RuntimeTaskLink>,
     ) -> Result<Value, AppIpcError> {
         let user = payload["origin"]["userId"].as_i64().ok_or_else(denied)?;
@@ -245,7 +245,7 @@ impl RuntimeWorkRpcHandler {
         context: &ControlContext,
         mut payload: Value,
         mut origin: Value,
-        initial_permissions: Option<crate::protocol::StandInTaskPermissions>,
+        initial_permissions: Option<InitialStandInPermissions>,
         owner_request: Option<&RuntimeTaskLink>,
     ) -> Result<Value, AppIpcError> {
         if payload["origin"]["projectStore"] == "cloud" {

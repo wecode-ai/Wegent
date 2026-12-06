@@ -365,9 +365,11 @@ class ConnectorAppService:
         request builder's MCP injection and the conversation guidance.
         """
         visible_apps = ConnectorAppService.list_visible_apps(db, user)
-        if not visible_apps:
-            return [], []
-        connections = connector_connection_service.list_for_user(db, user_id=user.id)
+        connections = connector_connection_service.list_for_apps(
+            db,
+            user_id=user.id,
+            slugs=(app.slug for app in visible_apps if app.auth_type != "none"),
+        )
         available: list[ConnectorApp] = []
         pending: list[ConnectorApp] = []
         for app in visible_apps:

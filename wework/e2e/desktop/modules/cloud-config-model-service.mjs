@@ -54,17 +54,27 @@ export function createCloudConfigModelService({ readUsage } = {}) {
 
   return {
     plan(marker, responses = [{}], target = 'local') {
-      const rounds = responses.map(response => {
-        let release
-        const held = response.hold
-          ? new Promise(resolve => {
-              release = resolve
-              releases.add(resolve)
+      const rounds =
+        typeof responses === 'function'
+          ? []
+          : responses.map(response => {
+              let release
+              const held = response.hold
+                ? new Promise(resolve => {
+                    release = resolve
+                    releases.add(resolve)
+                  })
+                : null
+              return { ...response, held, release }
             })
-          : null
-        return { ...response, held, release }
-      })
-      const plan = { marker, rounds, count: 0, calls: [], target }
+      const plan = {
+        marker,
+        rounds,
+        count: 0,
+        calls: [],
+        target,
+        respond: typeof responses === 'function' ? responses : undefined,
+      }
       plans.set(marker, plan)
       return plan
     },
@@ -204,7 +214,8 @@ export function createCloudConfigModelService({ readUsage } = {}) {
       const serialized = JSON.stringify(body)
       const plan = [...plans.values()].reverse().find(value => serialized.includes(value.marker))
       assert.ok(plan, 'A foreground model request did not belong to the recovery fixture')
-      const round = plan.rounds[plan.count++]
+      const round = plan.respond ? { events: plan.respond(body) } : plan.rounds[plan.count]
+      plan.count += 1
       assert.ok(round, `Unexpected model continuation for ${plan.marker}: ${plan.count}`)
       plan.calls.push({ body, at: Date.now() })
       const subscription = url.pathname === '/backend-api/codex/responses'
@@ -255,12 +266,13 @@ export function createCloudConfigModelService({ readUsage } = {}) {
       await round.beforeComplete?.()
       response.end(
         createSse([
-          ...(round.tool
-            ? selectedToolCall(
-                `${id}-tool`,
-                selectTool(body, round.tool.name, round.tool.arguments)
-              )
-            : [assistantMessage(round.text ?? `${plan.marker}_COMPLETE`)]),
+          ...(round.events ??
+            (round.tool
+              ? selectedToolCall(
+                  `${id}-tool`,
+                  selectTool(body, round.tool.name, round.tool.arguments)
+                )
+              : [assistantMessage(round.text ?? `${plan.marker}_COMPLETE`)])),
           responseCompleted(id),
         ])
       )

@@ -2,6 +2,7 @@
 use super::stand_in_role_dependencies::{RoleAttemptAdmission, RoleAttemptInput};
 use super::stand_in_task_permissions::AssistantPermissionAuthority;
 use super::stand_in_task_results::completion_generation;
+use super::stand_in_tasks::required;
 use super::*;
 use crate::task_runtime::personal_stand_in::{
     stand_in_team, supports_issue_role_delegation, supports_role_delegation, team_scope_id,
@@ -9,6 +10,7 @@ use crate::task_runtime::personal_stand_in::{
 use crate::task_runtime::{
     mcp::StandInMcpIdentity, personal_stand_in::stand_in_identities, TaskRuntimeError,
 };
+use crate::workbench_control::read_budget::ReadBudget;
 use sha2::{Digest, Sha256};
 
 mod branches;
@@ -17,6 +19,20 @@ use continuation::role_dependencies;
 mod remote;
 
 pub(super) const MAX_ROLE_TASKS: usize = 16;
+pub(super) const OWNER_GRANT: &str = "ownerDelegationGrant";
+const ISSUE_GRANT: &str = "issueDelegationGrant";
+const ROLE_RELAY_TIMEOUT_MS: u64 = 45_000;
+
+pub(super) struct VerifiedIssueRoleLaunch {
+    pub(super) user: i64,
+    connection: ConnectionConfig,
+    intent: Value,
+    attempt: u64,
+}
+
+pub(super) fn has_bound_role_grant(intent: &Value) -> bool {
+    intent.get(OWNER_GRANT).is_some() || intent.get(ISSUE_GRANT).is_some()
+}
 
 pub(super) fn denied() -> AppIpcError {
     AppIpcError::new(
@@ -116,6 +132,21 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn role_grant_is_authorized(&self, actor: &RuntimeTaskLink, intent: &Value) -> bool {
+        if intent.get(OWNER_GRANT).is_some() {
+            return self.owner_delegation_grant_is_valid(actor, intent);
+        }
+        if let Some(grant) = intent.get(ISSUE_GRANT) {
+            return self.delegation_grant_account_matches(actor, intent, grant)
+                && (supports_issue_role_delegation(&actor.runtime_handle["origin"])
+                    || self
+                        .admitted_delegation_grant(
+                            actor,
+                            grant["userId"].as_i64().unwrap_or(0),
+                            ISSUE_GRANT,
+                        )
+                        .as_ref()
+                        == Some(grant));
+        }
         let origin = &actor.runtime_handle["origin"];
         let owner = &intent["ownerRequest"];
         // Issue delegation already revalidates the dedicated execution scope.
@@ -125,6 +156,359 @@ impl RuntimeWorkRpcHandler {
                     == &actor.runtime_handle["executionRequest"]
                         [super::stand_in_proposal_continuations::OWNER]
                 && self.role_owner_request_is_current(actor, owner["commandId"].as_str()))
+    }
+
+    fn owner_delegation_grant_is_valid(&self, actor: &RuntimeTaskLink, intent: &Value) -> bool {
+        let grant = &intent[OWNER_GRANT];
+        if !self.delegation_grant_account_matches(actor, intent, grant) {
+            return false;
+        }
+        if supports_role_delegation(&actor.runtime_handle["origin"]) {
+            return grant["rootTaskId"] == actor.local_task_id
+                && grant["ownerRequest"] == intent["ownerRequest"]
+                && grant["ownerRequest"]["cancelled"] == false
+                && self.stand_in_followup_is_after_last_stop(
+                    &actor.local_task_id,
+                    &grant["ownerRequest"],
+                );
+        }
+        self.admitted_delegation_grant(actor, grant["userId"].as_i64().unwrap_or(0), OWNER_GRANT)
+            .as_ref()
+            == Some(grant)
+    }
+
+    fn delegation_grant_account_matches(
+        &self,
+        actor: &RuntimeTaskLink,
+        intent: &Value,
+        grant: &Value,
+    ) -> bool {
+        let Some(user) = actor.runtime_handle["origin"]["userId"].as_i64() else {
+            return false;
+        };
+        let Some(backend) = grant["backend"].as_str() else {
+            return false;
+        };
+        let Some(connection) = self.backend_connection_snapshot().ok().flatten() else {
+            return false;
+        };
+        let Some(scope) = super::turns::ControlAccountScope::new(user, backend) else {
+            return false;
+        };
+        if grant["userId"] != user
+            || Some(scope) != super::turns::ControlAccountScope::new(user, &connection.backend_url)
+            || super::runtime_owner::cached_connection_owner(
+                &self.verified_connection_owner,
+                &connection,
+            )
+            .is_some_and(|owner| owner != Some(user))
+            || grant["root"] != intent["roleDelegation"]["root"]
+            || intent["sourceTaskId"] != actor.local_task_id
+            || !owned_role_task(actor, user, &self.device_id)
+        {
+            return false;
+        }
+        true
+    }
+
+    async fn verify_role_grant_connection(
+        &self,
+        connection: &ConnectionConfig,
+        user: i64,
+    ) -> Result<ConnectionConfig, AppIpcError> {
+        self.verified_grant_connection()
+            .await?
+            .filter(|current| {
+                current.backend_url == connection.backend_url
+                    && current.auth_token == connection.auth_token
+                    && current.authenticated_user_id == Some(user)
+            })
+            .ok_or_else(denied)
+    }
+
+    fn admitted_delegation_grant(
+        &self,
+        actor: &RuntimeTaskLink,
+        user: i64,
+        key: &str,
+    ) -> Option<Value> {
+        let store = LocalTaskStore::open(self.task_store_path.as_ref()).ok()?;
+        let (grant_key, row) = self
+            .admitted_delegation_request(&store, actor, user)
+            .ok()??;
+        (grant_key == key).then(|| row["intent"][grant_key].clone())
+    }
+
+    fn admitted_delegation_request(
+        &self,
+        store: &LocalTaskStore,
+        actor: &RuntimeTaskLink,
+        user: i64,
+    ) -> Result<Option<(&'static str, Value)>, AppIpcError> {
+        let origin = &actor.runtime_handle["origin"];
+        let branch = &origin["roleDelegation"];
+        if origin["type"] != "stand_in_task" || branch["team"] == true {
+            return Ok(None);
+        }
+        let Some(row) = store
+            .stand_in_role_request(&actor.local_task_id, user)
+            .map_err(super::stand_in::settings_error)?
+        else {
+            return Ok(None);
+        };
+        let parent = &row["intent"];
+        let (key, grant) = match (parent.get(OWNER_GRANT), parent.get(ISSUE_GRANT)) {
+            (Some(grant), None) => (OWNER_GRANT, grant),
+            (None, Some(grant)) => (ISSUE_GRANT, grant),
+            (None, None) => return Ok(None),
+            (Some(_), Some(_)) => return Err(denied()),
+        };
+        let attempt = row["attempt"].as_u64().unwrap_or(0);
+        if matches!(actor.status.as_str(), "archived" | "cancelled")
+            || row["cancelRequested"] == true
+            || row["cancelGroup"] == true
+            || !row["terminalError"].is_null()
+            || grant["userId"] != user
+            || grant["root"] != branch["root"]
+            || !role_intent_matches_link(actor, parent)
+            || !self.role_attempt_is_admitted(actor, user, attempt)
+        {
+            return Err(denied());
+        }
+        Ok(Some((key, row)))
+    }
+
+    pub(super) async fn revalidate_inherited_issue_grant(
+        &self,
+        actor: &RuntimeTaskLink,
+        intent: &Value,
+    ) -> Result<(), AppIpcError> {
+        self.revalidate_issue_grant_within(actor, intent, role_issue_budget(None))
+            .await
+    }
+
+    async fn revalidate_issue_grant_within(
+        &self,
+        actor: &RuntimeTaskLink,
+        intent: &Value,
+        budget: ReadBudget,
+    ) -> Result<(), AppIpcError> {
+        let Some(grant) = intent.get(ISSUE_GRANT) else {
+            return Ok(());
+        };
+        let user = grant["userId"].as_i64().ok_or_else(denied)?;
+        if !self.role_grant_is_authorized(actor, intent) {
+            return Err(denied());
+        }
+        if supports_issue_role_delegation(&actor.runtime_handle["origin"]) {
+            if grant["rootTaskId"] != actor.local_task_id {
+                return Err(denied());
+            }
+            return Ok(());
+        }
+        let store = LocalTaskStore::open(self.task_store_path.as_ref())
+            .map_err(super::stand_in::settings_error)?;
+        let (_, row) = self
+            .admitted_delegation_request(&store, actor, user)?
+            .filter(|(key, _)| *key == ISSUE_GRANT)
+            .ok_or_else(denied)?;
+        budget
+            .read(
+                &actor.local_task_id,
+                "verify_delegated_issue",
+                self.verify_role_issue_parent(&store, actor, &row, budget),
+            )
+            .await
+    }
+
+    fn saved_issue_role_launch_request(
+        &self,
+        task_id: &str,
+    ) -> Result<Option<(RuntimeTaskLink, Value)>, AppIpcError> {
+        let Some(actor) = self
+            .local_task_link(task_id)
+            .filter(|link| link.runtime_handle["origin"]["type"] == "stand_in_task")
+        else {
+            return Ok(None);
+        };
+        let user = actor.runtime_handle["origin"]["userId"]
+            .as_i64()
+            .ok_or_else(denied)?;
+        let store = LocalTaskStore::open(self.task_store_path.as_ref())
+            .map_err(super::stand_in::settings_error)?;
+        Ok(self
+            .admitted_delegation_request(&store, &actor, user)?
+            .filter(|(key, _)| *key == ISSUE_GRANT)
+            .map(|(_, row)| (actor, row)))
+    }
+
+    pub(super) fn saved_issue_role_requires_launch_verification(
+        &self,
+        task_id: &str,
+    ) -> Result<bool, AppIpcError> {
+        let Some(user) = self.local_task_link(task_id).and_then(|link| {
+            let origin = &link.runtime_handle["origin"];
+            (origin["type"] == "stand_in_task")
+                .then(|| origin["userId"].as_i64())
+                .flatten()
+        }) else {
+            return Ok(false);
+        };
+        let store = LocalTaskStore::open(self.task_store_path.as_ref())
+            .map_err(super::stand_in::settings_error)?;
+        Ok(store
+            .stand_in_role_request(task_id, user)
+            .map_err(super::stand_in::settings_error)?
+            .is_some_and(|row| row["intent"].get(ISSUE_GRANT).is_some()))
+    }
+
+    pub(super) async fn verify_saved_issue_role_launch(
+        &self,
+        task_id: &str,
+    ) -> Result<VerifiedIssueRoleLaunch, AppIpcError> {
+        let (actor, row) = self
+            .saved_issue_role_launch_request(task_id)?
+            .ok_or_else(denied)?;
+        let grant = &row["intent"][ISSUE_GRANT];
+        let user = grant["userId"].as_i64().ok_or_else(denied)?;
+        let connection = self.require_runtime_connection()?;
+        let scope = grant["backend"]
+            .as_str()
+            .and_then(|backend| super::turns::ControlAccountScope::new(user, backend))
+            .ok_or_else(denied)?;
+        let connection = self.verify_role_grant_connection(&connection, user).await?;
+        if super::turns::ControlAccountScope::from_connection(&connection) != Some(scope) {
+            return Err(denied());
+        }
+        let store = LocalTaskStore::open(self.task_store_path.as_ref())
+            .map_err(super::stand_in::settings_error)?;
+        let budget = role_issue_budget(None);
+        budget
+            .read(
+                task_id,
+                "verify_saved_issue_role_launch",
+                self.verify_role_issue_parent(&store, &actor, &row, budget),
+            )
+            .await?;
+        Ok(VerifiedIssueRoleLaunch {
+            user,
+            connection,
+            intent: row["intent"].clone(),
+            attempt: row["attempt"].as_u64().unwrap_or_default(),
+        })
+    }
+
+    pub(super) fn saved_issue_role_launch_still_current(
+        &self,
+        task_id: &str,
+        turn_attempt: Option<u64>,
+        proof: &VerifiedIssueRoleLaunch,
+    ) -> Result<(), AppIpcError> {
+        let (_, current) = self
+            .saved_issue_role_launch_request(task_id)?
+            .ok_or_else(denied)?;
+        if turn_attempt != Some(proof.attempt)
+            || self.backend_connection_snapshot()?.as_ref() != Some(&proof.connection)
+            || current["attempt"].as_u64().unwrap_or_default() != proof.attempt
+            || current["intent"] != proof.intent
+        {
+            return Err(denied());
+        }
+        let target = required(&proof.intent, "targetDevice")?;
+        let store = LocalTaskStore::open(self.task_store_path.as_ref())
+            .map_err(super::stand_in::settings_error)?;
+        let settings = store
+            .read_personal_stand_in(proof.user, &self.device_id)
+            .map_err(super::stand_in::settings_error)?;
+        if !self.stand_in_device_runs_here(target)
+            || !stand_in_identities(&settings).iter().any(|role| {
+                role["id"] == proof.intent["roleId"]
+                    && role["enabled"] == true
+                    && self.stand_in_role_runs_here(role)
+            })
+        {
+            return Err(AppIpcError::new(
+                "role_unavailable",
+                "Role is no longer enabled on this execution device",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn verify_role_issue_parent(
+        &self,
+        store: &LocalTaskStore,
+        actor: &RuntimeTaskLink,
+        row: &Value,
+        budget: ReadBudget,
+    ) -> Result<(), AppIpcError> {
+        let parent = &row["intent"];
+        let grant = &parent[ISSUE_GRANT];
+        let user = grant["userId"].as_i64().ok_or_else(denied)?;
+        let source = parent["sourceTaskId"].as_str().ok_or_else(denied)?;
+        let connection = self.require_runtime_connection()?;
+        if let Some(source_route) = parent["sourceRoute"].as_str() {
+            if parent["backendUrl"] != connection.backend_url {
+                return Err(denied());
+            }
+            let relay = connect_role_relay_with_budget(&connection, budget).await?;
+            let verified = relay
+                .verify_role_task(
+                    source_route,
+                    json!({
+                        "userId":user,"taskId":actor.local_task_id,"intent":parent,
+                        "attempt":row["attempt"].as_u64().unwrap_or(0),
+                        "resumeExistingTask":parent["followupRequestId"].is_string(),
+                        "issueGrantTimeoutMs":budget.remaining().as_millis() as u64,
+                    }),
+                )
+                .await;
+            relay.close().await;
+            let verified = verified?;
+            if verified["verified"] != true
+                || verified["roleGrantAuthorized"] != true
+                || self.backend_connection_snapshot()?.as_ref() != Some(&connection)
+            {
+                return Err(denied());
+            }
+            return Ok(());
+        }
+        let original = self.local_task_link(source).ok_or_else(denied)?;
+        if supports_issue_role_delegation(&original.runtime_handle["origin"]) {
+            if grant["rootTaskId"] != original.local_task_id {
+                return Err(denied());
+            }
+            let settings = store
+                .read_personal_stand_in(user, &self.device_id)
+                .map_err(super::stand_in::settings_error)?;
+            self.validate_issue_delegation_context(store, &original, &settings, user)
+                .await?;
+            let current = self.local_task_link(source).ok_or_else(denied)?;
+            let current_settings = store
+                .read_personal_stand_in(user, &self.device_id)
+                .map_err(super::stand_in::settings_error)?;
+            if matches!(current.status.as_str(), "archived" | "cancelled")
+                || current.runtime_handle["origin"] != original.runtime_handle["origin"]
+                || self.backend_connection_snapshot()?.as_ref() != Some(&connection)
+                || current_settings["version"] != settings["version"]
+            {
+                return Err(denied());
+            }
+            self.validate_issue_delegation_source(&current, &current_settings, user)?;
+            return Ok(());
+        }
+        let parent_depth = original.runtime_handle["origin"]["roleDelegation"]["ancestors"]
+            .as_array()
+            .ok_or_else(denied)?
+            .len();
+        let child_depth = actor.runtime_handle["origin"]["roleDelegation"]["ancestors"]
+            .as_array()
+            .ok_or_else(denied)?
+            .len();
+        if parent_depth.checked_add(1) != Some(child_depth) {
+            return Err(denied());
+        }
+        Box::pin(self.revalidate_issue_grant_within(&original, parent, budget)).await
     }
 
     pub(super) fn role_owner_request_is_current(
@@ -364,10 +748,38 @@ impl RuntimeWorkRpcHandler {
             "targetDevice":role["executionDeviceId"], "roleId":role_id, "roleName":role["name"],
             "roleDelegation":metadata, "requestId":request, "message":message, "requestBrief":brief
         });
+        let inherited = self.admitted_delegation_request(&store, &actor, identity.user)?;
         if self.role_owner_request_is_current(&actor, caller_command) {
             intent["ownerRequest"] = actor.runtime_handle["executionRequest"]
                 [super::stand_in_proposal_continuations::OWNER]
                 .clone();
+            if let Some(connection) = self
+                .backend_connection_snapshot()?
+                .filter(|_| identity.user > 0)
+            {
+                intent[OWNER_GRANT] = json!({
+                    "root":root,"rootTaskId":identity.task_id,"userId":identity.user,
+                    "backend":connection.backend_url,"ownerRequest":intent["ownerRequest"],
+                });
+            }
+        } else if let Some((key, row)) = inherited.as_ref().filter(|(key, _)| *key == OWNER_GRANT) {
+            intent[OWNER_GRANT] = row["intent"][*key].clone();
+            if !self.owner_delegation_grant_is_valid(&actor, &intent) {
+                return Err(denied());
+            }
+        }
+        if issue_delegation {
+            if let Some(connection) = self
+                .backend_connection_snapshot()?
+                .filter(|_| identity.user > 0)
+            {
+                intent[ISSUE_GRANT] = json!({
+                    "root":root,"rootTaskId":identity.task_id,"userId":identity.user,
+                    "backend":connection.backend_url,
+                });
+            }
+        } else if let Some((key, row)) = inherited.as_ref().filter(|(key, _)| *key == ISSUE_GRANT) {
+            intent[ISSUE_GRANT] = row["intent"][*key].clone();
         }
         let dependencies = role_dependencies(args)?;
         if !dependencies.is_null() {
@@ -385,7 +797,7 @@ impl RuntimeWorkRpcHandler {
             None
         } else {
             let connection = self.require_runtime_connection()?;
-            if Self::connected_runtime_user(&connection).await? != identity.user {
+            if self.connected_runtime_user(&connection).await? != identity.user {
                 return Err(denied());
             }
             Some(connection)
@@ -423,6 +835,9 @@ impl RuntimeWorkRpcHandler {
             return Ok(
                 json!({"accepted":false,"taskId":id,"deviceId":target,"status":"cancelling"}),
             );
+        }
+        if has_bound_role_grant(intent) && !self.role_grant_is_authorized(&actor, intent) {
+            return Err(denied());
         }
         if source_route.is_some() || intent["dependsOn"].is_array() {
             let status = remote_role_status(&reservation);
@@ -714,17 +1129,26 @@ fn role_task_id(root: &str, actor: &str, request: &str) -> String {
 pub(super) async fn connect_role_relay(
     connection: &ConnectionConfig,
 ) -> Result<crate::runtime_work::reader::RuntimeReader, AppIpcError> {
+    connect_role_relay_with_budget(connection, role_issue_budget(None)).await
+}
+
+fn role_issue_budget(remaining_ms: Option<u64>) -> ReadBudget {
+    let milliseconds = remaining_ms
+        .unwrap_or(ROLE_RELAY_TIMEOUT_MS)
+        .min(ROLE_RELAY_TIMEOUT_MS);
+    ReadBudget::new(Duration::from_millis(milliseconds))
+}
+
+async fn connect_role_relay_with_budget(
+    connection: &ConnectionConfig,
+    budget: ReadBudget,
+) -> Result<crate::runtime_work::reader::RuntimeReader, AppIpcError> {
     let request = ExecutionRequest {
         backend_url: Some(connection.backend_url.clone()),
         auth_token: Some(connection.auth_token.clone()),
         ..Default::default()
     };
-    crate::runtime_work::reader::RuntimeReader::connect(
-        &request,
-        connection,
-        crate::workbench_control::read_budget::ReadBudget::new(Duration::from_secs(45)),
-    )
-    .await
+    crate::runtime_work::reader::RuntimeReader::connect(&request, connection, budget).await
 }
 
 pub(super) fn reservation_error(error: TaskRuntimeError) -> AppIpcError {
@@ -866,6 +1290,120 @@ pub(super) fn delegation_metadata(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_grant_requires_the_parent_admission_and_matching_account() {
+        let (handler, path) =
+            super::super::tests::isolated_runtime_work_handler("nested-role-grant");
+        let connection = ConnectionConfig {
+            backend_url: "https://example.invalid".into(),
+            auth_token: "fixture".into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        };
+        *handler.backend_connection.lock().unwrap() = Some(connection.clone());
+        let key = super::super::runtime_owner::connection_owner_key(&connection);
+        *handler.verified_connection_owner.lock().unwrap() = Some((key, Some(7)));
+        let root = "root";
+        let parent_id = "parent";
+        let branch = json!({"root":root,"ancestors":["owner"],"roles":["@primary","specialist"]});
+        let grant = json!({"root":root,"rootTaskId":"owner","userId":7,
+            "backend":connection.backend_url,"ownerRequest":{"revision":1,"cancelled":false}});
+        let actor = RuntimeTaskLink {
+            local_task_id: parent_id.into(),
+            thread_id: Some("specialist-thread".into()),
+            runtime_handle: json!({
+                "origin":{"type":"stand_in_task","standInId":"specialist","userId":7,
+                    "sourceTaskId":"owner","deviceId":handler.device_id,"roleDelegation":branch},
+                "executionRequest":{"user_id":7}
+            }),
+            ..Default::default()
+        };
+        let mut child = json!({"sourceTaskId":parent_id,"roleDelegation":{"root":root}});
+        child[OWNER_GRANT] = grant.clone();
+        assert!(!handler.role_grant_is_authorized(&actor, &child));
+        let mut parent =
+            json!({"sourceTaskId":"owner","roleId":"specialist","roleDelegation":branch});
+        parent[OWNER_GRANT] = grant;
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        store
+            .reserve_stand_in_role_request(parent_id, 7, root, &parent, MAX_ROLE_TASKS)
+            .unwrap();
+        assert!(handler.role_grant_is_authorized(&actor, &child));
+        child["roleDelegation"]["root"] = json!("other-root");
+        assert!(!handler.role_grant_is_authorized(&actor, &child));
+        child["roleDelegation"]["root"] = json!(root);
+        *handler.verified_connection_owner.lock().unwrap() = Some((key, Some(8)));
+        assert!(!handler.role_grant_is_authorized(&actor, &child));
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn issue_launch_proof_requires_the_same_attempt_and_current_role_device() {
+        let (handler, path) =
+            super::super::tests::isolated_runtime_work_handler("issue-role-launch-proof");
+        let connection = ConnectionConfig {
+            backend_url: "https://example.invalid".into(),
+            auth_token: "fixture".into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        };
+        *handler.backend_connection.lock().unwrap() = Some(connection.clone());
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        let mut settings = store.personal_stand_in(7, &handler.device_id).unwrap();
+        settings["roles"] = json!([{"id":"specialist","name":"Specialist","enabled":true,
+            "prompt":"Review the Issue","executionDeviceId":handler.device_id,
+            "collaboration":{"enabled":false,"allProjects":true,
+                "projects":[],"excludedProjects":[],"tags":[]}}]);
+        let mut settings = store
+            .save_personal_stand_in(7, &handler.device_id, settings)
+            .unwrap();
+        let task = "issue-specialist";
+        let branch = json!({"root":"root","ancestors":["issue"],"roles":["owner","specialist"]});
+        let mut intent = json!({"roleId":"specialist","sourceTaskId":"issue",
+            "roleDelegation":branch,"targetDevice":handler.device_id});
+        intent[ISSUE_GRANT] = json!({"root":"root","rootTaskId":"issue","userId":7,
+            "backend":connection.backend_url});
+        store
+            .reserve_stand_in_role_request(task, 7, "root", &intent, MAX_ROLE_TASKS)
+            .unwrap();
+        let mut link =
+            RuntimeTaskLink::new_pending(task.into(), "/tmp/role".into(), "Issue".into());
+        link.runtime_handle = json!({
+            "origin":{"type":"stand_in_task","standInId":"specialist","userId":7,
+                "sourceTaskId":"issue","deviceId":handler.device_id,"roleDelegation":branch},
+            "executionRequest":{"user_id":7,"standInDelegation":{"attempt":0}}
+        });
+        handler.store.try_upsert_task(link).unwrap();
+        let proof = VerifiedIssueRoleLaunch {
+            user: 7,
+            connection,
+            intent,
+            attempt: 0,
+        };
+        handler
+            .saved_issue_role_launch_still_current(task, Some(0), &proof)
+            .unwrap();
+        assert_eq!(
+            handler
+                .saved_issue_role_launch_still_current(task, Some(1), &proof)
+                .unwrap_err()
+                .code,
+            "permission_denied"
+        );
+        settings["roles"][0]["executionDeviceId"] = json!("another-device");
+        store
+            .save_personal_stand_in(7, &handler.device_id, settings)
+            .unwrap();
+        assert_eq!(
+            handler
+                .saved_issue_role_launch_still_current(task, Some(0), &proof)
+                .unwrap_err()
+                .code,
+            "role_unavailable"
+        );
+        fs::remove_dir_all(path).unwrap();
+    }
 
     #[test]
     fn pending_status_distinguishes_legacy_retries_from_followup_work() {

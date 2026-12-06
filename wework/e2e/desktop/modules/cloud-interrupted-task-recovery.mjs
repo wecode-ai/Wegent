@@ -9,11 +9,11 @@ import { RECOVERY_ASSISTANT, verifyInterruptedTaskRecovery } from './interrupted
 import { waitForValue } from './workspace-agent-setup.mjs'
 
 export async function verifyCloudInterruptedTaskRecovery({
-  cloud,
   control,
   model,
   modelId,
   project,
+  restart,
   userId,
 }) {
   const startedAt = Date.now()
@@ -60,7 +60,7 @@ export async function verifyCloudInterruptedTaskRecovery({
         `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="pause-response-button"]`,
         { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
       ),
-    restart: shutdown => cloud.restartCloudExecutor({ shutdown }),
+    restart,
     reopen: ({ taskId }) =>
       control.command('clickWhenEnabled', `[data-testid="runtime-local-task-row-${taskId}"]`, {
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,

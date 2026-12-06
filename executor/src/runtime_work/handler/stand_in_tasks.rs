@@ -1,5 +1,5 @@
 //! Primary stand-in orchestration uses the same task lifecycle as the workbench.
-use super::stand_in_task_permissions::AssistantPermissionAuthority;
+use super::stand_in_task_permissions::{AssistantPermissionAuthority, InitialStandInPermissions};
 use super::*;
 use crate::task_runtime::mcp::{stand_in_tasks, StandInMcpIdentity};
 use crate::workbench_control::ControlContext;
@@ -272,8 +272,10 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         let gate = self.task_send_gate(&format!("stand-in-processing:{}", identity.user));
-        let _processing_guard = if identity.coordinator_batch.is_some()
-            && matches!(name, "create_task" | "continue_task")
+        // Continuation admission becomes visible to the recovery scheduler
+        // before inline dispatch. Hold its processing lock through that write.
+        let _processing_guard = if name == "continue_task"
+            || (name == "create_task" && identity.coordinator_batch.is_some())
         {
             Some(gate.lock().await)
         } else {

@@ -47,7 +47,10 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "modelSelection",
     "model_selection",
     "origin",
+    "personalRuntimeControl",
+    "personalRuntimeControlScope",
     super::stand_in_task_permissions::TASK_PERMISSIONS,
+    "standInTaskPermissionsAccount",
     "standInOwnerRequest",
     OWNER_STOPPED_THROUGH,
     "standInResult",
@@ -1037,10 +1040,24 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> io::Result<Option<RuntimeTaskLink>> {
+        self.try_update_task_with_issue_binding(local_task_id, None, updater)
+    }
+
+    pub(super) fn try_update_task_with_issue_binding(
+        &self,
+        local_task_id: &str,
+        issue_identity: Option<&str>,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> io::Result<Option<RuntimeTaskLink>> {
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
         let _write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
         self.refresh_index_with_write_lock(true);
         let mut index = self.index.lock().map_err(|_| poisoned())?;
+        if issue_identity.is_some_and(|identity| {
+            index.issue_conversations.get(identity).map(String::as_str) != Some(local_task_id)
+        }) {
+            return Ok(None);
+        }
         let Some(mut updated) = index.tasks.get(local_task_id).cloned() else {
             return Ok(None);
         };

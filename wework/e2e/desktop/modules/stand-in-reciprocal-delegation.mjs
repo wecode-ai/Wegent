@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
 import {
   assistantMessage,
@@ -20,6 +21,10 @@ const steps = [
     message: '整理桌面发布清单。',
     result: '桌面发布清单编号 R-713。',
     permission: { permissionMode: 'full-access', commandApproval: 'ai' },
+    profile: ':danger-full-access',
+    reviewer: 'auto_review',
+    inside: 'allowed',
+    outside: 'allowed',
   },
   {
     roleId: 'reciprocal-desktop-reviewer',
@@ -27,8 +32,53 @@ const steps = [
     message: '根据已交付清单复核。',
     result: '桌面复核通过 R-713。',
     permission: { permissionMode: 'workspace-write' },
+    profile: ':workspace',
+    reviewer: 'user',
+    inside: 'allowed',
+    outside: 'denied',
+  },
+  {
+    roleId: 'reciprocal-desktop-auditor',
+    title: '只读检查发布目录',
+    message: '并行检查发布目录，保持只读。',
+    result: '桌面只读检查通过 R-713。',
+    permission: { permissionMode: 'read-only' },
+    profile: 'wework-source-read',
+    reviewer: 'user',
+    inside: 'denied',
+    outside: 'denied',
   },
 ]
+
+const branchProbeCommand = `pwd -P && ls -1a && node -e '
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const cwd = fs.realpathSync(process.cwd());
+const outside = path.dirname(cwd);
+for (const temporary of [os.tmpdir(), "/tmp", "/var/tmp"].filter(fs.existsSync)) {
+  const relative = path.relative(fs.realpathSync(temporary), outside);
+  if (!relative || (!relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative))) {
+    throw new Error("Outside target is covered by a writable temporary directory: " + outside);
+  }
+}
+function write(root) {
+  let directory;
+  try {
+    directory = fs.mkdtempSync(path.join(root, "reciprocal-probe-"));
+    const file = path.join(directory, "permission.txt");
+    fs.writeFileSync(file, "RECIPROCAL_WRITE", { flag: "wx" });
+    if (fs.readFileSync(file, "utf8") !== "RECIPROCAL_WRITE") throw new Error("Write verification failed");
+    return "allowed";
+  } catch (error) {
+    if (!["EACCES", "EPERM", "EROFS"].includes(error.code)) throw error;
+    return "denied";
+  } finally {
+    if (directory) fs.rmSync(directory, { recursive: true });
+  }
+}
+console.log("RECIPROCAL_PERMISSION_PROBE=" + JSON.stringify({ cwd, outside, insideWrite: write(cwd), outsideWrite: write(outside) }));
+'`
 
 function writableDefinitions(account) {
   return account.definitions.map(definition => ({
@@ -64,6 +114,7 @@ async function completedNativeResult(rpc, taskId, text, userId, timeoutMs) {
     threadId: task.threadId,
     turnId: lastTurnId,
     taskPermissions,
+    workspacePath: task.workspacePath,
     status: task.status,
   }
 }
@@ -94,12 +145,23 @@ async function assertAppliedSandbox(path, { taskId, threadId, turnId }, profile,
       line.includes('codex native turn boundary received method=turn/completed ') &&
       line.includes(` thread_id=${threadId} `)
   )
-  const policies = preceding
-    .slice(previousTurnEnd + 1)
-    .filter(
+  const isThreadPolicy = line =>
+    line.includes('codex source sandbox applied ') && line.includes(` thread_id=${threadId} `)
+  const currentTurn = preceding.slice(previousTurnEnd + 1)
+  const policies = currentTurn.filter(isThreadPolicy)
+  if (
+    policies.length === 0 &&
+    currentTurn.some(
       line =>
-        line.includes('codex source sandbox applied ') && line.includes(` thread_id=${threadId} `)
+        line.includes('codex shared thread request skipped ') &&
+        line.includes(` task_id=${taskId} `) &&
+        `${line} `.includes(` operation=thread/direct thread_id=${threadId} `)
     )
+  ) {
+    // A verified direct continuation retains the policy from its thread setup.
+    const prior = preceding.slice(0, previousTurnEnd + 1).findLast(isThreadPolicy)
+    if (prior) policies.push(prior)
+  }
   assert.ok(policies.length, `${turn} must log its applied sandbox policy`)
   for (const applied of policies) {
     assert.ok(
@@ -118,13 +180,15 @@ function nativeProbe(body, call, command) {
   if (!requestContainsToolOutput(body, call)) {
     return { events: shellCommandResponse(body, call, command) }
   }
+  const chunks = []
   for (let pending = call, index = 1; ; index += 1) {
     const output = toolOutputText(body, pending)
+    chunks.push(output)
     const session = output.match(/^Process running with session ID (\d+)/m)
     const cell = output.match(/^Script running with cell ID (\S+)/)
     if (!session && !cell) {
       assert.match(output, /^(?:Process exited with code 0|Exit code: 0)\r?$/m)
-      return { output }
+      return { output: chunks.join('\n') }
     }
     pending = `${call}-poll-${index}`
     if (!requestContainsToolOutput(body, pending)) {
@@ -137,6 +201,32 @@ function nativeProbe(body, call, command) {
           : shellCommandPollResponse(body, pending, Number(session[1])),
       }
     }
+  }
+}
+
+export async function runReciprocalDelegation({
+  delegation,
+  fixture,
+  verification,
+  start,
+  waitForOwnerResult,
+  evidencePath,
+}) {
+  let verified = false
+  try {
+    await delegation.prepare(fixture)
+    const address = await start()
+    await delegation.waitForDispatch(verification.timeoutMs)
+    await delegation.waitForBranchResults(verification.timeoutMs)
+    await waitForOwnerResult()
+    const evidence = await delegation.verify({ ...verification, ...address })
+    await writeFile(evidencePath, JSON.stringify(evidence, null, 2))
+    verified = true
+  } finally {
+    await delegation.cleanup(fixture).catch(error => {
+      if (verified) throw error
+      console.error(`Reciprocal delegation fixture cleanup also failed for ${evidencePath}`, error)
+    })
   }
 }
 
@@ -166,7 +256,7 @@ export function createReciprocalDelegation(workerResult, parentResult, root = nu
   const release = Promise.withResolvers()
   let prerequisite
   let workspaceWriteVerified = false
-  const readDirectories = []
+  const permissionProbes = []
   const workerGrant = { permissionMode: 'full-access', commandApproval: 'ai' }
 
   async function prepareRoles(device, other, userId, specs) {
@@ -320,7 +410,12 @@ export function createReciprocalDelegation(workerResult, parentResult, root = nu
       for (const [index, { roleId, title, message }] of branchesSpec.entries()) {
         const id = `${callPrefix}-${index}`
         if (!requestContainsToolOutput(body, id)) {
-          return dispatch(body, { roleId, title, message }, id, index === 1 ? [branches[0]] : null)
+          return dispatch(
+            body,
+            { roleId, title, message: `${message}\n[${roleId}]` },
+            id,
+            index === 1 ? [branches[0]] : null
+          )
         }
         const receipt = JSON.parse(readMcpToolOutput(body, id))
         assert.equal(receipt.accepted, true)
@@ -330,6 +425,7 @@ export function createReciprocalDelegation(workerResult, parentResult, root = nu
           assert.equal(receipt.status, 'waiting_for_dependencies')
           assert.notEqual(receipt.taskId, branches[0])
         }
+        assert.ok(!branches.slice(0, index).includes(receipt.taskId))
         branches[index] = receipt.taskId
       }
       release.resolve()
@@ -352,16 +448,16 @@ export function createReciprocalDelegation(workerResult, parentResult, root = nu
       }
       if (root && latest.includes(root.worker.message)) return this.delegate(body)
       if (latest.includes('A specialist task on another device has finished.')) {
-        if (root && latest.includes(root.worker.title)) {
-          assert.ok(latest.includes(workerTaskId))
+        if (root && workerTaskId && latest.includes(workerTaskId)) {
+          assert.ok(latest.includes(root.worker.title))
           assert.ok(latest.includes(workerResult))
           ownerDeliveries++
           ownerReceipt.resolve()
           return [assistantMessage(parentResult)]
         }
-        const index = branchesSpec.findIndex(step => latest.includes(step.title))
+        const index = branches.findIndex(taskId => taskId && latest.includes(taskId))
         if (index === -1) return
-        assert.ok(latest.includes(branches[index]), 'Result must identify its exact branch')
+        assert.ok(latest.includes(branchesSpec[index].title), 'Result must identify its role')
         assert.ok(
           latest.includes(branchesSpec[index].result),
           'The intermediate task must receive real output'
@@ -374,17 +470,27 @@ export function createReciprocalDelegation(workerResult, parentResult, root = nu
           ),
         ]
       }
-      const index = branchesSpec.findIndex(step => latest.includes(step.message))
+      const index = branchesSpec.findIndex(step => latest.includes(`[${step.roleId}]`))
       if (index === -1) return
       await release.promise
-      const probe = nativeProbe(body, `${callPrefix}-branch-read-${index}`, 'pwd')
+      const probe = nativeProbe(body, `${callPrefix}-branch-read-${index}`, branchProbeCommand)
       if (probe.events) return probe.events
-      const cwd = probe.output
-        .split('\n')
-        .map(line => line.trim())
-        .find(line => line.startsWith('/'))
-      assert.ok(cwd, 'The native sandbox must allow reading its working directory')
-      readDirectories[index] = cwd
+      const outputLines = probe.output.split('\n').map(line => line.trim())
+      const cwd = outputLines.find(line => line.startsWith('/'))
+      assert.ok(cwd, 'The native sandbox must report its working directory')
+      assert.ok(
+        outputLines.includes('.') && outputLines.includes('..'),
+        'The native sandbox must allow listing its working directory'
+      )
+      const evidence = probe.output.match(/^RECIPROCAL_PERMISSION_PROBE=(.+)$/m)?.[1]
+      assert.ok(evidence, 'The native command must report the permission probe')
+      const access = JSON.parse(evidence)
+      assert.equal(access.cwd, cwd)
+      assert.notEqual(access.outside, cwd)
+      assert.equal(access.outside, dirname(cwd))
+      assert.equal(access.insideWrite, branchesSpec[index].inside)
+      assert.equal(access.outsideWrite, branchesSpec[index].outside)
+      permissionProbes[index] = access
       modelOrder.push(branches[index])
       if (index === 1) {
         assert.ok(latest.includes('Results of the declared prerequisites.'))
@@ -411,7 +517,12 @@ export function createReciprocalDelegation(workerResult, parentResult, root = nu
         true,
         'The directly authorized role must perform real work'
       )
-      assert.deepEqual(modelOrder, branches, 'Both dependent branches must run once in order')
+      assert.deepEqual([...modelOrder].sort(), [...branches].sort(), 'Each branch must run once')
+      assert.deepEqual(
+        modelOrder.filter(taskId => taskId !== branches[2]),
+        branches.slice(0, 2),
+        'The original two dependent branches must run in order'
+      )
       assert.deepEqual([...returned].sort(), [...branches].sort(), 'Each result must return once')
       assert.equal(prerequisite, branches[0], 'Dependent branch must consume the first result')
       const owner = await completedNativeResult(
@@ -454,14 +565,9 @@ export function createReciprocalDelegation(workerResult, parentResult, root = nu
 
       const dependentBranches = []
       for (const [index, taskId] of branches.entries()) {
-        const { roleId, result, permission } = branchesSpec[index]
-        const { origin, threadId, turnId, taskPermissions, status } = await completedNativeResult(
-          ownerDevice.rpc,
-          taskId,
-          result,
-          userId,
-          timeoutMs
-        )
+        const { roleId, result, permission, profile, reviewer } = branchesSpec[index]
+        const { origin, threadId, turnId, taskPermissions, workspacePath, status } =
+          await completedNativeResult(ownerDevice.rpc, taskId, result, userId, timeoutMs)
         assert.deepEqual(await accountGrant(roleId), { roleId, taskPermissions: permission })
         assert.equal(origin.standInId, roleId)
         assert.equal(origin.deviceId, ownerDevice.identity.deviceId)
@@ -470,13 +576,16 @@ export function createReciprocalDelegation(workerResult, parentResult, root = nu
         assert.deepEqual(origin.roleDelegation.ancestors, [parent, intermediate])
         assert.equal(origin.roleDelegation.root, worker.origin.roleDelegation.root)
         assert.equal(origin.askBeforeAct, true)
-        assert.equal(taskPermissions, undefined, 'Nested requests must not inherit account grants')
+        assert.deepEqual(taskPermissions, permission, 'Each specialist must retain its own grant')
         await assertAppliedSandbox(
           logs[ownerDevice.name],
           { taskId, threadId, turnId },
-          'wework-source-read',
-          'user'
+          profile,
+          reviewer
         )
+        const permissionProbe = permissionProbes[index]
+        assert.ok(permissionProbe, `Task ${taskId} must complete its native workspace probe`)
+        assert.equal(permissionProbe.cwd, workspacePath)
         dependentBranches.push({
           taskId,
           turnId,
@@ -486,8 +595,11 @@ export function createReciprocalDelegation(workerResult, parentResult, root = nu
           roleId,
           deviceId: origin.deviceId,
           accountGrant: permission,
-          appliedProfile: 'wework-source-read',
-          permittedReadDirectory: readDirectories[index],
+          appliedProfile: profile,
+          reviewer,
+          permittedReadDirectory: permissionProbe.cwd,
+          permissionProbe,
+          workspaceListingVerified: true,
         })
       }
       return {

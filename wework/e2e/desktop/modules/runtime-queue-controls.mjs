@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { waitForWorkbenchDebugState } from './workspace-flows.mjs'
+import { waitForValue } from './wait.mjs'
 
 const ACTIVE_WORKBENCH_SELECTOR =
   '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
@@ -75,6 +76,41 @@ export async function verifyRuntimeQueuePriority({
   await control.command(queueAction, button('force-start', priority.taskId), { visible })
   await observeForceStart()
   await control.command('waitFor', button('running', priority.taskId), { timeoutMs })
+}
+
+export async function verifyQueueStaysBlockedAtCapacity({
+  readCapacity,
+  readModelCount,
+  expectedModelCount,
+  remainingTaskId,
+  timeoutMs,
+}) {
+  await waitForValue(
+    readCapacity,
+    ({ active, limit, active_task_ids, queued }) =>
+      limit === 1 && active === 1 && active_task_ids.includes(remainingTaskId) && queued > 0,
+    'The scheduler did not settle at capacity one with the expected running and queued tasks',
+    timeoutMs
+  )
+  assert.equal(
+    readModelCount(),
+    expectedModelCount,
+    'A queued task reached the model while capacity remained full'
+  )
+}
+
+export async function verifyQueuedWorktreeStartsWhenSlotOpens({
+  releaseRunningTask,
+  waitForQueuedModelRequest,
+  worktreeExists,
+}) {
+  releaseRunningTask()
+  await waitForQueuedModelRequest()
+  assert.equal(
+    await worktreeExists(),
+    true,
+    'The queued worktree was not created after the task acquired a concurrency slot'
+  )
 }
 
 export async function verifyCapacityBlockedQueueActions({

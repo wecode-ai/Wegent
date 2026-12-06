@@ -293,13 +293,23 @@ where
                     ],
                 ));
                 let response = if let Some(handler) = runtime_work_handler {
-                    let result = if method == "runtime.stand_in.role_task.result_ready" {
+                    let role_result = method == "runtime.stand_in.role_task.result_ready";
+                    let control = payload["personalRuntimeControl"] == true
+                        && (matches!(
+                            method.as_str(),
+                            "runtime.tasks.create" | "runtime.tasks.create_from_intent"
+                        ) || (method == "runtime.tasks.send"
+                            && payload.get("personalRuntimeContinuationUserId").is_some()));
+                    let compiled = payload.get("compiledContinuation").is_some();
+                    let result = if role_result || control || compiled {
                         let binding =
                             super::socket_transport::inbound_socket_binding().filter(|_| {
-                                payload["appTaskAccessScope"] == "stand-in-role-result-ready"
+                                !role_result
+                                    || payload["appTaskAccessScope"] == "stand-in-role-result-ready"
                             });
                         match binding {
                             Some(socket) => {
+                                let backend_url = config.backend_url.clone();
                                 let binding = Arc::new(move || {
                                     socket()
                                         && connection_snapshot.lock().ok().is_some_and(|snapshot| {
@@ -315,10 +325,16 @@ where
                                             })
                                         })
                                 });
-                                handler.handle_socket_role_result_ready(
-                                    payload["payload"].clone(),
-                                    binding,
-                                )
+                                if role_result {
+                                    handler.handle_socket_role_result_ready(
+                                        payload["payload"].clone(),
+                                        binding,
+                                    )
+                                } else {
+                                    handler
+                                        .handle_socket_runtime_rpc(payload, backend_url, binding)
+                                        .await
+                                }
                             }
                             None => Err(AppIpcError::new(
                                 "permission_denied",

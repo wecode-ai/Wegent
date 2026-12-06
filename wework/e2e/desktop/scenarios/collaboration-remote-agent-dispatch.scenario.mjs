@@ -5,6 +5,10 @@ import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { verifyExecutionEnvironmentConflict } from '../modules/execution-environment-conflict.mjs'
 import assert from 'node:assert/strict'
 import { createDispatchIssueBoundaryRegression } from '../modules/dispatch-issue-boundary.mjs'
+import { writeFile } from 'node:fs/promises'
+import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { createStandInAssignmentFirstReview } from '../modules/stand-in-assignment-first-review.mjs'
+import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
@@ -30,6 +34,7 @@ import {
   codexRequestKind,
   createSse,
   customToolCall,
+  delegatedTaskResultEvents,
   mcpToolRequestEvents,
   readRequestBody,
   requestAdvertisesProgrammaticExec,
@@ -41,6 +46,7 @@ import {
   toolOutputText,
 } from '../modules/response-protocol.mjs'
 import {
+  CLOUD_DEVICE_ID,
   REMOTE_DOCKER_DEVICE_ID,
   commandOutput,
   join,
@@ -646,7 +652,10 @@ export function createDesktopScenario({
   modelResponseTimeoutMs,
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
+  workspacePath,
 }) {
+  const assignmentReview = createStandInAssignmentFirstReview(workspacePath)
+  let assignmentReviewActive = false
   let backendUrl = ''
   let authToken = ''
   let remoteDevice = null
@@ -686,6 +695,7 @@ export function createDesktopScenario({
   return {
     requiresCloudEnvironment: true,
     backendEnv: { WEGENT_BACKEND_PUBLIC_URL: 'http://backend-public-unreachable.invalid:8000' },
+    reviewApproval: body => assignmentReview.reviewApproval(body),
 
     async prepareCloud(cloud) {
       backendUrl = cloud.backendUrl
@@ -694,6 +704,19 @@ export function createDesktopScenario({
     },
 
     async handleHttp(requestMessage, response, url) {
+      if (
+        assignmentReviewActive &&
+        requestMessage.method === 'POST' &&
+        ['/responses', '/v1/responses'].includes(url.pathname)
+      ) {
+        const body = await readRequestBody(requestMessage)
+        writeEvents(
+          response,
+          `assignment-review-core-${Date.now()}`,
+          delegatedTaskResultEvents(body) ?? assignmentReview.respond(body) ?? []
+        )
+        return true
+      }
       if (delegation) return delegation.handleHttp(requestMessage, response, url)
       if (
         requestMessage.method !== 'POST' ||
@@ -1193,6 +1216,76 @@ export function createDesktopScenario({
             timeoutMs,
           }),
       })
+      const user = await request('/api/users/me')
+      const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
+      const identity = await rpc('runtime.stand_in.device_identity', {})
+      assert.ok(identity.backendDeviceId, 'The IPC Executor must expose its real Backend route')
+      const cloudDevices = (await request('/api/devices/online')).items
+      const cloudPeer = cloudDevices.find(device => device.device_id === CLOUD_DEVICE_ID)
+      assert.equal(cloudPeer?.device_type, 'cloud', 'The specialist must use the real cloud device')
+      const assignmentRequest = (path, body, _token, method) =>
+        request(`/api${path}`, {
+          method: method ?? (body === undefined ? 'GET' : 'POST'),
+          ...(body !== undefined && { body: JSON.stringify(body) }),
+          signal: AbortSignal.timeout(uiTimeoutMs),
+        })
+      assert.ok(project.workspace_id, 'The review fixture must belong to a real cloud workspace')
+      for (const scope of [`workspaces/${project.workspace_id}`, `cloud-projects/${project.id}`]) {
+        await assignmentRequest(`/v1/${scope}/execution-environments`, {
+          device_id: cloudPeer.id,
+        })
+      }
+      const projectKey = `assignment-first-review-core-${process.pid}`
+      await control.command('seedLocalProject', 'body', {
+        value: JSON.stringify({ projectKey, name: projectKey, path: workspacePath }),
+      })
+      const context = {
+        control,
+        request: assignmentRequest,
+        params: { userId: user.id, projectId: project.id },
+        marker: `ASSIGNMENT_FIRST_REVIEW_CORE_${process.pid}`,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+        until: (load, accept, timeoutMs, message) =>
+          waitForValue(load, accept, message, timeoutMs),
+      }
+      const local = {
+        label: 'local',
+        rpc,
+        deviceId: identity.backendDeviceId,
+        workspace: { projectKey, workspacePath, executionMode: 'current_workspace' },
+      }
+      async function prepareAssistant(rpc) {
+        await seedStandInRoleFixture(rpc, user.id)
+        await rpc('runtime.stand_in.onboarding.complete', {
+          userId: user.id,
+          weeklyReview: false,
+          language: 'zh-CN',
+        })
+      }
+      assignmentReviewActive = true
+      try {
+        await prepareAssistant(rpc)
+        const firstReview = await withCloudRuntimeRequest({ backendUrl, authToken }, async request => {
+          const peerRpc = (method, params) => request(method, params, CLOUD_DEVICE_ID)
+          await prepareAssistant(peerRpc)
+          return assignmentReview.verify(
+            { ...local, peer: { rpc: peerRpc, deviceId: CLOUD_DEVICE_ID } },
+            context
+          )
+        })
+        await writeFile(
+          join(resultDir, 'stand-in-assignment-first-review-evidence.json'),
+          JSON.stringify({ local: firstReview }, null, 2)
+        )
+        const commandModes = await assignmentReview.verifyCommandModes(local, context)
+        await writeFile(
+          join(resultDir, 'stand-in-assignment-command-modes-evidence.json'),
+          JSON.stringify({ local: commandModes }, null, 2)
+        )
+      } finally {
+        assignmentReviewActive = false
+      }
     },
 
     diagnostics() {

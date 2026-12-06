@@ -3,7 +3,15 @@
   "order": 148000,
   "scenario": "./scenarios/runtime-task-queue.scenario.mjs",
   "scenarioOnly": true,
-  "paths": ["wework/e2e/desktop/modules/runtime-queue-controls.mjs"],
+  "paths": [
+    "wework/e2e/desktop/modules/board-refresh-isolation.mjs",
+    "wework/e2e/desktop/modules/cloud-worktree-flows.mjs",
+    "wework/e2e/desktop/modules/runtime-concurrency-execution.mjs",
+    "wework/e2e/desktop/modules/runtime-queue-controls.mjs",
+    "wework/e2e/desktop/modules/runtime-goal-concurrency.mjs",
+    "wework/e2e/desktop/modules/runtime-concurrency-settings.mjs",
+    "wework/e2e/desktop/scenarios/runtime-task-queue.scenario.mjs"
+  ],
   "ci": {
     "core": {
       "order": 97000,

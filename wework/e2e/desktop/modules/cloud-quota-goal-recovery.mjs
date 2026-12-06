@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readCloudProjectTask } from './cloud-attachment-flow.mjs'
 import { createCloudProjectFixture } from './cloud-checkpoint-flows.mjs'
 import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
+import { verifyRestoredQueuedTask } from './interrupted-task-recovery.mjs'
 import {
   ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_DEVICE_ID,
@@ -134,14 +135,21 @@ export async function queueCloudQuotaGoals({
       logPath: cloud.remoteExecutorLogPath,
     },
     async verifyDurableWait() {
-      const [{ address, goal, plan }] = goals
-      await readQueuedTask(request, address)
+      const [{ address, goal, initial, plan }] = goals
+      await verifyRestoredQueuedTask({
+        readQueuedTask: () => readQueuedTask(request, address),
+        originalThreadId: initial.threadId,
+        plan,
+      })
       const { goal: restored } = await request('runtime.tasks.goal.get', { address })
       assert.equal(restored.threadId, goal.threadId)
       assert.equal(plan.count, 1)
 
-      const waiting = await readQueuedTask(request, ordinaryAddress)
-      assert.equal(waiting.threadId, ordinaryInitial.threadId)
+      await verifyRestoredQueuedTask({
+        readQueuedTask: () => readQueuedTask(request, ordinaryAddress),
+        originalThreadId: ordinaryInitial.threadId,
+        plan: ordinary,
+      })
       await reopenOrdinaryTask()
       await control.command(
         'clickWhenEnabled',

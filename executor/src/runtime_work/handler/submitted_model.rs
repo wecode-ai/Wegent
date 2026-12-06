@@ -2,7 +2,7 @@
 use super::*;
 use serde::Deserialize;
 
-const BINDING_KEY: &str = "submittedModelBinding";
+pub(super) const BINDING_KEY: &str = "submittedModelBinding";
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -12,6 +12,8 @@ struct SubmittedInterfaceIdentity {
     device_id: String,
     task_id: String,
     command_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generated_command_id: Option<bool>,
 }
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -29,10 +31,224 @@ pub(super) fn redact_persisted_submitted_interface(turn: &mut SpawnTurnRequest) 
     }
 }
 
+// The old gateway used a canonical UUID v4 and stored the submitted binding
+// without a generated-ID marker.
+pub(super) fn legacy_gateway_command(id: &str) -> bool {
+    id.strip_prefix("remote-command-").is_some_and(|id| {
+        uuid::Uuid::parse_str(id).is_ok_and(|uuid| {
+            uuid.get_version() == Some(uuid::Version::Random)
+                && uuid.get_variant() == uuid::Variant::RFC4122
+                && uuid.hyphenated().to_string() == id
+        })
+    })
+}
+
+pub(super) type LegacyOwnerReplayKey = (String, i64, String);
+pub(super) type LegacyOwnerReplayIndex =
+    std::collections::BTreeMap<LegacyOwnerReplayKey, std::collections::BTreeSet<(String, String)>>;
+
+pub(super) fn legacy_owner_replay_key<'a>(
+    command: &command_journal::RuntimeCommand,
+    get: impl Fn(&str) -> Option<&'a Value>,
+    device: &str,
+) -> Option<LegacyOwnerReplayKey> {
+    if command.turn.platform_command.is_some() || !legacy_gateway_command(&command.id) {
+        return None;
+    }
+    let user = command.turn.request.extra.get("user_id")?.as_i64()?;
+    let binding = get(BINDING_KEY)?;
+    let origin = get("origin")?;
+    if get("user_id")?.as_i64() != Some(user)
+        || origin["type"] != "stand_in_identity"
+        || origin["userId"].as_i64() != Some(user)
+        || binding["kind"] != "submitted_interface"
+        || binding["actorUserId"].as_i64() != Some(user)
+        || binding["deviceId"] != device
+        || binding["taskId"] != command.turn.local_task_id
+        || binding["commandId"] != command.id
+        || binding["generatedCommandId"].is_boolean()
+    {
+        return None;
+    }
+    let client = get("client_user_message_id")?
+        .as_str()
+        .filter(|id| !id.is_empty())?;
+    Some((command.turn.local_task_id.clone(), user, client.to_owned()))
+}
+
+type ProjectedClients = (HashSet<String>, HashMap<String, Option<String>>);
+
+#[derive(Default)]
+pub(super) struct RestoredLegacyOwnerReplays {
+    index: LegacyOwnerReplayIndex,
+    projected_clients: HashMap<String, ProjectedClients>,
+}
+
+impl RestoredLegacyOwnerReplays {
+    pub(super) fn record(
+        &mut self,
+        store: &RuntimeWorkStore,
+        command: &command_journal::RuntimeCommand,
+        device: &str,
+    ) {
+        if command.turn.platform_command.is_some() || !legacy_gateway_command(&command.id) {
+            return;
+        }
+        let task = &command.turn.local_task_id;
+        let key = command.legacy_owner_replay_key(device).or_else(|| {
+            if command.turn.request.extra.contains_key(BINDING_KEY) {
+                return None;
+            }
+            // Older terminal receipts dropped the execution request.
+            store
+                .read_loaded_task(task, |link| {
+                    let saved = link
+                        .runtime_handle
+                        .get("executionRequest")
+                        .or_else(|| link.runtime_handle.get("execution_request"));
+                    if let Some(saved) =
+                        saved.filter(|saved| saved[BINDING_KEY]["commandId"] == command.id)
+                    {
+                        if saved[BINDING_KEY]["deviceId"] != device
+                            || saved[BINDING_KEY]["generatedCommandId"].is_boolean()
+                        {
+                            return None;
+                        }
+                        if let Some(key) =
+                            legacy_owner_replay_key(command, |key| saved.get(key), device)
+                        {
+                            return Some(key);
+                        }
+                    }
+                    // Multiple guidance messages can target the same native turn.
+                    // Only a saved request can bind their client ID to this command.
+                    if command.guidance_turn_id.is_some() {
+                        return None;
+                    }
+                    let user = command.turn.request.extra.get("user_id")?.as_i64()?;
+                    let origin = &link.runtime_handle["origin"];
+                    let (_, thread, turn) = command.native.as_ref()?;
+                    if origin["type"] != "stand_in_identity"
+                        || origin["userId"].as_i64() != Some(user)
+                        || origin["deviceId"] != device
+                        || link.runtime_handle["turnIdsBySubtask"][&command.turn.request.subtask_id]
+                            .as_str()
+                            != Some(turn.as_str())
+                    {
+                        return None;
+                    }
+                    let (threads, clients) = self
+                        .projected_clients
+                        .entry(task.clone())
+                        .or_insert_with(|| {
+                            let threads: HashSet<_> =
+                                crate::runtime_work::conversation_sessions::thread_ids(link)
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .collect();
+                            (threads, native_client_messages(&link.runtime_handle))
+                        });
+                    if !threads.contains(thread) {
+                        return None;
+                    }
+                    Some((task.clone(), user, clients.get(turn)?.clone()?))
+                })
+                .flatten()
+        });
+        if let Some(key) = key {
+            self.index
+                .entry(key)
+                .or_default()
+                .insert((command.fingerprint.clone(), command.id.clone()));
+        }
+    }
+
+    pub(super) fn into_index(self) -> LegacyOwnerReplayIndex {
+        self.index
+    }
+}
+
+fn native_client_messages(handle: &Value) -> HashMap<String, Option<String>> {
+    let mut clients = HashMap::new();
+    for display in handle["userMessagePresentations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if display["guidance"] == true || display["runtimeGuidance"] == true {
+            continue;
+        }
+        let Some(turn) = string_field(display, "turnId") else {
+            continue;
+        };
+        let Some(client) = string_field(display, "clientUserMessageId") else {
+            continue;
+        };
+        clients
+            .entry(turn)
+            .and_modify(|existing| *existing = None)
+            .or_insert(Some(client));
+    }
+    clients
+}
+
 #[derive(Clone)]
 pub(super) struct SubmittedInterfaceBinding {
     metadata: SubmittedInterfaceIdentity,
     config: Value,
+    registration: Arc<()>,
+    pending: usize,
+    retained: bool,
+}
+
+// Overlapping RPCs can use one matching registration. The journal owns
+// credentials after acceptance, even if the RPC was dropped meanwhile.
+pub(super) struct PendingSubmittedInterface<'a> {
+    handler: &'a RuntimeWorkRpcHandler,
+    binding_key: String,
+    command_key: String,
+    registration: Arc<()>,
+}
+
+impl PendingSubmittedInterface<'_> {
+    pub(super) fn retain(&self) {
+        let mut bindings = self
+            .handler
+            .submitted_model_bindings
+            .lock()
+            .expect("submitted model bindings lock");
+        if let Some(binding) = bindings
+            .get_mut(&self.binding_key)
+            .filter(|binding| Arc::ptr_eq(&binding.registration, &self.registration))
+        {
+            binding.retained = true;
+        }
+    }
+}
+
+impl Drop for PendingSubmittedInterface<'_> {
+    fn drop(&mut self) {
+        let commands = self
+            .handler
+            .command_journal
+            .lock()
+            .expect("command journal poisoned");
+        let mut bindings = self
+            .handler
+            .submitted_model_bindings
+            .lock()
+            .expect("submitted model bindings lock");
+        let Some(binding) = bindings
+            .get_mut(&self.binding_key)
+            .filter(|binding| Arc::ptr_eq(&binding.registration, &self.registration))
+        else {
+            return;
+        };
+        binding.pending -= 1;
+        if binding.pending == 0 && !binding.retained && !commands.contains_key(&self.command_key) {
+            bindings.remove(&self.binding_key);
+        }
+    }
 }
 
 fn binding_error(message: &str) -> AppIpcError {
@@ -70,9 +286,151 @@ impl RuntimeWorkRpcHandler {
         method: &str,
         payload: &mut Value,
         binding: Option<&Value>,
-    ) -> Result<(), AppIpcError> {
+    ) -> Result<Option<PendingSubmittedInterface<'_>>, AppIpcError> {
+        let Some(binding) = self.prepare_submitted_interface(method, payload, binding)? else {
+            return Ok(None);
+        };
+        let task = self.canonical_local_task_id(&binding.metadata.task_id);
+        self.register_submitted_interface(binding, &task)
+    }
+
+    pub(super) async fn stage_submitted_send(
+        &self,
+        payload: &mut Value,
+        binding: Option<&Value>,
+        task: &str,
+    ) -> Result<Option<PendingSubmittedInterface<'_>>, AppIpcError> {
+        let Some(envelope) = binding else {
+            return Ok(None);
+        };
+        let Some(binding) =
+            self.prepare_submitted_interface("runtime.tasks.send", payload, Some(envelope))?
+        else {
+            return Ok(None);
+        };
+        if envelope["generatedCommandId"] == true
+            && envelope["commandId"] != payload["commandId"]
+            && request_user_input_response(payload).is_none()
+        {
+            match self.legacy_owner_replay_id(task, payload, &binding.metadata) {
+                Ok(Some(command)) => {
+                    payload["commandId"] = json!(command);
+                    payload["executionRequest"][BINDING_KEY]["commandId"] = json!(command);
+                    // The ordinary receipt path verifies the account and checks
+                    // the original fingerprint without staging credentials.
+                    return Ok(None);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    if self.backend_connection_snapshot()?.is_some() {
+                        self.verify_runtime_user(&json!({"userId":binding.metadata.actor_user_id}))
+                            .await?;
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        self.register_submitted_interface(binding, task)
+    }
+
+    fn legacy_owner_replay_id(
+        &self,
+        task: &str,
+        payload: &Value,
+        metadata: &SubmittedInterfaceIdentity,
+    ) -> Result<Option<String>, AppIpcError> {
+        let fields = ["clientUserMessageId", "client_user_message_id"];
+        let client = if payload.get("userMessagePresentation").is_some() {
+            fields
+                .iter()
+                .filter_map(|field| payload.get(*field)?.as_str())
+                .map(str::trim)
+                .find(|client| !client.is_empty())
+        } else {
+            payload
+                .get(fields[0])
+                .or_else(|| payload.get(fields[1]))
+                .and_then(Value::as_str)
+        };
+        let Some(client) = client.filter(|client| !client.is_empty()) else {
+            return Ok(None);
+        };
+        let identity = (task.to_owned(), metadata.actor_user_id, client.to_owned());
+        let command_key = command_journal::key(task, &metadata.command_id);
+        let lock_index = || {
+            self.legacy_owner_replays
+                .lock()
+                .expect("legacy owner replay index poisoned")
+        };
+        let lock_journal = || {
+            self.command_journal
+                .lock()
+                .expect("command journal poisoned")
+        };
+        {
+            let index = lock_index();
+            let Some(candidates) = index.get(&identity) else {
+                return Ok(None);
+            };
+            let journal = lock_journal();
+            if journal.contains_key(&command_key) {
+                return Ok(None);
+            }
+            if candidates.len() == 1 {
+                let (_, id) = candidates.first().expect("single indexed legacy receipt");
+                return Ok(journal
+                    .contains_key(&command_journal::key(task, id))
+                    .then(|| id.clone()));
+            }
+        }
+
+        let mut normalized;
+        let payload = if payload.get("userMessagePresentation").is_some() {
+            normalized = payload.clone();
+            normalize_user_message_presentation(&mut normalized)?;
+            &normalized
+        } else {
+            payload
+        };
+        let mut request = execution_request(payload)
+            .ok_or_else(|| AppIpcError::new("bad_request", "executionRequest is required"))?;
+        apply_runtime_payload_metadata(&mut request, payload);
+        let runtime = string_field(payload, "runtime").unwrap_or_else(|| "codex".into());
+        let fingerprint = command_journal::command_fingerprint(
+            task,
+            &runtime,
+            &request.extra["runtime_command_input"],
+        );
+        let index = lock_index();
+        let Some(candidates) = index.get(&identity) else {
+            return Ok(None);
+        };
+        let journal = lock_journal();
+        if journal.contains_key(&command_key) {
+            return Ok(None);
+        }
+        let mut matching = candidates.range((fingerprint.clone(), String::new())..);
+        if let Some((_, id)) = matching.next().filter(|entry| entry.0 == fingerprint) {
+            if !matching.next().is_some_and(|entry| entry.0 == fingerprint)
+                && journal.contains_key(&command_journal::key(task, id))
+            {
+                return Ok(Some(id.clone()));
+            }
+        }
+        Err(AppIpcError::new(
+            "command_conflict",
+            "No unique accepted legacy command matches this message identity and input",
+        ))
+    }
+
+    fn prepare_submitted_interface(
+        &self,
+        method: &str,
+        payload: &mut Value,
+        binding: Option<&Value>,
+    ) -> Result<Option<SubmittedInterfaceBinding>, AppIpcError> {
         let Some(binding) = binding else {
-            return Ok(());
+            return Ok(None);
         };
         if !matches!(
             method,
@@ -84,33 +442,82 @@ impl RuntimeWorkRpcHandler {
             return Err(binding_error("Submitted interfaces require a task command"));
         }
         let mut metadata = binding.clone();
-        metadata
-            .as_object_mut()
-            .ok_or_else(|| binding_error("Invalid submitted interface binding"))?
-            .remove("modelConfig");
         self.validate_submitted_interface(payload, binding)?;
+        let fields = metadata
+            .as_object_mut()
+            .ok_or_else(|| binding_error("Invalid submitted interface binding"))?;
+        fields.remove("modelConfig");
+        if fields.get("generatedCommandId") == Some(&Value::Bool(true))
+            && method == "runtime.tasks.send"
+        {
+            // Older executors use the gateway UUID. Owner input on this
+            // executor uses the same command identity as a local send.
+            let fallback = binding["commandId"].clone();
+            payload
+                .as_object_mut()
+                .expect("validated payload")
+                .remove("commandId");
+            self.bind_stand_in_owner_command(payload, false);
+            if payload.get("commandId").is_none() {
+                payload["commandId"] = fallback;
+            }
+            metadata["commandId"] = payload["commandId"].clone();
+        }
         let config = binding["modelConfig"].clone();
         payload["executionRequest"][BINDING_KEY] = metadata.clone();
         let metadata: SubmittedInterfaceIdentity = serde_json::from_value(metadata)
             .map_err(|_| binding_error("Invalid submitted interface identity"))?;
+        Ok(Some(SubmittedInterfaceBinding {
+            metadata,
+            config,
+            registration: Arc::new(()),
+            pending: 1,
+            retained: false,
+        }))
+    }
+
+    fn register_submitted_interface(
+        &self,
+        binding: SubmittedInterfaceBinding,
+        task: &str,
+    ) -> Result<Option<PendingSubmittedInterface<'_>>, AppIpcError> {
+        let commands = self
+            .command_journal
+            .lock()
+            .expect("command journal poisoned");
+        let command_key = command_journal::key(task, &binding.metadata.command_id);
+        // Receipt replay checks the saved command's immutable identity and
+        // never supplies credentials, including while its old binding is live.
+        if commands.contains_key(&command_key) {
+            return Ok(None);
+        }
         let mut bindings = self
             .submitted_model_bindings
             .lock()
             .expect("submitted model bindings lock");
-        let key = binding_key(&metadata);
-        if let Some(existing) = bindings.get(&key) {
-            if existing.metadata != metadata || existing.config != config {
+        let binding_key = binding_key(&binding.metadata);
+        let registration = if let Some(existing) = bindings.get_mut(&binding_key) {
+            if existing.metadata != binding.metadata || existing.config != binding.config {
                 return Err(binding_error(
                     "An accepted command cannot change its model binding",
                 ));
             }
+            existing.pending += 1;
+            existing.registration.clone()
         } else {
-            bindings.insert(key, SubmittedInterfaceBinding { metadata, config });
-        }
-        Ok(())
+            let registration = binding.registration.clone();
+            bindings.insert(binding_key.clone(), binding);
+            registration
+        };
+        Ok(Some(PendingSubmittedInterface {
+            handler: self,
+            binding_key,
+            command_key,
+            registration,
+        }))
     }
 
-    fn validate_submitted_interface(
+    pub(super) fn validate_submitted_interface(
         &self,
         payload: &Value,
         binding: &Value,
@@ -177,192 +584,5 @@ impl RuntimeWorkRpcHandler {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn fixture() -> (Value, Value) {
-        let config = json!({"wework_model_kind":"model-interface", "model_id":"upstream",
-            "model_provider":"local-source", "api_key":"task-secret", "base_url":"https://model.invalid"});
-        let payload = json!({"taskId":"remote-task", "commandId":"command-1", "executionRequest":{
-            "user_id":7,"model_config":config}});
-        let binding = json!({"kind":"submitted_interface","actorUserId":7,"deviceId":"target",
-            "taskId":"remote-task","commandId":"command-1","modelConfig":config});
-        (payload, binding)
-    }
-
-    fn bind(handler: &RuntimeWorkRpcHandler) -> ExecutionRequest {
-        let (mut payload, binding) = fixture();
-        handler
-            .bind_submitted_interface("runtime.tasks.create", &mut payload, Some(&binding))
-            .unwrap();
-        serde_json::from_value(payload["executionRequest"].clone()).unwrap()
-    }
-
-    #[test]
-    fn submitted_interface_rejects_every_binding_identity_mismatch() {
-        let handler = RuntimeWorkRpcHandler::new("target", "unused");
-        for (key, value) in [
-            ("actorUserId", json!(8)),
-            ("deviceId", json!("foreign")),
-            ("taskId", json!("other")),
-            ("commandId", json!("other")),
-            ("modelConfig", json!({})),
-        ] {
-            let (mut payload, mut binding) = fixture();
-            binding[key] = value;
-            assert_eq!(
-                handler
-                    .bind_submitted_interface("runtime.tasks.create", &mut payload, Some(&binding))
-                    .unwrap_err()
-                    .code,
-                "RUNNER_MODEL_BINDING_INVALID"
-            );
-        }
-        assert!(handler.submitted_model_bindings.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn submitted_interface_metadata_alone_never_authorizes_credentials() {
-        let handler = RuntimeWorkRpcHandler::new("target", "unused");
-        let (_, mut metadata) = fixture();
-        metadata.as_object_mut().unwrap().remove("modelConfig");
-        let mut request = ExecutionRequest::default();
-        request.extra.insert("user_id".into(), json!(7));
-        request.extra.insert(BINDING_KEY.into(), metadata);
-        assert_eq!(
-            handler
-                .resolve_local_model_reference(&mut request, "remote-task")
-                .unwrap_err()
-                .code,
-            "RUNNER_MODEL_UNAVAILABLE"
-        );
-    }
-
-    #[test]
-    fn submitted_interface_is_not_reusable_by_another_task_actor_or_command() {
-        let handler = RuntimeWorkRpcHandler::new("target", "unused");
-        let original = bind(&handler);
-        let mut request = original.clone();
-        assert_eq!(
-            handler
-                .resolve_local_model_reference(&mut request, "other-task")
-                .unwrap_err()
-                .code,
-            "RUNNER_MODEL_BINDING_INVALID"
-        );
-        request = original.clone();
-        request
-            .extra
-            .insert("runtime_command_id".into(), json!("different-command"));
-        assert_eq!(
-            handler
-                .resolve_local_model_reference(&mut request, "remote-task")
-                .unwrap_err()
-                .code,
-            "RUNNER_MODEL_BINDING_INVALID"
-        );
-        request = original.clone();
-        request.extra.insert("user_id".into(), json!(8));
-        assert_eq!(
-            handler
-                .resolve_local_model_reference(&mut request, "remote-task")
-                .unwrap_err()
-                .code,
-            "RUNNER_MODEL_BINDING_INVALID"
-        );
-        request = original;
-        request.extra.get_mut(BINDING_KEY).unwrap()["commandId"] = json!("other-command");
-        assert_eq!(
-            handler
-                .resolve_local_model_reference(&mut request, "remote-task")
-                .unwrap_err()
-                .code,
-            "RUNNER_MODEL_UNAVAILABLE"
-        );
-    }
-
-    #[test]
-    fn submitted_interface_snapshot_has_no_credentials_and_restart_requires_restore() {
-        let handler = RuntimeWorkRpcHandler::new("target", "unused");
-        let request = bind(&handler);
-        let mut handle = json!({});
-        store_runtime_execution_request(&mut handle, &request);
-        assert!(!handle.to_string().contains("task-secret"));
-        assert_eq!(
-            handle["executionRequest"][BINDING_KEY]["commandId"],
-            "command-1"
-        );
-        let restarted = RuntimeWorkRpcHandler::new("target", "unused");
-        let mut restored = serde_json::from_value(handle["executionRequest"].clone()).unwrap();
-        assert_eq!(
-            restarted
-                .resolve_local_model_reference(&mut restored, "remote-task")
-                .unwrap_err()
-                .code,
-            "RUNNER_MODEL_UNAVAILABLE"
-        );
-    }
-
-    #[test]
-    fn submitted_interface_command_binding_is_immutable_and_task_cleanup_removes_secrets() {
-        let handler = RuntimeWorkRpcHandler::new("target", "unused");
-        let mut request = bind(&handler);
-        let (mut payload, mut binding) = fixture();
-        payload["executionRequest"]["model_config"]["api_key"] = json!("different-secret");
-        binding["modelConfig"] = payload["executionRequest"]["model_config"].clone();
-        assert_eq!(
-            handler
-                .bind_submitted_interface("runtime.tasks.send", &mut payload, Some(&binding))
-                .unwrap_err()
-                .code,
-            "RUNNER_MODEL_BINDING_INVALID"
-        );
-        handler
-            .resolve_local_model_reference(&mut request, "remote-task")
-            .unwrap();
-        assert_eq!(request.model_config["api_key"], "task-secret");
-        handler.forget_runtime_model_config("remote-task");
-        assert!(handler.submitted_model_bindings.lock().unwrap().is_empty());
-        assert_eq!(
-            handler
-                .resolve_local_model_reference(&mut request, "remote-task")
-                .unwrap_err()
-                .code,
-            "RUNNER_MODEL_UNAVAILABLE"
-        );
-    }
-    #[test]
-    fn submitted_interface_encrypted_queue_also_contains_no_model_credentials() {
-        let root = tempfile::tempdir().unwrap();
-        let handler = RuntimeWorkRpcHandler::new("target", "unused");
-        let request = bind(&handler);
-        let turn = SpawnTurnRequest {
-            platform_command: None,
-            task_kind: None,
-            local_task_id: "remote-task".into(),
-            runtime: "codex".into(),
-            request,
-            send_payload: Some(fixture().0),
-            direct_thread_id: None,
-            fork_thread_id: None,
-            fork_thread_path: None,
-            resume_thread_id: None,
-            initial_thread_goal: None,
-        };
-        let queue = VecDeque::from([turn]);
-        let path = root.path().join("queue.json");
-        turns::write_runtime_turn_queue(&path, &queue).unwrap();
-        let restored = turns::read_runtime_turn_state(&path).unwrap();
-        let saved = restored.queued_turns.front().unwrap();
-        assert!(!serde_json::to_string(saved)
-            .unwrap()
-            .contains("task-secret"));
-        assert_eq!(saved.request.extra[BINDING_KEY]["commandId"], "command-1");
-        assert_eq!(queue[0].request.model_config["api_key"], "task-secret");
-        let mut continued = saved.request.clone();
-        handler
-            .resolve_local_model_reference(&mut continued, "remote-task")
-            .unwrap();
-        assert_eq!(continued.model_config["api_key"], "task-secret");
-    }
-}
+#[path = "submitted_model_tests.rs"]
+mod tests;

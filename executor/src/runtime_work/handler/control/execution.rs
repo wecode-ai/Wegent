@@ -20,6 +20,48 @@ fn control_message_payload(link: &RuntimeTaskLink, message: &str, message_id: &s
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) async fn trusted_control_account_scope(
+        &self,
+        context: &ControlContext,
+    ) -> Result<Option<super::super::turns::ControlAccountScope>, AppIpcError> {
+        use super::super::turns::{ControlAccountScope, StandInPermissionSource};
+
+        if let Some(connection) = self.desktop_control_connection(context).await? {
+            return Ok(ControlAccountScope::from_connection(&connection));
+        }
+        let Some(user) = context
+            .task_authority
+            .filter(|authority| !authority.delegated && authority.personal_runtime_control)
+            .and_then(|authority| authority.user_id)
+            .filter(|user| context.request.extra["user_id"].as_i64() == Some(*user))
+        else {
+            return Ok(None);
+        };
+        let Some(scope) = self
+            .backend_connection_snapshot()?
+            .as_ref()
+            .and_then(ControlAccountScope::from_connection)
+            .filter(|scope| scope.user == user)
+        else {
+            return Ok(None);
+        };
+        // The token claims alone do not establish the task's original backend.
+        let trusted = self
+            .store
+            .read_loaded_task(&context.task_id, |caller| {
+                caller.runtime_handle["personalRuntimeControl"] == true
+                    && caller.runtime_handle["executionRequest"]["user_id"].as_i64() == Some(user)
+                    && matches!(
+                        StandInPermissionSource::from_queued_value(
+                            caller.runtime_handle.get("personalRuntimeControlScope"),
+                        ),
+                        StandInPermissionSource::ControlSavedTask(owner) if owner == scope
+                    )
+            })
+            .unwrap_or(false);
+        Ok(trusted.then_some(scope))
+    }
+
     pub(in crate::runtime_work::handler) async fn control_execution_payload(
         &self,
         link: &RuntimeTaskLink,
@@ -147,6 +189,23 @@ impl RuntimeWorkRpcHandler {
             return Ok(json!({"operation":receipt,"duplicate":true}));
         }
         let use_backend = device != self.device_id;
+        let has_account_grant = link
+            .runtime_handle
+            .get("standInTaskPermissionsAccount")
+            .is_some()
+            || (cloud_bound(&link)
+                && super::super::stand_in_task_permissions::task_permissions(&link).is_some());
+        let continuation_scope = if !use_backend && !from_event && has_account_grant {
+            self.trusted_control_account_scope(context)
+                .await?
+                .filter(|scope| {
+                    super::super::stand_in_task_permissions::control_target_saved_permissions(
+                        &link, scope, device,
+                    )
+                })
+        } else {
+            None
+        };
         let mut payload = if use_backend {
             // The existing Backend compiler owns project permissions and the current Team profile.
             control_message_payload(&link, message, &operation_id)
@@ -182,24 +241,6 @@ impl RuntimeWorkRpcHandler {
                 payload["resourceEventKeys"] = keys.clone();
             }
         }
-        let continuation_user = if !use_backend && !from_event {
-            let connected_user = self
-                .backend_connection_snapshot()?
-                .and_then(|connection| connection.authenticated_user_id);
-            context
-                .task_authority
-                .filter(|authority| !authority.delegated)
-                .and_then(|authority| authority.user_id)
-                .filter(|user| {
-                    Some(*user) == connected_user
-                        && context.request.extra["user_id"].as_i64() == Some(*user)
-                        && super::super::stand_in_task_permissions::control_target_saved_permissions(
-                            &link, *user, device,
-                        )
-                })
-        } else {
-            None
-        };
         let mut receipt = json!({"operation_id":operation_id,"conversation_id":args["conversation_id"],
             "device_id":device,"task_id":link.local_task_id,"fingerprint":fingerprint,"delivery_status":"pending","created_at":now_ms()});
         let raced = workbench_control::journal::transact(&path, |state| {
@@ -227,8 +268,8 @@ impl RuntimeWorkRpcHandler {
                 .await
         } else if from_event {
             self.send_message_from_event(payload).await
-        } else if let Some(user) = continuation_user {
-            self.send_control_continuation(payload, user).await
+        } else if let Some(scope) = continuation_scope {
+            self.send_control_continuation(payload, scope).await
         } else {
             self.send_message(payload).await
         };

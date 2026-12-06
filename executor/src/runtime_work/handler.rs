@@ -600,7 +600,9 @@ pub struct RuntimeWorkRpcHandler {
     connection_goal_reconciliations: Arc<Mutex<HashMap<String, u64>>>,
     connection_observation_activations: Arc<tokio::sync::RwLock<()>>,
     restore_startup_semaphore: Arc<Semaphore>,
+    restore_issue_materialization_semaphore: Arc<Semaphore>,
     command_journal: Arc<Mutex<command_journal::CommandJournal>>,
+    legacy_owner_replays: Arc<Mutex<submitted_model::LegacyOwnerReplayIndex>>,
     turn_queue_operation: Arc<AsyncMutex<()>>,
     turn_queue_path: Arc<PathBuf>,
     history_maintenance_wakeup: Arc<tokio::sync::Notify>,
@@ -645,6 +647,7 @@ pub struct RuntimeWorkRpcHandler {
     /// carry credentials, so turns fill them from here before launching the
     /// project-space MCP server.
     backend_connection: Arc<Mutex<Option<ConnectionConfig>>>,
+    verified_connection_owner: runtime_owner::ConnectionOwnerCache,
     remote_comment_scope_cache:
         Arc<Mutex<Option<stand_in_issue_follow::passive::RemoteCommentScopeCache>>>,
     stand_in_intake_workers: Arc<Mutex<stand_in_processing::StandInIntakeWorkers>>,
@@ -1078,7 +1081,8 @@ impl RuntimeWorkRpcHandler {
                     .unwrap_or(false);
             command.state != command_journal::CommandState::RecoveryRequired || known_native
         });
-        command_journal::restore_interrupted_turns(&store, &mut persisted_turns);
+        let legacy_owner_replays =
+            command_journal::restore_interrupted_turns(&store, &mut persisted_turns, &device_id);
         let active_goal_turns = persisted_turns.active_goal_turns.clone();
         let command_journal = persisted_turns.commands;
         for turn in persisted_turns.active_goal_turns.values_mut() {
@@ -1168,6 +1172,7 @@ impl RuntimeWorkRpcHandler {
                 &active_goal_turns,
             );
         }
+        let verified_connection_owner = runtime_owner::ConnectionOwnerCache::default();
         let handler = Self {
             #[cfg(test)]
             transcript_test_workers: None,
@@ -1188,15 +1193,21 @@ impl RuntimeWorkRpcHandler {
             stand_in_lifecycle_gate: Arc::new(Mutex::new(())),
             remote_role_result_hints: Arc::default(),
             remote_role_result_wakeup: Arc::default(),
-            turn_scheduler: Arc::new(Mutex::new(RuntimeTurnScheduler::new(
-                runtime_settings,
-                queued_turns,
-            ))),
+            turn_scheduler: Arc::new(Mutex::new({
+                let mut scheduler = RuntimeTurnScheduler::new(runtime_settings, queued_turns);
+                scheduler.bind_backend_connection(backend_connection.clone());
+                scheduler.bind_connection_owner_cache(verified_connection_owner.clone());
+                scheduler
+            })),
             active_goal_turns: Arc::new(Mutex::new(active_goal_turns)),
             connection_goal_reconciliations: Arc::new(Mutex::new(HashMap::new())),
             connection_observation_activations: Arc::new(tokio::sync::RwLock::new(())),
             command_journal: Arc::new(Mutex::new(command_journal)),
+            legacy_owner_replays: Arc::new(Mutex::new(legacy_owner_replays)),
             restore_startup_semaphore: Arc::new(Semaphore::new(restore_startup_concurrency)),
+            restore_issue_materialization_semaphore: Arc::new(Semaphore::new(
+                restore_startup_concurrency,
+            )),
             turn_queue_operation: Arc::new(AsyncMutex::new(())),
             turn_queue_path: Arc::new(turn_queue_path),
             history_maintenance_wakeup: Arc::default(),
@@ -1240,6 +1251,7 @@ impl RuntimeWorkRpcHandler {
                 crate::agents::wework_codex_home(),
             ),
             backend_connection,
+            verified_connection_owner,
             remote_comment_scope_cache: Arc::new(Mutex::new(None)),
             stand_in_intake_workers: Arc::new(Mutex::new(Default::default())),
             backend_device_route,
@@ -1345,6 +1357,10 @@ impl RuntimeWorkRpcHandler {
         mut self,
         backend_connection: Arc<Mutex<Option<ConnectionConfig>>>,
     ) -> Self {
+        self.turn_scheduler
+            .lock()
+            .expect("turn scheduler poisoned")
+            .bind_backend_connection(backend_connection.clone());
         self.backend_connection = backend_connection;
         self.start_backend_services();
         self
@@ -1385,11 +1401,23 @@ impl RuntimeWorkRpcHandler {
     }
 
     fn apply_backend_connection(&self, request: &mut ExecutionRequest) {
+        self.apply_backend_connection_with_snapshot(request, None, false);
+    }
+
+    fn apply_backend_connection_with_snapshot(
+        &self,
+        request: &mut ExecutionRequest,
+        pinned_connection: Option<ConnectionConfig>,
+        replace_unscoped_credentials: bool,
+    ) {
         if request.is_local_project() {
             request.clear_backend_credentials();
             return;
         }
-        let connection = match self.backend_connection_snapshot() {
+        let project_credentials = Self::preserves_saved_grant_credentials(request);
+        let replace_connection_credentials =
+            replace_unscoped_credentials && pinned_connection.is_some() && !project_credentials;
+        let connection = pinned_connection.or_else(|| match self.backend_connection_snapshot() {
             Ok(connection) => connection,
             Err(error) => {
                 log_executor_event(
@@ -1398,7 +1426,7 @@ impl RuntimeWorkRpcHandler {
                 );
                 None
             }
-        };
+        });
         // A saved assistant execution profile keeps its model route without its bearer.
         if let Some(connection) = connection.as_ref() {
             runner_cloud_models::restore_stand_in_gateway_credential(request, connection);
@@ -1417,22 +1445,25 @@ impl RuntimeWorkRpcHandler {
         if connection.backend_url.trim().is_empty() || connection.auth_token.trim().is_empty() {
             return;
         }
-        if request
-            .backend_url
-            .as_deref()
-            .map(str::trim)
-            .unwrap_or("")
-            .is_empty()
+        if replace_connection_credentials
+            || request
+                .backend_url
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
         {
             request.backend_url = Some(connection.backend_url.clone());
         }
         // Project dispatches retain their scoped credentials, including absent ones.
-        if request.project_group_execution()
-            || request
-                .extra
-                .get("origin")
-                .is_some_and(|origin| origin.get("project_coordination").is_some())
-        {
+        if project_credentials {
+            return;
+        }
+        if replace_connection_credentials {
+            request.auth_token = Some(connection.auth_token);
+            request.runtime_auth_token = (!connection.runtime_auth_token.trim().is_empty())
+                .then_some(connection.runtime_auth_token);
+            request.skill_identity_token = None;
             return;
         }
         if request
@@ -1454,6 +1485,14 @@ impl RuntimeWorkRpcHandler {
         {
             request.runtime_auth_token = Some(connection.runtime_auth_token);
         }
+    }
+
+    fn uses_scoped_project_credentials(request: &ExecutionRequest) -> bool {
+        request.project_group_execution()
+            || request
+                .extra
+                .get("origin")
+                .is_some_and(|origin| origin.get("project_coordination").is_some())
     }
 
     fn retain_runtime_model_config(&self, local_task_id: &str, model_config: &Value) {
@@ -1492,7 +1531,7 @@ impl RuntimeWorkRpcHandler {
         method: &'a str,
         payload: Value,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
-        self.dispatch_with_personal_control(method, payload, false, None)
+        self.dispatch_with_personal_control(method, payload, false, None, None)
     }
 
     fn dispatch_with_personal_control<'a>(
@@ -1500,10 +1539,17 @@ impl RuntimeWorkRpcHandler {
         method: &'a str,
         payload: Value,
         personal_control: bool,
-        continuation_user: Option<i64>,
+        continuation_scope: Option<turns::ControlAccountScope>,
+        submitted_send: Option<&'a Value>,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
         dispatch::boxed_rpc(move || {
-            self.dispatch_inner(method, payload, personal_control, continuation_user)
+            self.dispatch_inner(
+                method,
+                payload,
+                personal_control,
+                continuation_scope,
+                submitted_send,
+            )
         })
     }
 
@@ -1512,7 +1558,8 @@ impl RuntimeWorkRpcHandler {
         method: &str,
         payload: Value,
         personal_control: bool,
-        continuation_user: Option<i64>,
+        continuation_scope: Option<turns::ControlAccountScope>,
+        submitted_send: Option<&Value>,
     ) -> Result<Value, AppIpcError> {
         if method.starts_with("runtime.codex.plugin.")
             || method.starts_with("runtime.codex.marketplace.")
@@ -1542,22 +1589,25 @@ impl RuntimeWorkRpcHandler {
         let stand_in_operation = self.stand_in_operation(method, &payload);
         let receipt = self.conversation_receipt(method, &payload);
         let result = match method {
-            "runtime.tasks.create" if personal_control => {
-                dispatch::boxed_rpc(|| async { self.create_personal_control_task(payload).await })
-            }
+            "runtime.tasks.create" if personal_control => dispatch::boxed_rpc(|| async {
+                self.create_personal_control_task(payload, continuation_scope)
+                    .await
+            }),
             "runtime.tasks.create_from_intent" if personal_control => {
                 dispatch::boxed_rpc(|| async {
                     let compiled = self.compile_creation_intent(payload).await?;
-                    self.create_personal_control_task(compiled).await
+                    self.create_personal_control_task(compiled, continuation_scope)
+                        .await
                 })
             }
-            "runtime.tasks.send" if personal_control => dispatch::boxed_rpc(|| async {
-                if let Some(user) = continuation_user {
-                    self.send_control_continuation(payload, user).await
+            "runtime.tasks.send" if personal_control || submitted_send.is_some() => {
+                let owner = if personal_control {
+                    continuation_scope.map(tasks::OwnerMessage::AuthenticatedControl)
                 } else {
-                    self.send_message(payload).await
-                }
-            }),
+                    Some(tasks::OwnerMessage::Direct)
+                };
+                dispatch::boxed_rpc(|| self.send_owner_message(payload, owner, submitted_send))
+            }
             _ => self.dispatch_method(method, payload),
         }
         .await;

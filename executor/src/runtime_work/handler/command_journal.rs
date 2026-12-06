@@ -65,6 +65,12 @@ pub(super) fn key(task: &str, command: &str) -> String {
     json!([task, command]).to_string()
 }
 
+pub(super) fn command_fingerprint(task: &str, runtime: &str, input: &Value) -> String {
+    // Authorization secrets, refresh times and execution generations are not identity.
+    let identity = json!({"taskId":task, "runtime":runtime, "input":input});
+    format!("{:x}", Sha256::digest(identity.to_string().as_bytes()))
+}
+
 /// An early platform cancellation precedes the request and has no payload fingerprint to match.
 pub(super) fn replayed_command<'a>(
     journal: &'a CommandJournal,
@@ -124,16 +130,13 @@ impl RuntimeCommand {
                 "A command requires its execution user identity",
             ));
         }
-        // Authorization secrets, refresh times and execution generations are not identity.
-        let input = json!({"taskId":turn.local_task_id, "runtime":turn.runtime,
-            "input":turn.request.extra.get("runtime_command_input")});
-        if turn.request.extra.get("runtime_command_input").is_none() {
+        let Some(input) = turn.request.extra.get("runtime_command_input") else {
             return Err(AppIpcError::new(
                 "bad_request",
                 "Command input identity is missing",
             ));
-        }
-        let fingerprint = format!("{:x}", Sha256::digest(input.to_string().as_bytes()));
+        };
+        let fingerprint = command_fingerprint(&turn.local_task_id, &turn.runtime, input);
         let resource_event_keys = match turn.request.extra.get("resource_event_keys") {
             None => Vec::new(),
             Some(value) => {
@@ -204,16 +207,41 @@ impl RuntimeCommand {
         self
     }
 
+    pub(super) fn legacy_owner_replay_key(
+        &self,
+        device: &str,
+    ) -> Option<submitted_model::LegacyOwnerReplayKey> {
+        submitted_model::legacy_owner_replay_key(
+            self,
+            |key| self.turn.request.extra.get(key),
+            device,
+        )
+    }
+
     fn retire_request(&mut self) {
-        let user = self.turn.request.extra.get("user_id").cloned();
-        let subtask = self.turn.request.subtask_id.clone();
+        let binding = self.turn.request.extra.get(submitted_model::BINDING_KEY);
+        let legacy = binding
+            .and_then(|binding| binding["deviceId"].as_str())
+            .is_some_and(|device| self.legacy_owner_replay_key(device).is_some());
+        let distinguishes_gateway_id = submitted_model::legacy_gateway_command(&self.id)
+            && binding.is_some_and(|binding| binding["generatedCommandId"].is_boolean());
+        let mut extra = std::mem::take(&mut self.turn.request.extra);
+        extra.retain(|key, _| {
+            key == "user_id"
+                || (legacy && key == "client_user_message_id")
+                || ((legacy || distinguishes_gateway_id) && key == submitted_model::BINDING_KEY)
+        });
+        if legacy {
+            extra.insert(
+                "origin".into(),
+                json!({"type":"stand_in_identity","userId":extra["user_id"]}),
+            );
+        }
         self.turn.request = ExecutionRequest {
-            subtask_id: subtask,
+            subtask_id: self.turn.request.subtask_id.clone(),
+            extra,
             ..Default::default()
         };
-        if let Some(user) = user {
-            self.turn.request.extra.insert("user_id".into(), user);
-        }
         self.turn.send_payload = None;
         self.turn.fork_thread_path = None;
         self.turn.initial_thread_goal = None;
@@ -410,10 +438,27 @@ impl RuntimeWorkRpcHandler {
                 None => journal.remove(key),
             }
         };
+        let removing = next.is_none();
         let previous = update(next);
         if let Err(error) = self.write_commands_locked(&[key]).await {
             update(previous);
             return Err(error);
+        }
+        if let Some(previous) = previous.filter(|_| removing) {
+            if let Some(identity) = previous.legacy_owner_replay_key(&self.device_id) {
+                let mut aliases = self
+                    .legacy_owner_replays
+                    .lock()
+                    .expect("legacy owner replay index poisoned");
+                if let std::collections::btree_map::Entry::Occupied(mut entry) =
+                    aliases.entry(identity)
+                {
+                    entry.get_mut().remove(&(previous.fingerprint, previous.id));
+                    if entry.get().is_empty() {
+                        entry.remove();
+                    }
+                }
+            }
         }
         Ok(())
     }

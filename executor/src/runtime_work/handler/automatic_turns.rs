@@ -274,11 +274,11 @@ impl RuntimeWorkRpcHandler {
                 })
     }
 
-    pub(super) async fn park_waiting_automatic_turn(&self, turn: SpawnTurnRequest) {
+    pub(super) async fn park_waiting_prepared_turn(&self, turn: SpawnTurnRequest) {
         let task = turn.local_task_id.clone();
         if let Err(error) = self.park_automatic_turn(turn, None).await {
             log_executor_event(
-                "Automatic input queue persistence failed",
+                "Prepared turn queue persistence failed",
                 &[("task_id", task), ("code", error.code)],
             );
         }

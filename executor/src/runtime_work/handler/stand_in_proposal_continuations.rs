@@ -178,9 +178,10 @@ impl RuntimeWorkRpcHandler {
         let Some(task) = runtime_task_id(payload) else {
             return;
         };
+        // Send has already refreshed through task lookup before taking its gate.
         let origin = self
-            .local_task_link(&task)
-            .map(|link| link.runtime_handle["origin"].clone())
+            .store
+            .read_loaded_task(&task, |link| link.runtime_handle["origin"].clone())
             .or_else(|| {
                 execution_request(payload).and_then(|request| request.extra.get("origin").cloned())
             });
@@ -190,12 +191,15 @@ impl RuntimeWorkRpcHandler {
         let Some(user) = origin["userId"].as_i64().filter(|id| *id >= 0) else {
             return;
         };
-        if !self.matches_identity_conversation(
+        if !stand_in_conversations::scoped_conversation_task_id(
             user,
             origin["standInId"].as_str(),
             &origin["conversationScope"],
-            &task,
-        ) {
+        )
+        .is_ok_and(|identity| {
+            self.store
+                .identity_conversation_matches_loaded(&identity, &task)
+        }) {
             return;
         }
         let id = payload

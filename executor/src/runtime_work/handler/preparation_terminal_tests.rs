@@ -89,6 +89,114 @@ async fn cancelled_preparation_settles_committed_native_admission() {
 }
 
 #[tokio::test]
+async fn shell_preparation_failure_does_not_consume_an_undelivered_role_result() {
+    let (handler, root) = isolated_runtime_work_handler("preparation-role-result-failure");
+    let mut task = RuntimeTaskLink::new_pending("task".into(), "/workspace".into(), "Task".into());
+    let command = "stand-in-role-result:child";
+    task.runtime_handle = json!({
+        "origin": {"type": "stand_in_task", "roleDelegation": {"root": "root"}},
+        "executionRequest": {"runtime_command_id": command, "standInRoleResultRoot": "root"},
+    });
+    handler.store.upsert_task(task);
+    let mut request = ExecutionRequest::default();
+    request
+        .extra
+        .insert("runtime_command_id".into(), json!(command));
+
+    handler.fail_session_shell_preparation(
+        SpawnTurnRequest::new("task".into(), "codex".into(), request),
+        AppIpcError::new("preparation_failed", "Setup failed"),
+    );
+
+    let saved = handler.store.get_task("task").unwrap();
+    assert_eq!(saved.status, "failed");
+    assert!(saved.runtime_handle["standInRoleConsumedResults"].is_null());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn control_launch_uses_the_connection_that_authorized_the_queued_turn() {
+    let (handler, root) = isolated_runtime_work_handler("prepared-control-connection");
+    let original = ConnectionConfig {
+        backend_url: "https://original.example".into(),
+        authenticated_user_id: Some(7),
+        auth_token: "original-auth".into(),
+        runtime_auth_token: "original-runtime".into(),
+        ..Default::default()
+    };
+    *handler.backend_connection.lock().unwrap() = Some(original.clone());
+    let scope = ControlAccountScope::from_connection(&original).unwrap();
+    let mut request = ExecutionRequest {
+        backend_url: Some("https://replacement.example".into()),
+        auth_token: Some("replacement-auth".into()),
+        runtime_auth_token: Some("replacement-runtime".into()),
+        skill_identity_token: Some("replacement-skill".into()),
+        ..Default::default()
+    };
+    request.extra.insert(
+        USE_SAVED_STAND_IN_PERMISSIONS.into(),
+        StandInPermissionSource::ControlSavedTask(scope)
+            .queued_value()
+            .unwrap(),
+    );
+    assert_eq!(
+        handler
+            .validate_saved_task_grant_account("task", &request)
+            .unwrap_err()
+            .code,
+        CONTROL_ACCOUNT_PENDING,
+    );
+    let original_key = super::super::runtime_owner::connection_owner_key(&original);
+    *handler.verified_connection_owner.lock().unwrap() = Some((original_key, None));
+    assert_eq!(
+        handler
+            .validate_saved_task_grant_account("task", &request)
+            .unwrap_err()
+            .code,
+        "permission_denied",
+    );
+    *handler.verified_connection_owner.lock().unwrap() = Some((original_key, Some(7)));
+    let pinned = handler
+        .validate_saved_task_grant_account("task", &request)
+        .unwrap();
+    handler
+        .backend_connection
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .auth_token = "rotated-auth".into();
+    assert_eq!(
+        handler
+            .validate_saved_task_grant_account("task", &request)
+            .unwrap_err()
+            .code,
+        CONTROL_ACCOUNT_PENDING,
+    );
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        backend_url: "https://replacement.example".into(),
+        authenticated_user_id: Some(7),
+        auth_token: "replacement-auth".into(),
+        runtime_auth_token: "replacement-runtime".into(),
+        ..Default::default()
+    });
+
+    handler.apply_backend_connection_with_snapshot(&mut request, pinned, true);
+
+    assert_eq!(
+        request.backend_url.as_deref(),
+        Some("https://original.example")
+    );
+    assert_eq!(
+        request.runtime_auth_token.as_deref(),
+        Some("original-runtime")
+    );
+    assert_eq!(request.auth_token.as_deref(), Some("original-auth"));
+    assert!(request.skill_identity_token.is_none());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn preparation_failure_survives_refresh_and_replaces_a_previous_success() {
     let (mut handler, root) = isolated_runtime_work_handler("preparation-failure-refresh");
     handler.store.upsert_task(RuntimeTaskLink::new_pending(
