@@ -4092,6 +4092,7 @@
     "runtime_config_upload_action": "同步到其他设备",
     "runtime_config_device_title": "从设备导入",
     "runtime_config_device_description": "从一台在线设备读取 auth.json，并保存为云端 Codex 认证。",
+    "cloud_models_disconnected_desc": "连接云端后可查看服务端模型。",
     "runtime_config_import_device": "选择导入设备",
     "runtime_config_no_online_devices": "没有在线 Codex 设备",
     "runtime_config_import_action": "读取并保存",
@@ -6405,6 +6406,13 @@
         "score_help": "最近一轮使用了 {{count}} 个独立案例。每例胜出得 1 分，持平各得半分，折算为百分制的相对评分。优化后评分对应候选职责。",
         "dimensions": {
           "title": "能力复测",
+          "axis": {
+            "intent": "意图理解",
+            "verification": "事实核实",
+            "judgment": "判断准确",
+            "actionability": "行动可行",
+            "clarity": "表达清晰"
+          },
           "intent": "理解意图",
           "verification": "核实信息",
           "judgment": "判断准确",

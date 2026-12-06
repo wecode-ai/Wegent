@@ -80,4 +80,19 @@ fi
 git -C "$TARGET_REPO" rm --cached -q .live-architecture/ledger.jsonl
 run_policy
 
+mkdir -p "$TARGET_REPO/docs/superpowers/specs"
+printf 'scratch spec\n' > "$TARGET_REPO/docs/superpowers/specs/draft.md"
+git -C "$TARGET_REPO" add -f docs/superpowers/specs/draft.md
+set +e
+OUTPUT="$(run_policy 2>&1)"
+STATUS=$?
+set -e
+if [ "$STATUS" -ne 1 ] || ! grep -Fq 'Local architecture records must not be tracked' <<< "$OUTPUT"; then
+    echo "Expected tracked docs/superpowers records to be rejected."
+    echo "$OUTPUT"
+    exit 1
+fi
+git -C "$TARGET_REPO" rm --cached -q docs/superpowers/specs/draft.md
+run_policy
+
 echo "repository policy regression tests passed"

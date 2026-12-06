@@ -296,5 +296,3 @@ Token、userinfo 和撤销端点使用标准 OAuth 错误结构：
 - access token、refresh token 和授权码不写入日志。
 - refresh token 使用安全存储，并串行、原子地完成轮换。
 - 收到 `invalid_grant` 时停止循环刷新，要求用户重新授权。
-
-内部实现与安全不变量见[外部 OAuth 身份令牌架构](../../architecture/external-oauth-provider.md)。

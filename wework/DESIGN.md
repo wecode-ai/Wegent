@@ -991,7 +991,7 @@ retry states; one failed catalog cannot block another page or navigation.
 Load unopened dialogs and editors on demand. Refresh failures preserve valid
 same-scope data and show a local error, never an empty-state substitute. Scope
 changes hide old data and reject late responses. Follow the shared
-[implementation contract](../frontend/AGENTS.md#page-data-loading-and-error-isolation).
+[implementation contract](../AGENTS.md#performance-loading-and-fault-isolation).
 
 智能工作台列表由 `useSmartAppCatalog` 按 API 实例、页面模式、查询、来源和标签
 隔离作用域。本机安装列表与云端目录各自持有请求身份、数据、加载和错误状态，

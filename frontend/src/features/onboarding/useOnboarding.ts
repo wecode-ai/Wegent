@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
 import { driver, Driver, AllowedButtons, Config } from 'driver.js'
-import { useTranslation } from 'react-i18next'
+import { useTranslation } from '@/hooks/useTranslation'
 import 'driver.js/dist/driver.css'
 import { getTourSteps } from './tourSteps'
 import { useSetupWizard } from '@/features/admin/contexts/SetupWizardContext'

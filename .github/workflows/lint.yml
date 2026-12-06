@@ -164,6 +164,12 @@ jobs:
           chmod +x ./scripts/hooks/check-settings-config.sh
           ./scripts/hooks/check-settings-config.sh
 
+      - name: Verify i18n parity and agent architecture contracts
+        run: |
+          node ./scripts/hooks/check-i18n-parity.mjs
+          node ./scripts/hooks/check-agent-contracts.mjs
+          node --test ./scripts/hooks/check-i18n-parity.test.mjs ./scripts/hooks/check-agent-contracts.test.mjs
+
       - name: Test CI change classifier
         run: .github/scripts/test-classify-ci-changes.sh
 
@@ -205,6 +211,9 @@ jobs:
         # Command substitutes only; this does not build or run a container.
         run: |
           uv run --no-project python scripts/test-standalone-runtime.py
+          uv run --no-project python scripts/hooks/check-backend-route-ownership.py
+          uv run --no-project python scripts/hooks/test-check-backend-route-ownership.py
+          uv run --no-project python -c "import importlib.util as u; s=u.spec_from_file_location('g','backend/tests/test_collaboration_permission_guard.py'); m=u.module_from_spec(s); s.loader.exec_module(m); m.test_approved_permission_contract_requires_explicit_review_to_change(); m.test_every_permission_invariant_has_executable_regression_coverage()"
           bash scripts/test-verify-standalone-image.sh
 
       - name: Test repository policy
