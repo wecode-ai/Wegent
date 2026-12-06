@@ -175,6 +175,60 @@ describe("createCloudRuntimeIpcClient", () => {
     client.dispose();
   });
 
+  it.each([
+    {
+      method: "runtime.tasks.rollback",
+      code: "bad_request",
+      fields: { code: "bad_request" },
+      message: "runtime task is already running",
+    },
+    {
+      method: "runtime.tasks.compact",
+      code: "runtime_rpc_failed",
+      fields: { workspacePath: "/workspace" },
+      message: "runtime task session is not ready",
+    },
+  ])("preserves the Executor rejection for $method", async ({
+    method,
+    code,
+    fields,
+    message,
+  }) => {
+    const receipt = {
+      success: false,
+      accepted: false,
+      taskId: "task-1",
+      runtime: "codex",
+      error: message,
+      ...fields,
+    };
+    socket.emit.mockImplementation((_event, _request, acknowledge) => {
+      acknowledge({
+        ok: false,
+        error: { code, message, details: { taskReceipt: receipt } },
+      });
+    });
+    const client = createCloudRuntimeIpcClient({
+      socketBaseUrl: "https://cloud.example.com",
+      socketPath: "/socket.io",
+      getToken: () => "token",
+    });
+    await expect(
+      client.request(method, { taskId: "task-1" }, "cloud-device"),
+    ).resolves.toEqual(receipt);
+
+    socket.emit.mockImplementation((_event, _request, acknowledge) => {
+      acknowledge({
+        ok: false,
+        error: { code: "forbidden", message: "Device access denied" },
+      });
+    });
+    await expect(
+      client.request(method, { taskId: "task-1" }, "cloud-device"),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    client.dispose();
+  });
+
   it("assembles transcript chunks through the owning cloud device", async () => {
     const content = Array.from({ length: 18_000 }, (_, index) =>
       createHash("sha256").update(String(index)).digest("hex"),

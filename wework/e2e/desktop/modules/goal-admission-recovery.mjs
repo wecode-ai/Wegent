@@ -18,6 +18,8 @@ const MARKER = 'WEWORK_GOAL_ADMISSION_RECOVERY'
 export function createGoalAdmissionRecovery({ workspacePath, uiTimeoutMs }) {
   let active = false
   let requests = 0
+  let compactReceipt
+  let rollbackReceipt
   const requestLocal = (control, method, params) =>
     requestExecutor(control, method, params, uiTimeoutMs)
   let release
@@ -58,11 +60,16 @@ export function createGoalAdmissionRecovery({ workspacePath, uiTimeoutMs }) {
       release()
     },
     diagnostics() {
-      return { requests }
+      return { requests, compactReceipt, rollbackReceipt }
     },
     async verify(
       control,
-      { request: rpc = requestLocal.bind(null, control), requestRejected = rpc, userId = 9001 } = {}
+      {
+        request: rpc = requestLocal.bind(null, control),
+        requestRejected = rpc,
+        requestTaskReceipt = rpc,
+        userId = 9001,
+      } = {}
     ) {
       active = true
       const catalog = await rpc('runtime.runner.catalog', {})
@@ -95,6 +102,20 @@ export function createGoalAdmissionRecovery({ workspacePath, uiTimeoutMs }) {
           uiTimeoutMs
         )
       try {
+        // This task has a workspace but no native session until its first turn.
+        compactReceipt = await requestTaskReceipt('runtime.tasks.compact', {
+          taskId,
+          workspacePath,
+        })
+        assert.deepEqual(compactReceipt, {
+          success: false,
+          accepted: false,
+          taskId,
+          workspacePath,
+          runtime: 'codex',
+          error: 'runtime task session is not ready',
+        })
+        assert.equal(requests, 0, 'Rejected compaction started model work')
         const created = await rpc('runtime.tasks.create', {
           taskId,
           title: MARKER,
@@ -157,6 +178,16 @@ export function createGoalAdmissionRecovery({ workspacePath, uiTimeoutMs }) {
         assert.equal(sent.code, 'bad_request')
         assert.equal(sent.error, 'runtime task is already running')
         assert.equal(requests, 2, 'Duplicate recovery submitted another model turn')
+        rollbackReceipt = await requestTaskReceipt('runtime.tasks.rollback', { address })
+        assert.deepEqual(rollbackReceipt, {
+          success: false,
+          accepted: false,
+          taskId,
+          runtime: 'codex',
+          error: 'runtime task is already running',
+          code: 'bad_request',
+        })
+        assert.equal(requests, 2, 'Rejected edit started another model turn')
         const after = (await rpc('runtime.tasks.goal.get', { address })).goal
         for (const key of ['objective', 'createdAt', 'tokenBudget'])
           assert.equal(after[key], before[key], `Recovery replaced Goal ${key}`)
