@@ -3,6 +3,7 @@ import { accountCommandResult } from './account-auth-command.mjs'
 import {
   assistantMessage,
   mcpToolRequestEvents,
+  modelMessageText,
   requestContainsToolOutput,
   selectedToolCall,
   selectTool,
@@ -29,6 +30,7 @@ export function standInTaskFollowup({
   const nextDone = 'TASK_FOLLOWUP_' + name + '_LS_DONE'
   const paused = 'TASK_FOLLOWUP_' + name + '_PAUSED_REQUEST'
   const pausedWork = 'TASK_FOLLOWUP_' + name + '_PAUSED_WORK'
+  const pausedResult = 'TASK_FOLLOWUP_' + name + '_PAUSED_RESULT'
   const initialCall = name + '-followup-pwd'
   const nextCall = name + '-followup-ls'
   const pausedCall = name + '-followup-paused'
@@ -36,11 +38,27 @@ export function standInTaskFollowup({
   let workingDirectory
   let completed = 0
   let pausedExecutions = 0
+  let pausedAttemptRequested = false
 
   function model(body, latest) {
     if (latest.includes(pausedWork)) {
       pausedExecutions++
       return [assistantMessage('A paused target incorrectly executed the continuation.')]
+    }
+    if (taskId && latest.includes('An assistant task on the selected device has finished.')) {
+      const userMessage = body.input.filter(item => item.role === 'user').at(-1)
+      const [introduction, payload] = modelMessageText(userMessage).split('\n', 2)
+      const result = introduction.startsWith('An assistant task on the selected device has finished.')
+        ? JSON.parse(payload)
+        : null
+      if (result?.taskId === taskId && result.status === 'failed') {
+        assert.equal(pausedAttemptRequested, true, 'Only the paused follow-up is expected to fail')
+        assert.equal(completed, 2, 'The target must complete both turns before it is paused')
+        assert.equal(result.deviceId, deviceId())
+        assert.equal(result.roleId, '@primary')
+        assert.equal(result.errorCode, 'role_unavailable')
+        return [assistantMessage(pausedResult)]
+      }
     }
     if (taskId && matchDelivery(latest, taskId)) {
       assert.ok(completed === 1 || completed === 2, 'A reported task must have executed')
@@ -197,6 +215,7 @@ export function standInTaskFollowup({
         const saved = await setPrimaryEnabled(settings, false)
         assert.equal(saved.primary.enabled, false)
         // Send through the same source conversation even when its own automatic role is paused.
+        pausedAttemptRequested = true
         const sent = await sourceRpc('runtime.stand_in.conversation', {
           userId,
           message: paused,
@@ -215,6 +234,7 @@ export function standInTaskFollowup({
         assert.equal(unchanged.threadId, resumed.threadId)
         assert.equal(unchanged.runtimeHandle.lastTurnId, resumed.runtimeHandle.lastTurnId)
         assert.equal(pausedExecutions, 0, 'The rejected continuation reached the model')
+        await waitForReply(pausedResult)
       } finally {
         const restored = await setPrimaryEnabled(await readSettings(), settings.primary.enabled)
         assert.equal(restored.primary.enabled, settings.primary.enabled)
