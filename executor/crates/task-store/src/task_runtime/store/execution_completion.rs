@@ -352,6 +352,7 @@ impl LocalTaskStore {
                 &connection,
                 &trigger_record,
                 agent_id,
+                &task.metadata,
                 payload,
             )?;
             if !payload.is_object() {

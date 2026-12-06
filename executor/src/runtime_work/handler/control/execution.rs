@@ -90,7 +90,7 @@ impl RuntimeWorkRpcHandler {
         link: RuntimeTaskLink,
         args: Value,
     ) -> Result<Value, AppIpcError> {
-        self.control_continue_on_device(context, &self.device_id, link, args, false)
+        self.control_continue_local(context, link, args, false)
             .await
     }
 
@@ -100,24 +100,76 @@ impl RuntimeWorkRpcHandler {
         link: RuntimeTaskLink,
         args: Value,
     ) -> Result<Value, AppIpcError> {
-        self.control_continue_on_device(context, &self.device_id, link, args, true)
-            .await
+        self.control_continue_local(context, link, args, true).await
     }
 
-    pub(super) async fn control_continue_on_device(
+    async fn control_continue_local(
         &self,
         context: &ControlContext,
-        device: &str,
         link: RuntimeTaskLink,
         args: Value,
         from_event: bool,
     ) -> Result<Value, AppIpcError> {
-        let gate = self.task_send_gate(&format!("control:{device}:{}", link.local_task_id));
+        self.control_deliver_continuation(
+            &self.device_id,
+            &link.local_task_id,
+            &args,
+            async |message, operation_id| {
+                let mut payload = self
+                    .control_execution_payload(&link, message, operation_id)
+                    .await?;
+                let team_id = link.runtime_handle["wegentTeam"]["id"]
+                    .as_u64()
+                    .filter(|id| *id > 0);
+                if !from_event && (cloud_bound(&link) || team_id.is_some()) {
+                    payload["origin"] = link.runtime_handle["origin"].clone();
+                    payload["cloudProjectId"] = link.runtime_handle["cloudProjectId"]
+                        .as_str()
+                        .or_else(|| link.runtime_handle["origin"]["cloudProjectId"].as_str())
+                        .map(|id| json!(id))
+                        .unwrap_or(Value::Null);
+                    if let Some(id) = team_id {
+                        payload["wegentTeamId"] = json!(id);
+                    }
+                    payload = self
+                        .control_materialize_local(context, payload, false)
+                        .await?;
+                }
+                if from_event {
+                    if let Some(presentation) = args.get("user_message_presentation") {
+                        payload["userMessagePresentation"] = presentation.clone();
+                    }
+                    if let Some(keys) = args.get("resource_event_keys") {
+                        payload["resourceEventKeys"] = keys.clone();
+                    }
+                }
+                Ok(payload)
+            },
+            async |payload| {
+                if from_event {
+                    self.send_message_from_event(payload).await
+                } else {
+                    self.send_message(payload).await
+                }
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn control_deliver_continuation(
+        &self,
+        device: &str,
+        task: &str,
+        args: &Value,
+        prepare: impl AsyncFnOnce(&str, &str) -> Result<Value, AppIpcError>,
+        send: impl AsyncFnOnce(Value) -> Result<Value, AppIpcError>,
+    ) -> Result<Value, AppIpcError> {
+        let gate = self.task_send_gate(&format!("control:{device}:{task}"));
         let _guard = gate.lock().await;
         let message = args["message"].as_str().unwrap();
         let key = args["request_key"].as_str().unwrap();
         let queue_if_busy = args["queue_if_busy"].as_bool().unwrap_or(true);
-        let operation_id = continuation_operation_id(device, &link.local_task_id, key);
+        let operation_id = continuation_operation_id(device, task, key);
         let fingerprint = format!(
             "{:x}",
             Sha256::digest(json!({"message":message,"queue_if_busy":queue_if_busy}).to_string())
@@ -141,42 +193,12 @@ impl RuntimeWorkRpcHandler {
         if let Some(receipt) = existing {
             return Ok(json!({"operation":receipt,"duplicate":true}));
         }
-        let use_backend = device != self.device_id;
-        let mut payload = if use_backend {
-            // The existing Backend compiler owns project permissions and the current Team profile.
-            json!({"modelSelection":link.runtime_handle.get("modelSelection").or_else(|| link.runtime_handle.get("model_selection"))})
-        } else {
-            let mut intent = self
-                .control_execution_payload(&link, message, &operation_id)
-                .await?;
-            let team_id = link.runtime_handle["wegentTeam"]["id"]
-                .as_u64()
-                .filter(|id| *id > 0);
-            if !from_event && (cloud_bound(&link) || team_id.is_some()) {
-                intent["origin"] = link.runtime_handle["origin"].clone();
-                intent["cloudProjectId"] = link.runtime_handle["cloudProjectId"]
-                    .as_str()
-                    .or_else(|| link.runtime_handle["origin"]["cloudProjectId"].as_str())
-                    .map(|id| json!(id))
-                    .unwrap_or(Value::Null);
-                if let Some(id) = team_id {
-                    intent["wegentTeamId"] = json!(id);
-                }
-                self.control_materialize_local(context, intent, false)
-                    .await?
-            } else {
-                intent
-            }
-        };
+        let mut payload = prepare(message, &operation_id).await?;
+        payload["message"] = json!(message);
+        payload["clientUserMessageId"] = json!(operation_id);
         payload["queueIfBusy"] = json!(queue_if_busy);
-        if let Some(presentation) = args.get("user_message_presentation") {
-            payload["userMessagePresentation"] = presentation.clone();
-        }
-        if let Some(keys) = args.get("resource_event_keys") {
-            payload["resourceEventKeys"] = keys.clone();
-        }
         let mut receipt = json!({"operation_id":operation_id,"conversation_id":args["conversation_id"],
-            "device_id":device,"task_id":link.local_task_id,"fingerprint":fingerprint,"delivery_status":"pending","created_at":now_ms()});
+            "device_id":device,"task_id":task,"fingerprint":fingerprint,"delivery_status":"pending","created_at":now_ms()});
         let raced = workbench_control::journal::transact(&path, |state| {
             if let Some(existing) = state["operations"].get(&operation_id) {
                 if existing["fingerprint"] != fingerprint {
@@ -193,17 +215,7 @@ impl RuntimeWorkRpcHandler {
         if let Some(existing) = raced {
             return Ok(json!({"operation":existing,"duplicate":true}));
         }
-        let result = if use_backend {
-            self.control_backend(context, "/runtime-work/send", json!({"address":{
-                "deviceId":device,"taskId":link.local_task_id,"workspacePath":link.workspace_path,
-                "runtimeHandle":{"wegentTeam":link.runtime_handle["wegentTeam"]}},
-                "message":message,"clientUserMessageId":operation_id,"modelSelection":payload["modelSelection"],"queueIfBusy":payload["queueIfBusy"]})).await
-        } else if from_event {
-            self.send_message_from_event(payload).await
-        } else {
-            self.send_message(payload).await
-        };
-        match result {
+        match send(payload).await {
             Ok(response) => {
                 let accepted = response["accepted"] == true;
                 receipt["delivery_status"] = json!(if accepted { "accepted" } else { "rejected" });

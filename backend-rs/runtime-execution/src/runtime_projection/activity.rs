@@ -332,6 +332,18 @@ pub async fn reload_activity<T: MysqlTransaction>(
     Ok(row.map(ActivityRow::into_message))
 }
 
+/// Read the persisted answer binding before locking its Issue.
+pub async fn load_execution(
+    tx: &mut impl MysqlTransaction,
+    id: i64,
+) -> MysqlResult<Option<ExecutionRow>> {
+    tx.fetch_optional(
+        format!("SELECT {EXECUTION_COLUMNS} FROM loop_item_executions WHERE id=?"),
+        (id,),
+    )
+    .await
+}
+
 /// `db.refresh(execution, with_for_update=True)`.
 pub async fn reload_execution<T: MysqlTransaction>(
     transaction: &mut T,

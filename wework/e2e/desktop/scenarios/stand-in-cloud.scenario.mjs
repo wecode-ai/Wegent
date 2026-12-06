@@ -1,5 +1,6 @@
 import { createCloudActionConfirmation } from '../modules/stand-in-cloud-action-confirmation.mjs'
 import { join } from 'node:path'
+import { writeFile } from 'node:fs/promises'
 import { verifyArchivedStandInNotification } from '../modules/stand-in-archived-notification.mjs'
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import {
@@ -9,6 +10,7 @@ import {
 } from '../modules/stand-in-flows.mjs'
 import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import { verifyCloudAssignmentReceipts } from '../modules/issue-assignment-receipts.mjs'
+import { createStandInAssignmentFirstReview } from '../modules/stand-in-assignment-first-review.mjs'
 import { verifyStandInAssignmentDelivery } from '../modules/stand-in-assignment-delivery.mjs'
 import { verifyRemoteStandInProjectScope } from '../modules/stand-in-project-connections.mjs'
 import { createRemoteControlAuthProbe } from '../modules/remote-control-auth.mjs'
@@ -67,6 +69,7 @@ export function createDesktopScenario({
   workbenchReadyTimeoutMs,
   captureScreenshot,
   workspacePath,
+  resultDir,
 }) {
   let backendUrl
   let cloudEnvironment
@@ -76,6 +79,8 @@ export function createDesktopScenario({
   let requests = 0
   let agentRequests = 0
   let assignmentDelivery
+  let assignmentFirstReviews
+  const assignmentFirstReview = createStandInAssignmentFirstReview(workspacePath)
   let actionConfirmation
   let user
   let project
@@ -153,6 +158,7 @@ export function createDesktopScenario({
 
   return {
     requiresCloudEnvironment: true,
+    reviewApproval: body => assignmentFirstReview.reviewApproval(body),
     async prepareCloud(cloud) {
       cloudEnvironment = cloud
       backendUrl = cloud.backendUrl
@@ -208,6 +214,7 @@ export function createDesktopScenario({
         createSse([
           responseCreated(id),
           ...(remoteControlAuth.respond(body) ??
+            assignmentFirstReview.respond(body) ??
             actionEvents ?? [
               assistantMessage(
                 latestModelInputText(body).includes(NOTIFICATION_FOLLOW_UP)
@@ -591,19 +598,15 @@ export function createDesktopScenario({
           modelResponseTimeoutMs,
           until,
         }
-        const local = await verifyStandInAssignmentDelivery(
-          {
-            label: 'local',
-            rpc: localRpc,
-            deviceId: localIdentity.backendDeviceId,
-            workspace: { projectKey, workspacePath, executionMode: 'current_workspace' },
-          },
-          context
-        )
-        const cloud = await verifyStandInAssignmentDelivery(
-          { label: 'cloud', rpc: cloudRpc, deviceId: CLOUD_DEVICE_ID },
-          context
-        )
+        const localExecutor = {
+          label: 'local',
+          rpc: localRpc,
+          deviceId: localIdentity.backendDeviceId,
+          workspace: { projectKey, workspacePath, executionMode: 'current_workspace' },
+        }
+        const cloudExecutor = { label: 'cloud', rpc: cloudRpc, deviceId: CLOUD_DEVICE_ID }
+        const local = await verifyStandInAssignmentDelivery(localExecutor, context)
+        const cloud = await verifyStandInAssignmentDelivery(cloudExecutor, context)
         const cloudIssue = await request(`/v1/loop-items/${cloud.issueId}`)
         const detailTitle = `${CONTENT} [data-testid="cloud-todo-detail-title"]`
         await selectCollaborationProjectView(control, CONTENT, 'board')
@@ -733,6 +736,14 @@ export function createDesktopScenario({
         )
         assert.equal(agentRequests, requestsBeforeArchive, 'The archived assignment ran again')
         assignmentDelivery = { local, cloud }
+        assignmentFirstReviews = {
+          local: await assignmentFirstReview.verify(localExecutor, context),
+          cloud: await assignmentFirstReview.verify(cloudExecutor, context),
+        }
+        await writeFile(
+          join(resultDir, 'stand-in-assignment-first-review-evidence.json'),
+          JSON.stringify(assignmentFirstReviews, null, 2)
+        )
         await actionConfirmation.verify({
           control,
           rpc: cloudRpc,
@@ -1009,6 +1020,7 @@ export function createDesktopScenario({
         requests,
         agentRequests,
         assignmentDelivery,
+        assignmentFirstReviews,
       }
     },
   }

@@ -19,6 +19,8 @@ Rust reuses Python's existing switch names and defaults. In Rust, `EMBEDDED_CELE
 
 The native `stand_in_comment_retention` job runs by default and removes bounded batches of comment events older than 30 days every minute. It preserves the original comments, stream sequence numbers, and expiry positions. Explicit allowlists must include this job name to run it.
 
+The device ACK restores an explicitly rejected Issue reply to waiting for an answer and records its pending notification in the same transaction. The native `issue_reply_changes` job publishes these notifications separately. Deployments with an explicit `WEGENT_RS_JOB_ALLOWLIST` must include this job on the scheduler and workers responsible for delivery.
+
 The allowlist limits Rust execution without reserving task types exclusively. Python retains all existing Celery publishing and consumption, does not read this allowlist, and does not forward tasks to Rust. Configure the same-named switches separately for each process, and avoid scheduling the same execution family concurrently in Python and Rust.
 
 Public jobs run in `backend-rs`. Deployment-specific jobs and video extensions are injected and registered by the embedding application. Existing business feature flags remain effective, including external document sync, DingTalk auto-sync, internal notifications and alerts. The Rust allowlist does not bypass them.

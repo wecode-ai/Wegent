@@ -295,6 +295,27 @@ class RuntimeRpcService:
                     },
                 ) from exc
 
+        if (
+            method == "runtime.tasks.send"
+            and payload.get("backgroundContinuation") is True
+        ):
+            features = route.online_info.get("runtime_features")
+            protocol = (
+                features.get("backgroundContinuation")
+                if isinstance(features, dict)
+                else None
+            )
+            version = (
+                protocol.get("protocolVersion") if isinstance(protocol, dict) else None
+            )
+            if type(version) is not int or version != 1:
+                raise RuntimeRpcError(
+                    "Update the target Executor to continue this conversation in the background",
+                    code="unsupported_background_continuation",
+                    retryable=False,
+                    details={"deviceId": route.logical_device_id},
+                )
+
         try:
             payload = await _enforce_remote_runtime_proxy(
                 user_id=user_id,

@@ -20,7 +20,7 @@
   "scenarioOnly": true,
   "paths": [
     "wework/e2e/desktop/modules/cloud-team-member-devices.mjs",
-    "wework/e2e/desktop/modules/stand-in-remote-followup.mjs"
+    "wework/e2e/desktop/modules/stand-in-task-followup.mjs"
   ],
   "ci": {
     "cloud": { "order": 43520, "shard": 4, "position": 8200 }

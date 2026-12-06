@@ -364,9 +364,10 @@ impl RuntimeWorkRpcHandler {
             "runtime.tasks.commands.resolve" => {
                 boxed_rpc(move || async move { self.resolve_command_owner(payload).await })
             }
-            "runtime.tasks.send" => {
-                boxed_rpc(move || async move { self.send_message_from_owner(payload, true).await })
-            }
+            "runtime.tasks.send" => boxed_rpc(move || async move {
+                let owner_input = payload["backgroundContinuation"] != true;
+                self.send_message_from_owner(payload, owner_input).await
+            }),
             "runtime.tasks.interrupt_and_send" => {
                 boxed_rpc(move || async move { self.interrupt_and_send(payload).await })
             }

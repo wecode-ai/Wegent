@@ -251,9 +251,23 @@ fn human_request_reply_dispatch_outcome(outcome: &str) {
             .claim_next_execution_with_catalog(Some(device), "instance", 300, Some(&catalog))
             .unwrap()
             .unwrap();
+        assert_eq!(claimed.runtime_task_id.as_deref(), Some(task));
         store
             .request_runtime_start(claimed.id, device, task, 300)
             .unwrap();
+        let answering = store
+            .list_issue_human_requests(&project.id, &issue.id)
+            .unwrap();
+        assert_eq!(answering[0]["answer_message_id"], next.message_id);
+        store
+            .reject_runtime_dispatch(continued.id, "Delayed rejection")
+            .unwrap();
+        assert_eq!(
+            store
+                .list_issue_human_requests(&project.id, &issue.id)
+                .unwrap(),
+            answering
+        );
     }
     store.mark_runtime_running(task).unwrap();
     assert_eq!(

@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use brz_mysql::{MysqlError, MysqlTransaction};
 use serde_json::{Map, Value, json};
+use wegent_protocol::collaboration::issue_reply_address;
 
 use super::project_chat_events::ack_error;
 use super::project_chat_messages::{self as messages, InsertMessage, MessageRow};
@@ -88,15 +89,10 @@ pub(super) async fn enqueue_root(
             if thread.is_none() {
                 return Ok(Err(execution_failed()));
             }
-            // Guidance receipts acknowledge a steer. Only the originating activity binds a session.
-            let bound: Option<MessageRow> = tx.fetch_optional(
-                format!("SELECT {} FROM project_chat_messages WHERE project_id=? AND task_id=? AND sender_type='agent'
-                 AND (message_id=? OR thread_root_message_id=?)
-                 AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.collaboration_guidance')), 'false') <> 'true'
-                 AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))
-                 ORDER BY (message_id=?) DESC, id DESC LIMIT 1 FOR UPDATE", messages::MESSAGE_COLUMNS),
-                (trigger.project_id.as_str(), trigger.task_id.as_str(), root.as_str(), root.as_str(),
-                 trigger.reply_to_message_id.as_str()),
+            let bound = find_thread_activity(
+                tx, &trigger.project_id, &trigger.task_id, root,
+                &trigger.reply_to_message_id, human_request_id.is_some(),
+                human_request_id.and_then(|id| issue_reply_address(&issue.metadata.0, id)),
             ).await?;
             if let Some(bound) = bound {
                 if bound.metadata()["externalInvocation"] == true && human_request_id.is_none() {
@@ -462,6 +458,85 @@ async fn guide_active_comment(
     };
     let row_id = messages::insert_message_on(tx, &message).await?;
     Ok(Ok(Some(row_id)))
+}
+
+// Guidance and unbound human-reply receipts do not own a resumable session.
+async fn find_thread_activity(
+    tx: &mut impl MysqlTransaction,
+    project: &str,
+    issue: &str,
+    root: &str,
+    reply_to: &str,
+    human_reply: bool,
+    reply_address: Option<(&str, &str)>,
+) -> Result<Option<MessageRow>, MysqlError> {
+    use wegent_protocol::collaboration::{ReplyActivityColumns, reply_activity_selection_sql};
+
+    let selection = reply_activity_selection_sql(ReplyActivityColumns {
+        guidance: "JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.collaboration_guidance'))",
+        answer_receipt: "COALESCE(JSON_TYPE(JSON_EXTRACT(metadata,'$.human_request_id')), '') = 'STRING'",
+        runtime_device: "runtime_device_id",
+        runtime_task: "runtime_task_id",
+        human_reply: "?",
+        reply_device: "?",
+        reply_task: "?",
+        reply_to: "?",
+    });
+    let (reply_device, reply_task) = reply_address.unzip();
+    tx.fetch_optional(
+        format!("SELECT {} FROM project_chat_messages WHERE project_id=? AND task_id=? AND sender_type='agent'
+         AND (message_id=? OR thread_root_message_id=?)
+         AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))
+         {selection} FOR UPDATE", messages::MESSAGE_COLUMNS),
+        (project, issue, root, root, human_reply, reply_device, reply_task, reply_to),
+    ).await
+}
+
+#[cfg(test)]
+pub(crate) async fn verify_reply_uses_bound_activity(
+    mysql: &brz_mysql::MysqlService,
+) -> anyhow::Result<()> {
+    let project = "reply-binding-project";
+    let issue = "reply-binding-issue";
+    let root = "reply-binding-root";
+    mysql.execute(
+        "INSERT INTO project_chat_messages(message_id,project_id,task_id,sender_type,sender_id,
+           sender_name,message_type,content,metadata,trigger_message_id,thread_root_message_id,
+           agent_id,runtime_device_id,runtime_task_id,runtime_activity_key,status)
+         VALUES ('reply-binding-first',?,?,'agent','agent','Agent','agent_chunk','Question',
+             JSON_OBJECT('execution_id',1),'',?,'agent','device','runtime','reply-binding-original-key','completed'),
+           ('reply-binding-pending',?,?,'agent','agent','Agent','agent_status','',
+             JSON_OBJECT('execution_id',2,'human_request_id','question'),'first-answer',?,'agent','','','reply-binding-pending-key','pending'),
+           ('reply-binding-other',?,?,'agent','agent','Agent','agent_chunk','Other Runtime',
+             JSON_OBJECT('execution_id',3),'',?,'agent','other-device','other-runtime','reply-binding-other-key','completed')",
+        (project,issue,root,project,issue,root,project,issue,root),
+    ).await?;
+    let (ordinary, human) = mysql
+        .with_transaction(async |tx| {
+            let ordinary =
+                find_thread_activity(tx, project, issue, root, root, false, None).await?;
+            let human = find_thread_activity(
+                tx,
+                project,
+                issue,
+                root,
+                root,
+                true,
+                Some(("device", "runtime")),
+            )
+            .await?;
+            Ok((ordinary, human))
+        })
+        .await?;
+    assert_eq!(
+        ordinary.expect("ordinary receipt").message_id,
+        "reply-binding-other"
+    );
+    let human = human.expect("original activity");
+    assert_eq!(human.message_id, "reply-binding-first");
+    assert_eq!(human.runtime_device_id, "device");
+    assert_eq!(human.runtime_task_id, "runtime");
+    Ok(())
 }
 
 async fn published_comment_activity(

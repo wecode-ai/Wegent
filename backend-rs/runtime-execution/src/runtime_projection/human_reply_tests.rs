@@ -52,6 +52,35 @@ pub async fn verify(
             verify_case(mysql, activities, execution, newer, sequence, variant).await?;
         }
     }
+    reset(mysql, execution, newer, "exact").await?;
+    for (reply, expected) in [
+        ("stale-answer", false),
+        ("answer-a", true),
+        ("answer-a", false),
+    ] {
+        let reopened = mysql
+            .with_transaction(async |tx| {
+                let issue = crate::project_store::locked(tx, "task", ISSUE)
+                    .await?
+                    .expect("fixture Issue");
+                crate::project_chat_message::reject_human_reply(tx, issue, "question-a", reply)
+                    .await
+            })
+            .await?;
+        assert_eq!(reopened, expected, "{reply}");
+    }
+    let issue = crate::project_store::get(mysql, "task", ISSUE)
+        .await?
+        .expect("fixture Issue");
+    let question = &issue.metadata.0["human_requests"][0];
+    assert_eq!(question["status"], "pending");
+    assert!(question["answer_message_id"].is_null());
+    assert_eq!(question["delivery_error"], "rejected");
+    assert_eq!(question["version"], 2);
+    assert_eq!(question["events"].as_array().map(Vec::len), Some(1));
+    let index =
+        crate::project_store::get(mysql, "human_request_index", "late-answer-index").await?;
+    assert!(index.is_some());
     Ok(())
 }
 

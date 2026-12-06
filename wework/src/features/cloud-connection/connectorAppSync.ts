@@ -84,9 +84,12 @@ export async function synchronizeConnectorApps({
   onConfigured?.({ expiresAtMs, expiresInSeconds: connectorToken.expires_in })
   const installed = await listWegentInstalledConnectorApps(apiBaseUrl, token, { compact: true })
   checkCurrent()
-  // Guidance for unauthorized apps is additive: a catalog failure must not
-  // stop the authorized apps from syncing.
-  const catalog = await listWegentConnectorApps(apiBaseUrl, token).catch(() => [])
+  // Older backends return pending guidance from the separate catalog.
+  const pending = Array.isArray(installed.authorization_required_apps)
+    ? installed.authorization_required_apps
+    : (await listWegentConnectorApps(apiBaseUrl, token).catch(() => [])).filter(
+        app => app.auth_type === 'oauth2' && app.connection.status !== 'connected'
+      )
   checkCurrent()
   const callable = installed.apps
     .filter(app => app.enabled && app.callable)
@@ -101,13 +104,8 @@ export async function synchronizeConnectorApps({
   // Unauthorized apps still get a Skill so the agent knows the capability
   // exists and asks the user to authorize instead of denying it.
   const callableSlugs = new Set(callable.map(app => app.slug))
-  const awaitingAuthorization = catalog
-    .filter(
-      app =>
-        app.auth_type === 'oauth2' &&
-        app.connection.status !== 'connected' &&
-        !callableSlugs.has(app.slug)
-    )
+  const awaitingAuthorization = pending
+    .filter(app => !callableSlugs.has(app.slug))
     .map(app => ({
       slug: app.slug,
       name: app.name,

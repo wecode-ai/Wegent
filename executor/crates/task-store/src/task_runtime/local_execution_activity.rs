@@ -201,6 +201,7 @@ pub(super) fn create_execution_comment(
         "execution_id": execution_id,
         "previous_execution_id": execution.previous_execution_id,
         "trigger_message_id": trigger,
+        "human_request_id": payload.get("human_request_id"),
         "dispatch_id": payload.get("dispatch_id"),
         "dispatch_role": payload.get("dispatch_role"),
         "coordination_round_id": payload.get("coordination_round_id"),
@@ -480,18 +481,42 @@ pub(super) fn comment_execution_payload(
     connection: &Connection,
     trigger: &LocalComment,
     agent_id: &str,
+    issue_metadata: &Value,
     mut payload: Value,
 ) -> Result<Value, TaskRuntimeError> {
     let human_request_id = payload.get("human_request_id").cloned();
     if trigger.reply_to_message_id.is_none() {
         return Ok(payload);
     }
+    use wegent_protocol::collaboration::{
+        issue_reply_address, reply_activity_selection_sql, ReplyActivityColumns,
+    };
+    let (reply_device, reply_task) = human_request_id
+        .as_ref()
+        .and_then(Value::as_str)
+        .and_then(|id| issue_reply_address(issue_metadata, id))
+        .unzip();
+
+    let selection = reply_activity_selection_sql(ReplyActivityColumns {
+        guidance: "CAST(json_extract(metadata,'$.collaboration_guidance') AS TEXT)",
+        answer_receipt: "COALESCE(json_type(metadata,'$.human_request_id'), '') = 'text'",
+        runtime_device: "json_extract(metadata,'$.runtime_address.deviceId')",
+        runtime_task: "json_extract(metadata,'$.runtime_address.taskId')",
+        human_reply: "?5",
+        reply_device: "?6",
+        reply_task: "?7",
+        reply_to: "?8",
+    });
+    let root = trigger
+        .thread_root_message_id
+        .as_deref()
+        .or(trigger.reply_to_message_id.as_deref());
     let previous: Option<String> = connection.query_row(
-        "SELECT metadata FROM loop_item_comments
+        &format!("SELECT metadata FROM loop_item_comments
          WHERE project_id=?1 AND task_id=?2 AND (thread_root_message_id=?3 OR message_id=?3) AND sender_type='agent'
-           AND sender_id=?4 AND deleted_at IS NULL
-         ORDER BY id DESC LIMIT 1",
-        params![trigger.project_id, trigger.task_id, trigger.thread_root_message_id, agent_id], |row| row.get(0),
+           AND sender_id=?4 AND deleted_at IS NULL {selection}"),
+        params![trigger.project_id, trigger.task_id, root, agent_id, human_request_id.is_some(), reply_device, reply_task, trigger.reply_to_message_id],
+        |row| row.get(0),
     ).optional()?;
     let previous: Value = serde_json::from_str(&previous.ok_or_else(|| {
         TaskRuntimeError::Invalid("The thread has no resumable execution".into())

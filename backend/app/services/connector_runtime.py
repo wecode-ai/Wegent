@@ -528,26 +528,25 @@ class ConnectorRuntimeService:
         user: User,
         *,
         app_slug: str | None = None,
-    ) -> tuple[list[ConnectorApp], dict[str, Any]]:
-        """Return connected apps plus every stored connection in one read."""
-        connections = connector_connection_service.list_for_user(db, user_id=user.id)
-        connected: list[ConnectorApp] = []
-        for app in ConnectorAppService.list_visible_apps(db, user):
-            if app_slug:
-                if app.slug != app_slug:
-                    continue
-            elif app.tool_loading_mode != "static":
-                # The unscoped surface is the eager `wegent-connectors` MCP.
-                # Skill-loaded apps are only reachable through their scoped
-                # server after `load_skill` activates the app.
-                continue
-            if app.auth_type == "none":
-                connected.append(app)
-                continue
-            connection = connections.get(app.slug)
-            if connector_connection_service.is_usable(connection):
-                # `_server_config` refreshes an expired grant before use.
-                connected.append(app)
+    ) -> tuple[list[ConnectorApp], dict[str, ConnectorConnection]]:
+        """Return connected apps and the grants used to determine availability."""
+        # Lazy apps are only reachable through their scoped server.
+        apps = [
+            app
+            for app in ConnectorAppService.list_visible_apps(db, user)
+            if (app.slug == app_slug if app_slug else app.tool_loading_mode == "static")
+        ]
+        connections = connector_connection_service.list_for_apps(
+            db,
+            user_id=user.id,
+            slugs={app.slug for app in apps if app.auth_type != "none"},
+        )
+        connected = [
+            app
+            for app in apps
+            if app.auth_type == "none"
+            or connector_connection_service.is_usable(connections.get(app.slug))
+        ]
         return connected, connections
 
     @staticmethod

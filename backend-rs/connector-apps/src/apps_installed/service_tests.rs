@@ -379,8 +379,21 @@ async fn compact_installed_catalog_never_contacts_lazy_upstreams() {
             .is_err(),
         "Compact synchronization must not connect to a lazy upstream"
     );
+    assert!(catalog.authorization_required_apps.unwrap().is_empty());
+
     app.auth_type = "oauth2".to_string();
-    assert!(installed_app_projection(&app, None, None, true).is_none());
+    let mut hidden = app.clone();
+    hidden.slug = "hidden".to_string();
+    hidden.enabled = false;
+    let catalog = installed_apps(&mysql, &[app, hidden], &user(), true)
+        .await
+        .unwrap();
+    assert!(catalog.apps.is_empty());
+    let pending = catalog.authorization_required_apps.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].slug, "lazy-records");
+    assert_eq!(pending[0].tool_loading_mode, "lazy");
+    assert_eq!(mysql.queries().len(), 1);
 }
 
 #[test]

@@ -21,7 +21,9 @@ use brz_json::{JsonProjection, OpaqueJson};
 use super::connection::{self, ConnectorConnection};
 use super::db::{self, KindRow, UserRow};
 use super::mcp::{self, UpstreamTool};
-use super::models::{InstalledApp, InstalledResponse, ToolSummary, connected_no_auth};
+use super::models::{
+    AuthorizationRequiredApp, InstalledApp, InstalledResponse, ToolSummary, connected_no_auth,
+};
 
 /// Runtime view of one connector app (`ConnectorApp` dataclass).
 #[derive(Debug, Clone)]
@@ -376,25 +378,31 @@ pub(crate) async fn session_headers<M>(
 where
     M: Mysql,
 {
-    session_headers_for(mysql, app, user).await
+    let headers = provider_headers(app)?;
+    let row = if app.auth_type == "none" {
+        None
+    } else {
+        db::find_connector_connection(mysql, &app.slug, user.user_id())
+            .await
+            .map_err(SessionError::Database)?
+    };
+    session_headers_for(mysql, app, user, row.as_ref(), headers).await
 }
 
 async fn session_headers_for<M, U>(
     mysql: &M,
     app: &ConnectorApp,
     user: &U,
+    row: Option<&KindRow>,
+    mut headers: Vec<(String, String)>,
 ) -> Result<(Vec<(String, String)>, Option<String>), SessionError>
 where
     M: Mysql,
     U: AppUser + Sync + ?Sized,
 {
     let mut attempted_access = None;
-    let mut headers = provider_headers(app)?;
     if app.auth_type != "none" {
-        let row = db::find_connector_connection(mysql, &app.slug, user.user_id())
-            .await
-            .map_err(SessionError::Database)?;
-        let mut connection = row.as_ref().map(ConnectorConnection::from_row);
+        let mut connection = row.map(ConnectorConnection::from_row);
         if let Some(stored) = connection.as_ref() {
             if !stored.access_token_encrypted.is_empty()
                 && stored
@@ -501,6 +509,53 @@ fn insert_header(headers: &mut Vec<(String, String)>, name: &str, value: String)
     }
 }
 
+pub(crate) struct McpDiscovery {
+    pub(crate) tools: Vec<UpstreamTool>,
+    pub(crate) attempted_access: Option<String>,
+}
+
+/// Discover the live MCP surface and attribute failures to the credential used.
+pub(crate) async fn discover_mcp_tools<M, U>(
+    mysql: &M,
+    app: &ConnectorApp,
+    user: &U,
+    row: Option<&KindRow>,
+) -> Option<McpDiscovery>
+where
+    M: Mysql,
+    U: AppUser + Sync + ?Sized,
+{
+    let session = match provider_headers(app) {
+        Ok(headers) => session_headers_for(mysql, app, user, row, headers).await,
+        Err(error) => Err(error),
+    };
+    let (headers, attempted_access) = match session {
+        Ok(session) => session,
+        Err(error) => {
+            super::refresh::record_session_error(mysql, row, &error).await;
+            tracing::warn!(connector = %app.slug, %error, "skipping unavailable connector during tool discovery");
+            return None;
+        }
+    };
+    match mcp::list_tools_for_transport(&app.transport, &app.mcp_url, &headers).await {
+        Ok(mut tools) => {
+            if !app.tool_allowlist.is_empty() {
+                tools.retain(|tool| app.tool_allowlist.contains(&tool.name));
+            }
+            Some(McpDiscovery {
+                tools,
+                attempted_access,
+            })
+        }
+        Err(error) => {
+            super::refresh::record_directory_error(mysql, row, attempted_access.as_deref(), &error)
+                .await;
+            tracing::warn!(connector = %app.slug, %error, "skipping unavailable connector during tool discovery");
+            None
+        }
+    }
+}
+
 /// `connector_runtime_service.list_tools` restricted to this endpoint's
 /// needs: per connected app, MCP tools filtered by the allowlist. Apps whose
 /// discovery fails are skipped with a warning, exactly like the source's
@@ -556,44 +611,10 @@ where
         } else {
             db::find_connector_connection(mysql, &app.slug, user.user_id()).await?
         };
-        let (headers, attempted_access) = match session_headers_for(mysql, app, user).await {
-            Ok(headers) => headers,
-            // `_upstream_tools` wraps configuration failures in its 502
-            // `HTTPException`, which `list_tools` skips.
-            Err(error) => {
-                super::refresh::record_session_error(mysql, row.as_ref(), &error).await;
-                tracing::warn!(
-                    connector = %app.slug,
-                    %error,
-                    "skipping unavailable connector during tool discovery"
-                );
-                continue;
-            }
+        let Some(discovery) = discover_mcp_tools(mysql, app, user, row.as_ref()).await else {
+            continue;
         };
-        let upstream: Vec<UpstreamTool> =
-            match mcp::list_tools_for_transport(&app.transport, &app.mcp_url, &headers).await {
-                Ok(tools) => tools,
-                Err(error) => {
-                    super::refresh::record_directory_error(
-                        mysql,
-                        row.as_ref(),
-                        attempted_access.as_deref(),
-                        &error,
-                    )
-                    .await;
-                    tracing::warn!(
-                        connector = %app.slug,
-                        %error,
-                        "skipping unavailable connector during tool discovery"
-                    );
-                    continue;
-                }
-            };
-        let allowlist = &app.tool_allowlist;
-        for tool in upstream {
-            if !allowlist.is_empty() && !allowlist.contains(&tool.name) {
-                continue;
-            }
+        for tool in discovery.tools {
             app_tools.push(ConnectorTool {
                 name: wegent_protocol::connector::qualify_tool(&app.slug, &tool.name),
                 title: tool.title,
@@ -649,6 +670,7 @@ where
     // so users can see the integration exists and re-authorize it.
     let visible = visible_apps(apps, user);
     let mut items = Vec::new();
+    let mut authorization_required_apps = compact.then(Vec::new);
     for app in visible {
         let stored = if app.auth_type == "none" {
             None
@@ -659,11 +681,29 @@ where
                 .map(ConnectorConnection::from_row)
         };
         let live_tools = tools_by_app.get(app.slug.as_str()).map(Vec::as_slice);
-        if let Some(item) = installed_app_projection(app, stored.as_ref(), live_tools, compact) {
+        let item = installed_app_projection(app, stored.as_ref(), live_tools, compact);
+        if let Some(pending) = &mut authorization_required_apps {
+            if app.auth_type == "oauth2"
+                && item
+                    .as_ref()
+                    .is_none_or(|item| !item.callable && item.connection.status != "connected")
+            {
+                pending.push(AuthorizationRequiredApp {
+                    slug: app.slug.clone(),
+                    name: app.name.clone(),
+                    description: app.description.clone(),
+                    tool_loading_mode: app.tool_loading_mode.clone(),
+                });
+            }
+        }
+        if let Some(item) = item {
             items.push(item);
         }
     }
-    Ok(InstalledResponse { apps: items })
+    Ok(InstalledResponse {
+        apps: items,
+        authorization_required_apps,
+    })
 }
 
 /// Project one visible app into its installed entry, or `None` when the
