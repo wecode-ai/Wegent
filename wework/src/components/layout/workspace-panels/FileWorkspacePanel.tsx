@@ -16,6 +16,7 @@ import { WorkspaceAttachmentPreview } from './WorkspaceAttachmentPreview'
 import { WorkspaceFilePreview } from './WorkspaceFilePreview'
 import { WorkspaceFileRootSelector, WorkspaceFileToolbar } from './WorkspaceFileToolbar'
 import { WorkspaceFileTree } from './WorkspaceFileTree'
+import type { OpenWorkspaceFileTab } from './workspaceFileTabs'
 import { isPreviewableTextFile } from './workspaceFileTypes'
 
 export interface FileWorkspacePanelSelection {
@@ -34,7 +35,8 @@ export interface FileWorkspacePanelProps {
   onDirtyChange?: (dirty: boolean) => void
   onSelectionChange?: (selection: FileWorkspacePanelSelection) => void
   onSelectWorkspaceTarget?: (target: WorkspaceTarget) => void
-  onOpenFileTab?: (target: WorkspaceTarget, path: string) => void
+  onOpenFileTab?: OpenWorkspaceFileTab
+  documentTab?: boolean
 }
 
 export interface FileWorkspacePanelHandle {
@@ -53,6 +55,7 @@ export function FileWorkspacePanel({
   onSelectionChange,
   onSelectWorkspaceTarget,
   onOpenFileTab,
+  documentTab,
 }: FileWorkspacePanelProps) {
   const { t } = useTranslation('common')
   const targetDeviceId = target?.deviceId
@@ -96,12 +99,11 @@ export function FileWorkspacePanel({
       source.subscribe(notify, {
         onDirtyChange,
         onSelectionChange,
-        onOpenFileTab,
         initialSelection,
         openFileRequest,
         t,
       }),
-    [source, onDirtyChange, onSelectionChange, onOpenFileTab, initialSelection, openFileRequest, t]
+    [source, onDirtyChange, onSelectionChange, initialSelection, openFileRequest, t]
   )
   const {
     preview,
@@ -195,7 +197,10 @@ export function FileWorkspacePanel({
             : undefined
         }
         canCopyContents={preview?.path === displayPath}
-        onSelect={source.selectFile}
+        onSelect={entry => {
+          if (documentTab && entry.isDirectory) source.openDirectory(entry)
+          else source.selectFile(entry)
+        }}
       >
         {previewTransitionVisible || (previewLoading && retainedPreview) || previewTransitioning ? (
           <span
@@ -301,6 +306,14 @@ export function FileWorkspacePanel({
             error={treeError}
             onOpenDirectory={source.openDirectory}
             onOpenFile={source.selectFile}
+            onOpenFileTab={
+              onOpenFileTab
+                ? path =>
+                    navigateWithDirtyGuard(() =>
+                      onOpenFileTab(stableTarget, path, { independent: true })
+                    )
+                : undefined
+            }
             onRefresh={source.refreshTree}
           />
         </div>

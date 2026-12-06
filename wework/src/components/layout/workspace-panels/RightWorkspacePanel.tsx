@@ -87,7 +87,6 @@ import {
   isRightWorkspaceChatTab,
   isRightWorkspaceHarnessTab,
   isRightWorkspaceTerminalTab,
-  requestIdForWorkspaceFileTab,
 } from './rightWorkspacePanelHelpers'
 
 export type {
@@ -128,6 +127,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   initialFileSelection,
   fileTabs = {},
   onOpenFileTab,
+  onRetargetFileTab,
   workspaceTargetError,
   review,
   planContent,
@@ -175,13 +175,6 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   const filePanelRef = useRef<FileWorkspacePanelHandle>(null)
   const activeFileTab = isWorkspaceFileTab(activeView) ? fileTabs[activeView] : undefined
   const activeFilePanelTarget = activeFileTab?.target ?? fileWorkspaceTarget
-  const activeFileOpenRequest =
-    activeFileTab && isWorkspaceFileTab(activeView)
-      ? (activeFileTab.openRequest ?? {
-          id: requestIdForWorkspaceFileTab(activeView),
-          path: activeFileTab.path,
-        })
-      : null
   const fileViewActive = activeView === 'files' || Boolean(activeFileTab)
   const primaryFilePath =
     openFileRequest?.attachment?.filename ??
@@ -489,11 +482,22 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
               target={activeFilePanelTarget}
               workspaceTargets={fileWorkspaceTargets}
               workspaceFileApi={workspaceFileApi}
-              openFileRequest={activeFileOpenRequest ?? openFileRequest}
-              initialSelection={activeFileTab ? null : initialFileSelection}
+              openFileRequest={activeFileTab ? activeFileTab.openRequest : openFileRequest}
+              initialSelection={
+                activeFileTab
+                  ? { path: activeFileTab.path, isDirectory: false }
+                  : initialFileSelection
+              }
+              documentTab={Boolean(activeFileTab)}
               onAddCodeComment={onAddCodeComment}
               onDirtyChange={onFileDirtyChange}
-              onSelectionChange={activeFileTab ? undefined : onFileSelectionChange}
+              onSelectionChange={
+                isWorkspaceFileTab(activeView)
+                  ? selection => {
+                      if (!selection.isDirectory) onRetargetFileTab?.(activeView, selection.path)
+                    }
+                  : onFileSelectionChange
+              }
               onSelectWorkspaceTarget={onSelectFileWorkspaceTarget}
               onOpenFileTab={onOpenFileTab}
             />

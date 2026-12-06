@@ -77,7 +77,7 @@ function createPreviewLineTarget(
 
 export type FileWorkspaceCallbacks = Pick<
   FileWorkspacePanelProps,
-  'onDirtyChange' | 'onSelectionChange' | 'onOpenFileTab' | 'initialSelection' | 'openFileRequest'
+  'onDirtyChange' | 'onSelectionChange' | 'initialSelection' | 'openFileRequest'
 > & { t: TFunction<'common'> }
 
 interface FileWorkspaceState {
@@ -264,6 +264,7 @@ export function createFileWorkspacePanelState(
     const requestId = fileRequestSequence + 1
     const readEditVersion = editVersion
     const deferIfEdited = () => {
+      if (pendingNavigation) return true
       if (editVersion === readEditVersion) return false
       navigate(() => void openFile(entry, options))
       return true
@@ -323,7 +324,6 @@ export function createFileWorkspacePanelState(
         await preserveElectronE2EFileTransition()
         if (fileRequestSequence !== requestId || !listeners.size) return
         if (deferIfEdited()) return
-        pendingNavigation = null
         setBinaryPreview(null)
         acceptRead(file, requestId)
         const nextPreviewMode =
@@ -403,7 +403,6 @@ export function createFileWorkspacePanelState(
         chunkCount: chunks.length,
       })
       if (deferIfEdited()) return
-      pendingNavigation = null
       clearDocument()
       setEditing(false)
       setBinaryPreview({
@@ -494,7 +493,7 @@ export function createFileWorkspacePanelState(
         tracedOptions
       )
 
-    if (options?.lineStart !== undefined) {
+    if (options?.isDirectory === false || options?.lineStart !== undefined) {
       openAsFile()
       return
     }
@@ -508,7 +507,7 @@ export function createFileWorkspacePanelState(
       stableTarget.path
     ).then(
       result => {
-        if (fileRequestSequence !== listingRequestId || !listeners.size) return
+        if (fileRequestSequence !== listingRequestId || !listeners.size || pendingNavigation) return
         logFilePreviewDiagnostic(traceId, 'parent_tree_end', {
           ...pathMetadata,
           durationMs: filePreviewElapsedMs(parentListStartedAt),
@@ -522,7 +521,7 @@ export function createFileWorkspacePanelState(
         })
       },
       error => {
-        if (fileRequestSequence !== listingRequestId || !listeners.size) return
+        if (fileRequestSequence !== listingRequestId || !listeners.size || pendingNavigation) return
         logFilePreviewDiagnostic(traceId, 'parent_tree_failed', {
           ...pathMetadata,
           durationMs: filePreviewElapsedMs(parentListStartedAt),
@@ -579,16 +578,8 @@ export function createFileWorkspacePanelState(
   }
   function selectFile(entry: WorkspaceFileEntry) {
     navigate(() => {
-      if (
-        !entry.isDirectory &&
-        snapshot.selectedFilePath &&
-        snapshot.selectedFilePath !== entry.path &&
-        callbacks?.onOpenFileTab &&
-        stableTarget
-      )
-        callbacks.onOpenFileTab(stableTarget, entry.path)
-      else if (!entry.isDirectory) void openFile(entry)
-      else openFilePath(entry.path, { isDirectory: true })
+      if (entry.isDirectory) openFilePath(entry.path, { isDirectory: true })
+      else void openFile(entry)
     })
   }
   const processInputs = () => {
@@ -605,6 +596,7 @@ export function createFileWorkspacePanelState(
       : ''
     if (key) {
       if (handledRequest?.key === key && handledRequest.attachment === request?.attachment) return
+      handledInitial = ''
       handledRequest = { key, attachment: request?.attachment }
       const version = ++inputVersion
       queueMicrotask(() => {
