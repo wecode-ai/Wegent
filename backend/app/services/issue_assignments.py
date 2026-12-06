@@ -581,10 +581,10 @@ class IssueAssignmentService:
             .order_by(comment.created_at, comment.id)
         )
         if len(issue_ids) > 1:
-            # MySQL can favor the global comment index over the Issue FK range.
+            # Keep batched history reads on the Issue FK instead of scanning comments.
             # This hint leaves older servers and alternate index names usable.
             query = query.prefix_with(
-                "/*+ NO_INDEX(loop_items ix_loop_items_resource_type) */",
+                "/*+ JOIN_INDEX(loop_items ix_loop_items_loop_item_id) */",
                 dialect="mysql",
             )
         return query
