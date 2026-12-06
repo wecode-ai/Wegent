@@ -523,20 +523,25 @@ fn uses_calendar_connection_policy(origin: &Value) -> bool {
 }
 
 pub(crate) fn calendar_allows_full_access(request: &ExecutionRequest) -> bool {
-    let Some(schedule) = request.extra.get("standInSchedule") else {
-        return false;
-    };
-    if schedule["askBeforeAct"] != false || request.extra.contains_key("standInDelegation") {
-        return false;
+    calendar_confirmation(request) == Some(false)
+}
+
+pub(crate) fn calendar_confirmation(request: &ExecutionRequest) -> Option<bool> {
+    let schedule = request.extra.get("standInSchedule")?;
+    if request.extra.contains_key("standInDelegation") {
+        return None;
     }
-    match request
+    let applies = match request
         .extra
         .get("origin")
         .filter(|origin| !origin.is_null())
     {
         Some(origin) => uses_calendar_connection_policy(origin),
         None => schedule["continuation"] == true,
-    }
+    };
+    applies
+        .then_some(schedule["askBeforeAct"].as_bool())
+        .flatten()
 }
 
 pub(super) fn private_stand_in_chat(origin: &Value) -> bool {

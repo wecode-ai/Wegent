@@ -43,7 +43,6 @@ const BACKGROUND_PERMISSION_PROBE = 'BACKGROUND_PERMISSION_PROBE'
 const BACKGROUND_PERMISSION_DONE = 'BACKGROUND_PERMISSION_DONE'
 const BACKGROUND_CONTINUE_CALL = 'background-continue-owner-task'
 const FULL_ACCESS = { permissionMode: 'full-access' }
-const AUTOMATIC_FULL_ACCESS = { ...FULL_ACCESS, commandApproval: 'automatic' }
 const ISSUE_OWNER_HELD = 'Hold this Issue turn until I interrupt it.'
 const ISSUE_OWNER_PROBES = ['direct', 'interrupt', 'fresh-session'].map(kind => ({
   kind,
@@ -66,9 +65,9 @@ function assertNativeThreadPermission(log, threadId, profile, networkAccess) {
         line.includes(String.raw`\"id\":\"${profile}\"`) &&
         (networkAccess === undefined ||
           line.includes(String.raw`\"networkAccess\":${networkAccess}`)) &&
-        line.includes(String.raw`reviewer="\"user\""`)
+        line.includes(String.raw`reviewer="\"auto_review\""`)
     ),
-    `Native Codex thread ${threadId} must apply ${profile} with the human reviewer and expected network access (${networkAccess ?? 'any'}). Observed: ${applied.join('\n') || 'no application'}`
+    `Native Codex thread ${threadId} must apply ${profile} with AI review and expected network access (${networkAccess ?? 'any'}). Observed: ${applied.join('\n') || 'no application'}`
   )
 }
 
@@ -414,7 +413,7 @@ export function createDesktopScenario({
         await control.command('clickWhenEnabled', '[data-testid="permission-mode-full-access"]')
         await control.command(
           'waitFor',
-          '[data-testid="command-approval-confirm-option-automatic"][aria-checked="true"]'
+          '[data-testid="stand-in-manual-tool-review"][aria-checked="false"]'
         )
         await control.command('clickWhenEnabled', '[data-testid="full-access-confirm-submit"]')
         await control.command('clickWhenEnabled', '[data-testid="stand-in-save"]')
@@ -552,7 +551,7 @@ export function createDesktopScenario({
         await captureScreenshot(control, 'silent-03-concrete-work-created.png')
         const threadId = first.task.runtimeHandle.threadId
         assert.ok(threadId)
-        assert.deepEqual(first.task.runtimeHandle.taskPermissions, AUTOMATIC_FULL_ACCESS)
+        assert.deepEqual(first.task.runtimeHandle.taskPermissions, FULL_ACCESS)
         const issueLog = join(resultDir, 'executor.log')
         const assignmentLog = await readFile(issueLog, 'utf8')
         assertNativeThreadPermission(assignmentLog, threadId, ':danger-full-access')

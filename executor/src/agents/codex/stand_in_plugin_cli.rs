@@ -201,6 +201,8 @@ mod tests {
         ] {
             let mut request = fixture("stand_in_task");
             request.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(ask);
+            request.stand_in_command_approval =
+                ask.then_some(crate::protocol::StandInCommandApproval::Manual);
             let context = context_for_platform(&request, true).unwrap();
             request.extra.insert("additionalContext".into(), context);
             let turn = turn_start_params("thread", &request, &CodexLaunchConfig::default(), vec![]);
