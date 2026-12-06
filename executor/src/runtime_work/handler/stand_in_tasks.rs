@@ -168,7 +168,18 @@ impl RuntimeWorkRpcHandler {
             .await
     }
 
-    pub(super) async fn stand_in_task_operation_from_command(
+    pub(super) fn stand_in_task_operation_from_command<'a>(
+        &'a self,
+        identity: StandInMcpIdentity,
+        name: &'a str,
+        args: Value,
+        caller_command: Option<&'a str>,
+    ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
+        // A caller may await several operations in one turn. Keep dispatch state off its stack.
+        Box::pin(self.dispatch_stand_in_task_operation(identity, name, args, caller_command))
+    }
+
+    async fn dispatch_stand_in_task_operation(
         &self,
         identity: StandInMcpIdentity,
         name: &str,
