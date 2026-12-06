@@ -1,4 +1,9 @@
 {
+  "app_iframe": {
+    "loading": "正在加载 {{name}}…",
+    "load_failed": "无法加载 {{name}}",
+    "retry": "重试"
+  },
   "homePage": {
     "workspaceComingSoon": "多平台工作区，敬请期待。"
   },
@@ -2775,12 +2780,7 @@
     "harness_apps_install_failed": "安装智能工作台失败。",
     "harness_apps_start_failed": "启动智能工作台失败。",
     "harness_apps_starting": "正在启动智能工作台…",
-    "harness_apps_preparing_runtime": "正在准备 {{name}} 的运行环境，首次启动时会自动下载…",
-    "harness_apps_loading_app": "正在加载 {{name}}…",
     "harness_apps_starting_app": "正在启动 {{name}}…",
-    "harness_apps_phase_runtime": "准备运行环境",
-    "harness_apps_phase_loading": "加载工作台",
-    "harness_apps_phase_starting": "启动工作台",
     "harness_apps_retry": "重试",
     "harness_apps_stop_failed": "停止智能工作台失败。",
     "harness_apps_delete_failed": "卸载智能工作台失败。",

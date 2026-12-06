@@ -9,7 +9,7 @@ import {
   registerHarnessAppTab,
   unregisterHarnessAppTab,
 } from './harnessAppTabs'
-import { beginHarnessAppLaunch, clearHarnessAppLaunch } from './harnessAppLaunchState'
+import { updateHarnessAppTabState } from './harnessAppLaunchState'
 import { releaseHarnessAppRoutes } from './harnessAppRoutes'
 import {
   isHarnessAppRuntimeOperationPending,
@@ -128,21 +128,6 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
   const open = (installation: HarnessAppInstallation) => {
     const { workspaceTabs } = input
     if (!installation.webUrl) return
-    const route = harnessAppRoute(installation.id)
-    const tabAlreadyOpen = workspaceTabs.tabs.some(tab => tab.contentRoute === route)
-    if (!tabAlreadyOpen) {
-      beginHarnessAppLaunch(
-        installation.id,
-        installation.manifest.displayName,
-        () => {
-          if (!isHarnessAppRuntimeOperationPending(installation.id)) {
-            registerHarnessAppTab(installation)
-          }
-          openHarnessAppTab(workspaceTabs, installation)
-        },
-        'loadingApp'
-      )
-    }
     if (!isHarnessAppRuntimeOperationPending(installation.id)) {
       registerHarnessAppTab(installation)
     }
@@ -161,8 +146,7 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
     try {
       await runHarnessAppRuntimeOperation(installation.id, async () => {
         await harnessAppsApi.stop(installation.id)
-        unregisterHarnessAppTab(installation.id)
-        clearHarnessAppLaunch(installation.id)
+        updateHarnessAppTabState(installation.id, { installation: null, launch: null })
         closeAppTabs(installation.id)
         await releaseHarnessAppRoutes(
           installation.id,
