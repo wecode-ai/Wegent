@@ -78,7 +78,7 @@ test('keeps the event loop responsive while native authorization is pending', as
   await expect(encryption).resolves.toBe(Buffer.from('protected:private-value').toString('base64'))
 })
 
-test('reports stalled availability separately without timing out the native operation', async () => {
+test('reports a slow availability check and accepts authorization before the deadline', async () => {
   vi.useFakeTimers()
   const log = vi.spyOn(console, 'info').mockImplementation(() => {})
   let authorize!: (available: boolean) => void
@@ -99,6 +99,29 @@ test('reports stalled availability separately without timing out the native oper
   authorize(true)
   await expect(encryption).resolves.toBe(Buffer.from('protected:private-value').toString('base64'))
   expect(JSON.stringify(log.mock.calls)).not.toContain('private-value')
+})
+
+test('rejects a stalled availability check and never encrypts after its late success', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(console, 'info').mockImplementation(() => {})
+  let authorize!: (available: boolean) => void
+  storage.isAsyncEncryptionAvailable.mockReturnValueOnce(
+    new Promise(resolve => {
+      authorize = resolve
+    })
+  )
+  const encryption = systemSecretProtection.encrypt('private-value')
+  const failure = expect(encryption).rejects.toMatchObject({ code: 'secure_storage_unavailable' })
+
+  await vi.advanceTimersByTimeAsync(10_000)
+  await failure
+  authorize(true)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(storage.encryptStringAsync).not.toHaveBeenCalled()
+
+  await expect(systemSecretProtection.encrypt('private-value')).resolves.toBe(
+    Buffer.from('protected:private-value').toString('base64')
+  )
 })
 
 test('identifies slow encryption and preserves the original native error without logging it', async () => {
