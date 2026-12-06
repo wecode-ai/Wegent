@@ -64,18 +64,30 @@ async fn token_endpoint_invalid_client_keeps_the_grant() {
 
 #[tokio::test]
 async fn token_endpoint_transient_status_returns_before_the_body() {
+    let redirect_target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    redirect_target.set_nonblocking(true).unwrap();
+    let redirect_location = format!(
+        "http://{}/oauth/token",
+        redirect_target.local_addr().unwrap()
+    );
     for status in [
         StatusCode::TOO_MANY_REQUESTS,
         StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::TEMPORARY_REDIRECT,
     ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/oauth/token", listener.local_addr().unwrap());
         let (release, hold) = tokio::sync::oneshot::channel::<()>();
+        let location = if status.is_redirection() {
+            format!("location: {redirect_location}\r\n")
+        } else {
+            String::new()
+        };
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut buffer = [0; 2048];
             assert!(stream.read(&mut buffer).await.unwrap() > 0);
-            let headers = format!("HTTP/1.1 {status}\r\ncontent-length: 64\r\n\r\n");
+            let headers = format!("HTTP/1.1 {status}\r\n{location}content-length: 64\r\n\r\n");
             stream.write_all(headers.as_bytes()).await.unwrap();
             let _ = hold.await;
         });
@@ -92,6 +104,11 @@ async fn token_endpoint_transient_status_returns_before_the_body() {
                 if message == format!("token endpoint answered {status}")
         ));
     }
+    assert_eq!(
+        redirect_target.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "a token exchange must not contact the redirect target"
+    );
 }
 
 #[tokio::test]

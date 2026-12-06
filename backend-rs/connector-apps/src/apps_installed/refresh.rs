@@ -519,6 +519,8 @@ async fn send_token_request(
     let client = HttpClient::builder()
         .connect_timeout(REFRESH_TIMEOUT)
         .read_timeout(REFRESH_TIMEOUT)
+        // Do not forward the credential-bearing POST to a redirect target.
+        .configure(|builder| builder.redirect(brz_http::reqwest::redirect::Policy::none()))
         .build()
         .map_err(|_| "build_client")?;
     // Breeze's slow request log includes the serialized request body.
