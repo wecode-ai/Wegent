@@ -88,6 +88,39 @@ describe("assistant view identity", () => {
     ]);
   });
 
+  it("reuses display order for reasoning deltas after tool history", () => {
+    const toolHistory = Array.from({ length: 180 }, (_, index): RuntimeConversationItem => ({
+      id: `tool-${index}`,
+      type: "block",
+      block: {
+        id: `tool-${index}`,
+        type: "tool",
+        toolName: "command_execution",
+        status: "done",
+        createdAt: 1,
+      },
+    }));
+    const initial = reduceRuntimeConversationTurns([{ ...turn, items: [...toolHistory, text] }], {
+      type: "assistant_chunk",
+      subtaskId: turn.id!,
+      reasoningChunk: "Plan",
+    });
+    const previous = projectRuntimeConversationTurn(initial[0]).at(-1)!;
+    let turns = initial;
+    for (const reasoningChunk of [" the", " reply"]) {
+      turns = reduceRuntimeConversationTurns(turns, {
+        type: "assistant_chunk",
+        subtaskId: turn.id!,
+        reasoningChunk,
+      });
+    }
+
+    const updated = projectRuntimeConversationTurn(turns[0]);
+    expect(updated).toEqual(projectRuntimeConversationTurn(structuredClone(turns[0])));
+    expect(updated.at(-1)?.streamingThinkingContent).toBe("Plan the reply");
+    expect(updated.at(-1)?.runtimeDisplayItems).toBe(previous.runtimeDisplayItems);
+  });
+
   it("projects the canonical turn identity on users whose request alias was rebound", () => {
     const result = projectRuntimeConversationTurn({
       ...turn,

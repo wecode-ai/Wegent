@@ -1,6 +1,5 @@
 import { BetaBadge } from '@/components/common/BetaBadge'
-import { memo, useMemo } from 'react'
-import type { UnifiedModel } from '@/types/api'
+import { memo } from 'react'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Archive, FolderPlus, MessageSquarePlus, Plus, Search, UserRound } from 'lucide-react'
 import {
@@ -63,15 +62,6 @@ import { LocalHarnessSessionRow, SidebarReleaseNotesCard } from './DesktopSideba
 import { useDesktopSidebarModel } from './useDesktopSidebarModel'
 export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebarProps) {
   const model = useDesktopSidebarModel(props)
-  const taskModelsByName = useMemo(() => {
-    const index = new Map<string, UnifiedModel[]>()
-    for (const model of props.models ?? []) {
-      const matches = index.get(model.name)
-      if (matches) matches.push(model)
-      else index.set(model.name, [model])
-    }
-    return index
-  }, [props.models])
   const {
     nowMs,
     containerTestId,
@@ -413,7 +403,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                 onArchivePriority={openPriorityArchiveDialog}
                 renderTaskItem={item => (
                   <RuntimeTaskRow
-                    modelsByName={taskModelsByName}
                     nowMs={nowMs}
                     workspace={item.workspace}
                     devices={devices}
@@ -503,7 +492,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                         }}
                         renderItem={({ workspace, task, projectWork }) => (
                           <RuntimeTaskRow
-                            modelsByName={taskModelsByName}
                             nowMs={nowMs}
                             workspace={workspace}
                             devices={devices}
@@ -584,7 +572,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                             runtimeProjectWork={runtimeProjectWork}
                             currentRuntimeTask={currentRuntimeTask}
                             splitGroupMemberships={splitGroupMemberships}
-                            modelsByName={taskModelsByName}
                             unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
                             collapsedReadTaskKeys={collapsedReadTaskKeys}
                             imNotificationSettings={imNotificationSettings}
@@ -726,7 +713,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                               runtimeProjectWork={runtimeProjectWork}
                               currentRuntimeTask={currentRuntimeTask}
                               splitGroupMemberships={splitGroupMemberships}
-                              modelsByName={taskModelsByName}
                               unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
                               collapsedReadTaskKeys={collapsedReadTaskKeys}
                               imNotificationSettings={imNotificationSettings}
@@ -872,7 +858,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                           }}
                           renderItem={({ workspace, task }) => (
                             <RuntimeTaskRow
-                              modelsByName={taskModelsByName}
                               nowMs={nowMs}
                               workspace={workspace}
                               devices={devices}
