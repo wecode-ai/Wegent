@@ -19,7 +19,6 @@ export interface AppIframeInput {
   active: boolean
   waitForContent: boolean
   bounds: EmbeddedBrowserBounds | null
-  onReady?: () => void
 }
 interface NativePage {
   nativeLabel: string
@@ -143,7 +142,6 @@ export function createAppIframeResource(native: boolean, label: string) {
     frame: HTMLIFrameElement
     src: string
     retryVersion: number
-    onReady?: () => void
   } | null = null
   let lastFrame: HTMLIFrameElement | null = null
   const publish = (patch: Partial<typeof snapshot>) => {
@@ -184,8 +182,6 @@ export function createAppIframeResource(native: boolean, label: string) {
   }
   const reveal = (version: number) => {
     cancelFrames()
-    if (!current(version)) return
-    input?.onReady?.()
     if (!current(version)) return
     animating = true
     frame(() =>
@@ -453,14 +449,9 @@ export function createAppIframeResource(native: boolean, label: string) {
       cancelFrames()
       if (native) requestReconcile()
     },
-    bindFrame(
-      frame: HTMLIFrameElement | null,
-      src: string,
-      retryVersion: number,
-      onReady?: () => void
-    ) {
+    bindFrame(frame: HTMLIFrameElement | null, src: string, retryVersion: number) {
       if (!frame) return
-      const binding = { frame, src, retryVersion, onReady }
+      const binding = { frame, src, retryVersion }
       webPort = binding
       if (lastFrame !== frame) {
         lastFrame = frame
@@ -476,7 +467,6 @@ export function createAppIframeResource(native: boolean, label: string) {
         return
       snapshot = { ...snapshot, src: webPort.src, loading: false, error: false }
       listeners.forEach(listener => listener())
-      webPort.onReady?.()
     },
     webFailed(frame: HTMLIFrameElement) {
       if (native || webPort?.frame !== frame || snapshot.retryVersion !== webPort.retryVersion)
