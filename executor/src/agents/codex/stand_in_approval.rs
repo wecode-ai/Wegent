@@ -126,7 +126,6 @@ pub(super) fn stand_in_mcp_approval_overrides(
             );
         }
     }
-    let has_stand_in = servers.contains_key(crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME);
     let mut result = Vec::new();
     let assistant = uses_source_reviewer(request);
     let automatic = assistant && native_reviewer(request) == Some("auto_review");
@@ -196,18 +195,15 @@ pub(super) fn stand_in_mcp_approval_overrides(
             toml_key_path(&["mcp_servers", &name, "default_tools_approval_mode"]),
             toml_value(mode)
         ));
-        for tool in tools {
+        let mut tool_modes: BTreeMap<_, _> = tools.into_iter().map(|tool| (tool, mode)).collect();
+        if name == crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME {
+            tool_modes
+                .extend(stand_in_tool_modes(request).map(|(tool, mode)| (tool.to_owned(), mode)));
+        }
+        for (tool, mode) in tool_modes {
             result.push(format!(
                 "{}={}",
                 toml_key_path(&["mcp_servers", &name, "tools", &tool, "approval_mode"]),
-                toml_value(mode)
-            ));
-        }
-    }
-    if has_stand_in {
-        for (tool, mode) in stand_in_tool_modes(request) {
-            result.push(format!(
-                "mcp_servers.wework_stand_in.tools.{tool}.approval_mode={}",
                 toml_value(mode)
             ));
         }
