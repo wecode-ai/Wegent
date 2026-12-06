@@ -23,6 +23,12 @@ fn arrangement_run_is_active(run: &AutomationRun) -> bool {
     )
 }
 
+struct AuthorizedStandInSchedule {
+    automation: Automation,
+    run: Option<AutomationRun>,
+    user: i64,
+}
+
 impl RuntimeWorkRpcHandler {
     fn bound_scheduled_run(&self, schedule: &Value, task_id: &str) -> Option<AutomationRun> {
         let run = self.automation_store.get_run(schedule["runId"].as_str()?)?;
@@ -104,6 +110,51 @@ impl RuntimeWorkRpcHandler {
         let Some(schedule) = schedule else {
             return Ok(());
         };
+        let AuthorizedStandInSchedule {
+            automation,
+            run,
+            user,
+        } = self.authorize_stand_in_schedule(request, schedule, task_id)?;
+        if let Some(run) = run {
+            if !self
+                .automation_store
+                .allow_dispatch(&automation, &run, chrono::Utc::now())?
+            {
+                self.emit_automation_runs_changed(&run.automation_id, &run.id);
+                return Err("Scheduled execution skipped on a China non-workday".into());
+            }
+        } else if schedule["manual"] != true
+            && !wegent_automation::scheduled_dispatch_allowed(
+                &automation.schedule,
+                chrono::Utc::now(),
+            )?
+        {
+            return Err("Scheduled execution skipped on a China non-workday".into());
+        }
+        if schedule["continuation"] == true {
+            let link = self
+                .local_task_link(task_id)
+                .ok_or("The followed work no longer exists")?;
+            if !super::stand_in_tasks::owns_task(&link, user)
+                || link.status == "archived"
+                || link
+                    .interaction_status
+                    .as_deref()
+                    .is_some_and(|status| !status.is_empty())
+            {
+                return Err("The followed work is waiting for your answer or approval".into());
+            }
+        }
+        Ok(())
+    }
+
+    // Resolve current authorization without settling the run. Dispatch owns calendar skips.
+    fn authorize_stand_in_schedule(
+        &self,
+        request: &ExecutionRequest,
+        schedule: &Value,
+        task_id: &str,
+    ) -> Result<AuthorizedStandInSchedule, String> {
         if let Some(at) = schedule.get("scheduledFor") {
             if !at
                 .as_str()
@@ -135,7 +186,7 @@ impl RuntimeWorkRpcHandler {
         let store =
             LocalTaskStore::open(self.task_store_path.as_ref()).map_err(|e| e.to_string())?;
         let settings = store
-            .personal_stand_in(user, &self.device_id)
+            .read_personal_stand_in(user, &self.device_id)
             .map_err(|e| e.to_string())?;
         if schedule["settingsVersion"] != settings["version"] {
             return Err("The identity settings changed before starting".into());
@@ -146,14 +197,15 @@ impl RuntimeWorkRpcHandler {
         let memory_review = role_id == "@primary"
             && current.task_request["standInCalendar"]["template"]
                 == crate::runtime_work::automations::MEMORY_REVIEW_TEMPLATE;
-        let identities = stand_in_identities(&settings);
         let role = if role_id == "@primary"
             && (settings["primary"]["enabled"] != false || memory_review)
         {
             Some(&settings["primary"])
         } else {
-            identities
-                .iter()
+            settings["roles"]
+                .as_array()
+                .into_iter()
+                .flatten()
                 .find(|role| role["id"] == role_id && role["enabled"] == true)
         };
         let role = role.ok_or("The scheduled work identity is paused or no longer exists")?;
@@ -163,7 +215,7 @@ impl RuntimeWorkRpcHandler {
         {
             return Err("The scheduled approval policy changed before starting".into());
         }
-        if let Some(command_run) = arrangement_run_command(request) {
+        let run = if let Some(command_run) = arrangement_run_command(request) {
             let run = self
                 .bound_scheduled_run(schedule, task_id)
                 .filter(|run| run.id == command_run && arrangement_run_is_active(run))
@@ -182,36 +234,15 @@ impl RuntimeWorkRpcHandler {
             {
                 return Err("The arrangement execution mode changed before starting".into());
             }
-            if !self
-                .automation_store
-                .allow_dispatch(&current, &run, chrono::Utc::now())?
-            {
-                self.emit_automation_runs_changed(&run.automation_id, &run.id);
-                return Err("Scheduled execution skipped on a China non-workday".into());
-            }
-        } else if schedule["manual"] != true
-            && !wegent_automation::scheduled_dispatch_allowed(
-                &current.schedule,
-                chrono::Utc::now(),
-            )?
-        {
-            return Err("Scheduled execution skipped on a China non-workday".into());
-        }
-        if schedule["continuation"] == true {
-            let link = self
-                .local_task_link(task_id)
-                .ok_or("The followed work no longer exists")?;
-            if !super::stand_in_tasks::owns_task(&link, user)
-                || link.status == "archived"
-                || link
-                    .interaction_status
-                    .as_deref()
-                    .is_some_and(|status| !status.is_empty())
-            {
-                return Err("The followed work is waiting for your answer or approval".into());
-            }
-        }
-        Ok(())
+            Some(run)
+        } else {
+            None
+        };
+        Ok(AuthorizedStandInSchedule {
+            automation: current,
+            run,
+            user,
+        })
     }
 
     pub(super) fn reject_stand_in_schedule_turn(
@@ -1208,6 +1239,16 @@ mod tests {
         request.extra.insert(
             "runtime_command_id".into(),
             json!(format!("arrangement-run:{}", run.id)),
+        );
+        let authorized = handler
+            .authorize_stand_in_schedule(&request, &request.extra["standInSchedule"], task_id)
+            .unwrap();
+        assert_eq!(authorized.user, 7);
+        assert_eq!(authorized.automation.id, current.id);
+        assert_eq!(authorized.run.unwrap().id, run.id);
+        assert_eq!(
+            handler.automation_store.get_run(&run.id).unwrap().status,
+            AutomationRunStatus::Pending
         );
         assert!(handler
             .validate_stand_in_schedule_start(&request, task_id)
