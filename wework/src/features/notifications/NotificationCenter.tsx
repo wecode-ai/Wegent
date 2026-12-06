@@ -273,7 +273,8 @@ function ConnectedNotificationCenter({
     subscribeFeed,
     feed.getSnapshot
   )
-  const { setPreferences, setInboxes, setError, setBusy, refresh, reload, refreshPreferences } = feed
+  const { setPreferences, setInboxes, setError, setBusy, refresh, reload, refreshPreferences } =
+    feed
   const openSettings = useCallback(() => {
     if (!buttonRef.current) return
     setAnchor(buttonRef.current)

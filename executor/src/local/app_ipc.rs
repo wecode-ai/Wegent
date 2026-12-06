@@ -688,11 +688,14 @@ impl AppIpcServer {
         if method == "executor.codex_home.initialize" {
             let request = serde_json::from_value::<CodexHomeInitializeRequest>(params)
                 .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
-            return serde_json::to_value(
-                initialize_codex_home(request)
-                    .map_err(|error| AppIpcError::new("codex_home_initialize_failed", error))?,
-            )
-            .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
+            let initialized = tokio::task::spawn_blocking(move || initialize_codex_home(request))
+                .await
+                .map_err(|error| {
+                    AppIpcError::new("codex_home_initialize_task_failed", error.to_string())
+                })?
+                .map_err(|error| AppIpcError::new("codex_home_initialize_failed", error))?;
+            return serde_json::to_value(initialized)
+                .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
         }
 
         if method == "executor.codex_home.import_external_content" {

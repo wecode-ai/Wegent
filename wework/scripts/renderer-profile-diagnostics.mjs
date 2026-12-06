@@ -1,5 +1,52 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { constants } from 'node:fs'
+import { lstat, mkdir, open, readFile, realpath, writeFile } from 'node:fs/promises'
 import { availableParallelism, loadavg } from 'node:os'
+import { execFile } from 'node:child_process'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { withTimeout } from '../e2e/desktop/modules/shared.mjs'
+
+export function sampleNativeProcess(pid, seconds, directory, name) {
+  assert.ok(Number.isSafeInteger(pid) && pid > 0, 'Native sampling requires an owned PID')
+  assert.ok(Number.isSafeInteger(seconds) && seconds > 0 && seconds <= 30)
+  assert.ok(['renderer-single', 'executor-pending'].includes(name))
+  let markReady
+  const ready = new Promise(resolve => (markReady = resolve))
+  let child
+  let settled = false
+  const completed = new Promise(resolve => {
+    child = execFile(
+      '/usr/bin/sample',
+      [String(pid), String(seconds), '2', '-file', join(directory, `${name}.sample.txt`)],
+      { timeout: 60_000 },
+      error => {
+        settled = true
+        markReady(false)
+        if (error)
+          console.warn('[renderer-profile] Native sample failed:', {
+            sample: name,
+            code: error.code,
+            killed: error.killed,
+            signal: error.signal,
+          })
+        resolve()
+      }
+    )
+    let output = ''
+    child.stderr?.on('data', data => {
+      output = (output + data.toString()).slice(-1024)
+      if (output.includes('Sampling process ')) markReady(true)
+    })
+  })
+  return {
+    ready,
+    completed,
+    cancel: () => {
+      if (!settled) child.kill('SIGTERM')
+    },
+  }
+}
 
 const nativeCpuFrameCategories = new Map([
   ['(root)', 'root'],
@@ -7,6 +54,129 @@ const nativeCpuFrameCategories = new Map([
   ['(idle)', 'idle'],
   ['(garbage collector)', 'gc'],
 ])
+const rendererAssetPath = /^\/wework\/app\/assets\/([A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.js)$/
+
+const maximumPhaseEvents = 20_000
+const phaseMarkerName =
+  /^wework-profile:(?:(?:idle|single-task|concurrent-conversation|concurrent-pending)-(?:start|end)|turn-(?:started|settled))$/
+export const rendererTaskEventNames = new Set([
+  'RunTask',
+  'ThreadControllerImpl::RunTask',
+  'ThreadPool_RunTask',
+])
+
+function intervalUnion(intervals) {
+  intervals.sort((left, right) => left[0] - right[0])
+  let total = 0
+  let end = -Infinity
+  for (const [start, nextEnd] of intervals) {
+    total += Math.max(0, nextEnd - Math.max(start, end))
+    end = Math.max(end, nextEnd)
+  }
+  return total
+}
+
+function threadCpuLowerBounds(events, window) {
+  if (!Number.isFinite(window?.start) || !Number.isFinite(window?.end))
+    return { threads: [], omittedThreads: 0 }
+  const threads = new Map()
+  for (const event of events) {
+    if (event.ph !== 'X' || event.ts + event.dur < window.start || event.ts > window.end) continue
+    const key = `${event.pid}:${event.tid}`
+    let thread = threads.get(key)
+    if (!thread) {
+      thread = { pid: event.pid, tid: event.tid, complete: [], boundaryEvents: 0 }
+      threads.set(key, thread)
+    }
+    // CPU cannot be prorated from wall time for an event crossing a window boundary.
+    if (event.ts < window.start || event.ts + event.dur > window.end) thread.boundaryEvents++
+    else thread.complete.push(event)
+  }
+  const summarized = [...threads.values()]
+    .slice(0, 128)
+    .map(({ pid, tid, complete, boundaryEvents }) => {
+      const clocked = complete.filter(
+        event => Number.isFinite(event.tts) && Number.isFinite(event.tdur) && event.tdur >= 0
+      )
+      const intervals = predicate =>
+        clocked.filter(predicate).map(event => [event.tts, event.tts + event.tdur])
+      const all = intervals(() => true)
+      let clockEnd = 0
+      for (const [, end] of all) clockEnd = Math.max(clockEnd, end)
+      const observedCpuUnionUs = intervalUnion(all)
+      return {
+        pid,
+        tid,
+        completeEvents: complete.length,
+        boundaryEvents,
+        missingThreadClocks: complete.length - clocked.length,
+        observedCpuUnionUs,
+        threadClockSpanLowerBoundUs: all.length ? clockEnd - all[0][0] : null,
+        taskCpuUnionUs: intervalUnion(intervals(event => rendererTaskEventNames.has(event.name))),
+        microtaskCpuUnionUs: intervalUnion(intervals(event => event.name === 'RunMicrotasks')),
+        gcCpuUnionUs: intervalUnion(
+          intervals(event => /^(?:MajorGC|MinorGC|V8\.GC)/.test(event.name))
+        ),
+      }
+    })
+  return { threads: summarized, omittedThreads: Math.max(0, threads.size - summarized.length) }
+}
+
+/** Summarize sanitized phase events only after measurement, without summing nested CPU slices. */
+export function summarizeRendererPhaseTrace(formatted, phase) {
+  const events = formatted.traceEvents
+  const metadata = []
+  const markers = []
+  const timingEvents = []
+  for (const event of events) {
+    if (event.ph === 'M' && event.name === 'thread_name') metadata.push(event)
+    else if (event.ph === 'I' && phaseMarkerName.test(event.name)) markers.push(event)
+    else timingEvents.push(event)
+  }
+  const marks = markers.filter(event =>
+    /^wework-profile:turn-(?:started|settled)$/.test(event.name)
+  )
+  const turnTasks = marks.slice(-8).map(mark => {
+    let task
+    for (const event of events) {
+      if (
+        rendererTaskEventNames.has(event.name) &&
+        event.ph === 'X' &&
+        event.pid === mark.pid &&
+        event.tid === mark.tid &&
+        event.ts <= mark.ts &&
+        event.ts + event.dur >= mark.ts &&
+        (!task || event.dur > task.dur)
+      )
+        task = event
+    }
+    return {
+      status: mark.name.endsWith('settled') ? 'settled' : 'started',
+      atUs: mark.ts,
+      task: task ?? null,
+      ...(task && {
+        threadCpu: threadCpuLowerBounds(events, { start: task.ts, end: task.ts + task.dur }),
+      }),
+    }
+  })
+  const window = phase === 'idle' ? formatted.idleWindowUs : formatted.singleTaskWindowUs
+  const retained = timingEvents.slice(-maximumPhaseEvents)
+  return {
+    ...formatted,
+    traceEvents: [...metadata.slice(-128), ...markers.slice(-128), ...retained],
+    retention: {
+      maximumSlices: maximumPhaseEvents,
+      discardedSlices: timingEvents.length - retained.length,
+      discardedMetadata: Math.max(0, metadata.length - 128) + Math.max(0, markers.length - 128),
+      policy:
+        'Latest timing events include instant timers. Thread metadata and fixed phase markers each retain 128 entries separately; discardedMetadata counts their combined loss. Window and turn summaries use all sanitized events.',
+    },
+    threadCpu: threadCpuLowerBounds(events, window),
+    turnTasks,
+    cpuAccounting:
+      'Per-thread CPU intervals are unioned within the reported marker window, which differs from process CPU sample boundaries. Clock spans and unions are lower bounds, not exclusive categories; missing clocks and boundary events are excluded.',
+  }
+}
 
 export async function readRendererCpuDiagnostics(command) {
   const system = { availableParallelism: availableParallelism(), loadAverage: loadavg() }
@@ -25,14 +195,12 @@ export async function readRendererCpuDiagnostics(command) {
   }
 }
 
-function rendererCpuFrame(frame = {}, rendererOrigin) {
+export function rendererCpuFrame(frame = {}, rendererOrigin) {
   let asset
   try {
     const url = new URL(frame?.url)
     if (['http:', 'https:'].includes(url.protocol) && url.origin === rendererOrigin)
-      asset = /^\/wework\/app\/assets\/([A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.js)$/.exec(
-        url.pathname
-      )?.[1]
+      asset = rendererAssetPath.exec(url.pathname)?.[1]
   } catch {}
   if (!asset) {
     return { category: nativeCpuFrameCategories.get(frame?.functionName) ?? 'non-application' }
@@ -60,6 +228,95 @@ export function sanitizeRendererCpuProfile(profile, rendererOrigin) {
       })),
     samples: numbers(profile.samples),
     timeDeltas: numbers(profile.timeDeltas),
+  }
+}
+
+function assertInside(root, path) {
+  const child = relative(root, path)
+  assert.ok(
+    child &&
+      child !== '..' &&
+      !child.startsWith('../') &&
+      !child.startsWith('..\\') &&
+      !isAbsolute(child)
+  )
+}
+
+async function packagedRendererAssets(appBinary, userDataDirectory) {
+  const resources = resolve(dirname(appBinary), '../Resources')
+  const { components } = JSON.parse(await readFile(join(resources, 'components.json'), 'utf8'))
+  const digest = components.weworkCorePlugins.archive.sha256
+  assert.match(digest, /^[a-f0-9]{64}$/)
+  // Startup already verified and materialized this exact delivered component.
+  const parent = await realpath(
+    join(userDataDirectory, 'managed-components/packaged/weworkCorePlugins')
+  )
+  const component = await realpath(join(parent, digest))
+  assertInside(parent, component)
+  const assets = await realpath(join(component, 'wework-app/web/assets'))
+  assertInside(component, assets)
+  return assets
+}
+
+/** Archive only sampled, packaged assets after recording, never Runtime script sources. */
+export async function archiveRendererAssets(report, { appBinary, userDataDirectory, directory }) {
+  const started = performance.now()
+  const assets = await packagedRendererAssets(appBinary, userDataDirectory)
+  const names = new Set()
+  const include = name => {
+    if (
+      typeof name === 'string' &&
+      rendererAssetPath.exec(`/wework/app/assets/${name}`)?.[1] === name
+    )
+      names.add(name)
+  }
+  for (const node of report.cpuProfile?.nodes ?? []) include(node.callFrame?.asset)
+  for (const node of report.allocations?.nodes ?? []) include(node.callFrame?.asset)
+  for (const event of report.traceEvents ?? []) include(event.bundle)
+  const destination = join(directory, 'renderer-assets')
+  await mkdir(join(destination, 'assets'), { recursive: true, mode: 0o700 })
+  const files = []
+  const unavailable = []
+  let totalBytes = 0
+  for (const name of names) {
+    for (const suffix of ['', '.map']) {
+      const filename = name + suffix
+      const source = join(assets, filename)
+      const metadata = await lstat(source).catch(error => {
+        if (error.code === 'ENOENT') return null
+        throw error
+      })
+      if (!metadata && suffix) continue
+      const entry = { name: `assets/${filename}` }
+      if (!metadata?.isFile()) {
+        unavailable.push({ ...entry, reason: metadata ? 'not_regular_file' : 'not_found' })
+        break
+      }
+      const file = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW)
+      let bytes
+      try {
+        bytes = await file.readFile()
+      } finally {
+        await file.close()
+      }
+      await writeFile(join(destination, entry.name), bytes, { mode: 0o600 })
+      totalBytes += bytes.length
+      files.push({
+        ...entry,
+        bytes: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+      })
+    }
+  }
+  const manifest = { schemaVersion: 1, complete: unavailable.length === 0, files, unavailable }
+  await writeFile(join(destination, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, {
+    mode: 0o600,
+  })
+  return {
+    complete: manifest.complete,
+    files: files.length,
+    bytes: totalBytes,
+    elapsedMs: Math.round(performance.now() - started),
   }
 }
 

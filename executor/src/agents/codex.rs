@@ -8,7 +8,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, Mutex as StdMutex, OnceLock, Weak},
+    sync::{atomic::AtomicBool, atomic::Ordering, Arc, Mutex as StdMutex, OnceLock, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -155,12 +155,16 @@ pub(crate) use stand_in_approval::managed_mcp_keeps_native_policy;
 use stand_in_approval::stand_in_mcp_approval_overrides;
 #[path = "codex/child.rs"]
 mod child;
+mod exit_confirmation;
+pub use exit_confirmation::AgentShutdownError;
 #[path = "codex/plugin_skills.rs"]
 mod plugin_skills;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "codex/process_exit.rs"]
 mod process_exit;
 mod startup;
+mod state_registry;
+use state_registry::CodexAppServerStates;
 #[path = "codex/turn_recovery.rs"]
 mod turn_recovery;
 use child::CodexAppServerChild;
@@ -503,7 +507,11 @@ impl CodexAppServerClient {
     }
 
     pub(crate) async fn executor_shutdown_requested(&self) -> bool {
-        self.state.lock().await.executor_shutdown_requested
+        self.state
+            .lock()
+            .await
+            .executor_shutdown_requested
+            .load(Ordering::Acquire)
     }
 
     pub(crate) fn history_clients(&self) -> Vec<(PathBuf, Self)> {
@@ -1060,6 +1068,7 @@ impl CodexAppServerClient {
             if !start_if_missing {
                 return Err("codex app-server is not running".to_owned());
             }
+            state.ensure_process_start_allowed()?;
             let mut process_launch_config = launch_config.cloned().unwrap_or_default();
             process_launch_config.env = process_environment.clone();
             let (process, next_id) = start_persistent_codex_app_server(
@@ -1542,6 +1551,7 @@ impl CodexAppServerClient {
             stop_codex_app_server_process(&mut state, None).await;
         }
         if state.process.is_none() {
+            state.ensure_process_start_allowed()?;
             let launch_config = CodexLaunchConfig {
                 env: process_environment.clone(),
                 ..CodexLaunchConfig::default()
@@ -1597,6 +1607,7 @@ impl CodexAppServerClient {
             stop_codex_app_server_process(&mut state, None).await;
         }
         if state.process.is_none() {
+            state.ensure_process_start_allowed()?;
             let mut process_launch_config = launch_config.clone();
             process_launch_config.env = process_environment.clone();
             let (process, next_id) = start_persistent_codex_app_server(
@@ -1687,12 +1698,9 @@ impl Drop for CodexThreadUnsubscribeObservation {
     }
 }
 
-type CodexAppServerStates =
-    HashMap<(String, Option<PathBuf>), Arc<Mutex<CodexAppServerSharedState>>>;
-
-fn shared_codex_app_server_states() -> &'static StdMutex<CodexAppServerStates> {
-    static STATES: OnceLock<StdMutex<CodexAppServerStates>> = OnceLock::new();
-    STATES.get_or_init(|| StdMutex::new(HashMap::new()))
+fn shared_codex_app_server_states() -> &'static CodexAppServerStates {
+    static STATES: OnceLock<CodexAppServerStates> = OnceLock::new();
+    STATES.get_or_init(Default::default)
 }
 
 fn shared_codex_app_server_state(binary: &str) -> Arc<Mutex<CodexAppServerSharedState>> {
@@ -1703,14 +1711,7 @@ fn codex_app_server_state(
     binary: &str,
     home: Option<PathBuf>,
 ) -> Arc<Mutex<CodexAppServerSharedState>> {
-    let states = shared_codex_app_server_states();
-    let mut states = states
-        .lock()
-        .expect("Codex app-server shared state registry should not be poisoned");
-    states
-        .entry((binary.to_owned(), home))
-        .or_insert_with(|| Arc::new(Mutex::new(CodexAppServerSharedState::default())))
-        .clone()
+    shared_codex_app_server_states().state(binary, home)
 }
 
 /// Terminates every shared Codex app-server owned by this executor.
@@ -1719,31 +1720,15 @@ fn codex_app_server_state(
 /// agents it was driving must stop with it. Leaving them alive also strands a
 /// parked stdio read on the blocking pool, and Tokio's runtime shutdown waits
 /// for blocking tasks without a timeout.
-pub(crate) async fn terminate_shared_codex_app_servers() -> Result<usize, String> {
-    let states = {
-        let states = shared_codex_app_server_states()
-            .lock()
-            .expect("Codex app-server shared state registry should not be poisoned");
-        states.values().cloned().collect::<Vec<_>>()
-    };
-    let results = futures_util::future::join_all(states.into_iter().map(|state| async move {
-        let mut state = state.lock().await;
-        state.executor_shutdown_requested = true;
-        let stopped = stop_codex_app_server_process(&mut state, None).await;
-        (stopped, state.unconfirmed_process_exit)
-    }))
-    .await;
-    let terminated = results.iter().filter(|(stopped, _)| *stopped).count();
-    if terminated > 0 {
-        log_executor_event(
-            "codex app-server processes terminated",
-            &[("count", terminated.to_string())],
-        );
-    }
-    if results.iter().any(|(_, unconfirmed)| *unconfirmed) {
-        return Err("Could not confirm that all Codex app-server processes exited".into());
-    }
-    Ok(terminated)
+pub(crate) async fn terminate_shared_codex_app_servers() -> Result<usize, AgentShutdownError> {
+    shared_codex_app_server_states()
+        .terminate(super::agent_shutdown_deadline())
+        .await
+}
+
+#[cfg(windows)]
+pub(crate) fn confirm_dropped_codex_processes_exited() -> Result<(), String> {
+    child::confirm_pending_reaps(super::agent_shutdown_deadline())
 }
 
 fn is_codex_cloud_config_error(error: &str) -> bool {
@@ -1757,8 +1742,10 @@ struct CodexAppServerSharedState {
     private_turn: Option<(String, String)>,
     process: Option<CodexAppServerProcess>,
     runtime_notifications: RuntimeNotificationSubscribers,
-    executor_shutdown_requested: bool,
-    unconfirmed_process_exit: bool,
+    executor_shutdown_requested: Arc<AtomicBool>,
+    pending_process_exits: Arc<exit_confirmation::PendingProcessExits>,
+    private_states: Arc<state_registry::PrivateStates>,
+    _private_registration: Option<state_registry::PrivateStateRegistration>,
     next_id: u64,
     auth_mode: CodexAuthMode,
     active_threads: HashMap<String, usize>,
@@ -1784,6 +1771,7 @@ async fn stop_codex_app_server_process(
     let Some(mut process) = state.process.take() else {
         return false;
     };
+    process.child.track_exit(&state.pending_process_exits);
     let started = Instant::now();
     let process_id = process
         .child
@@ -1812,8 +1800,6 @@ async fn stop_codex_app_server_process(
     let terminated = terminate_codex_app_server_child(&mut process.child).await;
     if terminated {
         checkpoint("child_terminated");
-    } else {
-        state.unconfirmed_process_exit = true;
     }
     state.thread_activity_changed.notify_waiters();
     terminated
@@ -1825,8 +1811,10 @@ impl Default for CodexAppServerSharedState {
             private_turn: None,
             process: None,
             runtime_notifications: Arc::new(StdMutex::new(Vec::new())),
-            executor_shutdown_requested: false,
-            unconfirmed_process_exit: false,
+            executor_shutdown_requested: Arc::default(),
+            pending_process_exits: Arc::default(),
+            private_states: Arc::default(),
+            _private_registration: None,
             next_id: 1,
             auth_mode: CodexAuthMode::default(),
             active_threads: HashMap::new(),
@@ -3389,19 +3377,31 @@ async fn run_private_codex_turn(
     let _home_lease = super::instance_home::acquire(&request)?;
     let owner = owner.for_request(&request)?;
     let state = owner.state.lock().await;
-    let private = CodexAppServerClient {
+    let private = private_codex_turn_client(&owner, &state, &request, runtime_notifications);
+    drop(state);
+    drive_codex_turn(&private, request, options, Some(&owner), false).await
+}
+
+fn private_codex_turn_client(
+    owner: &CodexAppServerClient,
+    state: &CodexAppServerSharedState,
+    request: &ExecutionRequest,
+    runtime_notifications: RuntimeNotificationSubscribers,
+) -> CodexAppServerClient {
+    CodexAppServerClient {
         binary: owner.binary.clone(),
         home: owner.home.clone(),
-        state: Arc::new(Mutex::new(CodexAppServerSharedState {
+        state: state.private_states.register(CodexAppServerSharedState {
             private_turn: Some((request.task_id.clone(), request.subtask_id.clone())),
             runtime_notifications,
+            executor_shutdown_requested: Arc::clone(&state.executor_shutdown_requested),
+            pending_process_exits: Arc::clone(&state.pending_process_exits),
+            private_states: Arc::clone(&state.private_states),
             thread_activity_changed: Arc::clone(&state.thread_activity_changed),
             runtime_proxy_env: runtime_proxy_env(&request.model_config),
             ..Default::default()
-        })),
-    };
-    drop(state);
-    drive_codex_turn(&private, request, options, Some(&owner), false).await
+        }),
+    }
 }
 
 fn codex_outcome_name(outcome: &ExecutionOutcome) -> &'static str {

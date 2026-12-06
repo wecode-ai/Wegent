@@ -1,8 +1,9 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import {
   ManagedExecutorRuntime,
   executorRequestTimeoutMs,
@@ -12,6 +13,7 @@ import {
   waitForEndpointAuthentication,
 } from './managed-executor-runtime.js'
 import { temporaryDirectory } from './test-helpers.js'
+import type { RuntimeSupervisor } from './runtime-supervisor.js'
 
 describe('managed executor runtime', () => {
   test.each([false, true])(
@@ -323,9 +325,11 @@ describe('managed executor runtime', () => {
     let identityPath: string
     let pauseOwnerPath: string
     let runtime: ManagedExecutorRuntime
+    let expectsUnconfirmedExit: boolean
     let restartedCount = 0
 
     beforeEach(async () => {
+      expectsUnconfirmedExit = false
       restartedCount = 0
       directory = await temporaryDirectory('managed-executor-restart-')
       ownerConnectionsPath = join(directory.path, 'owner-connections')
@@ -399,7 +403,9 @@ describe('managed executor runtime', () => {
     afterEach(async () => {
       // Cleanup must run even when startup or the recovery assertion times out.
       try {
-        await runtime?.stop()
+        if (expectsUnconfirmedExit) {
+          await expect(runtime.stop()).rejects.toThrow('shutdown was not confirmed')
+        } else await runtime?.stop()
       } finally {
         await directory?.remove()
       }
@@ -418,6 +424,7 @@ describe('managed executor runtime', () => {
       const firstPid = runtime.pid()
       expect(firstPid).not.toBeNull()
       expect(restartedCount).toBe(0)
+      expectsUnconfirmedExit = process.platform === 'win32'
       process.kill(firstPid!, 'SIGKILL')
 
       await expect
@@ -432,6 +439,7 @@ describe('managed executor runtime', () => {
 
     test('stops a restarted executor while owner authentication is still pending', async () => {
       await writeFile(pauseOwnerPath, '')
+      expectsUnconfirmedExit = process.platform === 'win32'
       process.kill(runtime.pid()!, 'SIGKILL')
       await expect
         .poll(
@@ -441,9 +449,222 @@ describe('managed executor runtime', () => {
         )
         .toBe(2)
 
-      await expect(runtime.stop()).resolves.toBeUndefined()
+      if (expectsUnconfirmedExit) {
+        await expect(runtime.stop()).rejects.toThrow('shutdown was not confirmed')
+      } else await expect(runtime.stop()).resolves.toBeUndefined()
       expect(runtime.pid()).toBeNull()
     })
+
+    test.each([false, true])(
+      'retains an abnormal owned Windows exit as unconfirmed after the socket is cleared, restarted: %s',
+      async restarted => {
+        const supervisor = (runtime as unknown as { process: RuntimeSupervisor }).process
+        const exited = once(supervisor, 'exit')
+        const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+        Object.defineProperty(process, 'platform', { value: 'win32' })
+        try {
+          process.kill(runtime.pid()!, 'SIGKILL')
+          await exited
+          expect(runtime.pid()).toBeNull()
+          expectsUnconfirmedExit = true
+          if (restarted) {
+            await expect
+              .poll(
+                async () =>
+                  (await readFile(ownerConnectionsPath, 'utf8')).split('\n').filter(Boolean).length,
+                { timeout: 5_000 }
+              )
+              .toBe(2)
+            await expect
+              .poll(() => supervisor.state(), {
+                timeout: 2_000,
+                message: 'The replacement executor must finish its owner handshake',
+              })
+              .toBe('ready')
+          }
+
+          await expect(runtime.stop()).rejects.toThrow('shutdown was not confirmed')
+          await expect(runtime.stop()).rejects.toThrow('shutdown was not confirmed')
+        } finally {
+          Object.defineProperty(process, 'platform', platform)
+        }
+      }
+    )
+
+    test('accepts a confirmed zero Windows exit after the owner stream closes', async () => {
+      const managed = runtime as unknown as {
+        process: RuntimeSupervisor
+        ownerSocket: { destroy: () => void }
+      }
+      const exited = once(managed.process, 'exit')
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      try {
+        managed.ownerSocket.destroy()
+        const [code, signal] = await exited
+        expect([code, signal]).toEqual([0, null])
+        await expect(runtime.stop()).resolves.toBeUndefined()
+      } finally {
+        Object.defineProperty(process, 'platform', platform)
+      }
+    })
+
+    test('recovers a timed-out stop only after the exact graceful child exits zero', async () => {
+      const managed = runtime as unknown as {
+        process: RuntimeSupervisor
+        ownerSocket: { destroy: () => void }
+      }
+      const exactChild = managed.process.current()!
+      const owner = managed.ownerSocket
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+      const stop = vi
+        .spyOn(managed.process, 'stop')
+        .mockRejectedValueOnce(new Error('synthetic shutdown timeout'))
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      try {
+        await expect(runtime.stop()).rejects.toThrow('synthetic shutdown timeout')
+        expect(exactChild.exitCode).toBeNull()
+        await expect(runtime.stop()).rejects.toThrow('synthetic shutdown timeout')
+        stop.mockRestore()
+        await managed.process.stop({ request: () => owner.destroy(), timeoutMs: 2_000 })
+        expect(exactChild.exitCode).toBe(0)
+
+        await expect(runtime.stop()).resolves.toBeUndefined()
+      } finally {
+        stop.mockRestore()
+        Object.defineProperty(process, 'platform', platform)
+        if (managed.process.current()) {
+          await managed.process
+            .stop({ request: () => owner.destroy(), timeoutMs: 2_000 })
+            .catch(() => {})
+        }
+      }
+    })
+  })
+
+  test('rejects shutdown after an actual Windows root exits before owner authentication', async () => {
+    const directory = await temporaryDirectory('managed-before-owner-')
+    const writerPidPath = join(directory.path, 'writer.pid')
+    const writerFile = join(directory.path, 'writer.data')
+    const runtime = new ManagedExecutorRuntime({
+      command: process.execPath,
+      args: [
+        '-e',
+        `
+        const { spawn } = require('node:child_process')
+        spawn(process.execPath, ['-e',
+          'const fs = require("node:fs"); const held = fs.openSync(process.argv[2], "w"); fs.writeFileSync(process.argv[1], String(process.pid)); setInterval(() => fs.fsyncSync(held), 1000)',
+          process.argv[1], process.argv[2]], { stdio: 'ignore', windowsHide: true })
+        setInterval(() => {}, 1000)
+        `,
+        writerPidPath,
+        writerFile,
+      ],
+      environment: {
+        ELECTRON_RUN_AS_NODE: process.env.ELECTRON_RUN_AS_NODE,
+        VITE_WEWORK_E2E: 'true',
+        WEGENT_EXECUTOR_HOME: join(directory.path, 'executor-home'),
+      },
+      dataDirectory: join(directory.path, 'data'),
+      logDirectory: join(directory.path, 'logs'),
+      deviceId: 'early-writer-test',
+      deviceName: 'Early Writer Test',
+    })
+    const startup = runtime.start().then(
+      () => undefined,
+      (error: unknown) => error
+    )
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    let writerPid: number | undefined
+    let primaryFailure: { error: unknown } | undefined
+    const cleanupErrors: unknown[] = []
+    try {
+      await expect
+        .poll(
+          async () => {
+            try {
+              writerPid = Number(await readFile(writerPidPath, 'utf8'))
+              return writerPid > 0
+            } catch {
+              return false
+            }
+          },
+          { timeout: 3_000 }
+        )
+        .toBe(true)
+      const supervisor = (runtime as unknown as { process: RuntimeSupervisor }).process
+      const exited = once(supervisor, 'exit', { signal: AbortSignal.timeout(2_000) })
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+
+      process.kill(runtime.pid()!, 'SIGKILL')
+      await exited.catch(() => {
+        throw new Error('The managed root did not exit before owner authentication within 2s')
+      })
+      expect(await startup).toBeInstanceOf(Error)
+      expect(process.kill(writerPid!, 0)).toBe(true)
+
+      await expect(runtime.stop()).rejects.toThrow('shutdown was not confirmed')
+      await expect(runtime.stop()).rejects.toThrow('shutdown was not confirmed')
+    } catch (error) {
+      primaryFailure = { error }
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      await runtime.stop().catch(() => {})
+      if (writerPid) {
+        try {
+          process.kill(writerPid, 'SIGKILL')
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') cleanupErrors.push(error)
+        }
+      }
+    }
+    if (writerPid) {
+      await expect
+        .poll(
+          () => {
+            try {
+              process.kill(writerPid!, 0)
+              return true
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+              return false
+            }
+          },
+          { timeout: 2_000, message: 'The native writer must exit during fixture cleanup' }
+        )
+        .toBe(false)
+        .catch(error => {
+          cleanupErrors.push(error)
+        })
+    }
+    await directory.remove().catch(error => {
+      cleanupErrors.push(error)
+    })
+    if (primaryFailure) throw primaryFailure.error
+    expect(cleanupErrors).toEqual([])
+  })
+
+  test('allows shutdown when the Windows executable never spawned', async () => {
+    const directory = await temporaryDirectory('managed-no-process-')
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    const runtime = new ManagedExecutorRuntime({
+      command: join(directory.path, 'missing-executor'),
+      args: [],
+      environment: { VITE_WEWORK_E2E: 'true' },
+      dataDirectory: directory.path,
+      logDirectory: directory.path,
+      deviceId: 'missing-process-test',
+      deviceName: 'Missing Process Test',
+    })
+    try {
+      await expect(runtime.start()).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(runtime.stop()).resolves.toBeUndefined()
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      await runtime.stop()
+      await directory.remove()
+    }
   })
 
   test('sends authenticated executor requests without a renderer transport', async () => {

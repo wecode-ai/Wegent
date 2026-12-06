@@ -26,6 +26,7 @@ export class ManagedExecutorRuntime {
   private readonly ownerToken = randomBytes(32).toString('base64url')
   private readonly process: RuntimeSupervisor
   private ownerSocket: Socket | null = null
+  private unconfirmedOwnedExit: Error | null = null
   private stopPromise: Promise<void> | null = null
   private gracefulShutdownChild: ChildProcess | null = null
 
@@ -70,8 +71,13 @@ export class ManagedExecutorRuntime {
       },
     })
     let unexpectedExit = false
-    this.process.on('exit', (_code, _signal, expected) => {
+    this.process.on('exit', (code, signal, expected) => {
       if (!expected) unexpectedExit = true
+      if (process.platform === 'win32' && (code !== 0 || signal !== null)) {
+        this.unconfirmedOwnedExit ??= new Error(
+          `Managed executor shutdown was not confirmed (exit: ${code ?? signal})`
+        )
+      }
       this.ownerSocket?.destroy()
       this.ownerSocket = null
     })
@@ -111,7 +117,7 @@ export class ManagedExecutorRuntime {
       return this.stopPromise
     }
     // Recover from a timed-out wait only if that exact executor confirmed shutdown.
-    return this.gracefulShutdownChild?.exitCode === 0
+    return !this.unconfirmedOwnedExit && this.gracefulShutdownChild?.exitCode === 0
       ? this.stopPromise.catch(() => {})
       : this.stopPromise
   }
@@ -123,16 +129,17 @@ export class ManagedExecutorRuntime {
       this.gracefulShutdownChild = this.process.current()
       await this.process.stop({
         request: () => owner.destroy(),
-        // Allow the executor's Job wait and Tokio shutdown budgets to elapse.
+        // Bound owner shutdown; any remaining native cleanup stays unconfirmed.
         timeoutMs: 10_000,
       })
-      return
+    } else {
+      owner?.destroy()
+      await this.process.stop()
+      if (process.platform !== 'win32') {
+        await rm(this.endpoint, { force: true })
+      }
     }
-    owner?.destroy()
-    await this.process.stop()
-    if (process.platform !== 'win32') {
-      await rm(this.endpoint, { force: true })
-    }
+    if (process.platform === 'win32' && this.unconfirmedOwnedExit) throw this.unconfirmedOwnedExit
   }
 }
 

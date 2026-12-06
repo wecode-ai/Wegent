@@ -4,6 +4,7 @@ import {
   WorkbenchQueueActionsContext,
   WorkbenchSidebarRemindersContext,
 } from './workbenchContexts'
+import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { useRuntimeTaskReminders, type RuntimeTaskReminderState } from './runtimeTaskReminders'
 import { AttachmentDownloadProvider } from '@/components/chat/AttachmentDownloadProvider'
 import { WorkspaceFileReaderProvider } from '@/components/chat/WorkspaceFileReaderProvider'
@@ -85,6 +86,7 @@ export function WorkbenchContextProviders({
   publishTaskReminders: (reminders: RuntimeTaskReminderState) => void
   children: ReactNode
 }) {
+  recordComponentRenderDiagnostic('workbench-context-providers')
   const { forceStartRuntimeTask, reorderQueuedRuntimeTask, setWorkbenchError } = value
   const queueActions = useMemo(
     () => ({ forceStartRuntimeTask, reorderQueuedRuntimeTask, setWorkbenchError }),

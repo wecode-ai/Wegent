@@ -1922,9 +1922,9 @@ export function createHybridWorkbenchServices(
       async binding(deviceId, operation, version, target) {
         return (await standInApiForDevice(deviceId)).binding(deviceId, operation, version, target)
       },
-      async lifecycle(userId, deviceId, operation) {
+      async lifecycle(userId, deviceId, operation, expectedVersion) {
         const api = await standInApiForDevice(deviceId, operation === 'stop')
-        return api.lifecycle(userId, deviceId, operation)
+        return api.lifecycle(userId, deviceId, operation, expectedVersion)
       },
       taskCommands: {
         async get(deviceId, target) {

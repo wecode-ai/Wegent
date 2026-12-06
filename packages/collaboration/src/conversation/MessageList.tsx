@@ -1,4 +1,5 @@
 import type { UserMessageServices } from './UserMessage'
+import { recordComponentRenderDiagnostic } from './conversationDiagnostics'
 import type { RenderMessageVisualization } from './AssistantMessage'
 import { MessageListMessage } from './MessageListMessage'
 import { hideAnsweredQuestionSummaries } from './answeredQuestionPresentation'
@@ -8,7 +9,16 @@ import {
   shouldHideFailedAssistantContent,
   getDisplayProcessingBlocks,
 } from './assistantMessagePresentation'
-import { Fragment, memo, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { useDocumentEvent, useWindowEvent, useElementTypography } from '../dom-events'
 import {
   createMessageTextSelectionState,
@@ -199,6 +209,7 @@ export const MessageList = memo(function MessageList({
   timelineItem,
   renderGapAfterMessage,
 }: MessageListProps) {
+  recordComponentRenderDiagnostic('message-list')
   const listRef = useRef<HTMLDivElement>(null)
   // Register business font-cache invalidation before the native typography observer mounts.
   const fontEpoch = getMessageFontMetricsRevision()
