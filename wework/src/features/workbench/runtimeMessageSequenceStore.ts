@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react'
+import { ApiError } from '@/api/http'
 import type {
   RuntimeMessageSequenceRequest,
   RuntimeMessageSequenceResult,
@@ -54,6 +55,13 @@ export function notifyRuntimeMessageSequenceChanged({
   else sequence?.refresh()
 }
 
+function canRetrySequenceRead(error: unknown): boolean {
+  if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+    return [408, 425, 429].includes(error.status)
+  }
+  return !(error && typeof error === 'object' && 'retryable' in error && error.retryable === false)
+}
+
 function createSequence(scope: string) {
   let snapshot: RuntimeMessageSequenceSnapshot | null = null
   let stepIds = new Set<string>()
@@ -64,6 +72,8 @@ function createSequence(scope: string) {
   let retained = 0
   let pendingTransferRevision = 0
   let transferArrivedDuringRefresh = false
+  let transferRetryTimer: ReturnType<typeof setTimeout> | undefined
+  let transferRetryAttempt = 0
   let lastLoad: Load | undefined
 
   function active() {
@@ -71,13 +81,18 @@ function createSequence(scope: string) {
   }
 
   function disposeIfUnused() {
-    if (!active()) sequences.delete(scope)
+    if (active()) return
+    clearTimeout(transferRetryTimer)
+    sequences.delete(scope)
   }
 
   function publish(next: RuntimeMessageSequenceSnapshot) {
     const previous = snapshot
     snapshot = next
-    if (next.revision >= pendingTransferRevision) pendingTransferRevision = 0
+    if (next.revision >= pendingTransferRevision) {
+      pendingTransferRevision = 0
+      transferRetryAttempt = 0
+    }
     if (previous?.revision !== next.revision) {
       stepIds = new Set(next.steps.map(step => step.id))
       if (stepIds.size || previous?.steps.length || retained) notifyRuntimeConversation(scope)
@@ -92,7 +107,9 @@ function createSequence(scope: string) {
       dirty = true
       return
     }
+    clearTimeout(transferRetryTimer)
     refreshing = true
+    let retryable = true
     void load()
       .then(next => {
         if (
@@ -111,16 +128,21 @@ function createSequence(scope: string) {
         if (snapshot?.revision === next.revision && snapshot.headDelivered === headDelivered) return
         publish({ ...next, headDelivered })
       })
-      .catch(() => {
+      .catch(error => {
         // Preserve the last confirmed queue while the execution device is offline.
+        retryable = canRetrySequenceRead(error)
       })
       .finally(() => {
         refreshing = false
         const retryTransfer = transferArrivedDuringRefresh && pendingTransferRevision > 0
         transferArrivedDuringRefresh = false
-        if (!dirty && !retryTransfer) return
-        dirty = false
-        refresh()
+        if (dirty || retryTransfer) {
+          dirty = false
+          refresh()
+        } else if (active() && retryable && pendingTransferRevision > 0) {
+          const delay = Math.min(1_000 * 2 ** Math.min(transferRetryAttempt++, 5), 30_000)
+          transferRetryTimer = setTimeout(refresh, delay)
+        }
       })
   }
 
@@ -152,7 +174,7 @@ function createSequence(scope: string) {
       else refresh()
     },
     refreshTransfers() {
-      if (pendingTransferRevision > 0) refresh()
+      if (!refreshing && pendingTransferRevision > 0) refresh()
     },
     refresh,
     subscribe(listener: Listener, load: Load) {

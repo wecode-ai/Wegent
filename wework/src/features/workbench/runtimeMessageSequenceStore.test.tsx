@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 import type { RuntimeMessageSequenceSnapshot } from '@/api/runtimeMessageSequence'
 import {
+  confirmRuntimeSequenceTransfer,
   hasObservedRuntimeSequenceTransfer,
   hasPendingRuntimeMessageSequence,
   notifyRuntimeMessageSequenceChanged,
@@ -34,13 +35,19 @@ test('refreshes an unseen delivered attempt and observes cancelled transfers aft
     expect(hasPendingRuntimeMessageSequence(address)).toBe(true)
     expect(hasObservedRuntimeSequenceTransfer(address, 'removed', 3)).toBe(false)
 
+    load.mockRejectedValueOnce(new Error('offline'))
+    vi.useFakeTimers()
+    confirmRuntimeSequenceTransfer(address, 3)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(hasObservedRuntimeSequenceTransfer(address, 'removed', 3)).toBe(false)
+    expect(hasPendingRuntimeMessageSequence(address)).toBe(true)
+
     // A different client removed the follower before this process fetched its append revision.
     snapshot = { ...snapshot, revision: 4 }
-    notifyRuntimeMessageSequenceChanged(address)
-    await waitFor(() =>
-      expect(hasObservedRuntimeSequenceTransfer(address, 'removed', 3)).toBe(true)
-    )
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(hasObservedRuntimeSequenceTransfer(address, 'removed', 3)).toBe(true)
   } finally {
+    vi.useRealTimers()
     release?.()
   }
   expect(hasPendingRuntimeMessageSequence(address)).toBe(false)
