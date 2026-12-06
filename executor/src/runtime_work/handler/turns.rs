@@ -1549,6 +1549,9 @@ impl RuntimeWorkRpcHandler {
             .extra
             .remove("deferred_worktree_ref")
             .and_then(|value| value.as_str().map(ToOwned::to_owned));
+        let explicit_ref = git_ref
+            .as_ref()
+            .is_some_and(|value| !value.trim().is_empty());
         let planned_path = turn
             .request
             .extra
@@ -1606,6 +1609,7 @@ impl RuntimeWorkRpcHandler {
                 ("local_task_id", turn.local_task_id.clone()),
                 ("source_path", previous_root),
                 ("workspace_path", record.path.clone()),
+                ("explicit_start_ref", explicit_ref.to_string()),
                 (
                     "runtime_workspace_roots",
                     json!(turn.request.runtime_workspace_roots).to_string(),

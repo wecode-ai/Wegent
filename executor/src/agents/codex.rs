@@ -2157,6 +2157,9 @@ impl CodexAppServerHandle {
         let Some(request_id) = json_rpc_request_id(message) else {
             return;
         };
+        if native_approval {
+            elicitation::log_event("codex native approval received", message);
+        }
         let (settled, wait_for_settlement) = oneshot::channel();
         {
             let mut pending = self
