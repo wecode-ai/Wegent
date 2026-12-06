@@ -577,6 +577,7 @@
     "POST /api/internal/object-storage/upload-url",
     "POST /api/internal/plugins/gitlab/events",
     "POST /api/internal/plugins/releases",
+    "POST /api/internal/rag/index/{document_id}/state",
     "POST /api/internal/rag/kb-size",
     "POST /api/internal/rag/list-docs",
     "POST /api/internal/rag/read-doc",
