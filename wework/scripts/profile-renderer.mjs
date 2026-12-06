@@ -256,6 +256,41 @@ async function waitForBundledStartup(control, readCatalogActivity) {
   return { ...result, startedAtUnixMs, settledAtUnixMs: Date.now() }
 }
 
+export function readTurnDeliveryTimings(log, updates) {
+  const sequences = new Set(updates.map(update => update.sequence).filter(Number.isSafeInteger))
+  const prefix = '[Wework] Runtime task create diagnostic '
+  const timings = []
+  for (const line of log.split('\n')) {
+    const index = line.indexOf(prefix)
+    if (index < 0 || !line.includes('"stage":"executor-turn-delivery-timing"')) continue
+    try {
+      const entry = JSON.parse(line.slice(index + prefix.length))
+      if (entry.stage !== 'executor-turn-delivery-timing' || !sequences.has(entry.sequence))
+        continue
+      const { sequence, delivered, startedAt, endedAt, sliceStartedAt, sliceEndedAt, microtaskAt } =
+        entry
+      if (
+        ![delivered, startedAt, endedAt, sliceStartedAt, sliceEndedAt, microtaskAt].every(
+          Number.isFinite
+        )
+      )
+        continue
+      timings.push({
+        sequence,
+        delivered,
+        startedAt,
+        endedAt,
+        sliceStartedAt,
+        sliceEndedAt,
+        microtaskAt,
+      })
+    } catch {
+      // Ignore incomplete lines while Electron is still writing the log.
+    }
+  }
+  return timings
+}
+
 export function installTurnUpdateProbe() {
   const listeners = (window.__WEWORK_E2E_RUNTIME_EVENT_LISTENERS__ ??= new Set())
   const updates = []
@@ -270,13 +305,14 @@ export function installTurnUpdateProbe() {
   frameObserver?.observe({ type: 'long-animation-frame' })
   const settled = new Set()
   let onSettled
-  const listener = ({ event, payload }) => {
+  const listener = ({ event, payload, sequence }) => {
     const status = payload.data?.status
     if (event !== 'runtime.turn.updated' || !payload.data?.task) return
     if (status !== 'started' && status !== 'settled') return
     const turnId = payload.data.turnId
     const update = {
       taskId: payload.taskId,
+      sequence,
       turnId: typeof turnId === 'string' ? turnId : null,
       status,
       observedAt: performance.now(),
@@ -322,7 +358,7 @@ export function installTurnUpdateProbe() {
       let index = 0
       return updates
         .filter(update => update.taskId === taskId)
-        .map(({ turnId, status, observedAt, afterDeliveryAt }) => {
+        .map(({ turnId, sequence, status, observedAt, afterDeliveryAt }) => {
           while (
             longTasks[index] &&
             longTasks[index].startTime + longTasks[index].duration <= observedAt
@@ -336,6 +372,7 @@ export function installTurnUpdateProbe() {
           )
           return {
             turnId,
+            ...(Number.isSafeInteger(sequence) && { sequence }),
             status,
             observedAt,
             afterDeliveryAt,
@@ -1415,6 +1452,13 @@ export function createDesktopScenario({
           capture,
           limits,
           withinLimits: capture ? null : validPresentation && exceededLimits.length === 0,
+        }
+        if (measurements.maxTurnUpdateLongTaskMs >= limits.maxTurnUpdateLongTaskMs) {
+          const runtimeLog = await readFile(
+            join(resultDir, 'electron-user-data', 'logs', 'runtime-launch.log'),
+            'utf8'
+          ).catch(() => '')
+          report.turnDeliveryTimings = readTurnDeliveryTimings(runtimeLog, turnUpdates)
         }
         await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), report)
         console.log('[renderer-profile]', JSON.stringify(measurements))
