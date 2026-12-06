@@ -2903,7 +2903,7 @@ class LoopItemService:
             require_active_issue_user(db, target_user_id)
             from app.services.issue_assignments import issue_assignment_service
 
-            _, assignment_created = issue_assignment_service.record(
+            human_assignment, assignment_created = issue_assignment_service.record(
                 db,
                 project_id=project.id,
                 issue_id=item.id,
@@ -3047,19 +3047,27 @@ class LoopItemService:
             from app.services.collaboration_human_assignments import (
                 notify_direct_human_assignment,
             )
-            from app.services.issue_assignments import issue_assignment_service
 
-            assignment = issue_assignment_service.active(
-                db,
-                issue_id=item.id,
-                member_type="human",
-                member_id=str(target_user_id),
-                workflow_step=values.workflow_step,
-            )
-            if assignment is None:
-                raise RuntimeError(
-                    "Direct human assignment notification has no assignment"
+            # A new root event supersedes prior root events for this recipient.
+            if (
+                assignment_created
+                and values.workflow_step is None
+                and assignment_comment_id is None
+            ):
+                assignment_id = human_assignment.id
+            else:
+                assignment = issue_assignment_service.active(
+                    db,
+                    issue_id=item.id,
+                    member_type="human",
+                    member_id=str(target_user_id),
+                    workflow_step=values.workflow_step,
                 )
+                if assignment is None:
+                    raise RuntimeError(
+                        "Direct human assignment notification has no assignment"
+                    )
+                assignment_id = assignment.id
             human = db.get(User, target_user_id)
             if human is None:
                 raise HTTPException(422, "Assignee does not exist")
@@ -3069,7 +3077,7 @@ class LoopItemService:
                 issue=item,
                 human=human,
                 actor_user_id=user_id,
-                assignment_id=assignment.id,
+                assignment_id=assignment_id,
             )
 
         metadata = advance_content_revision(metadata, actor_user_id=user_id)

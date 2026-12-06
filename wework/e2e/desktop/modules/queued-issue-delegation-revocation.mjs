@@ -3,7 +3,6 @@ import {
   assistantMessage,
   codexRequestKind,
   createSse,
-  latestModelInputText,
   mcpToolRequestEvents,
   modelMessageText,
   requestContainsToolOutput,
@@ -129,6 +128,8 @@ export function createQueuedIssueDelegationRevocation() {
       const user = modelMessageText(
         Array.isArray(body.input) ? body.input.findLast(message => message.role === 'user') : null
       )
+      // A result turn can include the Issue title but belongs to the result handler.
+      if (user.startsWith('Wework delegated task result:') || !user.includes(fixture)) return false
       const responseId = `issue-delegation-revocation-${Date.now()}`
       if (user.includes(child)) {
         childModelRequests += 1
@@ -151,9 +152,9 @@ export function createQueuedIssueDelegationRevocation() {
         const occupied = await waitForSlot(slotOccupied.promise, timeoutMs)
         assert.ok(occupied, 'Target did not start the real blocking model request')
         reply(response, responseId, delegate(body, childCall, child))
-      } else if (latestModelInputText(body).includes(fixture)) {
+      } else {
         reply(response, responseId, delegate(body, blockerCall, blocker))
-      } else return false
+      }
       return true
     },
 

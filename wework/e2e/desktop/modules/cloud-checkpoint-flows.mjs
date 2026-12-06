@@ -1787,6 +1787,13 @@ async function verifyCloudCheckpoint({
         )
       )
       setPhase('cloud-platform-task-continuation')
+      // Pending Interactions has its own surface. Open connection settings from the Task tab.
+      const taskTab = '[data-testid="workspace-tab-select-fixed-task"]'
+      await control.command('clickWhenEnabled', taskTab, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+      await control.command('waitFor', `${taskTab}[aria-selected="true"]`, {
+        visible: true,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
       // History search uses a renderer-only fault proxy. Platform links are
       // bound to the Backend origin shared by the desktop and the Executor.
       await signInDesktopCloud(control, cloudEnvironment)
