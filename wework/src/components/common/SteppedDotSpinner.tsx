@@ -89,8 +89,9 @@ const RUNNING = createSpinnerVariant(RUNNING_DOTS)
 const WAITING = createSpinnerVariant(WAITING_DOTS)
 const GOAL = createSpinnerVariant(GOAL_DOTS)
 
-const mountedSpinners = new Map<HTMLElement, HTMLElement>()
-const visibleSpinners = new Map<HTMLElement, HTMLElement>()
+const mountedFrames = new Map<HTMLElement, HTMLElement>()
+const visibleFrames = new Map<HTMLElement, HTMLElement>()
+const synchronizedAnimations = new WeakSet<Animation>()
 let pausedPhase = 0
 let startedAt: number | null = null
 let lastTimelineTime = 0
@@ -116,39 +117,42 @@ function readPhase(time: number): number {
   return (pausedPhase + (startedAt === null ? 0 : time - startedAt)) % CYCLE_DURATION_MS
 }
 
-function readFrameAnimation(spinner: HTMLElement): Animation | undefined {
-  return spinner.getAnimations?.({ subtree: true }).find(animation => {
-    const target = (animation.effect as KeyframeEffect | null)?.target
-    return (
-      (animation as CSSAnimation).animationName === ANIMATION_NAME &&
-      target?.parentElement === spinner
-    )
-  })
+function readFrameAnimation(frame: HTMLElement): Animation | undefined {
+  return frame
+    .getAnimations?.()
+    .find(animation => (animation as CSSAnimation).animationName === ANIMATION_NAME)
 }
 
-function syncSpinner(spinner: HTMLElement, time: number, running: boolean) {
-  spinner.dataset.animationRunning = String(running)
-  const animation = readFrameAnimation(spinner)
+function syncAnimationStart(animation: Animation, time: number) {
+  // All instances use the same document timeline, including later mounts.
+  animation.startTime = time - readPhase(time)
+  synchronizedAnimations.add(animation)
+}
+
+function syncFrame(frame: HTMLElement, time: number, running: boolean) {
+  frame.dataset.animationRunning = String(running)
+  const animation = readFrameAnimation(frame)
   if (!animation) return
 
-  const phase = readPhase(time)
   if (running) {
-    // All instances use the same document timeline, including later mounts.
-    animation.startTime = time - phase
+    syncAnimationStart(animation, time)
   } else {
-    animation.currentTime = Math.floor(phase / FRAME_INTERVAL_MS) * FRAME_INTERVAL_MS
+    animation.currentTime = Math.floor(readPhase(time) / FRAME_INTERVAL_MS) * FRAME_INTERVAL_MS
   }
 }
 
 function syncStartedFrame(event: AnimationEvent<HTMLSpanElement>) {
-  const spinner = event.currentTarget.parentElement
-  if (spinner?.dataset.animationRunning !== 'true') return
+  const frame = event.currentTarget
+  if (frame.dataset.animationRunning !== 'true') return
   // Chromium can recreate a CSS animation without changing the observed intersection.
-  syncSpinner(spinner, readTimelineTime(), true)
+  const animation = readFrameAnimation(frame)
+  if (animation && !synchronizedAnimations.has(animation)) {
+    syncAnimationStart(animation, readTimelineTime())
+  }
 }
 
 function syncClock(time = readTimelineTime()) {
-  const shouldTick = visibleSpinners.size > 0 && !isDocumentHidden() && !isReducedMotionPreferred()
+  const shouldTick = visibleFrames.size > 0 && !isDocumentHidden() && !isReducedMotionPreferred()
   if (shouldTick === (startedAt !== null)) return
   if (shouldTick) {
     startedAt = time
@@ -156,7 +160,7 @@ function syncClock(time = readTimelineTime()) {
     pausedPhase = Math.floor(readPhase(time) / FRAME_INTERVAL_MS) * FRAME_INTERVAL_MS
     startedAt = null
   }
-  for (const spinner of visibleSpinners.values()) syncSpinner(spinner, time, shouldTick)
+  for (const frame of visibleFrames.values()) syncFrame(frame, time, shouldTick)
 }
 
 function syncClockFromEvent() {
@@ -171,14 +175,14 @@ function ensureObserver(): IntersectionObserver | null {
     const time = readTimelineTime()
     for (const entry of entries) {
       const target = entry.target as HTMLElement
-      const spinner = mountedSpinners.get(target)
-      if (!spinner) continue
+      const frame = mountedFrames.get(target)
+      if (!frame) continue
       if (entry.isIntersecting) {
-        visibleSpinners.set(target, spinner)
-        syncSpinner(spinner, time, startedAt !== null)
+        visibleFrames.set(target, frame)
+        syncFrame(frame, time, startedAt !== null)
       } else {
-        syncSpinner(spinner, time, false)
-        visibleSpinners.delete(target)
+        syncFrame(frame, time, false)
+        visibleFrames.delete(target)
       }
     }
     syncClock(time)
@@ -197,7 +201,7 @@ function attachGlobalListeners() {
 }
 
 function detachGlobalListenersIfUnused() {
-  if (mountedSpinners.size > 0 || !globalListenersAttached) return
+  if (mountedFrames.size > 0 || !globalListenersAttached) return
   globalListenersAttached = false
   document.removeEventListener('visibilitychange', syncClockFromEvent)
   reducedMotionQuery?.removeEventListener('change', syncClockFromEvent)
@@ -208,28 +212,28 @@ function detachGlobalListenersIfUnused() {
 
 function attachSteppedDotSpinner(element: HTMLSpanElement | null) {
   if (!element) return
-  const spinner = element.querySelector<HTMLElement>('[data-stepped-dot-spinner]')
-  if (!spinner) return
+  const frame = element.querySelector<HTMLElement>('[data-stepped-dot-frames]')
+  if (!frame) return
 
-  mountedSpinners.set(element, spinner)
+  mountedFrames.set(element, frame)
   attachGlobalListeners()
-  syncSpinner(spinner, readTimelineTime(), false)
+  syncFrame(frame, readTimelineTime(), false)
 
   const observer = ensureObserver()
   if (observer) {
     observer.observe(element)
   } else {
-    visibleSpinners.set(element, spinner)
+    visibleFrames.set(element, frame)
     const time = readTimelineTime()
-    syncSpinner(spinner, time, startedAt !== null)
+    syncFrame(frame, time, startedAt !== null)
     syncClock(time)
   }
 
   return () => {
     observer?.unobserve(element)
-    spinner.dataset.animationRunning = 'false'
-    mountedSpinners.delete(element)
-    visibleSpinners.delete(element)
+    frame.dataset.animationRunning = 'false'
+    mountedFrames.delete(element)
+    visibleFrames.delete(element)
     syncClock()
     detachGlobalListenersIfUnused()
   }

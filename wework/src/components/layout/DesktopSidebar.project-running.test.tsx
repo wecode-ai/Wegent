@@ -115,32 +115,26 @@ beforeEach(async () => {
 })
 
 describe('DesktopSidebar running projects', () => {
-  test('keeps a shared phase after StrictMode ref cleanup and later mounts', () => {
+  test('keeps a shared phase across StrictMode, later mounts and reconstructed animations', () => {
     const originalGetAnimations = Object.getOwnPropertyDescriptor(
       Element.prototype,
       'getAnimations'
     )
-    const animationsByOwner = new WeakMap<Element, Animation[]>()
+    const animationsByFrame = new WeakMap<Element, Animation>()
     vi.stubGlobal('IntersectionObserver', undefined)
     Object.defineProperty(Element.prototype, 'getAnimations', {
       configurable: true,
       value(this: Element) {
-        let animations = animationsByOwner.get(this)
-        if (!animations) {
-          animations = Array.from(this.querySelectorAll('[data-stepped-dot-frames]')).map(
-            target => {
-              const animation = {
-                animationName: 'wework-stepped-dot-frames',
-                effect: { target },
-                currentTime: 0,
-                startTime: null,
-              }
-              return animation as unknown as Animation
-            }
-          )
-          animationsByOwner.set(this, animations)
-        }
-        return animations
+        if (!this.hasAttribute('data-stepped-dot-frames')) return []
+        const animation =
+          animationsByFrame.get(this) ??
+          ({
+            animationName: 'wework-stepped-dot-frames',
+            currentTime: 0,
+            startTime: null,
+          } as unknown as Animation)
+        animationsByFrame.set(this, animation)
+        return [animation]
       },
     })
 
@@ -150,14 +144,13 @@ describe('DesktopSidebar running projects', () => {
           <SteppedDotSpinner key="first" data-testid="strict-mode-spinner" />
         </StrictMode>
       )
-      const owner = screen
+      const frame = screen
         .getByTestId('strict-mode-spinner')
-        .querySelector<HTMLElement>('[data-stepped-dot-spinner]')!
+        .querySelector<HTMLElement>('[data-stepped-dot-frames]')!
       try {
-        const animations = owner.getAnimations({ subtree: true })
-        expect(owner).toHaveAttribute('data-animation-running', 'true')
-        expect(animations).toHaveLength(1)
-        expect(animations[0].startTime).toBe(0)
+        const [animation] = frame.getAnimations()
+        expect(frame).toHaveAttribute('data-animation-running', 'true')
+        expect(animation.startTime).toBe(0)
 
         view.rerender(
           <StrictMode>
@@ -165,26 +158,20 @@ describe('DesktopSidebar running projects', () => {
             <SteppedDotSpinner key="second" data-testid="later-spinner" />
           </StrictMode>
         )
-        const laterOwner = screen
+        const laterFrame = screen
           .getByTestId('later-spinner')
-          .querySelector<HTMLElement>('[data-stepped-dot-spinner]')!
-        const [laterAnimation] = laterOwner.getAnimations({ subtree: true })
-        expect(laterOwner).toHaveAttribute('data-animation-running', 'true')
-        expect(laterAnimation.startTime).toBe(animations[0].startTime)
+          .querySelector<HTMLElement>('[data-stepped-dot-frames]')!
+        expect(laterFrame).toHaveAttribute('data-animation-running', 'true')
+        expect(laterFrame.getAnimations()[0].startTime).toBe(animation.startTime)
 
-        laterAnimation.startTime = null
+        animationsByFrame.delete(laterFrame)
         // React uses the WebKit event name when JSDOM lacks AnimationEvent.
-        fireEvent(
-          laterOwner.querySelector('[data-stepped-dot-frames]')!,
-          new Event('webkitAnimationStart', {
-            bubbles: true,
-          })
-        )
-        expect(laterAnimation.startTime).toBe(animations[0].startTime)
+        fireEvent(laterFrame, new Event('webkitAnimationStart', { bubbles: true }))
+        expect(laterFrame.getAnimations()[0].startTime).toBe(animation.startTime)
       } finally {
         view.unmount()
       }
-      expect(owner).toHaveAttribute('data-animation-running', 'false')
+      expect(frame).toHaveAttribute('data-animation-running', 'false')
     } finally {
       if (originalGetAnimations) {
         Object.defineProperty(Element.prototype, 'getAnimations', originalGetAnimations)
