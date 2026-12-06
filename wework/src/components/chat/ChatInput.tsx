@@ -970,16 +970,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
               )
             }
             onDismissInputLeadingContext={onDismissInputLeadingContext}
-            toolbarLeadingContext={
-              conversationToolSelector ? (
-                <>
-                  {conversationToolSelector}
-                  {toolbarLeadingContext}
-                </>
-              ) : (
-                toolbarLeadingContext
-              )
-            }
+            toolbarLeadingContext={toolbarLeadingContext}
+            conversationToolSelector={conversationToolSelector}
             messageSequenceAction={messageSequence?.action}
           />
           {queueResumeDialog}

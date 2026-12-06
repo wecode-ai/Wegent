@@ -136,6 +136,7 @@ interface ProjectChatComposerProps {
   /** Called when Backspace is pressed on an empty composer (e.g. dismiss Plugin Creator). */
   onDismissInputLeadingContext?: () => void
   toolbarLeadingContext?: ReactNode
+  conversationToolSelector?: ReactNode
   messageSequenceAction?: ReactNode
   projectWorkBarMiddleContext?: ReactNode
   projectWorkBarTrailingContext?: ReactNode
@@ -232,6 +233,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       allowContextHeaderCollapse,
       onDismissInputLeadingContext,
       toolbarLeadingContext,
+      conversationToolSelector,
       messageSequenceAction,
       projectWorkBarMiddleContext,
       projectWorkBar,
@@ -508,6 +510,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               followUpBehavior={followUpBehavior}
               leadingContext={
                 <>
+                  {conversationToolSelector}
                   {toolbarLeadingContext}
                   {messageSequenceAction}
                   <div ref={setPredictionStatusTarget} className="empty:hidden" />
