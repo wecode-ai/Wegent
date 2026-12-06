@@ -1329,3 +1329,63 @@ def test_index_heartbeat_preserves_business_updated_at(
     client.set.assert_not_called()
     test_db.refresh(doc)
     assert doc.updated_at == datetime(2025, 10, 1)
+
+
+def test_runtime_success_reuses_document_read_and_enqueues_summary_as_owner(
+    test_db, test_user, monkeypatch
+):
+    from sqlalchemy import event
+
+    from app.api.endpoints.internal.index_callback import index_callback
+    from shared.models.knowledge_runtime_protocol import RemoteIndexUpdate
+
+    kb = _create_knowledge_base(test_db, test_user)
+    kb.json = {**kb.json, "spec": {**kb.json["spec"], "summaryEnabled": True}}
+    doc = _create_document(
+        test_db,
+        test_user,
+        kb,
+        index_status=DocumentIndexStatus.INDEXING,
+        index_generation=3,
+    )
+    doc.chunks = {"items": [{"content": "previous chunks"}]}
+    test_db.commit()
+    doc_id = doc.id
+    user_id, user_name = test_user.id, test_user.user_name
+    enqueue = MagicMock()
+    monkeypatch.setattr(settings, "SUMMARY_ENABLED", True)
+    monkeypatch.setattr(
+        "app.tasks.knowledge_tasks._enqueue_document_summary_task", enqueue
+    )
+    statements = []
+
+    def capture(_conn, _cursor, statement, *_):
+        sql = statement.lower()
+        if sql.lstrip().startswith(
+            "select"
+        ) and "from knowledge_documents " in sql.replace("\n", " "):
+            statements.append(sql)
+
+    connection = test_db.get_bind()
+    event.listen(connection, "before_cursor_execute", capture)
+    try:
+        result = index_callback(
+            doc_id,
+            RemoteIndexUpdate(
+                event="success",
+                generation=3,
+                trigger_summary=True,
+                summary_actor_user_id=user_id + 1000,
+            ),
+            test_db,
+        )
+    finally:
+        event.remove(connection, "before_cursor_execute", capture)
+    assert result.status_code == 204
+    assert len(statements) == 1
+    assert "knowledge_documents.chunks" not in statements[0]
+    enqueue.assert_called_once_with(
+        document_id=doc_id, user_id=user_id, user_name=user_name
+    )
+    test_db.refresh(doc)
+    assert doc.index_status == DocumentIndexStatus.SUCCESS

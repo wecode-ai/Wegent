@@ -15,6 +15,7 @@ These tasks are the unified async mechanism used by both REST API and MCP tools.
 
 import asyncio
 import logging
+from random import randint
 from typing import Optional
 
 from redis.exceptions import RedisError
@@ -67,6 +68,7 @@ KNOWLEDGE_INDEX_LOCK_EXTEND_INTERVAL_SECONDS = (
 KNOWLEDGE_INDEX_LOCK_RETRY_DELAY_SECONDS = (
     settings.KNOWLEDGE_INDEX_LOCK_RETRY_DELAY_SECONDS
 )
+_INDEX_BACKPRESSURE_RETRIES = "knowledge_index_backpressure_retries"
 
 
 def _enqueue_document_summary_task(
@@ -224,14 +226,21 @@ def index_document_task(
         get_document_index_lock_name,
         mark_document_index_failed,
         mark_document_index_started,
+        requeue_unaccepted_index,
     )
     from app.services.knowledge.indexing import run_document_indexing
-    from app.services.rag.remote_gateway import IndexSubmissionUnknown
+    from app.services.rag.remote_gateway import (
+        IndexSubmissionUnknown,
+        RemoteRagGatewayError,
+    )
 
     if document_id is None:
         raise ValueError("Indexing requires a knowledge document ID")
     task_id = getattr(self.request, "id", "unknown")
     retry_count = getattr(self.request, "retries", 0)
+    retry_headers = self.request.headers or {}
+    backpressure_retries = retry_headers.get(_INDEX_BACKPRESSURE_RETRIES, 0)
+    lock_retry_limit = self.max_retries + backpressure_retries
     lock_name = get_document_index_lock_name(document_id)
     with distributed_lock.acquire_watchdog_context(
         lock_name,
@@ -239,11 +248,11 @@ def index_document_task(
         extend_interval_seconds=KNOWLEDGE_INDEX_LOCK_EXTEND_INTERVAL_SECONDS,
     ) as acquired:
         if not acquired:
-            if retry_count < self.max_retries:
+            if retry_count < lock_retry_limit:
                 logger.warning(
                     f"[Celery RAG Indexing] Lock held, scheduling retry: "
                     f"task_id={task_id}, document_id={document_id}, "
-                    f"index_generation={index_generation}, retry={retry_count + 1}/{self.max_retries}, "
+                    f"index_generation={index_generation}, retry={retry_count + 1}/{lock_retry_limit}, "
                     f"countdown={KNOWLEDGE_INDEX_LOCK_RETRY_DELAY_SECONDS}s"
                 )
                 raise self.retry(
@@ -251,6 +260,7 @@ def index_document_task(
                         f"knowledge_index_lock_held:{document_id}:{index_generation}"
                     ),
                     countdown=KNOWLEDGE_INDEX_LOCK_RETRY_DELAY_SECONDS,
+                    max_retries=lock_retry_limit,
                 )
 
             logger.warning(
@@ -277,7 +287,9 @@ def index_document_task(
                 lease_token = start_index_lease(document_id, index_generation)
             except RedisError as exc:
                 raise self.retry(
-                    exc=exc, countdown=KNOWLEDGE_INDEX_LOCK_RETRY_DELAY_SECONDS
+                    exc=exc,
+                    countdown=KNOWLEDGE_INDEX_LOCK_RETRY_DELAY_SECONDS,
+                    max_retries=lock_retry_limit,
                 )
             with SessionLocal() as state_db:
                 start_decision = mark_document_index_started(
@@ -342,6 +354,41 @@ def index_document_task(
                 "index_generation": index_generation,
             }
         except Exception as exc:
+            if (
+                isinstance(exc, RemoteRagGatewayError)
+                and exc.is_index_backpressure
+                and backpressure_retries
+                < settings.KNOWLEDGE_INDEX_BACKPRESSURE_MAX_RETRIES
+            ):
+                with SessionLocal() as db:
+                    requeued = requeue_unaccepted_index(
+                        db, document_id, index_generation
+                    )
+                release_index_lease(document_id, index_generation, lease_token)
+                if not requeued:
+                    return {
+                        "status": "skipped",
+                        "reason": "inactive_attempt",
+                        "index_generation": index_generation,
+                    }
+                delay = settings.KNOWLEDGE_INDEX_BACKPRESSURE_RETRY_DELAY_SECONDS
+                countdown = randint(delay, 2 * delay)
+                logger.info(
+                    "Index submission deferred: document_id=%s generation=%s code=%s retry_in=%ss",
+                    document_id,
+                    index_generation,
+                    exc.code,
+                    countdown,
+                )
+                raise self.retry(
+                    exc=exc,
+                    countdown=countdown,
+                    headers={
+                        **retry_headers,
+                        _INDEX_BACKPRESSURE_RETRIES: backpressure_retries + 1,
+                    },
+                    max_retries=retry_count + 1,
+                ) from exc
             release_index_lease(document_id, index_generation, lease_token)
             with SessionLocal() as db:
                 mark_document_index_failed(

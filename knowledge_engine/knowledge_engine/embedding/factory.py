@@ -83,7 +83,11 @@ def _create_embedding_model_from_resolved_values(
                 api_base=base_url,
                 dimensions=dimensions,
                 **(
-                    {"timeout": request_timeout, "max_retries": 0}
+                    {
+                        "timeout": request_timeout,
+                        "max_retries": 2,
+                        "sdk_retries_only": True,
+                    }
                     if request_timeout is not None
                     else {}
                 ),

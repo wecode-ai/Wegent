@@ -63,6 +63,13 @@ class RemoteRagGatewayError(RuntimeError):
         self.status_code = status_code
         self.details = details
 
+    @property
+    def is_index_backpressure(self) -> bool:
+        return (self.status_code, self.code) in {
+            (429, "index_overloaded"),
+            (503, "index_draining"),
+        }
+
 
 class RemoteRagGateway:
     """Send authorized resource references for Runtime-owned execution."""
@@ -178,12 +185,7 @@ class RemoteRagGateway:
                     "/internal/rag/index", payload, submit_index=True
                 )
             except RemoteRagGatewayError as exc:
-                retryable = exc.code in {
-                    "index_submit_connect",
-                    "index_overloaded",
-                    "index_draining",
-                }
-                if not retryable or attempt == 2:
+                if exc.code != "index_submit_connect" or attempt == 2:
                     raise
                 await asyncio.sleep(2**attempt)
         raise AssertionError("Unreachable index submission state")

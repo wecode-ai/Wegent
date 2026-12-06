@@ -12,10 +12,11 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
 from app.core.config import settings
-from app.models.knowledge import DocumentIndexStatus, KnowledgeDocument
+from app.models.knowledge import DocumentIndexStatus
 from app.services.auth.internal_service_token import verify_internal_service_token
 from app.services.knowledge.index_lease import renew_index_lease
 from app.services.knowledge.index_state_machine import (
+    lock_index_document,
     mark_document_index_failed,
     mark_document_index_succeeded,
     update_running_index,
@@ -50,15 +51,15 @@ def index_callback(
                 raise HTTPException(409, detail="inactive_attempt")
         return Response(status_code=204)
 
-    document = (
-        db.query(KnowledgeDocument).filter_by(id=document_id).with_for_update().first()
-    )
+    document = lock_index_document(db, document_id)
     if document is None:
+        db.rollback()
         raise HTTPException(404, detail="document_not_found")
     if (
         document.index_generation != update.generation
         or document.index_status != DocumentIndexStatus.INDEXING
     ):
+        db.rollback()
         return Response(status_code=204)
 
     if update.event == "failure":
@@ -73,6 +74,7 @@ def index_callback(
             document_id,
             update.generation,
             error=map_indexing_exception(exc, generation=update.generation),
+            locked_document=document,
         )
     else:
         kb_id, user_id = document.kind_id, document.user_id
@@ -82,6 +84,7 @@ def index_callback(
             update.generation,
             chunks=update.chunks,
             chunk_storage_enabled=settings.CHUNK_STORAGE_ENABLED,
+            locked_document=document,
         )
         if finalized and update.trigger_summary and settings.SUMMARY_ENABLED:
             _enqueue_summary(
@@ -99,11 +102,14 @@ def _enqueue_summary(db: Session, document_id: int, kb_id: int, user_id: int) ->
         info = get_kb_index_info(
             db=db, knowledge_base_id=str(kb_id), current_user_id=user_id
         )
-        user = db.get(User, user_id)
-        if user and info.summary_enabled:
+        if not info.summary_enabled:
+            return
+        owner_id = info.index_owner_user_id
+        user = db.get(User, owner_id)
+        if user:
             _enqueue_document_summary_task(
                 document_id=document_id,
-                user_id=info.index_owner_user_id,
+                user_id=owner_id,
                 user_name=user.user_name,
             )
     except Exception:

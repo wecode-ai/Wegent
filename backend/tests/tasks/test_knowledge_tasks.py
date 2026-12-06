@@ -8,6 +8,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from unittest.mock import MagicMock, patch
 
 import pytest
+from celery.exceptions import Retry
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -291,3 +292,58 @@ def test_index_submission_failure_distinguishes_lost_response(
     test_db.refresh(document)
     assert document.index_status == status
     assert lease_store.eval.call_count == (0 if ambiguous else 1)
+
+
+@pytest.mark.parametrize(
+    ("code", "http_status"), [("index_overloaded", 429), ("index_draining", 503)]
+)
+def test_runtime_backpressure_defers_same_generation_without_failing(
+    test_db: Session,
+    lease_store,
+    code: str,
+    http_status: int,
+) -> None:
+    from app.services.rag.remote_gateway import RemoteRagGatewayError
+
+    document = KnowledgeDocument(
+        kind_id=1,
+        user_id=3,
+        attachment_id=2,
+        name="test.pdf",
+        file_extension="pdf",
+        index_status=DocumentIndexStatus.QUEUED,
+        index_generation=5,
+    )
+    test_db.add(document)
+    test_db.commit()
+    kwargs = _task_kwargs() | {"document_id": document.id}
+    rejection = RemoteRagGatewayError(code, code=code, status_code=http_status)
+    with (
+        _task_request_context(retries=0),
+        patch(
+            "app.tasks.knowledge_tasks.distributed_lock.acquire_watchdog_context",
+            side_effect=lambda *a, **kw: _lock_context(True),
+        ),
+        patch(
+            "app.tasks.knowledge_tasks.SessionLocal", return_value=nullcontext(test_db)
+        ),
+        patch(
+            "app.services.knowledge.indexing.run_document_indexing",
+            side_effect=[rejection, {"status": "accepted"}],
+        ),
+        patch.object(index_document_task, "retry", return_value=Retry()) as retry,
+    ):
+        with pytest.raises(Retry):
+            index_document_task.run(**kwargs)
+        test_db.refresh(document)
+        assert document.index_status == DocumentIndexStatus.QUEUED
+        assert document.index_generation == 5
+        assert document.processing_error_payload is None
+        assert lease_store.eval.call_count == 1
+        assert retry.call_args.kwargs["countdown"] > 3
+        with _task_request_context(retries=1):
+            index_document_task.request.headers = retry.call_args.kwargs["headers"]
+            assert index_document_task.run(**kwargs)["status"] == "accepted"
+        test_db.refresh(document)
+        assert document.index_status == DocumentIndexStatus.INDEXING
+        assert document.index_generation == 5

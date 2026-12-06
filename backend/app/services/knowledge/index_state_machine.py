@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from pydantic import ValidationError
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm import Session, defer, load_only
 
 from app.core.config import settings
 from app.db.timezone import database_datetime_now
@@ -460,6 +460,24 @@ def check_document_index_start(
     return IndexExecutionDecision(decision.accepted, decision.reason)
 
 
+def requeue_unaccepted_index(db: Session, document_id: int, generation: int) -> bool:
+    """Return a rejected submission to its queue without advancing the generation."""
+    updated = (
+        db.query(KnowledgeDocument)
+        .filter_by(
+            id=document_id,
+            index_generation=generation,
+            index_status=DocumentIndexStatus.INDEXING,
+        )
+        .update(
+            {KnowledgeDocument.index_status: DocumentIndexStatus.QUEUED},
+            synchronize_session=False,
+        )
+    )
+    db.commit()
+    return bool(updated)
+
+
 def _finalize_external_source_on_success(
     document: KnowledgeDocument,
 ) -> None:
@@ -510,7 +528,7 @@ def _cleanup_external_refresh_attachments(
 @trace_sync(
     span_name="knowledge.mark_document_index_succeeded",
     tracer_name="knowledge.state_machine",
-    extract_attributes=lambda db, document_id, generation, chunks=None, chunk_storage_enabled=False: {
+    extract_attributes=lambda db, document_id, generation, chunks=None, chunk_storage_enabled=False, **_: {
         "knowledge.document_id": document_id,
         "knowledge.index_generation": generation,
         "knowledge.chunk_storage_enabled": chunk_storage_enabled,
@@ -523,6 +541,7 @@ def mark_document_index_succeeded(
     *,
     chunks: Optional[dict] = None,
     chunk_storage_enabled: bool = False,
+    locked_document: KnowledgeDocument | None = None,
 ) -> bool:
     """Persist a successful indexing result for the active generation.
 
@@ -530,10 +549,9 @@ def mark_document_index_succeeded(
     latest successful import time.
     """
     document = (
-        db.query(KnowledgeDocument)
-        .filter(KnowledgeDocument.id == document_id)
-        .with_for_update()
-        .first()
+        locked_document
+        if locked_document is not None
+        else lock_index_document(db, document_id)
     )
     decision = decide_index_transition(
         _index_snapshot(document), event="success", generation=generation
@@ -597,29 +615,16 @@ def mark_document_index_succeeded(
     return True
 
 
-def _load_active_index_attempt(
-    db: Session, document_id: int, generation: int
-) -> Optional[KnowledgeDocument]:
-    """Lock the document when this attempt still owns the active generation.
-
-    Returns ``None`` after rolling back when the attempt lost its write right
-    (the document is gone, or a newer generation took over), so no caller ever
-    finalizes a state it no longer owns.
-    """
-    document = (
+def lock_index_document(db: Session, document_id: int) -> KnowledgeDocument | None:
+    """Lock indexing metadata without transferring the stored chunk contents."""
+    return (
         db.query(KnowledgeDocument)
+        .options(defer(KnowledgeDocument.chunks))
         .filter(KnowledgeDocument.id == document_id)
         .with_for_update()
         .populate_existing()
         .first()
     )
-    decision = decide_index_transition(
-        _index_snapshot(document), event="failure", generation=generation
-    )
-    if not decision.accepted:
-        db.rollback()
-        return None
-    return document
 
 
 def _persist_attempt_failure(
@@ -690,6 +695,7 @@ def mark_document_index_failed(
     preserve_active_sync_index: bool = False,
     require_stale: bool = False,
     expired_index_lease: bool = False,
+    locked_document: KnowledgeDocument | None = None,
 ) -> bool:
     """Persist a failed processing result for the active generation.
 
@@ -699,8 +705,16 @@ def mark_document_index_failed(
     and a copy whose last successful body is still attached keeps that body's
     index while only the source's own health moves.
     """
-    document = _load_active_index_attempt(db, document_id, generation)
-    if document is None:
+    document = (
+        locked_document
+        if locked_document is not None
+        else lock_index_document(db, document_id)
+    )
+    decision = decide_index_transition(
+        _index_snapshot(document), event="failure", generation=generation
+    )
+    if not decision.accepted:
+        db.rollback()
         return False
     # A scanner's snapshot may expire before a worker advances this attempt.
     # Recheck the current timeout while holding the existing document row lock.
