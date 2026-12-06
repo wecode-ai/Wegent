@@ -695,7 +695,7 @@ struct ActiveLocalExecution {
 #[derive(Debug, PartialEq, Eq)]
 struct PreparingTurn {
     owner_request: Option<Value>,
-    quota_recheck_key: Option<String>,
+    quota_recheck: Option<Arc<quota_recovery::QuotaRecheckCancellation>>,
     cancellation_requested: bool,
 }
 

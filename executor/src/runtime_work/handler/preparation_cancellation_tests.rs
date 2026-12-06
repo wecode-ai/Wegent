@@ -12,7 +12,7 @@ async fn check_replacement_is_not_cancelled(with_execution: bool) {
         "task".into(),
         PreparingTurn {
             owner_request: None,
-            quota_recheck_key: None,
+            quota_recheck: None,
             cancellation_requested: false,
         },
     );
@@ -53,7 +53,7 @@ async fn check_replacement_is_not_cancelled(with_execution: bool) {
         "task".into(),
         PreparingTurn {
             owner_request: None,
-            quota_recheck_key: None,
+            quota_recheck: None,
             cancellation_requested: false,
         },
     );
@@ -80,6 +80,37 @@ async fn captured_worktree_cancellation_acknowledges_before_a_competing_send() {
 #[tokio::test]
 async fn captured_quota_cancellation_acknowledges_before_a_competing_send() {
     check_replacement_is_not_cancelled(true).await;
+}
+
+#[tokio::test]
+async fn committed_quota_stop_acknowledges_while_the_queue_is_busy() {
+    let (handler, root) =
+        super::super::tests::isolated_runtime_work_handler("preparation-quota-stop-receipt");
+    let recheck = Arc::new(quota_recovery::QuotaRecheckCancellation::new(
+        json!(["task", "turn", "quota-recheck", "native"]).to_string(),
+    ));
+    handler.preparing_turns.lock().unwrap().insert(
+        "task".into(),
+        PreparingTurn {
+            owner_request: None,
+            quota_recheck: Some(Arc::clone(&recheck)),
+            cancellation_requested: false,
+        },
+    );
+    handler
+        .cancel_reserved_quota_recheck(&recheck)
+        .await
+        .unwrap();
+
+    let operation = handler.turn_queue_operation.lock().await;
+    let cancellation = handler.cancel_task(json!({"taskId": "task"}));
+    tokio::pin!(cancellation);
+    let std::task::Poll::Ready(result) = futures_util::poll!(cancellation.as_mut()) else {
+        panic!("A successful durable cancellation must not wait for a second queue write");
+    };
+    assert_eq!(result.unwrap()["accepted"], true);
+    drop(operation);
+    let _ = fs::remove_dir_all(root);
 }
 
 fn owner_preparation(owner: &Value) -> SpawnTurnRequest {

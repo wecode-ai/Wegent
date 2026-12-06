@@ -135,18 +135,44 @@ function retainProcessingSegments(
   })
 }
 
+function projectProcessingSegments(
+  blocks: ProcessingBlock[],
+  previous: ReturnType<typeof splitProcessingBlocks> = []
+): ReturnType<typeof splitProcessingBlocks> {
+  const segments = splitDisplayProcessingBlocks(blocks)
+  if (!previous.length || segments === previous) return segments
+  const previousByBlock = new Map(previous.map(segment => [segment.blocks[0]?.id, segment]))
+  return segments.map(segment => {
+    const prior = previousByBlock.get(segment.blocks[0]?.id)
+    return prior?.kind === segment.kind &&
+      prior.blocks.length === segment.blocks.length &&
+      prior.blocks.every((block, index) => block === segment.blocks[index])
+      ? prior
+      : segment
+  })
+}
+
 export function AssistantMessage(props: AssistantMessageProps) {
   const { message } = props
-  const [projected, setProjected] = useState(() => ({
-    message,
-    result: getAssistantRenderProjection(message),
-  }))
+  const [projected, setProjected] = useState(() => {
+    const result = getAssistantRenderProjection(message)
+    return {
+      message,
+      result,
+      processingSegments: result.interleaved ? [] : projectProcessingSegments(result.blocks),
+    }
+  })
   // Reasoning is rendered separately. Keep the tool and prose projections
   // stable when the only thing that changed was the current reasoning text.
   if (projected.message !== message && !hasSameAssistantRenderInputs(projected.message, message)) {
     const result = getAssistantRenderProjection(message, false, projected.result)
     setProjected({
       message,
+      processingSegments: result.interleaved
+        ? []
+        : !projected.result.interleaved && result.blocks === projected.result.blocks
+          ? projected.processingSegments
+          : projectProcessingSegments(result.blocks, projected.processingSegments),
       result: result.interleaved
         ? {
             ...result,
@@ -165,6 +191,7 @@ export function AssistantMessage(props: AssistantMessageProps) {
     <AssistantMessageContent
       {...props}
       renderProjection={projected.result}
+      processingSegments={projected.processingSegments}
       thinkingContent={thinkingContent}
     />
   )
@@ -197,9 +224,11 @@ function AssistantMessageContent({
   hiddenRequestUserInputIds,
   onFork,
   renderProjection,
+  processingSegments,
   thinkingContent,
 }: AssistantMessageProps & {
   renderProjection: ReturnType<typeof getAssistantRenderProjection>
+  processingSegments: ReturnType<typeof splitProcessingBlocks>
   thinkingContent: string
 }) {
   const { t } = useConversationTranslation()
@@ -224,18 +253,10 @@ function AssistantMessageContent({
     () => getFileEditDurationsBySourceBlock(displayBlocks),
     [displayBlocks]
   )
-  const { processingSegments, lastToolSegment, lastNarrativeSegment } = useMemo(() => {
-    const processingSegments = hasProcessingAfterContent
-      ? []
-      : splitDisplayProcessingBlocks(displayBlocks)
-    const lastIndex = processingSegments.length - 1
-    const endsWithTool = processingSegments[lastIndex]?.kind === 'tool'
-    return {
-      processingSegments,
-      lastToolSegment: endsWithTool ? lastIndex : lastIndex - 1,
-      lastNarrativeSegment: endsWithTool ? lastIndex - 1 : lastIndex,
-    }
-  }, [displayBlocks, hasProcessingAfterContent])
+  const lastIndex = processingSegments.length - 1
+  const endsWithTool = processingSegments[lastIndex]?.kind === 'tool'
+  const lastToolSegment = endsWithTool ? lastIndex : lastIndex - 1
+  const lastNarrativeSegment = endsWithTool ? lastIndex - 1 : lastIndex
   const hasBlocks = displayBlocks.length > 0
   const hasProcessingActivity =
     hasBlocks || message.blocks?.some(block => block.type === 'thinking')
