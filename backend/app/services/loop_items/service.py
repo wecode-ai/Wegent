@@ -1268,7 +1268,28 @@ class LoopItemService:
             if item.cloud_project_id
             else None
         )
-        return self.detail_values(db, item, user_id, access)
+        related = (
+            self._related_issue_rows(db, item)
+            if access is not None
+            and not any(
+                source.get("kind") == "issue_invitation" for source in access.sources
+            )
+            else None
+        )
+        return self.detail_values(db, item, user_id, access, related=related)
+
+    @staticmethod
+    def _related_issue_rows(db: Session, item: LoopItem) -> list[LoopItem]:
+        return (
+            db.query(LoopItem)
+            .filter(
+                LoopItem.cloud_project_id == item.cloud_project_id,
+                loop_datetime_is_unset(LoopItem.deleted_at),
+                or_(LoopItem.parent_id == item.id, LoopItem.id == item.parent_id),
+            )
+            .order_by(LoopItem.created_at, LoopItem.id)
+            .all()
+        )
 
     def detail_values(
         self,
@@ -1276,21 +1297,22 @@ class LoopItemService:
         item: LoopItem,
         user_id: int,
         access: CloudProjectAccess | None = None,
+        *,
+        related: list[LoopItem] | None = None,
     ) -> dict[str, object]:
-        values = self.response_values(db, item, user_id, access)
+        context = (
+            LoopItemReadContext.load(db, [item, *related], user_id, access)
+            if related
+            else None
+        )
+        values = self.response_values(db, item, user_id, access, read_context=context)
         if values["can_view_detail"]:
-            related = (
-                db.query(LoopItem)
-                .filter(
-                    LoopItem.cloud_project_id == item.cloud_project_id,
-                    loop_datetime_is_unset(LoopItem.deleted_at),
-                    or_(LoopItem.parent_id == item.id, LoopItem.id == item.parent_id),
-                )
-                .order_by(LoopItem.created_at, LoopItem.id)
-                .all()
-            )
+            if related is None:
+                related = self._related_issue_rows(db, item)
             if related:
-                context = LoopItemReadContext.load(db, related, user_id, access)
+                context = context or LoopItemReadContext.load(
+                    db, related, user_id, access
+                )
                 values["related_issues"] = [
                     self.response_values(
                         db, relation, user_id, access, read_context=context
@@ -2907,7 +2929,7 @@ class LoopItemService:
             require_active_issue_user(db, target_user_id)
             from app.services.issue_assignments import issue_assignment_service
 
-            _, assignment_created = issue_assignment_service.record(
+            human_assignment, assignment_created = issue_assignment_service.record(
                 db,
                 project_id=project.id,
                 issue_id=item.id,
@@ -3051,19 +3073,27 @@ class LoopItemService:
             from app.services.collaboration_human_assignments import (
                 notify_direct_human_assignment,
             )
-            from app.services.issue_assignments import issue_assignment_service
 
-            assignment = issue_assignment_service.active(
-                db,
-                issue_id=item.id,
-                member_type="human",
-                member_id=str(target_user_id),
-                workflow_step=values.workflow_step,
-            )
-            if assignment is None:
-                raise RuntimeError(
-                    "Direct human assignment notification has no assignment"
+            # A new root event supersedes prior root events for this recipient.
+            if (
+                assignment_created
+                and values.workflow_step is None
+                and assignment_comment_id is None
+            ):
+                assignment_id = human_assignment.id
+            else:
+                assignment = issue_assignment_service.active(
+                    db,
+                    issue_id=item.id,
+                    member_type="human",
+                    member_id=str(target_user_id),
+                    workflow_step=values.workflow_step,
                 )
+                if assignment is None:
+                    raise RuntimeError(
+                        "Direct human assignment notification has no assignment"
+                    )
+                assignment_id = assignment.id
             human = db.get(User, target_user_id)
             if human is None:
                 raise HTTPException(422, "Assignee does not exist")
@@ -3073,7 +3103,7 @@ class LoopItemService:
                 issue=item,
                 human=human,
                 actor_user_id=user_id,
-                assignment_id=assignment.id,
+                assignment_id=assignment_id,
             )
 
         metadata = advance_content_revision(metadata, actor_user_id=user_id)
@@ -4037,6 +4067,7 @@ class LoopItemService:
                     for project_id in ordinary_by_project
                     if project_id
                 ],
+                active_assignments=assignments,
             )
             for project_id, project_items in ordinary_by_project.items():
                 for view in self.response_values_many(

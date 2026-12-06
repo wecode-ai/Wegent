@@ -1,3 +1,9 @@
+import {
+  openProjectConversation,
+  submitProjectConversation,
+  verifyCompletedProjectConversation,
+} from './project-conversation-flow.mjs'
+import { requestExecutor } from './executor-rpc.mjs'
 import { chatGptTimeoutUrl } from './chatgpt-timeout.mjs'
 import {
   RealCloudEnvironment,
@@ -30,8 +36,14 @@ import { nativeCloudAuthorizationFixture } from './native-cloud-authorization-cl
 import { readInspectorEndpoint } from './inspect-before-start.mjs'
 
 import { submitBlockedPermanentWorktree } from './cloud-permanent-worktree-flow.mjs'
-import { verifyCloudCheckpoint } from './cloud-checkpoint-flows.mjs'
+import { createCloudProjectFixture, verifyCloudCheckpoint } from './cloud-checkpoint-flows.mjs'
+import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
+import {
+  localPermissionModeRuntime,
+  remotePermissionModeRuntime,
+} from './permission-mode-runtime.mjs'
 import { createCloudHistorySearchVerification } from './cloud-history-search.mjs'
+import { verifyLateBoundIssueTools } from './late-bound-issue-flow.mjs'
 import { verifyLocalBoardUnread } from './local-board-unread.mjs'
 import { verifyRiskyCommandApproval } from './risky-command-approval-flow.mjs'
 import { verifyMcpElicitationInFullAccess } from './mcp-elicitation-flow.mjs'
@@ -152,12 +164,17 @@ import {
 } from './preferences-automation-flows.mjs'
 
 import {
+  verifyConversationSendAndQueue,
+  verifyConversationTurnRecovery,
   verifyFollowUpSendRejectionNotice,
-  verifyModelServiceConnectionError,
   verifyModelProxyRestartRecovery,
   verifyRateLimitRecovery,
-  verifyReconnectRecovery,
 } from './resilience-flows.mjs'
+
+import {
+  localCancellationTransport,
+  verifyPreDispatchCancellation,
+} from './pre-dispatch-cancellation.mjs'
 
 import { matrixCaseId } from './response-protocol.mjs'
 import {
@@ -184,6 +201,7 @@ import {
   CANCELLATION_RUNNING_PROMPT,
   CHECKPOINT_TASK_COMPLETION_TEXT,
   CHECKPOINT_TASK_PROMPT,
+  CLOUD_DEVICE_ID,
   CLOUD_FEATURES_ONLY,
   CLOUD_ONLY,
   CLOUD_DEVICE_LIFECYCLE_LATEST_VERSION,
@@ -224,8 +242,6 @@ import {
   LOCAL_MODEL_SWITCH_INITIAL_COMPLETE,
   LOCAL_MODEL_SWITCH_INITIAL_PROMPT,
   LOCAL_VISION_SIDECAR_CASE,
-  LATE_BOUND_PROJECT_SPACE_COMPLETION_TEXT,
-  LATE_BOUND_PROJECT_SPACE_PROMPT,
   MACOS_LAUNCH_SERVICES_REGISTER,
   MEMORY_ONLY,
   MESSAGE_EDIT_ONLY,
@@ -369,17 +385,6 @@ function escapeLogPath(filePath) {
 
 function startupFailurePattern(dataFile) {
   return new RegExp(`\\[startup\\] failure[\\s\\S]{0,4000}?${escapeLogPath(dataFile)}`)
-}
-
-async function waitForLocalExecutorRequestCompletion(control, completedCount, message) {
-  const deadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
-  let last
-  while (Date.now() < deadline) {
-    last = JSON.parse(await control.command('getLocalExecutorRequestHoldSnapshot', 'body'))
-    if ((last?.completedCount ?? 0) >= completedCount) return last
-    await new Promise(resolvePromise => setTimeout(resolvePromise, 50))
-  }
-  assert.fail(`${message}: ${JSON.stringify(last)}`)
 }
 
 function assertDefaultIssueContextAbsent(request) {
@@ -1142,6 +1147,15 @@ async function main() {
   const realModel =
     DESKTOP_SEGMENT === 'model-compatibility' ? process.env.WEWORK_E2E_REAL_MODEL : undefined
   const runsProjectPluginE2E = DESKTOP_SEGMENT === 'project-ai-settings'
+  const permissionModes = DESKTOP_SEGMENT === 'permission-modes'
+  const permissionEnvironment = permissionModes
+    ? {
+        WEGENT_CODEX_MCP_URL_TIMEOUT_MS: String(MCP_URL_TIMEOUT_MS),
+        WEGENT_CODEX_MCP_FORM_TIMEOUT_MS: String(MCP_FORM_TIMEOUT_MS),
+        WEWORK_E2E_UNANSWERED_MCP_APPROVAL_SERVER: UNANSWERED_MCP_APPROVAL_SERVER,
+        VITE_WEWORK_E2E: 'true',
+      }
+    : {}
   await mkdir(resultDir, { recursive: true })
   await markDesktopE2EResultActive(resultDir, { ownerProcessId: process.pid })
   console.log(`[desktop-e2e] ${realModel ? 'temporary ' : ''}result directory: ${resultDir}`)
@@ -1351,6 +1365,15 @@ async function main() {
       assert.ok(codexVersion.length > 0, 'Real Codex did not return a version')
       console.log(`Using real Codex: ${codexVersion}`)
     }
+    const executorTraceEnvironment =
+      process.platform === 'linux' &&
+      ['collaboration-remote-agent-dispatch', 'stand-in-cloud'].includes(SELECTED_DESKTOP_SEGMENT)
+        ? {
+            WEWORK_PROCESS_TRACE: '1',
+            // Enable only the process events carrying the actual sandbox type.
+            RUST_LOG: `${process.env.RUST_LOG || 'error'},codex_otel.log_only[{sandbox.type}]=info`,
+          }
+        : {}
     let executorBinary
     if (withoutCodex) {
       assert.ok(process.env.WEWORK_E2E_APP_BIN, 'Codex-free desktop E2E requires a packaged app')
@@ -1397,6 +1420,7 @@ async function main() {
               )
             }
           : undefined,
+        executorTraceEnvironment,
         initialExecutorLatestVersion:
           SELECTED_DESKTOP_SEGMENT === 'cloud-device-lifecycle'
             ? CLOUD_DEVICE_LIFECYCLE_LATEST_VERSION
@@ -1406,12 +1430,15 @@ async function main() {
         modelCatalogOverrides: desktopScenario?.cloudModelCatalogOverrides ?? [],
         remoteExecutorType: desktopScenario?.remoteExecutorType,
         scenarioConfigToml: [
+          permissionModes
+            ? mcpElicitationConfigToml(join(resultDir, 'mcp-elicitation-result.jsonl'))
+            : '',
           SELECTED_DESKTOP_SEGMENT === 'resilience'
             ? toolDetailsMcpConfigToml('prompt')
             : shouldConfigureToolDetailsMcp()
               ? toolDetailsMcpConfigToml()
               : '',
-          ['model-routing', 'resilience'].includes(SELECTED_DESKTOP_SEGMENT)
+          ['model-routing', 'resilience', 'goal-lifecycle'].includes(SELECTED_DESKTOP_SEGMENT)
             ? '[features.multi_agent_v2]\nenabled = true\n'
             : '',
         ].join('\n'),
@@ -1452,12 +1479,17 @@ async function main() {
               desktopScenario?.prepareRemoteExecutor
                 ? await desktopScenario.prepareRemoteExecutor(executorBinary)
                 : executorBinary,
-              desktopScenario?.prepareRemoteEnvironment
+              permissionModes
+                ? ({ appEnvironment }) => Object.assign(appEnvironment, permissionEnvironment)
+                : desktopScenario?.prepareRemoteEnvironment
             ),
           ])
-        )[0]
+          )[0]
       : await desktopAppPromise
-    desktopScenario?.setCloudEnvironment?.(cloudEnvironment)
+    desktopScenario?.setCloudEnvironment?.(
+      cloudEnvironment,
+      assistantFixtureToken ?? cloudEnvironment?.authToken
+    )
     const appBinary = desktopApp.binaryPath
     appBundlePath = desktopApp.appBundlePath
     const resolvedAppCodexBinary = desktopApp.codexBinaryPath ?? codexBinary
@@ -1546,6 +1578,7 @@ async function main() {
     }
     const appEnvironment = {
       ...process.env,
+      ...executorTraceEnvironment,
       WEWORK_E2E_REAL_MODEL_PROFILE: realModel
         ? process.env.WEWORK_E2E_REAL_MODEL_PROFILE
         : undefined,
@@ -1558,13 +1591,7 @@ async function main() {
       WEGENT_STANDALONE_WORKSPACE_ROOT: join(homePath, 'Documents', 'Codex'),
       WEGENT_CODEX_HOME: codexHome,
       WEGENT_EXECUTOR_HOME: executorHome,
-      ...(DESKTOP_SEGMENT === 'permission-modes'
-        ? {
-            WEGENT_CODEX_MCP_URL_TIMEOUT_MS: String(MCP_URL_TIMEOUT_MS),
-            WEGENT_CODEX_MCP_FORM_TIMEOUT_MS: String(MCP_FORM_TIMEOUT_MS),
-            WEWORK_E2E_UNANSWERED_MCP_APPROVAL_SERVER: UNANSWERED_MCP_APPROVAL_SERVER,
-          }
-        : {}),
+      ...permissionEnvironment,
       WEWORK_EXECUTOR_ISOLATION_OVERRIDE: 'false',
       WEGENT_EXECUTOR_LOG_DIR: resultDir,
       WEGENT_EXECUTOR_LOG_FILE: 'executor.log',
@@ -2113,6 +2140,20 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       return
     }
 
+    if (CLOUD_ONLY && permissionModes) {
+      phase = 'cloud-permission-modes'
+      await createCloudProjectFixture(control, workspacePath)
+      await withCloudRuntimeRequest(cloudEnvironment, async (request, requestAck) => {
+        const runtime = remotePermissionModeRuntime(
+          (method, params) => request(method, params, CLOUD_DEVICE_ID),
+          (method, params) => requestAck(method, params, CLOUD_DEVICE_ID)
+        )
+        await verifyPermissionModeCheckpoint(control, workspacePath, runtime)
+      })
+      console.log(`Wework desktop cloud permission-modes checkpoint passed. Evidence: ${resultDir}`)
+      return
+    }
+
     if (CLOUD_ONLY || CLOUD_FEATURES_ONLY || CLOUD_VISION_ONLY) {
       if (CLOUD_ONLY && SELECTED_DESKTOP_SEGMENT) {
         phase = `cloud-${SELECTED_DESKTOP_SEGMENT}`
@@ -2125,6 +2166,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
           codexHome,
           control,
           desktopScenario,
+          electronUserDataDirectory,
           executorHome,
           executorLogPath,
           restartDesktopApp,
@@ -2642,10 +2684,13 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       return
     }
 
-    if (DESKTOP_SEGMENT === 'permission-modes') {
+    if (permissionModes) {
       phase = 'permission-modes'
-      await verifyPermissionModes(control)
-      await verifyRiskyCommandApproval(control, workspacePath)
+      await verifyPermissionModeCheckpoint(
+        control,
+        workspacePath,
+        localPermissionModeRuntime(control)
+      )
       console.log(`Wework desktop permission-modes checkpoint passed. Evidence: ${resultDir}`)
       return
     }
@@ -2878,17 +2923,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     await captureVerificationScreenshot(control, 'project-shared-root-both-visible.png')
 
     phase = 'sidebar-project-new-conversation'
-    await control.command(
-      'click',
-      `${projectRowSelector} [data-testid="project-new-conversation-button"]`
-    )
-    await control.command('waitFor', composerSelector, {
-      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-    })
-    await control.command('waitFor', '[data-testid="project-work-button"]', {
-      text: 'workspace',
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    })
+    await openProjectConversation(control, { projectRowSelector, composerSelector })
 
     phase = 'composer-clear-project-preserves-draft'
     const clearProjectDraft = 'WEWORK_DESKTOP_E2E_CLEAR_PROJECT_PRESERVES_DRAFT'
@@ -3100,12 +3135,6 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
       })
       await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL)
-      control.setScenario('initial')
-      const taskRowsBeforeInitialTask = new Set(
-        JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
-          testId.startsWith('runtime-local-task-row-')
-        )
-      )
       const [viewport] = JSON.parse(
         await control.command(
           'getElementMetrics',
@@ -3136,26 +3165,13 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         `The new-task composer must stay at the bottom of its workbench. Bottom gap: ${bottomGap}px`
       )
       phase = 'initial-task'
-      const initialTaskRequest = await sendPromptUntilScenarioRequest(
-        control,
+      const initialTask = await submitProjectConversation(control, {
         composerSelector,
-        TASK_PROMPT,
-        'initial'
-      )
-      const runningTaskSnapshot = await waitForSnapshot(
-        control,
-        snapshot =>
-          snapshot.testIds.some(
-            testId =>
-              testId.startsWith('runtime-local-task-row-') && !taskRowsBeforeInitialTask.has(testId)
-          ),
-        'The initial task row was not available before its response completed'
-      )
-      taskRowTestId = runningTaskSnapshot.testIds.find(
-        testId =>
-          testId.startsWith('runtime-local-task-row-') && !taskRowsBeforeInitialTask.has(testId)
-      )
-      assert.ok(taskRowTestId, 'The initial task row identity was not found')
+        scenario: 'initial',
+        prompt: TASK_PROMPT,
+      })
+      const initialTaskRequest = initialTask.request
+      taskRowTestId = initialTask.taskRowTestId
       if (associatedTaskTabTestId) {
         phase = 'project-space-running-task-synchronized'
         await verifyTrackedTaskRunningStatus(control, associatedTaskTabTestId)
@@ -3209,31 +3225,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
           captureScreenshots: false,
         })
         phase = 'late-bound-project-space-attachment-tools'
-        control.setScenario('late_bound_project_space')
-        const lateBoundRequestCount =
-          control.scenarioRequests.get('late_bound_project_space')?.length ?? 0
-        // Native admission precedes this four-request tool loop. Reuse its
-        // model-request readiness boundary instead of spending the loop budget
-        // on UI submission and native thread initialization.
-        await sendPromptUntilScenarioRequest(
-          control,
-          composerSelector,
-          LATE_BOUND_PROJECT_SPACE_PROMPT,
-          'late_bound_project_space'
-        )
-        await control.awaitScenarioRequestCount(
-          'late_bound_project_space',
-          lateBoundRequestCount + 4
-        )
-        await control.command('waitFor', '[data-testid="message-assistant"]', {
-          text: LATE_BOUND_PROJECT_SPACE_COMPLETION_TEXT,
-          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-        })
-        await control.command('click', '[data-testid="work-item-guide-open-summary"]')
-        await control.command('waitFor', '[data-testid="work-item-context-panel"]', {
-          visible: true,
-          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-        })
+        await verifyLateBoundIssueTools(control, composerSelector)
         await captureVerificationScreenshot(control, 'task-board-association-context-pill-open.png')
         await writeFile(
           join(resultDir, 'model-requests.json'),
@@ -3346,17 +3338,23 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       if (control.modelStage !== 'complete') {
         control.releaseInitialToolExecution()
       }
-      await control.command('waitFor', '[data-testid="message-assistant"]', {
-        text: COMPLETION_TEXT,
-        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-      })
-      await verifyUserMessageNavigation({
+      await verifyCompletedProjectConversation({
         assistantText: COMPLETION_TEXT,
         control,
         projectRowSelector,
         screenshotPrefix: 'initial-message-completed',
         taskRowTestId,
         userText: TASK_PROMPT,
+        workspacePath,
+        readTask: async address =>
+          (
+            await requestExecutor(
+              control,
+              'runtime.tasks.get',
+              { address },
+              DEFAULT_STEP_TIMEOUT_MS
+            )
+          ).task,
       })
       phase = 'private-im-stand-in-entry'
       assert.equal(
@@ -3836,114 +3834,30 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     }
 
     if (shouldRunDesktopCheckpoint('resilience')) {
-      phase = 'send-rejection-notice'
-      await verifyFollowUpSendRejectionNotice({ composerSelector, control })
-
-      phase = 'queue-management'
-      await verifyPausedQueueLifecycle({ composerSelector, control })
+      const setPhase = value => {
+        phase = value
+      }
+      await verifyConversationSendAndQueue({
+        composerSelector,
+        control,
+        setPhase,
+        rejectionPhase: 'send-rejection-notice',
+        queuePhase: 'queue-management',
+      })
 
       phase = 'early-cancellation'
-      control.setScenario('cancellation')
-      await control.command('holdLocalExecutorRequests', 'body', {
-        value: JSON.stringify({ method: 'runtime.tasks.send', phase: 'before-dispatch' }),
-      })
-      let cancelledTaskId
-      let cancellationRequestCountBeforeStop
-      let earlyPromptVisibleBeforeCancel = false
-      let unboundCancellationTurn
-      try {
-        await sendPrompt(control, composerSelector, CANCELLATION_PROMPT)
-        const heldSend = JSON.parse(
-          await withTimeout(
-            control.command('awaitLocalExecutorRequestHold', 'body'),
-            DEFAULT_STEP_TIMEOUT_MS,
-            'The cancellation fixture did not reach the pre-dispatch send gate'
-          )
-        )
-        assert.equal(
-          heldSend?.method,
-          'runtime.tasks.send',
-          'The cancellation fixture held an unexpected local executor request'
-        )
-        await control.command('waitFor', '[data-testid="pause-response-button"]', {
-          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-        })
-        const cancellationTaskSnapshot = await waitForWorkbenchDebugState(
-          control,
-          snapshot =>
-            Boolean(snapshot.workbench?.currentRuntimeTask?.taskId) &&
-            snapshot.workbench?.activeLifecycle?.turn?.active === true &&
-            snapshot.workbench.activeLifecycle.turn.id === null,
-          'The early cancellation did not run against an unbound turn'
-        )
-        cancelledTaskId = cancellationTaskSnapshot.workbench.currentRuntimeTask.taskId
-        unboundCancellationTurn = cancellationTaskSnapshot.workbench.activeLifecycle.turn
-        assert.equal(
-          cancellationTaskSnapshot.pane?.messageSummary?.activeAssistantMessage,
-          null,
-          'Cancellation was delayed until an assistant turn was already streaming'
-        )
-        cancellationRequestCountBeforeStop =
-          control.scenarioRequests.get('cancellation')?.length ?? 0
-        assert.equal(
-          cancellationRequestCountBeforeStop,
-          0,
-          'The pre-bind cancellation fixture reached the model before stopping'
-        )
-        const cancellationTextBeforeStop = await control.command('getText', 'body')
-        earlyPromptVisibleBeforeCancel = cancellationTextBeforeStop.includes(CANCELLATION_PROMPT)
-        assert.equal(
-          earlyPromptVisibleBeforeCancel,
-          true,
-          'The unbound cancellation fixture did not render its optimistic prompt'
-        )
-        const cancellationExecutorLogOffset = (
-          await readFile(executorLogPath, 'utf8').catch(() => '')
-        ).length
-        await control.command('click', '[data-testid="pause-response-button"]')
-        await waitForLogPattern(
-          executorLogPath,
-          /app IPC request finished .* method=runtime\.tasks\.cancel .* ok=true/,
-          { fromOffset: cancellationExecutorLogOffset }
-        )
-        assert.equal(
-          await control.command('releaseLocalExecutorRequestHold', 'body'),
-          'true',
-          'The held send was not released after the cancellation acknowledgement'
-        )
-        await waitForLocalExecutorRequestCompletion(
-          control,
-          1,
-          'The cancelled pre-dispatch send did not settle'
-        )
-        await waitForWorkbenchDebugState(
-          control,
-          snapshot =>
-            snapshot.workbench?.currentRuntimeTask?.taskId === cancelledTaskId &&
-            snapshot.workbench?.lifecycleCurrentTaskRunning === false &&
-            snapshot.pane?.status?.taskExecution?.status === 'cancelled',
-          'The current cancellation did not settle after releasing the held send'
-        )
-      } finally {
-        await control.command('releaseLocalExecutorRequestHold', 'body').catch(() => undefined)
-      }
-      const cancelledTaskUnreadTestId = `runtime-local-task-unread-dot-${cancelledTaskId}`
-      await waitForSnapshot(
+      const {
+        cancelledTaskId,
+        cancellationRequestCountBeforeStop,
+        earlyPromptVisibleBeforeCancel,
+        unboundCancellationTurn,
+        cancellationText,
+        transportEvidence,
+      } = await verifyPreDispatchCancellation({
+        composerSelector,
         control,
-        snapshot => !snapshot.testIds.includes(cancelledTaskUnreadTestId),
-        'Stopping the task being viewed incorrectly marked it unread'
-      )
-      const cancellationText = await control.command('getText', 'body')
-      assert.equal(
-        cancellationText.includes(CANCELLATION_COMPLETION_TEXT),
-        false,
-        'The cancelled task unexpectedly rendered a completion response'
-      )
-      assert.equal(
-        cancellationText.includes(CANCELLATION_PROMPT),
-        false,
-        'The unbound cancelled prompt remained visible after cancellation'
-      )
+        transport: localCancellationTransport(control, executorLogPath),
+      })
 
       phase = 'running-cancellation'
       control.setScenario('cancellation')
@@ -4087,6 +4001,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
             cancellationRequestCountAfterRelease,
             cancellationRequestCountBeforeRelease,
             cancellationRequestCountBeforeStop,
+            preDispatchReceipt: transportEvidence,
             cancelledTaskId,
             earlyPromptVisibleBeforeCancel,
             earlyPromptVisibleAfterCancel: cancellationText.includes(CANCELLATION_PROMPT),
@@ -4111,25 +4026,38 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         'utf8'
       )
 
-      phase = 'retry'
-      await verifyRetryFailureRestoration(control, composerSelector)
-
-      phase = 'rate-limit-recovery'
-      await verifyRateLimitRecovery({ composerSelector, control })
-
-      phase = 'model-service-connection-error'
-      await verifyModelServiceConnectionError({ composerSelector, control })
-
-      phase = 'model-proxy-restart-recovery'
-      await verifyModelProxyRestartRecovery({
+      const readTask = async () => {
+        const snapshot = await waitForWorkbenchDebugState(
+          control,
+          state => Boolean(state.workbench?.currentRuntimeTask?.taskId),
+          'The local resilience scenario did not expose its runtime task ID'
+        )
+        return snapshot.workbench.currentRuntimeTask
+      }
+      await verifyConversationTurnRecovery({
         composerSelector,
         control,
-        executorLogPath,
-        restartDesktopApp,
+        setPhase,
+        phases: {
+          retry: 'retry',
+          rateLimit: 'rate-limit-recovery',
+          connectionFailure: 'model-service-connection-error',
+          reconnect: 'reconnect',
+        },
+        verifyRetry: verifyRetryFailureRestoration,
+        readTask,
+        targetName: 'local',
+        async prepareReconnectTask() {
+          setPhase('model-proxy-restart-recovery')
+          await verifyModelProxyRestartRecovery({
+            composerSelector,
+            control,
+            executorLogPath,
+            restartDesktopApp,
+          })
+          return readTask()
+        },
       })
-
-      phase = 'reconnect'
-      await verifyReconnectRecovery({ composerSelector, control })
       if (shouldStopAfterDesktopCheckpoint('resilience')) {
         console.log(`Wework desktop resilience checkpoint passed. Evidence: ${resultDir}`)
         return
@@ -5332,7 +5260,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
   }
 }
 
-async function verifyPermissionModes(control) {
+async function verifyPermissionModes(control, runtime) {
   const trigger = '[data-testid="permission-mode-menu-button"]'
   const getPermissionModeLabel = () =>
     control.command('getAttribute', trigger, { value: 'aria-label' })
@@ -5415,7 +5343,7 @@ async function verifyPermissionModes(control) {
   )
   await captureVerificationScreenshot(control, 'permission-06-full-access-enabled.png')
 
-  await verifyMcpElicitationInFullAccess(control)
+  await verifyMcpElicitationInFullAccess(control, runtime)
 
   await control.command('click', trigger)
   await control.command('waitFor', '[data-testid="permission-mode-read-only"]', {
@@ -5445,6 +5373,13 @@ async function verifyPermissionModes(control) {
     /Workspace|工作区/,
     'Restoring workspace mode did not update the permission mode'
   )
+}
+
+async function verifyPermissionModeCheckpoint(control, workspacePath, runtime) {
+  await verifyPermissionModes(control, runtime)
+  await verifyRiskyCommandApproval(control, workspacePath, async taskId => {
+    assert.equal((await runtime.readTask(taskId))?.taskId, taskId)
+  })
 }
 
 export { main }

@@ -626,12 +626,11 @@ export function useWorkbenchRuntimeMessaging({
           lifecycleStore.sendRequested(request.address)
           sendRequested = true
         }
+        const sendAttempt = sendRequested
+          ? advanceRuntimeSendAttempt(sendAttemptsRef.current, request.address)
+          : null
         const outboundRequest = await prepareRuntimeSendRequest(outboundRequestWithClientId)
         if (!isCurrent()) return false
-        const sendAttempt = advanceRuntimeSendAttempt(
-          sendAttemptsRef.current,
-          outboundRequest.address
-        )
         const response = await executorClient.runtime.sendRuntimeMessage(outboundRequest)
         if (!response.accepted && response.code === 'cancelled') {
           if (optimisticUserMessage) {
@@ -639,10 +638,8 @@ export function useWorkbenchRuntimeMessaging({
               clientUserMessageId: optimisticUserMessage.id,
             })
           }
-          if (isLatestRuntimeSendAttempt(sendAttemptsRef.current, sendAttempt)) {
-            lifecycleStore.stopRequested(outboundRequest.address)
-            lifecycleStore.turnSettled(outboundRequest.address, undefined, 'cancelled')
-            lifecycleStore.executorSettled(outboundRequest.address)
+          if (sendAttempt && isLatestRuntimeSendAttempt(sendAttemptsRef.current, sendAttempt)) {
+            lifecycleStore.pendingSendCancelled(outboundRequest.address)
           }
           await refreshWorkLists().catch(error => {
             console.warn('[Wework] Cancelled stale send but work list refresh failed', {

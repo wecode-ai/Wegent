@@ -14,7 +14,8 @@ import { join } from 'node:path'
 import { isReplyPredictionRequest, readRequestBody } from '../modules/response-protocol.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
-import { waitForTestIdByText } from '../modules/workspace-flows.mjs'
+import { updateFixturePrimary } from '../modules/stand-in-onboarding-fixture.mjs'
+import { reloadMainWindow, waitForTestIdByText } from '../modules/workspace-flows.mjs'
 
 const PANEL = '[data-testid="stand-in-primary-profile"]'
 const USER = 9001
@@ -35,7 +36,13 @@ export function createDesktopScenario({
     uiTimeoutMs,
     modelResponseTimeoutMs,
   })
+  let cloud
+  let assistantOwnerToken
   return {
+    setCloudEnvironment(environment, token) {
+      cloud = environment
+      assistantOwnerToken = token
+    },
     reviewApproval: coordinator.reviewApproval,
     async handleHttp(req, response, url) {
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
@@ -94,6 +101,15 @@ export function createDesktopScenario({
           primary: { enabled: true, prompt: '', preferences: '回复简洁，发送前确认' },
         },
       })
+      if (cloud) {
+        await updateFixturePrimary(cloud, assistantOwnerToken, {
+          settings: { enabled: true, preferences: '回复简洁，发送前确认' },
+        })
+        await reloadMainWindow(
+          control,
+          'Read the saved account preferences before opening the profile'
+        )
+      }
       await ensureExperimentalFeaturesEnabled(control)
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')

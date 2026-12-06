@@ -13,31 +13,41 @@ pub(in crate::runtime_work::handler) const CONTINUATION_BINDING: &str =
 pub(in crate::runtime_work::handler) fn restore_interrupted_turns(
     store: &RuntimeWorkStore,
     state: &mut turns::RuntimeTurnQueueState,
-) {
+    device: &str,
+) -> submitted_model::LegacyOwnerReplayIndex {
+    if state.commands.is_empty() {
+        return submitted_model::LegacyOwnerReplayIndex::new();
+    }
+    // Recovery and replay evidence must read the same loaded task projections.
+    store.refresh_index_from_disk_if_changed();
+    let mut legacy_replays = submitted_model::RestoredLegacyOwnerReplays::default();
     for command in state.commands.values_mut() {
-        let task = command.turn.local_task_id.clone();
-        if command.state != CommandState::RecoveryRequired
-            || command.is_owner_abandoned()
-            || !is_codex_runtime(&command.turn.runtime)
-            || command.turn.platform_command.is_some()
-            || command.turn.request.ephemeral
-            || command
+        let task = &command.turn.local_task_id;
+        let recoverable = command.state == CommandState::RecoveryRequired
+            && !command.is_owner_abandoned()
+            && is_codex_runtime(&command.turn.runtime)
+            && command.turn.platform_command.is_none()
+            && !command.turn.request.ephemeral
+            && !command
                 .turn
                 .request
                 .extra
                 .contains_key(quota_recovery::MARKER)
-            || state.active_goal_turns.contains_key(&task)
-        {
-            continue;
+            && !state.active_goal_turns.contains_key(task);
+        if recoverable {
+            let task = task.clone();
+            if let Some(turn) = store
+                .read_loaded_task(&task, |link| recover_turn(link, command))
+                .flatten()
+            {
+                command.state = CommandState::Queued;
+                state.queued_turns.push_front(turn);
+            }
         }
-        if let Some(turn) = store
-            .read_task(&task, |link| recover_turn(link, command))
-            .flatten()
-        {
-            command.state = CommandState::Queued;
-            state.queued_turns.push_front(turn);
-        }
+        // Recovery may have supplied the native binding required by the projection.
+        legacy_replays.record(store, command, device);
     }
+    legacy_replays.into_index()
 }
 
 fn recover_turn(link: &RuntimeTaskLink, command: &mut RuntimeCommand) -> Option<SpawnTurnRequest> {

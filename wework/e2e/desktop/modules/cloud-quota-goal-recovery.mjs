@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readCloudProjectTask } from './cloud-attachment-flow.mjs'
 import { createCloudProjectFixture } from './cloud-checkpoint-flows.mjs'
 import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
+import { verifyRestoredQueuedTask } from './interrupted-task-recovery.mjs'
 import {
   ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_DEVICE_ID,
@@ -76,6 +77,7 @@ export async function queueCloudQuotaGoals({
     assert.equal(goal.objective, marker)
     assert.ok(['blocked', 'usageLimited'].includes(goal.status))
     assert.equal(plan.count, 1)
+    bindPlanToNativeConversation(plan)
     goals.push({ action, address, goal, initial, marker, plan })
     if (action !== 'continue') {
       const updated = await request(
@@ -103,6 +105,7 @@ export async function queueCloudQuotaGoals({
   const ordinaryInitial = await readQueuedTask(request, ordinaryAddress)
   assert.ok(ordinaryInitial.threadId, 'The ordinary cloud task must have a native thread')
   assert.equal(ordinary.count, 1)
+  bindPlanToNativeConversation(ordinary)
   const reopenOrdinaryTask = async () => {
     await control.command(
       'clickWhenEnabled',
@@ -134,14 +137,21 @@ export async function queueCloudQuotaGoals({
       logPath: cloud.remoteExecutorLogPath,
     },
     async verifyDurableWait() {
-      const [{ address, goal, plan }] = goals
-      await readQueuedTask(request, address)
+      const [{ address, goal, initial, plan }] = goals
+      await verifyRestoredQueuedTask({
+        readQueuedTask: () => readQueuedTask(request, address),
+        originalThreadId: initial.threadId,
+        plan,
+      })
       const { goal: restored } = await request('runtime.tasks.goal.get', { address })
       assert.equal(restored.threadId, goal.threadId)
       assert.equal(plan.count, 1)
 
-      const waiting = await readQueuedTask(request, ordinaryAddress)
-      assert.equal(waiting.threadId, ordinaryInitial.threadId)
+      await verifyRestoredQueuedTask({
+        readQueuedTask: () => readQueuedTask(request, ordinaryAddress),
+        originalThreadId: ordinaryInitial.threadId,
+        plan: ordinary,
+      })
       await reopenOrdinaryTask()
       await control.command(
         'clickWhenEnabled',
@@ -224,6 +234,14 @@ export async function queueCloudQuotaGoals({
       assert.equal(ordinary.count, 1)
     },
   }
+}
+
+function bindPlanToNativeConversation(plan) {
+  // Other tasks can read the prompt through tools. Only the original Codex
+  // conversation can consume the remaining rounds of this plan.
+  const promptCacheKey = plan.calls[0].body.prompt_cache_key
+  assert.ok(typeof promptCacheKey === 'string' && promptCacheKey.length)
+  plan.promptCacheKey = promptCacheKey
 }
 
 async function readTask(request, address) {

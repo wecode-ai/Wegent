@@ -30,6 +30,7 @@ export function createDesktopScenario(options) {
   let authServer
   let pendingAuth
   let cloud
+  let assistantOwnerToken
   async function verifyInstallAndAuthorize(control) {
     await ensureExperimentalFeaturesEnabled(control)
     await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
@@ -78,8 +79,9 @@ export function createDesktopScenario(options) {
     }
   }
   return {
-    setCloudEnvironment(value) {
+    setCloudEnvironment(value, token) {
       cloud = value
+      assistantOwnerToken = token
     },
     async prepareApp(context) {
       await fixture.prepareApp(context)
@@ -169,6 +171,8 @@ export function createDesktopScenario(options) {
         await control.command('waitFor', '[data-testid="stand-in-overview"]')
         await verifyPrimaryDingTalkConnections(control, USER, fixture, {
           ...options,
+          cloud,
+          assistantOwnerToken,
           project,
           secondProject,
         })

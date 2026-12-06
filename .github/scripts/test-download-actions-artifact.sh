@@ -105,7 +105,7 @@ case "$url" in
     elif [[ "$TEST_CASE" == "current-wrong-event" ]]; then
       printf '{"head_sha":"target","event":"push"}'
     else
-      printf '{"head_branch":"feature/custom-workspace-openers","head_sha":"target","event":"pull_request"}'
+      printf '{"head_branch":"feature/custom-workspace-openers","head_sha":"target","event":"pull_request","created_at":"2026-12-05T17:56:00Z"}'
     fi
     ;;
   */runs/7/jobs*)
@@ -149,14 +149,16 @@ case "$url" in
     elif [[ "$TEST_CASE" == "wrong-sha" ]]; then
       printf '{"workflow_runs":[{"id":99,"head_sha":"wrong","event":"pull_request","status":"completed"}]}'
     elif [[ "$TEST_CASE" == producer-* ]]; then
-      printf '{"workflow_runs":[{"id":43,"head_sha":"target","event":"pull_request","status":"completed"},{"id":42,"head_sha":"target","event":"pull_request","status":"in_progress"}]}'
+      printf '{"workflow_runs":[{"id":43,"head_sha":"target","event":"pull_request","status":"completed","display_title":"E2E Tests · PR #5341 · synchronize","created_at":"2026-12-05T17:56:02Z"},{"id":42,"head_sha":"target","event":"pull_request","status":"in_progress"}]}'
     else
       printf '{"workflow_runs":[{"id":99,"head_sha":"wrong","event":"pull_request","status":"completed"},{"id":42,"head_sha":"target","event":"pull_request","status":"completed"},{"id":100,"head_sha":"target","event":"push","status":"completed"}]}'
     fi
     ;;
   */runs/43/jobs*)
     if [[ "$TEST_CASE" == "producer-failed" ]]; then
-      printf '{"jobs":[{"name":"%s","status":"completed","conclusion":"failure"}]}' "$TEST_PRODUCER_JOB"
+      printf '{"jobs":[{"name":"%s","status":"completed","conclusion":"failure","steps":[{"name":"Publish image","status":"completed","conclusion":"failure"}]}]}' "$TEST_PRODUCER_JOB"
+    elif [[ "$TEST_CASE" == producer-upload-failed ]]; then
+      printf '{"jobs":[{"name":"%s","status":"completed","conclusion":"failure","steps":[{"name":"Publish image","status":"completed","conclusion":"success"},{"name":"Upload artifact","status":"completed","conclusion":"failure"}]}]}' "$TEST_PRODUCER_JOB"
     else
       printf '{"jobs":[{"name":"%s","status":"completed","conclusion":"skipped"}]}' "$TEST_PRODUCER_JOB"
     fi
@@ -232,6 +234,32 @@ for artifact_spec in executor-e2e-binary:wegent-executor backend-rs-e2e-runtime:
   fi
   test ! -e "$destination/failed-producer/$binary"
   grep -Fq 'ended with failure' "$temp_dir/error"
+
+  probe_status=0
+  TEST_CASE=producer-failed ACTIONS_ARTIFACT_JOB="$TEST_PRODUCER_JOB" ACTIONS_ARTIFACT_PUBLISH_STEP='Publish image' \
+    ACTIONS_ARTIFACT_RUN_TITLE='E2E Tests · PR #5341 · synchronize' \
+    "$script_dir/download-actions-artifact.sh" --check-producer 2>"$temp_dir/producer-error" || probe_status=$?
+  test "$probe_status" -eq 42
+  grep -Fq 'in run 43 ended with failure' "$temp_dir/producer-error"
+  for probe_case in producer-skipped producer-upload-failed wrong-sha success; do
+    TEST_CASE="$probe_case" ACTIONS_ARTIFACT_JOB="$TEST_PRODUCER_JOB" \
+      ACTIONS_ARTIFACT_PUBLISH_STEP='Publish image' ACTIONS_ARTIFACT_RUN_TITLE='E2E Tests · PR #5341 · synchronize' \
+      "$script_dir/download-actions-artifact.sh" --check-producer
+  done
+  TEST_CASE=producer-failed ACTIONS_ARTIFACT_JOB="$TEST_PRODUCER_JOB" \
+    ACTIONS_ARTIFACT_PUBLISH_STEP='Publish image' ACTIONS_ARTIFACT_RUN_TITLE='E2E Tests · PR #5341 · reopened' \
+    "$script_dir/download-actions-artifact.sh" --check-producer
+  printf '#!/usr/bin/env bash\nexit 1\n' >"$temp_dir/bin/skopeo"
+  chmod 0755 "$temp_dir/bin/skopeo"
+  restore_status=0
+  TEST_CASE=producer-failed OCI_RUNTIME_WAIT_SECONDS=1800 \
+    OCI_RUNTIME_PRODUCER_JOB="$TEST_PRODUCER_JOB" OCI_RUNTIME_PRODUCER_STEP='Publish image' \
+    RUNTIME_HEAD_SHA=target RUNTIME_PRODUCER_RUN_TITLE='E2E Tests · PR #5341 · synchronize' \
+    timeout 10s "$script_dir/restore-oci-runtime-binary.sh" \
+    ghcr.io/example/runtime:test /app/executor "$destination/failed-oci" 2>"$temp_dir/oci-error" || restore_status=$?
+  test "$restore_status" -eq 1
+  grep -Fq 'in run 43 ended with failure' "$temp_dir/oci-error"
+  test ! -e "$destination/failed-oci"
 
   for failure_case in wrong-sha missing duplicate; do
     export TEST_CASE="$failure_case"

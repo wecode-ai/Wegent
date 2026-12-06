@@ -195,6 +195,27 @@ async function enterUnfinishedProjectTag(connectionEntry: string) {
   expect(await screen.findByTestId('stand-in-project-tags-draft-help')).toBeVisible()
 }
 
+test('an ordinary primary draft reconciles a cloud permission change before saving', () => {
+  const { settings, refresh, save, onSave } = openPrimaryProfile(false, 'rev-1')
+  const elevated = { permissionMode: 'full-access', commandApproval: 'automatic' } as const
+  const revoked = { permissionMode: 'read-only' } as const
+  refresh({ ...settings, primary: { ...settings.primary!, taskPermissions: elevated } })
+  fireEvent.change(screen.getByTestId('stand-in-preferences'), {
+    target: { value: 'Edited preferences' },
+  })
+  refresh({
+    ...settings,
+    cloudDefinitionRevision: 'rev-2',
+    primary: { ...settings.primary!, taskPermissions: revoked },
+  })
+
+  expect(save()).toMatchObject({ preferences: 'Edited preferences', taskPermissions: revoked })
+  expect(onSave).toHaveBeenCalledWith(
+    expect.objectContaining({ cloudDefinitionRevision: 'rev-2' }),
+    false
+  )
+})
+
 test('retrying settings requires discarding the profile draft separately from an unfinished project tag', async () => {
   const { settings, services } = personalStandInFixture()
   settings.primary = {

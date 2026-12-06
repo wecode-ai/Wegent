@@ -133,7 +133,7 @@ impl RuntimeWorkRpcHandler {
             .backend_connection_snapshot()?
             .filter(|value| !value.backend_url.is_empty() && !value.auth_token.is_empty())
             .ok_or_else(|| cloud_error("Connect to the cloud before using a cloud model"))?;
-        if Self::connected_runtime_user(&connection).await.ok() != Some(owner) {
+        if self.connected_runtime_user(&connection).await.ok() != Some(owner) {
             return Err(cloud_error(
                 "The cloud model account no longer matches the task owner",
             ));

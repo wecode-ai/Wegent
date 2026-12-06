@@ -527,6 +527,77 @@ fn restore_request_home_identity(request: &mut ExecutionRequest, link: &RuntimeT
     }
 }
 
+/// Bind a generic Codex follow-up to the backend Team Home that owns its thread.
+fn restore_bound_team_home(
+    request: &mut ExecutionRequest,
+    link: &RuntimeTaskLink,
+) -> Result<(), AppIpcError> {
+    let Some(team_id) = link.runtime_handle["wegentTeam"]["id"]
+        .as_u64()
+        .filter(|id| *id > 0)
+    else {
+        return Ok(());
+    };
+    if request.extra.get("team_id") != Some(&json!(0))
+        || !is_codex_runtime(&link.runtime)
+        || link.thread_id.is_none()
+    {
+        return Ok(());
+    }
+    let invalid_home = || {
+        AppIpcError::new(
+            "permission_denied",
+            "The saved Team Home does not match this conversation",
+        )
+    };
+    let saved = execution_request(&link.runtime_handle).ok_or_else(invalid_home)?;
+    let owner = runtime_owner::request_user_id(request);
+    if saved.extra.get("team_id") != Some(&json!(team_id))
+        || !owner.is_some_and(|id| id > 0 && Some(id) == runtime_owner::request_user_id(&saved))
+        || request.user_name != saved.user_name
+        || request.resolved_shell_type() != saved.resolved_shell_type()
+    {
+        return Err(invalid_home());
+    }
+    let home = crate::agents::instance_home::request_home(&saved)
+        .filter(|home| home.is_absolute())
+        .ok_or_else(invalid_home)?;
+    let saved_bot = saved
+        .bot
+        .as_array()
+        .and_then(|bots| bots.first())
+        .unwrap_or(&saved.bot);
+    let target = if request.bot.is_array() {
+        request.bot.get_mut(0)
+    } else {
+        Some(&mut request.bot)
+    }
+    .filter(|bot| bot.get("id") == Some(&json!(0)))
+    .ok_or_else(invalid_home)?;
+    if let Some(id) = saved_bot.get("id") {
+        target["id"] = id.clone();
+    }
+    request.team_namespace = saved.team_namespace.clone();
+    request.extra.insert("team_id".into(), json!(team_id));
+    request
+        .extra
+        .insert("team_name".into(), saved.extra["team_name"].clone());
+    if saved
+        .extra
+        .get("collaboration_model")
+        .and_then(Value::as_str)
+        == Some("pipeline")
+    {
+        request
+            .extra
+            .insert("collaboration_model".into(), json!("pipeline"));
+    }
+    if crate::agents::instance_home::request_home(request) != Some(home) {
+        return Err(invalid_home());
+    }
+    Ok(())
+}
+
 fn runtime_event_request_from_link(link: &RuntimeTaskLink) -> ExecutionRequest {
     let mut request = link
         .runtime_handle
@@ -610,6 +681,21 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
     }
     redact_execution_profile_secrets(&mut persisted.bot);
     redact_execution_profile_secrets(&mut persisted.model_config);
+    // Output budgets are numeric model settings, even though their names contain "token".
+    for field in ["max_output_tokens", "maxOutputTokens"] {
+        if let Some(limit) = request
+            .model_config
+            .get(field)
+            .and_then(|value| {
+                value
+                    .as_u64()
+                    .or_else(|| value.as_str()?.trim().parse().ok())
+            })
+            .filter(|limit| *limit > 0)
+        {
+            persisted.model_config[field] = json!(limit);
+        }
+    }
     for server in &mut persisted.mcp_servers {
         redact_execution_profile_secrets(server);
     }
@@ -761,7 +847,12 @@ mod stand_in_request_snapshot_tests {
             task_id: "work".into(),
             subtask_id: "transient-subtask".into(),
             auth_token: Some("SYNTHETIC_SECRET".into()),
-            model_config: json!({"model_id":"model","api_key":"SYNTHETIC_SECRET"}),
+            model_config: json!({
+                "model_id":"model",
+                "api_key":"SYNTHETIC_SECRET",
+                "max_output_tokens":16384,
+                "maxOutputTokens":"SYNTHETIC_SECRET",
+            }),
             ..Default::default()
         };
         let fields = json!({"user_id":7,"runtime_command_id":"command-1", "client_user_message_id":"message-1",
@@ -799,6 +890,8 @@ mod stand_in_request_snapshot_tests {
         assert!(execution.get("standInManualConfirmation").is_none());
         assert!(execution.get("runtime_command_input").is_none());
         assert_eq!(execution["subtask_id"], "");
+        assert_eq!(execution["model_config"]["max_output_tokens"], 16_384);
+        assert!(execution["model_config"].get("maxOutputTokens").is_none());
         assert!(!saved.to_string().contains("SYNTHETIC_SECRET"));
     }
 }

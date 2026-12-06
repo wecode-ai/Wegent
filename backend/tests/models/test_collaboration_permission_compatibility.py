@@ -109,8 +109,9 @@ def test_cp01_cp05_legacy_writer_is_readable_without_data_rewrite(test_db, scope
     ]
     statements = []
 
-    def capture(_connection, _cursor, statement, _parameters, _context, _many):
-        statements.append(statement)
+    def capture(_connection, _cursor, _statement, _parameters, context, _many):
+        compiled = context.compiled
+        statements.append(compiled is not None and compiled.statement.is_select)
 
     event.listen(test_db.bind, "before_cursor_execute", capture)
     try:
@@ -123,9 +124,7 @@ def test_cp01_cp05_legacy_writer_is_readable_without_data_rewrite(test_db, scope
         assert legacy.membership_mode == "inherit"
     finally:
         event.remove(test_db.bind, "before_cursor_execute", capture)
-    assert all(
-        statement.lstrip().upper().startswith("SELECT") for statement in statements
-    )
+    assert statements and all(statements)
     assert [
         dict(row)
         for row in test_db.execute(select(ResourceMember.__table__)).mappings()

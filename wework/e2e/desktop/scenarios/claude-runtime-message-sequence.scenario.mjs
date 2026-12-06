@@ -9,6 +9,7 @@ import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_DEVICE_ID,
+  CLOUD_ONLY,
   CLOUD_PUBLIC_MODEL_NAME,
   CLOUD_PUBLIC_MODEL_OPTIONS,
 } from '../modules/shared.mjs'
@@ -22,16 +23,19 @@ const marker = (location, name) => `WEWORK_CLAUDE_SEQUENCE_${location}_${name}`
 export async function createDesktopScenario({ workspacePath }) {
   const claudeBinary = process.env.CLAUDE_BINARY_PATH || CLAUDE_BINARY
   await access(claudeBinary, constants.X_OK)
-  const remoteFirst = Promise.withResolvers()
-  const releaseRemoteFirst = Promise.withResolvers()
-  const observed = { LOCAL: [], CLOUD: [] }
+  const location = CLOUD_ONLY ? 'CLOUD' : 'LOCAL'
+  const state = {
+    firstStarted: Promise.withResolvers(),
+    releaseFirst: Promise.withResolvers(),
+    observed: [],
+  }
   let cloud
   let responseCount = 0
 
   return {
     claudeBinary,
-    requiresCloudEnvironment: true,
-    requiresNativeCloudAuthorization: true,
+    requiresCloudEnvironment: CLOUD_ONLY,
+    requiresNativeCloudAuthorization: CLOUD_ONLY,
     appEnvironment: { CLAUDE_BINARY_PATH: claudeBinary },
 
     setCloudEnvironment(value) {
@@ -44,9 +48,8 @@ export async function createDesktopScenario({ workspacePath }) {
       }
       const body = await readRequestBody(request)
       const input = JSON.stringify(body.input)
-      const location = ['LOCAL', 'CLOUD'].find(value => input.includes(marker(value, 'FIRST')))
       const responseId = `claude-message-sequence-${++responseCount}`
-      if (!location) {
+      if (!input.includes(marker(location, 'FIRST'))) {
         writeText(response, responseId, '')
         return true
       }
@@ -55,11 +58,11 @@ export async function createDesktopScenario({ workspacePath }) {
       if (last) {
         assert.ok(input.includes(marker(location, 'FIRST_DONE')), 'The next message lost context')
       }
-      observed[location].push(last ? 'LAST' : 'FIRST')
-      if (location === 'CLOUD' && !last) {
-        remoteFirst.resolve()
+      state.observed.push(last ? 'LAST' : 'FIRST')
+      if (!last) {
+        state.firstStarted.resolve()
         await Promise.race([
-          releaseRemoteFirst.promise,
+          state.releaseFirst.promise,
           new Promise(resolve => response.once('close', resolve)),
         ])
         if (response.destroyed) return true
@@ -68,74 +71,92 @@ export async function createDesktopScenario({ workspacePath }) {
       return true
     },
 
-    async verify(control) {
-      await ensureExperimentalFeaturesEnabled(control)
-      await control.command('setLocalHarnessExecutablePaths', 'body', {
-        value: JSON.stringify({ claude_code: claudeBinary }),
-      })
-      await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
-      const pane = selector => `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="${selector}"]`
-      await control.command('clickWhenEnabled', pane('workbench-harness-selector'))
-      await control.command(
-        'clickWhenEnabled',
-        '[data-testid="workbench-harness-option-claude_code"]'
-      )
-      await control.command('clickWhenEnabled', pane('workbench-harness-model-selector'))
-      await control.command(
-        'clickDescendantInElementWithText',
-        '[data-testid^="workbench-harness-model-option-claude_code-"]',
-        { text: 'Desktop E2E DeepSeek Pro Vision Main', target: 'span', timeoutMs: TIMEOUT_MS }
-      )
-      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: marker('LOCAL', 'FIRST') })
-      await control.command('clickWhenEnabled', pane('composer-message-sequence'))
-      await control.command('clickWhenEnabled', '[data-testid="sequence-add"]')
-      await control.command('fill', '[data-testid="sequence-content-2"]', {
-        value: marker('LOCAL', 'LAST'),
-      })
-      await control.command('clickWhenEnabled', '[data-testid="sequence-submit"]')
-      await control.command('waitFor', '[data-testid="message-assistant"]', {
-        text: marker('LOCAL', 'LAST_DONE'),
-        timeoutMs: TIMEOUT_MS,
-      })
-      const idle = await waitForWorkbenchDebugState(
-        control,
-        snapshot =>
-          snapshot.workbench?.currentRuntimeTask && snapshot.pane?.status?.isBusy === false,
-        'The local Claude message group did not settle'
-      )
-      await waitForValue(
-        () =>
-          requestExecutor(
-            control,
-            'runtime.tasks.sequence.get',
-            { address: idle.workbench.currentRuntimeTask },
-            6_000
-          ),
-        value => value.steps.length === 0 && value.stopReason === null,
-        'The local Claude queue did not commit the last turn',
-        6_000
-      )
-      assert.deepEqual(observed.LOCAL, ['FIRST', 'LAST'])
+    verify(control) {
+      return CLOUD_ONLY ? verifyCloudQueue() : verifyLocalQueue(control)
+    },
+  }
 
-      const request = async (path, body) => {
-        const response = await fetch(`${cloud.backendUrl}/api/runtime-work/${path}`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${cloud.authToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(12_000),
+  async function verifyLocalQueue(control) {
+    await ensureExperimentalFeaturesEnabled(control)
+    await control.command('setLocalHarnessExecutablePaths', 'body', {
+      value: JSON.stringify({ claude_code: claudeBinary }),
+    })
+    await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
+    const pane = selector => `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="${selector}"]`
+    await control.command('clickWhenEnabled', pane('workbench-harness-selector'))
+    await control.command(
+      'clickWhenEnabled',
+      '[data-testid="workbench-harness-option-claude_code"]'
+    )
+    await control.command('clickWhenEnabled', pane('workbench-harness-model-selector'))
+    await control.command(
+      'clickDescendantInElementWithText',
+      '[data-testid^="workbench-harness-model-option-claude_code-"]',
+      { text: 'Desktop E2E DeepSeek Pro Vision Main', target: 'span', timeoutMs: TIMEOUT_MS }
+    )
+    return verifyEditableQueue(location, state, {
+      async start() {
+        await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
+          value: marker(location, 'FIRST'),
         })
-        const result = await response.json()
-        assert.ok(response.ok, `Cloud runtime ${path}: ${JSON.stringify(result)}`)
-        return result
-      }
-      const first = { id: randomUUID(), mode: 'normal', content: marker('CLOUD', 'FIRST') }
-      const last = { id: randomUUID(), mode: 'normal', content: marker('CLOUD', 'ORIGINAL_LAST') }
-      const batch = { id: randomUUID(), steps: [first, last] }
-      let controlQueue
-      try {
+        await control.command('clickWhenEnabled', pane('composer-message-sequence'))
+        await control.command('clickWhenEnabled', '[data-testid="sequence-add"]')
+        await control.command('fill', '[data-testid="sequence-content-2"]', {
+          value: marker(location, 'ORIGINAL_LAST'),
+        })
+        await control.command('clickWhenEnabled', '[data-testid="sequence-submit"]')
+        const active = await waitForWorkbenchDebugState(
+          control,
+          snapshot => snapshot.workbench?.currentRuntimeTask && snapshot.pane?.status?.isBusy,
+          'The local Claude message group did not expose its active task'
+        )
+        const address = active.workbench.currentRuntimeTask
+        return {
+          controlQueue: ({ action, ...payload }) =>
+            requestExecutor(
+              control,
+              `runtime.tasks.sequence.${action}`,
+              { address, ...payload },
+              6_000
+            ),
+        }
+      },
+      async verifyRenderedCompletion() {
+        await control.command('waitFor', '[data-testid="message-assistant"]', {
+          text: marker(location, 'LAST_DONE'),
+          timeoutMs: TIMEOUT_MS,
+        })
+        await waitForWorkbenchDebugState(
+          control,
+          snapshot =>
+            snapshot.workbench?.currentRuntimeTask && snapshot.pane?.status?.isBusy === false,
+          'The local Claude message group did not settle'
+        )
+      },
+      settlementTimeoutMs: 6_000,
+    })
+  }
+
+  function verifyCloudQueue() {
+    const request = async (path, body) => {
+      const response = await fetch(`${cloud.backendUrl}/api/runtime-work/${path}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cloud.authToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(12_000),
+      })
+      const result = await response.json()
+      assert.ok(response.ok, `Cloud runtime ${path}: ${JSON.stringify(result)}`)
+      return result
+    }
+    const first = { id: randomUUID(), mode: 'normal', content: marker(location, 'FIRST') }
+    const last = { id: randomUUID(), mode: 'normal', content: marker(location, 'ORIGINAL_LAST') }
+    const batch = { id: randomUUID(), steps: [first, last] }
+    return verifyEditableQueue(location, state, {
+      async start() {
         const created = await request('create', {
           schemaVersion: 3,
           deviceId: CLOUD_DEVICE_ID,
@@ -155,33 +176,57 @@ export async function createDesktopScenario({ workspacePath }) {
           taskId: created.taskId,
           workspacePath: created.workspacePath,
         }
-        controlQueue = operation => request('sequence', { address, ...operation })
-        await withTimeout(remoteFirst.promise, TIMEOUT_MS, 'The cloud Claude turn did not start')
-        const pending = await controlQueue({ action: 'get' })
-        assert.equal(pending.started, true)
-        assert.deepEqual(
-          pending.steps.map(step => step.id),
-          [first.id, last.id]
-        )
-        assert.deepEqual(observed.CLOUD, ['FIRST'])
-        const change = {
-          action: 'edit',
-          step: { ...last, content: marker('CLOUD', 'LAST') },
+        assert.equal(address.deviceId, CLOUD_DEVICE_ID)
+        return {
+          controlQueue: operation => request('sequence', { address, ...operation }),
+          expectedIds: [first.id, last.id],
         }
-        const edited = await controlQueue({ action: 'change', revision: pending.revision, change })
-        assert.equal(edited.accepted, true)
-        const stale = await controlQueue({ action: 'change', revision: pending.revision, change })
-        assert.equal(stale.code, 'message_sequence_stale')
-      } finally {
-        releaseRemoteFirst.resolve()
-      }
-      await waitForValue(
-        () => controlQueue({ action: 'get' }),
-        value => value.steps.length === 0 && value.stopReason === null,
-        'The cloud Claude queue did not advance the edited message',
-        TIMEOUT_MS
-      )
-      assert.deepEqual(observed.CLOUD, ['FIRST', 'LAST'])
-    },
+      },
+    })
   }
+}
+
+async function verifyEditableQueue(
+  location,
+  state,
+  { start, verifyRenderedCompletion, settlementTimeoutMs = TIMEOUT_MS }
+) {
+  let controlQueue
+  try {
+    const queue = await start()
+    controlQueue = queue.controlQueue
+    await withTimeout(
+      state.firstStarted.promise,
+      TIMEOUT_MS,
+      `The ${location} Claude turn did not start`
+    )
+    const pending = await controlQueue({ action: 'get' })
+    assert.equal(pending.started, true)
+    assert.deepEqual(
+      pending.steps.map(step => step.content),
+      [marker(location, 'FIRST'), marker(location, 'ORIGINAL_LAST')]
+    )
+    const ids = pending.steps.map(step => step.id)
+    if (queue.expectedIds) assert.deepEqual(ids, queue.expectedIds)
+    assert.equal(new Set(ids).size, 2)
+    assert.deepEqual(state.observed, ['FIRST'])
+    const change = {
+      action: 'edit',
+      step: { ...pending.steps[1], content: marker(location, 'LAST') },
+    }
+    const edited = await controlQueue({ action: 'change', revision: pending.revision, change })
+    assert.equal(edited.accepted, true)
+    const stale = await controlQueue({ action: 'change', revision: pending.revision, change })
+    assert.equal(stale.code, 'message_sequence_stale')
+  } finally {
+    state.releaseFirst.resolve()
+  }
+  await verifyRenderedCompletion?.()
+  await waitForValue(
+    () => controlQueue({ action: 'get' }),
+    value => value.steps.length === 0 && value.stopReason === null,
+    `The ${location} Claude queue did not advance the edited message`,
+    settlementTimeoutMs
+  )
+  assert.deepEqual(state.observed, ['FIRST', 'LAST'])
 }

@@ -53,7 +53,8 @@ classify_workbench_path() {
       select_target "cloud:stand-in-permissions"
       return
       ;;
-    wework/e2e/desktop/modules/workspace-agent-setup.mjs)
+    wework/e2e/desktop/modules/workspace-agent-setup.mjs | \
+      wework/e2e/desktop/modules/issue-execution-activity-order.mjs)
       select_target "core:collaboration-local-agent-dispatch"
       select_target "core:collaboration-remote-agent-dispatch"
       return
@@ -65,6 +66,7 @@ classify_workbench_path() {
       return
       ;;
     wework/e2e/desktop/scenarios/collaboration-remote-agent-dispatch.scenario.mjs | \
+      wework/e2e/desktop/modules/queued-issue-delegation-revocation.mjs | \
       wework/e2e/desktop/modules/unconfigured-issue-archive.mjs | \
       wework/e2e/desktop/modules/dispatch-issue-boundary.mjs)
       select_target "core:collaboration-remote-agent-dispatch"
@@ -309,11 +311,13 @@ classify_workbench_path() {
       return
       ;;
     wework/e2e/desktop/scenarios/runtime-input-answer-persistence.scenario.mjs | \
+      wework/e2e/desktop/modules/runtime-input-answer-transport.mjs | \
       wework/e2e/desktop/scenarios/consecutive-questions.scenario.mjs | \
       wework/e2e/desktop/modules/interaction-draft-windows.mjs | \
       wework/e2e/desktop/modules/native-reply-recovery.mjs | \
       wework/e2e/desktop/modules/pending-interactions-tab.mjs)
       select_target "core:runtime-input-answer-persistence"
+      select_target "cloud:conversation-state"
       return
       ;;
 
@@ -458,13 +462,8 @@ classify_workbench_path() {
       return
       ;;
 
-    # Runtime queue orchestration has an independently bootstrapped checkpoint.
     wework/e2e/desktop/scenarios/workbench-control.scenario.mjs)
       select_catalog_path_targets "$path"
-      return
-      ;;
-    wework/e2e/desktop/scenarios/runtime-task-queue.scenario.mjs)
-      select_target "core:runtime-task-queue"
       return
       ;;
     wework/e2e/desktop/scenarios/codex-invalid-launch-cwd.scenario.mjs | \

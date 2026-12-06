@@ -78,8 +78,11 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "modelSelection",
     "model_selection",
     "origin",
+    "personalRuntimeControl",
+    "personalRuntimeControlScope",
     super::stand_in_task_permissions::TASK_PERMISSIONS,
     super::stand_in_task_permissions::TASK_PERMISSION_REVISION,
+    "standInTaskPermissionsAccount",
     "standInOwnerRequest",
     OWNER_STOPPED_THROUGH,
     "standInResult",
@@ -1690,6 +1693,34 @@ impl RuntimeWorkStore {
         Ok(index.tasks.get(task_id).map(read))
     }
 
+    // The caller has already refreshed the index outside the native writer.
+    // Recheck freshness under the store locks before inspecting the selected task.
+    pub(super) fn try_read_current_task<T>(
+        &self,
+        local_task_id: &str,
+        read: impl FnOnce(&RuntimeTaskLink) -> T,
+    ) -> io::Result<Option<T>> {
+        fn unavailable<T>(error: std::sync::TryLockError<T>) -> io::Error {
+            match error {
+                std::sync::TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),
+                std::sync::TryLockError::Poisoned(_) => {
+                    io::Error::other("Runtime index lock poisoned")
+                }
+            }
+        }
+        let _write = self.write_lock.try_lock().map_err(unavailable)?;
+        let index = self.index.try_lock().map_err(unavailable)?;
+        let file = self.index_file.try_lock().map_err(unavailable)?;
+        let signature = index_file_signature(&self.index_path);
+        if file.signature != signature {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if signature.is_none() || !file.readable {
+            return Ok(None);
+        }
+        Ok(index.tasks.get(local_task_id).map(read))
+    }
+
     pub(super) fn read_retained_task<T>(
         &self,
         local_task_id: &str,
@@ -2622,10 +2653,24 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> io::Result<Option<RuntimeTaskLink>> {
+        self.try_update_task_with_issue_binding(local_task_id, None, updater)
+    }
+
+    pub(super) fn try_update_task_with_issue_binding(
+        &self,
+        local_task_id: &str,
+        issue_identity: Option<&str>,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> io::Result<Option<RuntimeTaskLink>> {
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
         let _write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
         self.refresh_index_with_write_lock(true);
         let mut index = self.index.lock().map_err(|_| poisoned())?;
+        if issue_identity.is_some_and(|identity| {
+            index.issue_conversations.get(identity).map(String::as_str) != Some(local_task_id)
+        }) {
+            return Ok(None);
+        }
         if self.persistence_unavailable {
             return Err(io::Error::other("Runtime work persistence is unavailable"));
         }

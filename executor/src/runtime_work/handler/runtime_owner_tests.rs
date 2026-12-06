@@ -7,14 +7,73 @@ use axum::{
 };
 
 #[tokio::test]
+async fn desktop_session_identity_is_cached_for_the_verified_backend_and_bearer() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let router = Router::new().route(
+            "/api/users/me",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer desktop-session");
+                Json(json!({"id": 7}))
+            }),
+        );
+        axum::serve(listener, router).await.unwrap();
+    });
+    let handler = RuntimeWorkRpcHandler::new("authenticated-desktop", "unused");
+    let connection = |backend: String, user| ConnectionConfig {
+        backend_url: backend,
+        auth_token: "desktop-session".to_owned(),
+        authenticated_user_id: Some(user),
+        ..Default::default()
+    };
+    *handler.backend_connection.lock().unwrap() = Some(connection(backend_url.clone(), 8));
+    assert_eq!(
+        handler.verified_desktop_session().await.unwrap_err().code,
+        "permission_denied"
+    );
+    *handler.backend_connection.lock().unwrap() = Some(connection(backend_url.clone(), 7));
+    assert_eq!(
+        handler
+            .verified_desktop_session()
+            .await
+            .unwrap()
+            .unwrap()
+            .authenticated_user_id,
+        Some(7)
+    );
+
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+    assert!(handler.verified_desktop_session().await.unwrap().is_some());
+    handler
+        .backend_connection
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .auth_token = "replacement-session".into();
+    assert!(handler.verified_desktop_session().await.is_err());
+    *handler.backend_connection.lock().unwrap() = None;
+    assert!(handler.verified_desktop_session().await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn runtime_owner_uses_the_credential_route_and_rejects_a_different_owner() {
+    let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let deny_request = denied.clone();
     let router = Router::new().route(
         "/api/devices/runtime-owner",
-        get(|headers: HeaderMap| async move {
-            if headers["authorization"] == "Bearer wg-remote-key" {
-                (StatusCode::OK, Json(json!({"id": 7})))
-            } else {
-                (StatusCode::UNAUTHORIZED, Json(json!({})))
+        get(move |headers: HeaderMap| {
+            let deny_request = deny_request.clone();
+            async move {
+                if headers["authorization"] == "Bearer wg-remote-key"
+                    && !deny_request.load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    (StatusCode::OK, Json(json!({"id": 7})))
+                } else {
+                    (StatusCode::UNAUTHORIZED, Json(json!({})))
+                }
             }
         }),
     );
@@ -33,11 +92,34 @@ async fn runtime_owner_uses_the_credential_route_and_rejects_a_different_owner()
     let owner = json!({"userId": 7});
 
     assert_eq!(handler.connection_service_owner().await.unwrap(), 7);
+    let verified = connection.lock().unwrap().clone().unwrap();
+    assert_eq!(
+        cached_connection_owner(&handler.verified_connection_owner, &verified),
+        Some(Some(7))
+    );
+    assert_eq!(
+        handler.verified_grant_connection().await.unwrap().unwrap(),
+        verified
+    );
+    assert!(handler.verified_desktop_session().await.unwrap().is_none());
     handler.verify_runtime_user(&owner).await.unwrap();
     for payload in [json!({"userId": 8}), json!({})] {
         let error = handler.verify_runtime_user(&payload).await.unwrap_err();
         assert_eq!(error.code, "permission_denied");
     }
+    denied.store(true, std::sync::atomic::Ordering::Relaxed);
+    let error = handler.verify_runtime_user(&owner).await.unwrap_err();
+    assert_eq!(error.code, "cloud_request_failed");
+    assert!(error.message.contains("401"));
+    assert_eq!(
+        cached_connection_owner(&handler.verified_connection_owner, &verified),
+        Some(None)
+    );
+    assert_eq!(
+        handler.verified_grant_connection().await.unwrap_err().code,
+        "permission_denied"
+    );
+    denied.store(false, std::sync::atomic::Ordering::Relaxed);
     connection.lock().unwrap().as_mut().unwrap().auth_token = "wg-revoked".into();
     let error = handler.verify_runtime_user(&owner).await.unwrap_err();
     assert_eq!(error.code, "cloud_request_failed");
@@ -48,6 +130,29 @@ async fn runtime_owner_uses_the_credential_route_and_rejects_a_different_owner()
         .unwrap_err()
         .message
         .contains("401"));
+    assert_eq!(
+        handler.verified_grant_connection().await.unwrap_err().code,
+        "permission_denied"
+    );
+    let revoked = connection.lock().unwrap().clone().unwrap();
+    assert_eq!(
+        cached_connection_owner(&handler.verified_connection_owner, &revoked),
+        Some(None)
+    );
+    let mismatched = ConnectionConfig {
+        auth_token: "wg-remote-key".into(),
+        authenticated_user_id: Some(8),
+        ..revoked
+    };
+    *connection.lock().unwrap() = Some(mismatched.clone());
+    assert_eq!(
+        handler.verified_grant_connection().await.unwrap_err().code,
+        "permission_denied"
+    );
+    assert_eq!(
+        cached_connection_owner(&handler.verified_connection_owner, &mismatched),
+        Some(None)
+    );
 
     {
         let mut snapshot = connection.lock().unwrap();
@@ -95,6 +200,7 @@ async fn standalone_session_initializes_an_owner_for_offline_event_processing() 
         backend_connection: Arc::new(Mutex::new(Some(ConnectionConfig {
             backend_url: format!("http://{}", listener.local_addr().unwrap()),
             auth_token: "standalone-session".into(),
+            authenticated_user_id: Some(8),
             ..Default::default()
         }))),
         ..RuntimeWorkRpcHandler::new("remote-device", "unused")

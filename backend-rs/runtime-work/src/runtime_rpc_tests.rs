@@ -93,7 +93,21 @@ fn submitted_interface_is_bound_to_the_authenticated_runtime_command() {
         json!({
             "kind":"submitted_interface", "actorUserId":23, "deviceId":"runner",
             "taskId":"existing-task", "commandId":"existing-command", "modelConfig":config,
+            "generatedCommandId":false,
         })
+    );
+    let pending = json!({"executionRequest":{"user_id":23,"model_config":config},
+        "address":{"taskId":"existing-task"},"clientUserMessageId":"owner-input"});
+    let envelope = runtime_request_envelope("runtime.tasks.send", pending.clone(), 23, "runner")
+        .expect("the executor assigns the send command");
+    assert_eq!(envelope["modelBinding"]["generatedCommandId"], true);
+    assert_eq!(
+        envelope["modelBinding"]["commandId"],
+        envelope["payload"]["commandId"]
+    );
+    assert_eq!(
+        envelope["payload"]["clientUserMessageId"],
+        pending["clientUserMessageId"]
     );
     let create = runtime_request_envelope(
         "runtime.tasks.create",
@@ -102,6 +116,7 @@ fn submitted_interface_is_bound_to_the_authenticated_runtime_command() {
         "runner",
     )
     .expect("task and command IDs are generated for creation");
+    assert_eq!(create["modelBinding"]["generatedCommandId"], true);
     assert!(
         create["payload"]["taskId"]
             .as_str()

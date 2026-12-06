@@ -273,7 +273,7 @@ impl RuntimeWorkRpcHandler {
         let Some(connection) = self.backend_connection_snapshot()? else {
             return Ok(());
         };
-        let Ok(owner) = Self::connected_runtime_user(&connection).await else {
+        let Ok(owner) = self.connected_runtime_user(&connection).await else {
             return Ok(());
         };
         self.queue_assignment_runtime_states(&connection.backend_url, owner, &store)?;

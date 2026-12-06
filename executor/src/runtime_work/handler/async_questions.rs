@@ -366,7 +366,7 @@ impl RuntimeWorkRpcHandler {
                         if report["backendUrl"].as_str() != Some(connection.backend_url.trim_end_matches('/')) {
                             return Err("Question Backend identity changed".into());
                         }
-                        let owner = Self::connected_runtime_user(&connection).await.map_err(|error| error.message)?;
+                        let owner = handler.connected_runtime_user(&connection).await.map_err(|error| error.message)?;
                         if report["userId"].as_i64() != Some(owner) {
                             return Err("Question account scope changed".into());
                         }

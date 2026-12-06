@@ -131,6 +131,9 @@ async function startMysqlServer(logPath) {
     `--port=${port}`,
     '--mysqlx=0',
     '--performance-schema=ON',
+    // Keep clause data for wide ORM queries in the resource-budget archive.
+    '--max-digest-length=4096',
+    '--performance-schema-max-digest-length=4096',
     '--skip-log-bin',
     '--max-connections=64',
     '--innodb-buffer-pool-size=64M',
@@ -373,6 +376,7 @@ class RealCloudEnvironment {
     claudeBinary,
     codexBinary,
     validateExecutorLaunch,
+    executorTraceEnvironment = {},
     initialExecutorLatestVersion,
     managedCloudIdentity = false,
     modelServerUrl,
@@ -385,6 +389,7 @@ class RealCloudEnvironment {
     this.claudeBinary = claudeBinary
     this.codexBinary = codexBinary
     this.validateExecutorLaunch = validateExecutorLaunch
+    this.executorTraceEnvironment = executorTraceEnvironment
     this.initialExecutorLatestVersion = initialExecutorLatestVersion
     this.managedCloudIdentity = managedCloudIdentity
     this.cloudLifecycle = SELECTED_DESKTOP_SEGMENT === 'cloud-device-lifecycle'
@@ -669,11 +674,12 @@ class RealCloudEnvironment {
         operation: 'query',
         // MySQL bug 35239372 exposes discarded digest slots through this index.
         sql: `SELECT DIGEST AS digest, DIGEST_TEXT AS statementPattern, COUNT_STAR AS statements,
-                     SUM_ROWS_EXAMINED AS rowsExamined, FIRST_SEEN AS firstSeen, LAST_SEEN AS lastSeen
+                     SUM_ROWS_EXAMINED AS rowsExamined, SUM_SELECT_SCAN AS firstTableFullScans,
+                     FIRST_SEEN AS firstSeen, LAST_SEEN AS lastSeen
               FROM performance_schema.events_statements_summary_by_digest IGNORE INDEX (SCHEMA_NAME)
               WHERE SCHEMA_NAME = %s AND DIGEST IS NOT NULL
               UNION ALL
-              SELECT NULL, NULL, VARIABLE_VALUE, 0, NULL, NULL
+              SELECT NULL, NULL, VARIABLE_VALUE, 0, 0, NULL, NULL
               FROM performance_schema.global_status
               WHERE VARIABLE_NAME = 'Performance_schema_digest_lost'
                 AND EXISTS (SELECT 1 FROM performance_schema.setup_consumers
@@ -706,6 +712,7 @@ class RealCloudEnvironment {
             lastSeen: row.lastSeen,
             statements: Number(row.statements),
             rowsExamined: Number(row.rowsExamined),
+            firstTableFullScans: Number(row.firstTableFullScans),
           })),
       },
       redis: parseRedisUsage(info, ++this.resourceSamples),
@@ -950,6 +957,7 @@ class RealCloudEnvironment {
   }) {
     const environment = {
       ...process.env,
+      ...this.executorTraceEnvironment,
       ...(this.claudeBinary ? { CLAUDE_BINARY_PATH: this.claudeBinary } : {}),
       ...(this.validateExecutorLaunch ? { WEGENT_INHERIT_PROCESS_ENVIRONMENT: '1' } : {}),
       CODEX_BIN: this.codexBinary,
@@ -1493,7 +1501,7 @@ class RealCloudEnvironment {
       .find(task => task.taskId === taskId)
   }
 
-  async updateRuntimeSettings(maxConcurrentTasks, deviceId = CLOUD_DEVICE_ID) {
+  async updateRuntimeSettings(settings, deviceId = CLOUD_DEVICE_ID) {
     return fetchJson(
       `${this.backendUrl}/api/devices/${encodeURIComponent(deviceId)}/runtime-settings`,
       {
@@ -1502,7 +1510,7 @@ class RealCloudEnvironment {
           Authorization: `Bearer ${this.authToken}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ max_concurrent_tasks: maxConcurrentTasks }),
+        body: JSON.stringify(settings),
       }
     )
   }
@@ -1574,7 +1582,8 @@ class RealCloudEnvironment {
   async restartCloudExecutor({ beforeSpawn, version, shutdown } = {}) {
     assert.ok(this.remoteExecutorEnv, 'The cloud Executor environment is not initialized')
     const previousDevice = await this.device(CLOUD_DEVICE_ID)
-    const previousInstanceId = previousDevice?.runtime_instance_id
+    assert.ok(previousDevice, 'The cloud Executor is not registered')
+    const previousInstanceId = previousDevice.runtime_instance_id
     const previousLog = await readFile(this.remoteExecutorLogPath, 'utf8').catch(() => '')
     if (shutdown === 'forced') {
       // Codex owns a separate process group. Freeze its stdin reader before
@@ -1970,23 +1979,33 @@ class RealCloudEnvironment {
   }
 
   async waitForDeviceStatus(deviceId, expectedStatus, logPath) {
-    const startedAt = Date.now()
-    while (Date.now() - startedAt < WORKBENCH_READY_TIMEOUT_MS) {
+    const deadline = Date.now() + WORKBENCH_READY_TIMEOUT_MS
+    let interval = 250
+    let lastStatus
+    while (Date.now() < deadline) {
       try {
         const response = await fetch(`${this.backendUrl}/api/devices`, {
           headers: { Authorization: `Bearer ${this.authToken}` },
+          signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
         })
         if (response.ok) {
           const devices = await response.json()
           const device = devices.items?.find(item => item.device_id === deviceId)
-          if (device?.status === expectedStatus) return device
+          lastStatus = device?.status
+          if (lastStatus === expectedStatus) return device
         }
       } catch {
         // The backend may briefly reset a readiness connection while executors register.
       }
-      await new Promise(resolvePromise => setTimeout(resolvePromise, 250))
+      const remaining = deadline - Date.now()
+      if (remaining > 0) {
+        await new Promise(resolve => setTimeout(resolve, Math.min(interval, remaining)))
+        interval = Math.min(interval * 2, 2000)
+      }
     }
-    throw new Error(`Real ${deviceId} executor did not reach ${expectedStatus}; see ${logPath}`)
+    throw new Error(
+      `Real ${deviceId} executor did not reach ${expectedStatus} (last status: ${lastStatus ?? 'unavailable'}); see ${logPath}`
+    )
   }
 
   async stopRemoteDockerExecutorAndWaitOffline() {

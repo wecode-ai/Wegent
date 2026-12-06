@@ -138,6 +138,11 @@ export async function waitForCompletedRuntimeTaskThread(control, taskId, timeout
 }
 
 export async function waitForCompletedOwnerTaskThread(readTask, taskId, timeoutMs) {
+  const { threadId } = await waitForCompletedOwnerTask(readTask, taskId, timeoutMs)
+  return threadId
+}
+
+export async function waitForCompletedOwnerTask(readTask, taskId, timeoutMs) {
   const task = await waitForOwnerTask(
     readTask,
     taskId,
@@ -149,7 +154,7 @@ export async function waitForCompletedOwnerTaskThread(readTask, taskId, timeoutM
     `The owning executor did not expose a completed Codex thread for task ${taskId} within ${timeoutMs}ms`,
     timeoutMs
   )
-  return task.threadId.trim()
+  return { task, threadId: task.threadId.trim() }
 }
 
 export function waitForRunningRuntimeTask(readTask, taskId, timeoutMs) {

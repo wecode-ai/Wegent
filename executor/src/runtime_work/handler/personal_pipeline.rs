@@ -455,10 +455,10 @@ impl RuntimeWorkRpcHandler {
         if let Some(id) = claim_id {
             state["claimId"] = json!(id);
         }
-        state["useSavedPermissions"] = json!(
-            StandInPermissionSource::from_queued_request(request)
-                != StandInPermissionSource::SourcePolicy
-        );
+        state["useSavedPermissions"] = match StandInPermissionSource::from_queued_request(request) {
+            StandInPermissionSource::OwnerTurn => Value::Bool(true),
+            source => source.queued_value().unwrap_or(Value::Bool(false)),
+        };
         self.bind_pipeline_acp_stage(request, &mut state)?;
         turn.runtime = stage_request(request, &state)?;
         self.store
@@ -665,7 +665,8 @@ impl RuntimeWorkRpcHandler {
         let previous = link.runtime_handle[STATE].clone();
         let previous_interaction = link.interaction_status.clone();
         let submitted_stage = stage_marker(&state);
-        let saved_permissions = state["useSavedPermissions"] == true;
+        let permission_source =
+            StandInPermissionSource::from_queued_value(state.get("useSavedPermissions"));
         let mut claimed = false;
         self.store
             .try_update_task(task, |link| {
@@ -694,11 +695,6 @@ impl RuntimeWorkRpcHandler {
                     .discard_task(instance, revision, task);
             }
         }
-        let permission_source = if saved_permissions {
-            StandInPermissionSource::SavedTask
-        } else {
-            StandInPermissionSource::SourcePolicy
-        };
         if let Err(error) = self.submit_continuation(turn, permission_source).await {
             if !replay && error.code != "command_recovery_required" {
                 self.store.update_task(task, |link| {

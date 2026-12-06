@@ -74,6 +74,60 @@ pub(super) fn thread_context_configuration(params: &Value) -> Map<String, Value>
     configuration
 }
 
+// Record configuration keys without logging credentials, URLs, or context handles.
+fn changed_mcp_paths(previous: Option<&Value>, desired: Option<&Value>) -> Vec<String> {
+    fn collect(
+        previous: Option<&Value>,
+        desired: Option<&Value>,
+        path: &str,
+        depth: usize,
+        paths: &mut Vec<String>,
+    ) {
+        if previous == desired || paths.len() == 16 {
+            return;
+        }
+        if depth < 4 {
+            if let (Some(previous), Some(desired)) = (
+                previous.and_then(Value::as_object),
+                desired.and_then(Value::as_object),
+            ) {
+                for key in previous
+                    .keys()
+                    .chain(desired.keys())
+                    .collect::<BTreeSet<_>>()
+                {
+                    if paths.len() == 16 {
+                        break;
+                    }
+                    let segment = key
+                        .chars()
+                        .take(80)
+                        .map(|ch| {
+                            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
+                                ch
+                            } else {
+                                '?'
+                            }
+                        })
+                        .collect::<String>();
+                    collect(
+                        previous.get(key),
+                        desired.get(key),
+                        &format!("{path}.{segment}"),
+                        depth + 1,
+                        paths,
+                    );
+                }
+                return;
+            }
+        }
+        paths.push(path.to_owned());
+    }
+    let mut paths = Vec::new();
+    collect(previous, desired, "mcp_servers", 0, &mut paths);
+    paths
+}
+
 pub(super) fn config_reload_resume_thread_id<'a>(
     thread_plan: &'a CodexThreadPlan,
     request: &ExecutionRequest,
@@ -151,6 +205,48 @@ impl CodexAppServerClient {
                     .get(thread_id)
                     .cloned();
                 if config_reload_resume_thread_id(plan, request, loaded.as_ref()).is_some() {
+                    let diagnostics = std::env::var_os("VITE_WEWORK_E2E").is_some()
+                        || std::env::var_os("WEWORK_E2E_MODEL_API_KEY").is_some();
+                    if let (true, CodexThreadStart::Request { params, .. }) =
+                        (diagnostics, &plan.start)
+                    {
+                        let desired = thread_context_configuration(params);
+                        let previous = loaded.as_ref();
+                        let changed = |key: &str| {
+                            previous.and_then(|config| config.get(key)) != desired.get(key)
+                        };
+                        log_executor_event(
+                            "codex thread admission requires unloading",
+                            &[
+                                ("thread_id", thread_id.to_owned()),
+                                (
+                                    "previous_configuration_known",
+                                    previous.is_some().to_string(),
+                                ),
+                                ("mcp_servers_changed", changed("mcp_servers").to_string()),
+                                (
+                                    "mcp_changed_paths",
+                                    changed_mcp_paths(
+                                        previous.and_then(|config| config.get("mcp_servers")),
+                                        desired.get("mcp_servers"),
+                                    )
+                                    .join(","),
+                                ),
+                                (
+                                    "runtime_shell_identity_changed",
+                                    changed("runtimeShellIdentity.sha256").to_string(),
+                                ),
+                                (
+                                    "developer_instructions_changed",
+                                    changed("developerInstructions.sha256").to_string(),
+                                ),
+                                (
+                                    "inference_profile_changed",
+                                    changed("inferenceProfile.sha256").to_string(),
+                                ),
+                            ],
+                        );
+                    }
                     if let Err(error) = self
                         .release_thread_subscription_under_admission(thread_id, true)
                         .await

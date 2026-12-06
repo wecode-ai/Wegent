@@ -1253,49 +1253,21 @@ impl RuntimeWorkRpcHandler {
             }
             let event = &events[0];
             let kind = required(event, "projectStore")?;
+            let super::stand_in_assignment_intake::AssignmentIntake {
+                mut config,
+                issue,
+                binding,
+            } = self
+                .read_assignment_intake(store, user, role, event)
+                .await?;
+            config["intakeRouted"] = json!(true);
             if kind == super::stand_in_personal_issues::INDEPENDENT {
-                let mut config = super::stand_in_personal_issues::personal_issue_role(role, user)
-                    .ok_or_else(|| {
-                    AppIpcError::new(
-                        "source_removed",
-                        "Independent Issues are no longer connected",
-                    )
-                })?;
-                config["intakeRouted"] = json!(true);
-                let (issue, binding) = self
-                    .read_assignment_intake(store, user, role, event)
-                    .await?;
                 self.execute_stand_in_task(&config, &issue, &binding)
                     .await?;
                 return Ok(json!({"success":true}));
             }
             let project = required(event, "projectId")?;
-            let mut config = self
-                .issue_intake_roles(
-                    std::slice::from_ref(role),
-                    user,
-                    project,
-                    kind,
-                    required(event, "issueId")?,
-                    Some(IssueIntakeTrigger::Assignment),
-                )
-                .await?
-                .into_iter()
-                .next()
-                .ok_or_else(|| {
-                    AppIpcError::new("source_removed", "Issue scope is no longer connected")
-                })?;
             config["projectName"] = event["projectName"].clone();
-            config["intakeRouted"] = json!(true);
-            if config["handlingPolicy"]["automatic"] == false {
-                return Err(AppIpcError::new(
-                    "permission_denied",
-                    "Project source is no longer automatic or connected",
-                ));
-            }
-            let (issue, binding) = self
-                .read_assignment_intake(store, user, role, event)
-                .await?;
             if kind == "cloud" {
                 config["projectName"] = self
                     .stand_in_cloud_project_name(project, &config["projectName"])

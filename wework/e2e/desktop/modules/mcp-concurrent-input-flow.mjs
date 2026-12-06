@@ -13,7 +13,6 @@ import {
   sendPromptUntilScenarioRequest,
   writeFile,
 } from './shared.mjs'
-import { requestExecutor } from './executor-rpc.mjs'
 import { restartCodexWhenIdle } from './executor-restart-readiness.mjs'
 import {
   CONCURRENT_CASES,
@@ -36,7 +35,6 @@ import {
 import { waitForRestoredTranscript } from './transcript-restoration.mjs'
 import { waitForSnapshot } from './conversation-layout.mjs'
 import { ensureTaskRowVisible } from './memory-tool-flows.mjs'
-import { findRuntimeWorkTask } from './runtime-task-evidence.mjs'
 
 const mcpOption = '[data-testid="request-user-input-option-audience-1"]'
 const ordinaryOption = `[data-testid="request-user-input-option-${CONCURRENT_QUESTION_ID}-0"]`
@@ -55,13 +53,10 @@ async function waitForEvidence(predicate, description, timeoutMs = DEFAULT_STEP_
   throw new Error(description)
 }
 
-async function assertWaiting(control, taskId, waiting) {
+async function assertWaiting(control, runtime, taskId, waiting) {
   const task = await waitForEvidence(
     async () => {
-      const task = findRuntimeWorkTask(
-        JSON.parse(await control.command('getLocalRuntimeWork', 'body')),
-        taskId
-      )
+      const task = await runtime.readTask(taskId)
       return task?.interactionStatus === (waiting ? 'waitingForUserInput' : null) && task
     },
     `Task ${taskId} did not ${waiting ? 'retain' : 'clear'} waitingForUserInput`
@@ -80,9 +75,9 @@ async function visible(control, selector) {
   await control.command('waitFor', selector, { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
 }
 
-async function assertRemaining(control, taskId, original, ordinaryFirst, expectedStatus) {
-  await assertWaiting(control, taskId, true)
-  const mcp = await readMatchingElicitation(control, taskId, original)
+async function assertRemaining(control, runtime, taskId, original, ordinaryFirst, expectedStatus) {
+  await assertWaiting(control, runtime, taskId, true)
+  const mcp = await readMatchingElicitation(control, taskId, original, runtime.transcript)
   assert.equal(mcp.interactionStatus, ordinaryFirst ? 'pending' : expectedStatus)
   assert.equal(mcp.expiresAtUnixMs, original.expiresAtUnixMs)
   await visible(control, ordinaryFirst ? mcpOption : ordinaryOption)
@@ -143,7 +138,7 @@ async function settleMcp(control, action) {
   )
 }
 
-async function verifyConcurrentCases(control) {
+async function verifyConcurrentCases(control, runtime) {
   control.setScenario(CONCURRENT_SCENARIO)
   await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL, ACTIVE_WORKBENCH_SELECTOR)
   for (const [index, action] of CONCURRENT_CASES.entries()) {
@@ -185,13 +180,11 @@ async function verifyConcurrentCases(control) {
       await reloadMainWindow(control, 'Reload failed while both native questions were pending')
       await waitForRestoredTranscript(control, taskId, WORKBENCH_READY_TIMEOUT_MS)
       await visible(control, ordinaryFirst ? ordinaryOption : mcpOption)
-      await assertWaiting(control, taskId, true)
-      const interactions = await readMcpInteractions(control, taskId)
+      await assertWaiting(control, runtime, taskId, true)
+      const interactions = await readMcpInteractions(control, taskId, runtime.transcript)
       await writeFile(
         join(resultDir, `permission-concurrent-${action}-transcript.json`),
-        await control.command('getLocalRuntimeTranscript', 'body', {
-          value: JSON.stringify({ taskId }),
-        })
+        JSON.stringify(await runtime.transcript(taskId))
       )
       const original = interactions.find(
         payload => payload.interactionKind === 'mcp_form' && payload.interactionStatus === 'pending'
@@ -217,8 +210,8 @@ async function verifyConcurrentCases(control) {
         await control.command('click', ordinaryOption)
         await waitForEvidence(
           async () =>
-            (await readMatchingElicitation(control, taskId, ordinary)).interactionStatus ===
-            'answered',
+            (await readMatchingElicitation(control, taskId, ordinary, runtime.transcript))
+              .interactionStatus === 'answered',
           'The executor did not persist the ordinary answer before reload'
         )
         assert.equal(
@@ -228,7 +221,7 @@ async function verifyConcurrentCases(control) {
         )
       } else await settleMcp(control, action)
       await reloadMainWindow(control, 'Reload failed after settling only one concurrent request')
-      await assertRemaining(control, taskId, original, ordinaryFirst, status)
+      await assertRemaining(control, runtime, taskId, original, ordinaryFirst, status)
       await captureVerificationScreenshot(
         control,
         `permission-concurrent-${action}-one-pending-reloaded.png`
@@ -239,16 +232,21 @@ async function verifyConcurrentCases(control) {
       releaseMcp()
       await control.awaitScenarioRequestCount(CONCURRENT_SCENARIO, (index + 1) * 5)
       // Assert before allowing the model to finish: turn completion cannot clear waiting for us.
-      await assertWaiting(control, taskId, false)
+      await assertWaiting(control, runtime, taskId, false)
       await reloadMainWindow(control, 'Reload failed after the last concurrent request settled')
-      await assertWaiting(control, taskId, false)
+      await assertWaiting(control, runtime, taskId, false)
       assert.equal(
         Number(await control.command('getElementCount', `${mcpCard}, ${ordinaryCard}`)),
         0
       )
-      const settled = await readMatchingElicitation(control, taskId, original)
+      const settled = await readMatchingElicitation(control, taskId, original, runtime.transcript)
       assert.equal(settled.interactionStatus, status)
-      const answeredOrdinary = await readMatchingElicitation(control, taskId, ordinary)
+      const answeredOrdinary = await readMatchingElicitation(
+        control,
+        taskId,
+        ordinary,
+        runtime.transcript
+      )
       assert.equal(answeredOrdinary.interactionStatus, 'answered')
       assert.deepEqual(
         answeredOrdinary.response?.answers,
@@ -282,14 +280,10 @@ async function verifyConcurrentCases(control) {
   }
 }
 
-export async function verifyConcurrentMcpUserInput(control) {
+export async function verifyConcurrentMcpUserInput(control, runtime) {
   const restartWhenIdle = () =>
-    restartCodexWhenIdle(
-      async () => JSON.parse(await control.command('restartLocalCodexAppServerIfIdle', 'body')),
-      DEFAULT_STEP_TIMEOUT_MS
-    )
-  const { models } = await requestExecutor(
-    control,
+    restartCodexWhenIdle(runtime.restartWhenIdle, DEFAULT_STEP_TIMEOUT_MS)
+  const { models } = await runtime.rpc(
     'runtime.codex.catalog.overrides.read',
     {
       slugs: [DEFAULT_MODEL_ID],
@@ -298,8 +292,7 @@ export async function verifyConcurrentMcpUserInput(control) {
   )
   const model = models.find(model => model.slug === DEFAULT_MODEL_ID)
   assert.ok(model)
-  await requestExecutor(
-    control,
+  await runtime.rpc(
     'runtime.codex.catalog.overrides.write',
     {
       slug: DEFAULT_MODEL_ID,
@@ -310,14 +303,13 @@ export async function verifyConcurrentMcpUserInput(control) {
   let verificationFailed = false
   try {
     await restartWhenIdle()
-    await verifyConcurrentCases(control)
+    await verifyConcurrentCases(control, runtime)
   } catch (error) {
     verificationFailed = true
     throw error
   } finally {
     try {
-      await requestExecutor(
-        control,
+      await runtime.rpc(
         'runtime.codex.catalog.overrides.write',
         {
           slug: DEFAULT_MODEL_ID,

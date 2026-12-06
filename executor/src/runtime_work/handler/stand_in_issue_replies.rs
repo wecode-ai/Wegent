@@ -121,7 +121,7 @@ impl RuntimeWorkRpcHandler {
         path: &str,
     ) -> Result<reqwest::Response, AppIpcError> {
         let connection = self.require_runtime_connection()?;
-        if Self::connected_runtime_user(&connection).await? != user {
+        if self.connected_runtime_user(&connection).await? != user {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Issue account changed",

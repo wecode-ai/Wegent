@@ -1,6 +1,12 @@
 import { runnerModelIdentity, type RunnerModelIdentity } from '@wegent/collaboration'
 import type { HttpClient } from './http'
-import type { PersonalStandInSettings } from './personalStandIn'
+import type {
+  PersonalStandInSettings,
+  StandInHandlingPolicy,
+  StandInIdentity,
+  StandInRole,
+  StandInTaskPermissions,
+} from './personalStandIn'
 
 interface ResourceRef {
   name: string
@@ -13,8 +19,23 @@ interface AssistantTeamMember {
   requireConfirmation?: boolean
 }
 
+type AssistantModelSettings = Pick<StandInIdentity, 'model' | 'modelOptions'>
+
+export interface PersonalAssistantDefinitionSettings extends AssistantModelSettings {
+  enabled?: boolean
+  preferences?: string
+  goalMode?: boolean
+  selfLearningEnabled?: boolean
+  collaborationPolicy?: StandInHandlingPolicy
+  calendarPolicy?: StandInHandlingPolicy
+  reviewModel?: AssistantModelSettings
+  selfLearningModel?: AssistantModelSettings
+}
+
 export interface PersonalAssistantDefinition {
   roleId: string
+  taskPermissions?: StandInTaskPermissions
+  settings?: PersonalAssistantDefinitionSettings
   team?: {
     metadata: ResourceRef & { displayName?: string }
     spec: { collaborationModel: string; members: AssistantTeamMember[] }
@@ -32,6 +53,16 @@ export interface PersonalAssistantDefinition {
     bot: PersonalAssistantDefinition['bot']
     ghost: PersonalAssistantDefinition['ghost']
   }>
+}
+
+export interface PersonalAssistantDefinitionInput {
+  roleId: string
+  name: string
+  prompt: string
+  executionDeviceId?: string
+  model?: RunnerModelIdentity | null
+  taskPermissions?: StandInTaskPermissions
+  settings?: PersonalAssistantDefinitionSettings
 }
 
 export type PersonalAssistantAccount = {
@@ -83,14 +114,6 @@ export function assistantDefinitionName(definition: PersonalAssistantDefinition)
   return definition.team?.metadata.displayName ?? definition.bot.metadata.displayName
 }
 
-export interface AssistantDefinitionInput {
-  roleId: string
-  name: string
-  prompt: string
-  executionDeviceId?: string
-  model?: RunnerModelIdentity | null
-}
-
 export function assistantNativeModel(model: RunnerModelIdentity | null | undefined) {
   if (!model || model.source === 'cloud' || model.cloud_model) return
   return runnerModelIdentity({ ...model, source: 'native' })
@@ -104,11 +127,85 @@ function initializationModel(
   return model ? { model } : {}
 }
 
+export function assistantDefinitionInput(
+  definition: PersonalAssistantDefinition
+): PersonalAssistantDefinitionInput {
+  return {
+    roleId: definition.roleId,
+    name: assistantDefinitionName(definition) ?? '',
+    prompt: definition.ghost.spec.systemPrompt,
+    executionDeviceId: definition.bot.spec?.execution_policy?.environment_id,
+  }
+}
+
+function portableModelSettings(settings: AssistantModelSettings | undefined) {
+  const model = settings?.model
+  const options = settings?.modelOptions
+  const cloud = model?.cloud_model
+  const reasoning = options?.reasoning
+  const speed = options?.speed
+  return {
+    ...(model && {
+      model: {
+        runtime: model.runtime,
+        provider: model.provider,
+        model_id: model.model_id,
+        ...(model.source && { source: model.source }),
+        ...(cloud &&
+          model.source === 'cloud' && {
+            cloud_model: {
+              name: cloud.name,
+              type: cloud.type,
+              namespace: cloud.namespace,
+              resource_user_id: cloud.resource_user_id,
+            },
+          }),
+      },
+    }),
+    ...((reasoning || speed) && {
+      modelOptions: { ...(reasoning && { reasoning }), ...(speed && { speed }) },
+    }),
+  }
+}
+
+function portablePolicy(policy: StandInHandlingPolicy): StandInHandlingPolicy {
+  return {
+    automatic: policy.automatic,
+    askBeforeAct: policy.askBeforeAct,
+    ...(policy.immediate !== undefined && { immediate: policy.immediate }),
+    ...(policy.sessionStrategy !== undefined && { sessionStrategy: policy.sessionStrategy }),
+  }
+}
+
+export function assistantPortableSettings(
+  assistant: StandInIdentity | StandInRole | undefined
+): PersonalAssistantDefinitionSettings | undefined {
+  if (!assistant) return undefined
+  const collaborationPolicy = assistant.collaboration?.policy
+  const calendarPolicy = assistant.calendar?.policy
+  return {
+    enabled: assistant.enabled,
+    ...(assistant.preferences !== undefined && { preferences: assistant.preferences }),
+    ...(assistant.goalMode !== undefined && { goalMode: assistant.goalMode }),
+    ...(assistant.selfLearningEnabled !== undefined && {
+      selfLearningEnabled: assistant.selfLearningEnabled,
+    }),
+    ...(collaborationPolicy && { collaborationPolicy: portablePolicy(collaborationPolicy) }),
+    ...(calendarPolicy && { calendarPolicy: portablePolicy(calendarPolicy) }),
+    ...portableModelSettings(assistant),
+    ...(assistant.reviewModel && { reviewModel: portableModelSettings(assistant.reviewModel) }),
+    ...(assistant.selfLearningModel && {
+      selfLearningModel: portableModelSettings(assistant.selfLearningModel),
+    }),
+  }
+}
+
 export function assistantDefinitionInputs(
   name: string,
   settings?: PersonalStandInSettings,
   defaultDevice?: string
-): AssistantDefinitionInput[] {
+): PersonalAssistantDefinitionInput[] {
+  // A device profile can predate its account. Import its definition without granting permissions.
   const primaryDevice = settings?.executionDeviceId ?? defaultDevice
   return [
     {
@@ -173,7 +270,7 @@ export function createPersonalAssistantAccountApi(client: HttpClient) {
     },
     async updateDefinitions(
       revision: string,
-      definitions: AssistantDefinitionInput[],
+      definitions: PersonalAssistantDefinitionInput[],
       retireRoleId?: string
     ) {
       const mutationId = ++nextMutationId

@@ -16,7 +16,8 @@ from sqlalchemy import (
     union_all,
 )
 from sqlalchemy.orm import Query, Session
-from sqlalchemy.sql import Select, Subquery
+from sqlalchemy.sql import Select
+from sqlalchemy.sql.selectable import CTE
 
 from app.models.cloud_project import CloudProject
 from app.models.delivery import project_parent_relationships
@@ -92,7 +93,7 @@ def workspace_project_ids(workspace_id: int) -> Select:
     return select(CloudProject.id).where(CloudProject.workspace_id == workspace_id)
 
 
-def _inherited_project_grants(user_id: int, parents: Subquery) -> Select:
+def _inherited_project_grants(user_id: int, parents: CTE) -> Select:
     members = user_memberships(user_id, ResourceType.WORKSPACE.value).subquery()
     is_admin = or_(Kind.user_id == user_id, members.c.role == BaseRole.Maintainer.value)
     return (
@@ -120,7 +121,7 @@ def project_access_query(
 ) -> Query:
     """Creators and public visitors are never implicit administrators."""
     resource_id = int(project_id) if project_id is not None else None
-    parents = project_parent_relationships(resource_id).subquery()
+    parents = project_parent_relationships(resource_id).cte()
     direct = user_memberships(
         user_id, ResourceType.CLOUD_PROJECT.value
     ).with_only_columns(

@@ -12,11 +12,40 @@ fn owner_conversation(request: &ExecutionRequest) -> bool {
     }) && !super::external_work::applies(request)
 }
 
+pub(super) fn uses_source_reviewer(request: &ExecutionRequest) -> bool {
+    super::external_work::applies(request)
+        || (owner_conversation(request) && !request.owner_stand_in_chat)
+}
+
 pub(super) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str> {
     if super::external_work::applies(request) {
-        Some(super::external_work::reviewer(request))
+        if super::external_work::git_work(request) {
+            return Some("user");
+        }
+        if request.stand_in_task_permissions.is_none() {
+            return Some(
+                if crate::runtime_work::stand_in_requires_confirmation(request) {
+                    "user"
+                } else {
+                    "auto_review"
+                },
+            );
+        }
+        return Some(reviewer_for_command_mode(
+            super::codex_full_access_command_approval(request).unwrap_or("manual"),
+        ));
+    }
+    if uses_source_reviewer(request) {
+        return Some("auto_review");
+    }
+    super::codex_full_access_command_approval(request).map(reviewer_for_command_mode)
+}
+
+fn reviewer_for_command_mode(mode: &str) -> &'static str {
+    if mode == "ai" {
+        "auto_review"
     } else {
-        (owner_conversation(request) && !request.owner_stand_in_chat).then_some("auto_review")
+        "user"
     }
 }
 
@@ -30,7 +59,7 @@ pub(super) fn configure_identity_review(
     if !request.owner_stand_in_chat {
         launch.thread_config.insert(
             "approvals_reviewer".into(),
-            Value::String("auto_review".into()),
+            serde_json::json!(native_reviewer(request)),
         );
     }
     launch.thread_config.insert(

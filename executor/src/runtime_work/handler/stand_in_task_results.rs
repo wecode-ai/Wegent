@@ -66,40 +66,176 @@ pub(super) fn stage_stand_in_completion_outbox(
     receipt
 }
 
+pub(super) fn stand_in_result_activity(
+    parent: &str,
+    user: i64,
+    command: &str,
+    child: &str,
+    mut request: Value,
+    message: String,
+    preview: String,
+) -> Value {
+    request["prompt"] = json!(message);
+    json!({
+        "taskId": parent,
+        "userId": user,
+        "message": message,
+        "executionRequest": request,
+        "commandId": command,
+        "clientUserMessageId": command,
+        "queueIfBusy": true,
+        "automaticStandIn": true,
+        "userMessagePresentation": {
+            "content": preview,
+            "source": {"source": "stand_in_activity", "taskId": child}
+        }
+    })
+}
+
+#[derive(Default)]
+pub(super) struct StandInCompletion {
+    consumed_issue_receipt: Option<(i64, Option<String>, String)>,
+    new_result: bool,
+}
+
+impl StandInCompletion {
+    pub(super) fn requires_notification(&self) -> bool {
+        self.new_result || self.consumed_issue_receipt.is_some()
+    }
+
+    pub(super) fn issue_receipt(&self) -> Option<String> {
+        self.consumed_issue_receipt
+            .as_ref()
+            .map(|(_, _, receipt)| receipt.clone())
+    }
+
+    pub(super) fn record(link: &mut RuntimeTaskLink, status: &str, launched: bool) -> Self {
+        let mut completion = Self::default();
+        let request = &link.runtime_handle["executionRequest"];
+        if has_result_recipient(link)
+            && link.interaction_status.is_none()
+            && matches!(status, "done" | "failed" | "cancelled")
+        {
+            let generation = completion_generation(&link.runtime_handle);
+            let role_root = &link.runtime_handle["origin"]["roleDelegation"]["root"];
+            let is_issue_parent =
+                crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
+                    &link.runtime_handle["origin"],
+                );
+            if launched
+                && ((role_root.is_string() && request["standInRoleResultRoot"] == *role_root)
+                    || (is_issue_parent && request["standInRoleResultRoot"].is_string()))
+            {
+                let command = request["runtime_command_id"].clone();
+                let child_task_id = request["standInRoleResultTaskId"]
+                    .as_str()
+                    .map(str::to_owned);
+                if is_stand_in_result_command(&command) {
+                    let mut consumed = link.runtime_handle["standInRoleConsumedResults"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    if !consumed.contains(&command) {
+                        consumed.push(command.clone());
+                        link.runtime_handle["standInRoleConsumedResults"] = json!(consumed);
+                    }
+                    if is_issue_parent {
+                        if let (Some(user), Some(receipt)) = (
+                            link.runtime_handle["origin"]["userId"].as_i64(),
+                            command.as_str(),
+                        ) {
+                            completion.consumed_issue_receipt =
+                                Some((user, child_task_id, receipt.to_owned()));
+                        }
+                    }
+                }
+            }
+            let recorded = &link.runtime_handle["standInResult"];
+            // Archive/cancel reconciliation can confirm the same terminal
+            // execution again. Its observation time is not a new result.
+            if recorded["generation"] == generation && recorded["status"] == status {
+                return completion;
+            }
+            completion.new_result = true;
+            link.runtime_handle["standInResult"] = json!({
+                "status":status,"completedAt":link.completed_at.unwrap_or_else(now_ms),
+                "turnId":link.runtime_handle["lastTurnId"],
+                "errorCode":link.runtime_handle["lastErrorCode"],
+                "generation":generation
+            });
+        }
+        completion
+    }
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) fn record_stand_in_completion_outbox(&self, id: &str, status: &str) {
-        let mut issue_receipt = None;
-        let settled = self.store.settle_task(
+        self.record_stand_in_completion(id, status, None);
+    }
+
+    pub(super) fn record_unlaunched_stand_in_completion(
+        &self,
+        turn: &SpawnTurnRequest,
+        projection: &RuntimeTaskLink,
+        status: &str,
+    ) {
+        let command = turn.request.extra.get("runtime_command_id");
+        if command.is_some_and(is_stand_in_result_command)
+            || projection.runtime_handle["executionRequest"].get("runtime_command_id") != command
+        {
+            return;
+        }
+        self.record_stand_in_completion(&projection.local_task_id, status, Some(projection));
+    }
+
+    fn record_stand_in_completion(
+        &self,
+        id: &str,
+        status: &str,
+        unlaunched: Option<&RuntimeTaskLink>,
+    ) {
+        let mut completion = StandInCompletion::default();
+        let updated = self.store.settle_task(
             id,
             |link| {
-                let receipt = stage_stand_in_completion_outbox(link, status);
-                let origin = &link.runtime_handle["origin"];
-                issue_receipt = receipt.as_ref().and_then(|receipt| {
-                    if !crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
-                        origin,
-                    ) {
-                        return None;
-                    }
-                    let user = origin["userId"].as_i64()?;
-                    let child = link.runtime_handle["executionRequest"]["standInRoleResultTaskId"]
-                        .as_str()
-                        .map(str::to_owned);
-                    Some((user, child, receipt.clone()))
-                });
-                (false, receipt)
+                if unlaunched.is_some_and(|projection| {
+                    link.status != projection.status
+                        || link.completed_at != projection.completed_at
+                        || completion_generation(&link.runtime_handle)
+                            != completion_generation(&projection.runtime_handle)
+                }) {
+                    return (false, None);
+                }
+                completion = StandInCompletion::record(link, status, unlaunched.is_none());
+                (false, completion.issue_receipt())
             },
             || (),
         );
-        if let (Some(()), Some((user, child, receipt))) = (settled, issue_receipt) {
+        if updated.is_some() && completion.requires_notification() {
+            if let Some(link) = self.local_task_link(id) {
+                self.notify_stand_in_completion(&link, completion);
+            }
+        }
+    }
+
+    pub(super) fn notify_stand_in_completion(
+        &self,
+        link: &RuntimeTaskLink,
+        completion: StandInCompletion,
+    ) {
+        if let Some((user, child_task_id, receipt)) = completion.consumed_issue_receipt {
             if let Ok(store) = self.issue_store_pool.open(&self.task_store_path) {
                 let _ = store.mark_stand_in_role_result_consumed(
                     user,
                     &self.device_id,
-                    id,
-                    child.as_deref(),
+                    &link.local_task_id,
+                    child_task_id.as_deref(),
                     &receipt,
                 );
             }
+        }
+        if completion.new_result {
+            self.report_remote_role_result_ready(link);
         }
     }
 
@@ -414,18 +550,25 @@ impl RuntimeWorkRpcHandler {
         } else {
             message
         };
-        request["prompt"] = json!(message);
         let preview = if origin["type"] == "issue_dispatch" {
             format!("看板事项「{}」处理结束（{}）", child.title, status)
         } else {
             format!("委派任务「{}」已结束（{}）", child.title, status)
         };
         let manual = source_parent && request["origin"]["manual"] == true;
-        Some(
-            json!({"taskId":source,"userId":user,"roleId":recipient_role,"message":message,"executionRequest":request,
-            "commandId":command,"clientUserMessageId":command,"queueIfBusy":true,"automaticStandIn":source_parent || role_task,"manualStandInConfirmation":manual,
-            "userMessagePresentation":{"content":preview,"source":{"source":"stand_in_activity","taskId":child.local_task_id}}}),
-        )
+        let mut payload = stand_in_result_activity(
+            source,
+            user,
+            &command,
+            &child.local_task_id,
+            request,
+            message,
+            preview,
+        );
+        payload["roleId"] = json!(recipient_role);
+        payload["automaticStandIn"] = json!(source_parent || role_task);
+        payload["manualStandInConfirmation"] = json!(manual);
+        Some(payload)
     }
 
     // The caller holds the role processing gate and has not advanced the reservation yet.
@@ -455,10 +598,7 @@ impl RuntimeWorkRpcHandler {
     async fn deliver_local_role_result(&self, id: &str, payload: Value) -> Result<(), AppIpcError> {
         let command = payload["commandId"].clone();
         let result = Box::pin(self.send_stand_in_role_result(payload)).await?;
-        if result["success"] == false
-            || result["accepted"] == false
-            || (result["accepted"] != true && result["success"] != true)
-        {
+        if !super::stand_in_role_results::role_result_was_accepted(&result) {
             return Err(AppIpcError::new(
                 result["code"].as_str().unwrap_or("not_accepted"),
                 "The parent did not accept the specialist result",
@@ -1133,6 +1273,7 @@ mod tests {
         apply_runtime_payload_metadata(&mut accepted_request, &normalized_delivery);
         let command = super::super::command_journal::RuntimeCommand::from_turn(
             &SpawnTurnRequest {
+                scoped_followup: None,
                 platform_command: None,
                 task_kind: None,
                 local_task_id: parent.into(),
@@ -1209,6 +1350,49 @@ mod tests {
                 .queued_turns
                 .is_empty());
             assert_eq!(handler.local_task_links(true).len(), 1);
+        }
+    }
+
+    #[test]
+    fn unlaunched_completion_is_bound_to_the_attempt_without_consuming_child_input() {
+        let (_root, handler, _path) = completion_fixture();
+        for status in ["failed", "cancelled"] {
+            let run = |command: &str| {
+                let projection = handler
+                    .store
+                    .update_task("child", |link| {
+                        link.status = status.into();
+                        link.completed_at = Some(123);
+                        link.runtime_handle["executionRequest"]["runtime_command_id"] =
+                            json!(command);
+                        link.runtime_handle["executionRequest"]["standInRoleResultRoot"] =
+                            json!("root");
+                        link.runtime_handle["origin"]["roleDelegation"]["root"] = json!("root");
+                        link.runtime_handle["standInResult"] = Value::Null;
+                    })
+                    .unwrap();
+                let mut request = ExecutionRequest::default();
+                request
+                    .extra
+                    .insert("runtime_command_id".into(), json!(command));
+                let turn = SpawnTurnRequest::new("child".into(), "codex".into(), request);
+                (turn, projection)
+            };
+
+            let (turn, projection) = run("initial-command");
+            handler.store.update_task("child", |link| {
+                link.title = "A concurrent presentation edit".into();
+            });
+            handler.record_unlaunched_stand_in_completion(&turn, &projection, status);
+            let handle = handler.local_task_link("child").unwrap().runtime_handle;
+            assert_eq!(handle["standInResult"]["status"], status);
+
+            let (inbound, inbound_projection) = run("stand-in-role-result:child");
+            handler.record_unlaunched_stand_in_completion(&turn, &projection, status);
+            handler.record_unlaunched_stand_in_completion(&inbound, &inbound_projection, status);
+            let handle = handler.local_task_link("child").unwrap().runtime_handle;
+            assert!(handle["standInRoleConsumedResults"].is_null());
+            assert!(handle["standInResult"].is_null());
         }
     }
 

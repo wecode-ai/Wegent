@@ -296,7 +296,18 @@ class WeworkRuntimeNamespace(socketio.AsyncNamespace):
 
         # ``device.execute_command`` uses ``success`` for the command exit
         # status, so a non-zero exit remains a valid pass-through result.
-        if method != "device.execute_command" and result.get("success") is False:
+        cancelled_send_receipt = (
+            method == "runtime.tasks.send"
+            and result.get("accepted") is False
+            and result.get("code") == "cancelled"
+            and isinstance(result.get("taskId"), str)
+            and bool(result["taskId"])
+        )
+        if (
+            method != "device.execute_command"
+            and result.get("success") is False
+            and not cancelled_send_receipt
+        ):
             error = runtime_rpc_failure(result, method)
             return ipc_error(
                 data,

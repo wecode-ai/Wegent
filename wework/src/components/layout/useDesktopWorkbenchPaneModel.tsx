@@ -564,6 +564,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     paneContext.currentRuntimeTask &&
     currentRuntimeUsesCodex &&
     activeDeviceSupportsGoal &&
+    activeDevice?.device_type !== 'app' &&
     !paneContext.paneSession.status.isBusy
   )
   const { activeNewChatLauncher } = harnessActions

@@ -36,6 +36,7 @@ export function useRuntimeTaskPermissions(
 ): ComposerControls {
   const [mutation, setMutation] = useState<PermissionMutation | null>(null)
   const inFlight = useRef(new Set<string>())
+  if (task?.runtimeHandle?.taskPermissionsError) return HIDDEN_TASK_PERMISSIONS
   const handle = task?.runtimeHandle ?? address?.runtimeHandle
   const origin = handle?.origin as
     | { type?: string; userId?: number; initiatedBy?: string }

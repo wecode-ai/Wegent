@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { verifyAssistantTeamCreation } from './assistant-team-creation.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { openStandInSettings } from './stand-in-profile-navigation.mjs'
+import { fixtureAssistantRequest } from './stand-in-onboarding-fixture.mjs'
 
 import {
   assistantMessage,
@@ -33,15 +34,28 @@ export async function handleAssistantReviewRequest(req, res, url) {
 
 export async function verifyAssistantTeam(
   control,
-  { uiTimeoutMs, modelResponseTimeoutMs, captureScreenshot }
+  { uiTimeoutMs, modelResponseTimeoutMs, captureScreenshot, cloud, assistantOwnerToken }
 ) {
   const userId = 9001
   const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
   const settings = await rpc('runtime.stand_in.personal.get', { userId })
-  const role = await verifyAssistantTeamCreation(control, rpc, settings, captureScreenshot)
+  const readPermissions = async roleId => {
+    const projection = await fixtureAssistantRequest(cloud, assistantOwnerToken, {
+      roleId,
+      timeoutMs: uiTimeoutMs,
+    })
+    assert.equal(projection.roleId, roleId)
+    return projection.taskPermissions
+  }
+  const role = await verifyAssistantTeamCreation(control, rpc, settings, {
+    captureScreenshot,
+    readPermissions,
+  })
   assert.ok(role?.teamRef, 'The saved assistant must already have its own Team')
   const permission =
-    role.taskPermissions?.permissionMode === 'workspace-write' ? 'read-only' : 'workspace-write'
+    (await readPermissions(role.id))?.permissionMode === 'workspace-write'
+      ? 'read-only'
+      : 'workspace-write'
   const click = id =>
     control.command('clickWhenEnabled', `[data-testid="${id}"]`, { timeoutMs: 5000 })
   const read = async () =>
@@ -77,7 +91,7 @@ export async function verifyAssistantTeam(
   })
   const saved = await read()
   assert.equal(saved.teamRef, role.teamRef)
-  assert.equal(saved.taskPermissions.permissionMode, permission)
+  assert.equal((await readPermissions(saved.id)).permissionMode, permission)
   assert.equal(saved.prompt, instruction)
   await open()
   assert.equal(await control.command('getValue', promptEditor), instruction)

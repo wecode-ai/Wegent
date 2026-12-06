@@ -687,7 +687,9 @@ app.on('web-contents-created', (_event, contents) => {
       process.env.VITE_WEWORK_E2E === 'true' &&
       (message.startsWith('[interaction-focus-state]') ||
         message.startsWith('[wework-scheme]') ||
-        message.startsWith('[desktop-e2e-drag-start] '))
+        message.startsWith('[desktop-e2e-drag-start] ') ||
+        message.startsWith('[wework-board-refresh] ') ||
+        message.startsWith('[wework-board-read] '))
     )
       console.info(redactLog(message).slice(0, 4096))
     if (process.env.VITE_WEWORK_E2E === 'true' && message.startsWith('[wework-e2e-tray] ')) {

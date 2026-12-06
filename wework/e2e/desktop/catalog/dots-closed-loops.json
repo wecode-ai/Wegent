@@ -20,6 +20,8 @@
   "scenarioOnly": true,
   "paths": [
     "wework/e2e/desktop/modules/dots-story-fixtures.mjs",
+    "wework/e2e/desktop/modules/stand-in-role-device-change.mjs",
+    "executor/src/runtime_work/handler/stand_in_task_permissions.rs",
     "executor/src/agents/codex.rs",
     "executor/src/agents/codex/task_artifact_env_tests.rs",
     "executor/src/runtime_work/response/task_workspace.rs",

@@ -180,9 +180,10 @@ pub(super) fn configure_permission_profile(
             .into_iter()
             .map(|(key, value)| format!("{key}={}", toml_json_value(&value))),
     );
-    config
-        .thread_config
-        .insert("approvals_reviewer".into(), json!(reviewer(request)));
+    config.thread_config.insert(
+        "approvals_reviewer".into(),
+        json!(stand_in_approval::native_reviewer(request)),
+    );
 }
 
 #[cfg(test)]
@@ -261,16 +262,19 @@ mod tests {
             "origin":{"type":"stand_in_task","initiatedBy":"stand_in","askBeforeAct":false}
         }))
         .unwrap();
-        assert_eq!(reviewer(&request), "auto_review");
+        assert_eq!(
+            stand_in_approval::native_reviewer(&request),
+            Some("auto_review")
+        );
         assert_eq!(profile(&request), Some(SOURCE_PROJECT_PROFILE));
         request.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(true);
-        assert_eq!(reviewer(&request), "user");
+        assert_eq!(stand_in_approval::native_reviewer(&request), Some("user"));
         assert_eq!(profile(&request), Some(SOURCE_READ_PROFILE));
         request.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(false);
         request
             .extra
             .insert("standInDelegation".into(), json!({"askBeforeAct":true}));
-        assert_eq!(reviewer(&request), "user");
+        assert_eq!(stand_in_approval::native_reviewer(&request), Some("user"));
     }
 
     #[test]
@@ -282,7 +286,7 @@ mod tests {
             command_approval: Some(StandInCommandApproval::Automatic),
         });
         assert_eq!(profile(&request), Some(GIT_PROJECT_PROFILE));
-        assert_eq!(reviewer(&request), "user");
+        assert_eq!(stand_in_approval::native_reviewer(&request), Some("user"));
         assert!(!codex_auto_approve_commands(&request));
         let config = permission_config(&request);
         assert_eq!(
@@ -519,7 +523,10 @@ mod tests {
             CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
         );
         assert!(!codex_has_full_access(&request(false)));
-        assert_eq!(reviewer(&request(true)), "user");
+        assert_eq!(
+            stand_in_approval::native_reviewer(&request(true)),
+            Some("user")
+        );
     }
 
     #[test]
@@ -533,7 +540,10 @@ mod tests {
                 thread_fork_params("thread", None, &request, &launch),
                 turn_start_params("thread", &request, &launch, vec![]),
             ] {
-                assert_eq!(params["approvalsReviewer"], reviewer(&request));
+                assert_eq!(
+                    params["approvalsReviewer"],
+                    json!(stand_in_approval::native_reviewer(&request))
+                );
                 assert_ne!(
                     params["permissions"],
                     CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE

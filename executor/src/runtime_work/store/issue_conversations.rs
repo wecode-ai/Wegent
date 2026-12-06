@@ -47,6 +47,30 @@ impl RuntimeWorkStore {
         Some(read(&self.index.lock().ok()?.issue_conversations))
     }
 
+    pub(in crate::runtime_work) fn read_task_with_conversation_bindings<T>(
+        &self,
+        task: &str,
+        read: impl FnOnce(&RuntimeTaskLink, &HashMap<String, String>, Option<&str>) -> T,
+    ) -> Option<T> {
+        self.refresh_index_from_disk_if_changed();
+        self.read_loaded_task_with_conversation_bindings(task, read)
+    }
+
+    pub(in crate::runtime_work) fn read_loaded_task_with_conversation_bindings<T>(
+        &self,
+        task: &str,
+        read: impl FnOnce(&RuntimeTaskLink, &HashMap<String, String>, Option<&str>) -> T,
+    ) -> Option<T> {
+        let index = self.index.lock().ok()?;
+        index.tasks.get(task).map(|link| {
+            let identity = index
+                .identity_conversation_instances
+                .get(task)
+                .map(String::as_str);
+            read(link, &index.issue_conversations, identity)
+        })
+    }
+
     /// Return None when an old deletion has no recoverable wakeup history.
     pub(in crate::runtime_work) fn deleted_issue_wakeup(
         &self,

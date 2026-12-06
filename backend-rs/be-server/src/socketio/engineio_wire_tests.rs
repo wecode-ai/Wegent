@@ -665,6 +665,14 @@ fn install_capability_callbacks(
     rpc_jobs: tokio::sync::mpsc::Receiver<super::runtime::RuntimeRpcCall>,
     emitters: Arc<SocketEmitters>,
 ) -> Arc<AsyncMutex<Vec<SequencedCallback>>> {
+    install_rpc_callbacks(rpc_jobs, emitters, InFlightRegistry::shared())
+}
+
+fn install_rpc_callbacks(
+    rpc_jobs: tokio::sync::mpsc::Receiver<super::runtime::RuntimeRpcCall>,
+    emitters: Arc<SocketEmitters>,
+    registry: Arc<InFlightRegistry>,
+) -> Arc<AsyncMutex<Vec<SequencedCallback>>> {
     let published: Arc<AsyncMutex<Vec<SequencedCallback>>> = Arc::default();
     let recorder = Arc::clone(&published);
     let publish: PublishSink = Arc::new(move |callback| {
@@ -673,11 +681,7 @@ fn install_capability_callbacks(
             recorder.lock().await.push(callback);
         })
     });
-    let sequencer = CallbackSequencer::with_idle_timeout(
-        publish,
-        InFlightRegistry::shared(),
-        Duration::from_secs(1),
-    );
+    let sequencer = CallbackSequencer::with_idle_timeout(publish, registry, Duration::from_secs(1));
     tokio::spawn(run_rpc_worker(
         Arc::new(AsyncMutex::new(rpc_jobs)),
         emitters,
@@ -685,6 +689,49 @@ fn install_capability_callbacks(
         DEVICE_COMMAND_ACK_LIMITS,
     ));
     published
+}
+
+#[tokio::test]
+async fn role_verification_ack_reaches_the_source_while_a_role_start_is_pending() {
+    let server = WireServer::start().await;
+    let client = PollClient::connect(&server.addr, EXECUTOR_NAMESPACE, "{}")
+        .await
+        .expect("local executor");
+    let sid = client.socket_id();
+    let (runtime, workers) = SocketRuntime::new();
+    let registry = InFlightRegistry::shared();
+    runtime.install_in_flight(Arc::clone(&registry));
+    let sink = runtime.adapter_emit_sink(Arc::clone(&server.emitters));
+    let published = install_rpc_callbacks(
+        workers.rpc_jobs,
+        Arc::clone(&server.emitters),
+        Arc::clone(&registry),
+    );
+    registry.register(
+        "remote-host",
+        EXECUTOR_NAMESPACE,
+        sid,
+        6,
+        tokio::time::Instant::now() + Duration::from_secs(30),
+    );
+
+    let verification = json!({"method": "runtime.stand_in.role_task.verify", "payload": {}});
+    let ack = json!({"verified": true});
+    let mut frame = runtime_rpc_frame(sid);
+    frame["data"] = json!([verification]);
+    sink(frame);
+    tokio::join!(
+        answer_executor_call(&client, "runtime:rpc", &verification, &ack),
+        wait_published(&published, 1),
+    );
+    let callbacks = published.lock().await;
+    assert_eq!(callbacks.len(), 1);
+    assert_eq!(callbacks[0].id, 7);
+    assert_eq!(callbacks[0].ack, ack);
+    assert!(registry.pending("remote-host", EXECUTOR_NAMESPACE, sid, 6));
+    assert!(!registry.pending("remote-host", EXECUTOR_NAMESPACE, sid, 7));
+    let _ = server.stop.send(());
+    server.handle.await.expect("server stopped");
 }
 
 #[tokio::test]

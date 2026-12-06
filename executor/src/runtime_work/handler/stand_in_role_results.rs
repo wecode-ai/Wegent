@@ -13,6 +13,15 @@ use sha2::{Digest, Sha256};
 type RequestsByParent = HashMap<String, Vec<(String, Value)>>;
 type RequestsByRoot = HashMap<String, RequestsByParent>;
 
+pub(super) struct RemoteRoleResultHint {
+    pub(super) binding: wegent_execution_contracts::ipc::SocketConnectionBinding,
+    pub(super) connection: ConnectionConfig,
+    pub(super) user: i64,
+    pub(super) sender: [String; 2],
+    pub(super) task: String,
+    pub(super) attempt: u64,
+}
+
 struct LocalChildReceipt {
     attempt: u64,
     receipt: Value,
@@ -299,6 +308,108 @@ impl RuntimeWorkRpcHandler {
         })
     }
 
+    pub(super) fn report_remote_role_result_ready(&self, link: &RuntimeTaskLink) {
+        let delegation = &link.runtime_handle["executionRequest"]["standInDelegation"];
+        let (Some(source_route), Some(backend), Some(user), Some(events)) = (
+            delegation["sourceRoute"].as_str(),
+            delegation["sourceBackendUrl"].as_str(),
+            delegation["userId"].as_i64(),
+            &self.event_tx,
+        ) else {
+            return;
+        };
+        let status = self.role_execution_status(link, false);
+        let attempt = role_attempt(link);
+        let diagnose_hint = std::env::var_os("WEWORK_E2E_ROLE_RESULT_HINT_DIAGNOSTICS").is_some();
+        if !matches!(status, "done" | "failed" | "cancelled")
+            || self.role_task_has_unprocessed_children(link, user)
+        {
+            if diagnose_hint {
+                log_executor_event(
+                    "Specialist result hint deferred",
+                    &[
+                        ("task_id", link.local_task_id.clone()),
+                        ("attempt", attempt.to_string()),
+                        ("status", status.to_owned()),
+                    ],
+                );
+            }
+            return;
+        }
+        let delivery = events.send(json!({
+            "type": "event",
+            "event": "runtime.stand_in.role_task.result_ready",
+            "sourceBackendUrl":backend,
+            "payload": {"sourceRoute":source_route,"userId":user,"taskId":link.local_task_id,"attempt":attempt}
+        }));
+        if diagnose_hint {
+            log_executor_event(
+                "Specialist result hint emitted",
+                &[
+                    ("task_id", link.local_task_id.clone()),
+                    ("attempt", attempt.to_string()),
+                    ("receivers", delivery.unwrap_or_default().to_string()),
+                ],
+            );
+        }
+    }
+
+    pub(super) fn wake_remote_role_result(
+        &self,
+        payload: &Value,
+        binding: wegent_execution_contracts::ipc::SocketConnectionBinding,
+    ) -> Result<Value, AppIpcError> {
+        use super::stand_in_tasks::required;
+        const MAX_PENDING_ROLE_RESULT_HINTS: usize = 8;
+
+        let connection = self.require_runtime_connection()?;
+        if !binding() {
+            return Err(denied());
+        }
+        let user = super::runtime_owner::runtime_user(payload)?;
+        let [device, logical_device] = payload["sender"]
+            .as_array()
+            .map(Vec::as_slice)
+            .ok_or_else(denied)?
+        else {
+            return Err(denied());
+        };
+        let sender = [
+            device.as_str().ok_or_else(denied)?.to_owned(),
+            logical_device.as_str().ok_or_else(denied)?.to_owned(),
+        ];
+        let task = required(payload, "taskId")?.to_owned();
+        let attempt = payload["attempt"].as_u64().ok_or_else(denied)?;
+        let hint = RemoteRoleResultHint {
+            binding,
+            connection,
+            user,
+            sender,
+            task,
+            attempt,
+        };
+        let mut pending = self
+            .remote_role_result_hints
+            .lock()
+            .expect("role result hints lock");
+        if !(hint.binding)() {
+            return Err(denied());
+        }
+        pending.retain(|hint| (hint.binding)());
+        let duplicated = pending.iter().any(|queued| {
+            queued.task == hint.task
+                && queued.attempt == hint.attempt
+                && queued.user == hint.user
+                && queued.sender == hint.sender
+                && queued.connection == hint.connection
+        });
+        if !duplicated && pending.len() < MAX_PENDING_ROLE_RESULT_HINTS {
+            pending.push_back(hint);
+            self.remote_role_result_wakeup.notify_one();
+        }
+        Ok(json!({"success":true}))
+    }
+
     pub(super) async fn remote_role_task_status(
         &self,
         payload: &Value,
@@ -505,6 +616,14 @@ impl RuntimeWorkRpcHandler {
                 )
                 .map_err(super::stand_in::settings_error);
         }
+        if metadata["terminalError"].is_string()
+            && !metadata["pendingResult"].is_object()
+            && result_from_stop.is_none()
+        {
+            return self
+                .publish_role_dispatch_failure(store, user, id, metadata)
+                .await;
+        }
         let Some(parent) = self.local_task_link(parent_id).filter(|link| {
             owned_role_task(link, user, &self.device_id)
                 && !matches!(link.status.as_str(), "archived" | "cancelled")
@@ -531,9 +650,6 @@ impl RuntimeWorkRpcHandler {
             result
         } else if metadata["pendingResult"].is_object() {
             metadata["pendingResult"].clone()
-        } else if let Some(code) = metadata["terminalError"].as_str() {
-            let failure = json!({"status":"failed","errorCode":code,"attempt":metadata["attempt"]});
-            json!({"taskId":id,"status":"failed","errorCode":code,"resultId":result_command(id,&failure)})
         } else {
             let target = intent["targetDevice"].as_str().ok_or_else(denied)?;
             match relay
@@ -553,7 +669,7 @@ impl RuntimeWorkRpcHandler {
             .await
     }
 
-    pub(super) async fn publish_local_role_dispatch_failure(
+    pub(super) async fn publish_role_dispatch_failure(
         &self,
         store: &LocalTaskStore,
         user: i64,
@@ -579,7 +695,7 @@ impl RuntimeWorkRpcHandler {
         };
         if parent.interaction_status.is_some() || parent.thread_id.is_none() {
             return store
-                .record_remote_stand_in_role_result(id, user, attempt, "failed", None)
+                .record_remote_stand_in_role_result(id, user, attempt, "waiting_for_parent", None)
                 .map_err(super::stand_in::settings_error);
         }
         let failure = json!({"status":"failed","errorCode":request["terminalError"],"attempt":request["attempt"]});
@@ -644,9 +760,7 @@ impl RuntimeWorkRpcHandler {
         }
         let payload = remote_result_message(parent, user, &request["intent"], result, receipt);
         let accepted = self.send_stand_in_role_result(payload).await?;
-        let delivered = accepted["accepted"] == true
-            || (accepted["success"] == true && accepted["accepted"] != false);
-        if delivered {
+        if role_result_was_accepted(&accepted) {
             record(status, Some(receipt))
         } else {
             record("waiting_for_parent", None)
@@ -668,6 +782,12 @@ impl RuntimeWorkRpcHandler {
             Err(error) => Err(error),
         }
     }
+}
+
+pub(super) fn role_result_was_accepted(result: &Value) -> bool {
+    result["success"] != false
+        && result["accepted"] != false
+        && (result["accepted"] == true || result["success"] == true)
 }
 
 pub(super) fn role_result_receipt(result: &Value) -> Result<&str, AppIpcError> {
@@ -734,10 +854,15 @@ fn remote_result_message(
         outcome,
     )
     };
-    request["prompt"] = json!(message);
-    json!({"taskId":parent.local_task_id,"userId":user,"message":message,"executionRequest":request,
-        "commandId":receipt,"clientUserMessageId":receipt,"queueIfBusy":true,"automaticStandIn":true,
-        "userMessagePresentation":{"content":format!("委派任务「{title}」已结束"),"source":{"source":"stand_in_activity","taskId":result["taskId"]}}})
+    super::stand_in_task_results::stand_in_result_activity(
+        &parent.local_task_id,
+        user,
+        receipt,
+        result["taskId"].as_str().unwrap_or_default(),
+        request,
+        message,
+        format!("委派任务「{title}」已结束"),
+    )
 }
 
 #[cfg(test)]
@@ -747,6 +872,19 @@ mod followup_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn role_result_needs_positive_acknowledgment_without_explicit_rejection() {
+        for (result, accepted) in [
+            (json!({"accepted": true}), true),
+            (json!({"success": true}), true),
+            (json!({"accepted": true, "success": false}), false),
+            (json!({"accepted": false, "success": true}), false),
+            (json!({}), false),
+        ] {
+            assert_eq!(role_result_was_accepted(&result), accepted, "{result}");
+        }
+    }
 
     #[tokio::test]
     async fn issue_delegation_result_cannot_target_a_mismatched_issue_parent() {

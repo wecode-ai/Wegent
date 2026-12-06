@@ -10,14 +10,20 @@ const expression = workflow.match(
   /^      windows_desktop_core_e2e: \$\{\{ (.+) \}\}$/m,
 )?.[1];
 assert.ok(expression, "Windows scheduling must have a shared output");
+const jsExpression = expression
+  .replaceAll("labels.*.name", "labels")
+  .replace("steps.windows-matrix", 'steps["windows-matrix"]');
 const evaluate = new Function(
   "github",
   "steps",
   "contains",
-  `return ${expression.replaceAll("labels.*.name", "labels")}`,
+  `return ${jsExpression}`,
 );
-const steps = { classify: { outputs: { wework_desktop_core_e2e: "true" } } };
-for (const [name, eventName, action, labels, draft, label, expected] of [
+const steps = {
+  classify: { outputs: { wework_desktop_core_e2e: "true" } },
+  "windows-matrix": { outputs: { matrix: "" } },
+};
+for (const [name, eventName, action, labels, draft, label, expected, matrix] of [
   [
     "label applied",
     "pull_request",
@@ -67,11 +73,22 @@ for (const [name, eventName, action, labels, draft, label, expected] of [
   ["schedule", "schedule", undefined, [], false, undefined, true],
   ["manual run", "workflow_dispatch", undefined, [], false, undefined, true],
   ["merge queue", "merge_group", undefined, [], false, undefined, false],
+  [
+    "empty matrix",
+    "workflow_dispatch",
+    undefined,
+    [],
+    false,
+    undefined,
+    false,
+    { include: [] },
+  ],
 ]) {
   const github = {
     event_name: eventName,
     event: { action, label: { name: label }, pull_request: { labels, draft } },
   };
+  steps["windows-matrix"].outputs.matrix = JSON.stringify(matrix ?? { include: [{}] });
   assert.equal(
     evaluate(github, steps, (values, value) => values.includes(value)),
     expected,

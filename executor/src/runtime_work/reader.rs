@@ -173,7 +173,12 @@ impl RuntimeReader {
             .await
     }
 
-    async fn relay(&self, device: &str, method: &str, params: Value) -> Result<Value, AppIpcError> {
+    async fn relay(
+        &self,
+        device: &str,
+        method: &str,
+        mut params: Value,
+    ) -> Result<Value, AppIpcError> {
         let id = format!("runtime-relay-{}", uuid::Uuid::new_v4());
         // Match the desktop's operation budgets, bounded by this read's deadline.
         let timeout = Duration::from_secs(match method {
@@ -182,8 +187,18 @@ impl RuntimeReader {
             _ => 75,
         })
         .min(self.remaining());
-        let grace_seconds = if timeout.as_secs() > 10 { 10 } else { 1 };
+        let role_verification = method == "runtime.stand_in.role_task.verify";
+        let grace_seconds = if !role_verification && timeout.as_secs() > 10 {
+            10
+        } else {
+            1
+        };
         let relay_seconds = timeout.as_secs().saturating_sub(grace_seconds).max(1);
+        if role_verification {
+            let relay_ms = Duration::from_secs(relay_seconds).min(timeout).as_millis() as u64;
+            let remaining = params["issueGrantTimeoutMs"].as_u64().unwrap_or(relay_ms);
+            params["issueGrantTimeoutMs"] = json!(remaining.min(relay_ms));
+        }
         self.budget
             .read(device, method, async {
                 let ack = self

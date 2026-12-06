@@ -805,6 +805,21 @@ pub(super) struct StandInSaveOptions<'a> {
     pub(super) backend: Option<&'a str>,
 }
 
+fn stored_role_task_grant(
+    settings: &Value,
+    role: &Value,
+) -> Option<(StandInTaskPermissions, Option<String>)> {
+    if role["enabled"] != true {
+        return None;
+    }
+    let permissions = StandInTaskPermissions::deserialize(&role["taskPermissions"]).ok()?;
+    let device = role["executionDeviceId"]
+        .as_str()
+        .or_else(|| settings["executionDeviceId"].as_str())
+        .map(str::to_owned);
+    Some((permissions, device))
+}
+
 impl LocalTaskStore {
     pub fn materialize_implicit_primary(
         &self,
@@ -868,12 +883,9 @@ impl LocalTaskStore {
         user: i64,
         role_id: &str,
     ) -> Result<Option<(StandInTaskPermissions, Option<String>)>, TaskRuntimeError> {
-        let connection = self.connection()?;
-        let Some(row) = get_item_from(&connection, &personal_key(user), "personal_stand_in")?
-        else {
+        let Some(settings) = self.stored_assistant_settings(user)? else {
             return Ok(None);
         };
-        let settings = row.metadata;
         let role = if role_id == "@primary" {
             settings.get("primary")
         } else {
@@ -881,17 +893,50 @@ impl LocalTaskStore {
                 .as_array()
                 .and_then(|roles| roles.iter().find(|role| role["id"] == role_id))
         };
-        Ok(role
-            .filter(|role| role["enabled"] == true)
-            .and_then(|role| {
-                let permissions =
-                    StandInTaskPermissions::deserialize(&role["taskPermissions"]).ok()?;
-                let device = role["executionDeviceId"]
-                    .as_str()
-                    .or_else(|| settings["executionDeviceId"].as_str())
-                    .map(str::to_owned);
-                Some((permissions, device))
-            }))
+        Ok(role.and_then(|role| stored_role_task_grant(&settings, role)))
+    }
+
+    /// Project requested roles from one read of the same explicit settings record.
+    pub fn stored_assistant_task_permissions_for_roles<'a>(
+        &self,
+        user: i64,
+        mut role_ids: HashSet<&'a str>,
+    ) -> Result<HashMap<&'a str, (StandInTaskPermissions, Option<String>)>, TaskRuntimeError> {
+        let mut grants = HashMap::new();
+        if role_ids.is_empty() {
+            return Ok(grants);
+        }
+        let Some(settings) = self.stored_assistant_settings(user)? else {
+            return Ok(grants);
+        };
+        if let Some(id) = role_ids.take("@primary") {
+            if let Some(grant) = settings
+                .get("primary")
+                .and_then(|role| stored_role_task_grant(&settings, role))
+            {
+                grants.insert(id, grant);
+            }
+        }
+        for role in settings["roles"].as_array().into_iter().flatten() {
+            if role_ids.is_empty() {
+                break;
+            }
+            // The first occurrence decides, including when its grant is absent.
+            if let Some(id) = role["id"].as_str().and_then(|id| role_ids.take(id)) {
+                if let Some(grant) = stored_role_task_grant(&settings, role) {
+                    grants.insert(id, grant);
+                }
+            }
+        }
+        Ok(grants)
+    }
+
+    fn stored_assistant_settings(&self, user: i64) -> Result<Option<Value>, TaskRuntimeError> {
+        let connection = self.connection()?;
+        Ok(
+            get_item_from(&connection, &personal_key(user), "personal_stand_in")?
+                .map(|row| row.metadata),
+        )
     }
 
     /// Preserve configured role routes while authenticating learning and delivery evidence.

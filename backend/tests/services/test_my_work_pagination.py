@@ -499,9 +499,12 @@ def test_my_work_batches_personal_bindings_and_assignment_comments(
     counts = []
     for limit in (1, 5):
         statements = []
+        assignment_history_reads = []
 
-        def record_query(_conn, _cursor, statement, _parameters, _context, _many):
+        def record_query(_conn, _cursor, statement, parameters, _context, _many):
             statements.append(statement)
+            if "loop_items.loop_item_id IN" in statement and "assignment" in parameters:
+                assignment_history_reads.append(statement)
 
         event.listen(test_db.bind, "before_cursor_execute", record_query)
         try:
@@ -510,6 +513,7 @@ def test_my_work_batches_personal_bindings_and_assignment_comments(
             )
         finally:
             event.remove(test_db.bind, "before_cursor_execute", record_query)
+        assert len(assignment_history_reads) == 1
         counts.append(len(statements))
         assert len(rows) == limit
         for row in rows:

@@ -52,6 +52,26 @@ type NormalizedPrimary = StandInIdentity & {
   connections: NonNullable<StandInIdentity['connections']>
 }
 
+function rebasePrimaryDraft(
+  before: NormalizedPrimary,
+  draft: NormalizedPrimary,
+  latest: NormalizedPrimary
+) {
+  const rebased = { ...latest }
+  for (const key of Object.keys({ ...before, ...draft }) as (keyof NormalizedPrimary)[]) {
+    if (!dequal(before[key], draft[key])) Object.assign(rebased, { [key]: draft[key] })
+  }
+  if (dequal(before.collaboration.policy, draft.collaboration.policy)) {
+    rebased.collaboration = { ...rebased.collaboration }
+    if (latest.collaboration.policy) {
+      rebased.collaboration.policy = latest.collaboration.policy
+    } else {
+      delete rebased.collaboration.policy
+    }
+  }
+  return rebased
+}
+
 interface StandInPrimaryProfileProps {
   settings: PersonalStandInSettings
   executionDeviceId?: string
@@ -61,7 +81,10 @@ interface StandInPrimaryProfileProps {
   onSave(
     settings: PersonalStandInSettings,
     stayOpen?: boolean,
-    copyTeam?: boolean
+    copyTeam?: boolean,
+    permissionEdit?: NonNullable<
+      Parameters<StandInExecutorApi['personalSave']>[4]
+    >['permissionEdit']
   ): Promise<PersonalStandInSettings | void>
   onClose(): void
   ref?: Ref<StandInSettingsHandle>
@@ -151,9 +174,14 @@ function StandInPrimaryProfileEditor({
   const original = normalizePrimary(saved)
   const [draft, setDraft] = useState(original)
   const [baseline, setBaseline] = useState(original)
+  const [permissionEdit, setPermissionEdit] = useState<{
+    before: StandInIdentity['taskPermissions']
+    revision: string | undefined
+  }>()
   if (!dequal(baseline, original)) {
     setBaseline(original)
-    if (dequal(draft, baseline)) setDraft(original)
+    const rebased = rebasePrimaryDraft(baseline, draft, original)
+    setDraft(permissionEdit ? { ...rebased, taskPermissions: draft.taskPermissions } : rebased)
   }
   const [view, setView] = useState<
     'main' | 'connections' | 'advanced' | StandInSettingsShortcut['id']
@@ -197,6 +225,7 @@ function StandInPrimaryProfileEditor({
   if (tagOwner.api !== api) {
     setDraft(original)
     setBaseline(original)
+    setPermissionEdit(undefined)
     setTagOwner({
       api,
       store: createTagDraft(),
@@ -243,9 +272,25 @@ function StandInPrimaryProfileEditor({
       setConfirmTeamCopy(true)
       return
     }
-    const result = copyTeam
-      ? await onSave({ ...settings, primary }, Boolean(scopeView), true)
-      : await onSave({ ...settings, primary }, Boolean(scopeView))
+    const changedPermission =
+      !scopeView && permissionEdit && !dequal(permissionEdit.before, primary.taskPermissions)
+        ? {
+            before: permissionEdit.before,
+            revision: permissionEdit.revision,
+            only:
+              !teamPrompt.edited &&
+              dequal(
+                { ...draft, taskPermissions: original.taskPermissions },
+                { ...original, taskPermissions: original.taskPermissions }
+              ),
+          }
+        : undefined
+    const result = changedPermission
+      ? await onSave({ ...settings, primary }, Boolean(scopeView), copyTeam, changedPermission)
+      : copyTeam
+        ? await onSave({ ...settings, primary }, Boolean(scopeView), true)
+        : await onSave({ ...settings, primary }, Boolean(scopeView))
+    if (result && changedPermission) setPermissionEdit(undefined)
     if (result?.primary && scopeView) {
       const accepted = normalizePrimary(result.primary)
       const remaining = {
@@ -273,6 +318,7 @@ function StandInPrimaryProfileEditor({
   }
   const reload = useStableEvent(() => {
     setDraft(original)
+    setPermissionEdit(undefined)
     onReload?.()
   })
   const close = () => requestLeave(onClose)
@@ -560,7 +606,16 @@ function StandInPrimaryProfileEditor({
           <StandInTaskPermissionSettings
             value={draft.taskPermissions}
             disabled={blocked}
-            onChange={taskPermissions => setDraft(current => ({ ...current, taskPermissions }))}
+            onChange={taskPermissions => {
+              setPermissionEdit(
+                current =>
+                  current ?? {
+                    before: original.taskPermissions,
+                    revision: settings.cloudDefinitionRevision,
+                  }
+              )
+              setDraft(current => ({ ...current, taskPermissions }))
+            }}
           />
           <p className="text-xs text-text-secondary">
             {t('standIn.workspace.execution_device_help')}

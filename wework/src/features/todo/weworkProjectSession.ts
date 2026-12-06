@@ -106,15 +106,39 @@ export function createWeworkProjectSession({
   function notify(message: string, tone: 'success' | 'error' = 'success') {
     if (active()) publish({ notice: { message, tone } })
   }
-  function requestRefresh() {
-    if (active()) publish({ refreshProjectRequestKey: snapshot.refreshProjectRequestKey + 1 })
+  function requestRefresh(
+    source = 'session-action',
+    event?: { itemId: string; version: number; reason: string }
+  ) {
+    if (!active()) return
+    const refreshKey = snapshot.refreshProjectRequestKey + 1
+    if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true') {
+      console.info(
+        '[wework-board-refresh] ' +
+          JSON.stringify({
+            projectId: projectRef.projectId,
+            projectStore: projectRef.projectStore,
+            refreshKey,
+            source,
+            issueId: event?.itemId,
+            issueVersion: event?.version,
+            reason: event?.reason,
+            timestampMs: Date.now(),
+          })
+      )
+    }
+    publish({ refreshProjectRequestKey: refreshKey })
   }
   function refreshRuntimeSignature() {
     const signature = projectRuntimeStatusSignature(input?.runtimeTaskLifecycle, projectRef)
     if (runtimeSignature === signature) return
     runtimeSignature = signature
     statusTimers.forEach(clearTimeout)
-    statusTimers = signature ? [0, 500, 1500].map(delay => setTimeout(requestRefresh, delay)) : []
+    statusTimers = signature
+      ? [0, 500, 1500].map(delay =>
+          setTimeout(() => requestRefresh(`runtime-status:${delay}`), delay)
+        )
+      : []
   }
   function closeConversation() {
     conversationSequence++
@@ -372,11 +396,11 @@ export function createWeworkProjectSession({
     started = true
     releaseBindings = subscribeProjectSpaceTaskBindingChanged(change => {
       if (!active() || !sameProjectSpace(change.project, projectRef)) return
-      requestRefresh()
+      requestRefresh('task-binding')
       refreshRuntimeSignature()
     })
     releaseContext = subscribeProjectSpaceTaskContextChanged(change => {
-      if (active() && sameProjectSpace(change.project, projectRef)) requestRefresh()
+      if (active() && sameProjectSpace(change.project, projectRef)) requestRefresh('task-context')
     })
   }
   function bindChat() {
@@ -396,7 +420,7 @@ export function createWeworkProjectSession({
         chatRevision === revision &&
         event.projectId === String(project.id)
       )
-        requestRefresh()
+        requestRefresh('issue-push', event)
     })
       .then(release => {
         if (generation !== epoch || chatRevision !== revision) {

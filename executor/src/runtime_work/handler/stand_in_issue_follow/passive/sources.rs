@@ -183,7 +183,7 @@ impl RuntimeWorkRpcHandler {
                 true,
             ));
         }
-        if Self::connected_runtime_user(&connection).await? != user {
+        if self.connected_runtime_user(&connection).await? != user {
             return Err(denied(
                 "The requested owner must match the connected account",
             ));
@@ -266,7 +266,7 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
-        let verified_user = Self::connected_runtime_user(&connection).await?;
+        let verified_user = self.connected_runtime_user(&connection).await?;
         let current = store
             .personal_stand_in(user, &self.device_id)
             .map_err(settings_error)?;

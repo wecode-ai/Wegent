@@ -405,6 +405,7 @@ async def send_runtime_message_endpoint(
         db=db,
         user_id=account.user.id,
         request=request,
+        via_control_task=account.via_control_task,
     )
 
 
