@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use super::stand_in_task_results::StandInCompletion;
 use super::*;
 
 const ACTIVE_TURN_STOP_POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -490,6 +491,7 @@ impl RuntimeWorkRpcHandler {
         if control.execution_id != execution_id || !control.stop_requested {
             return false;
         }
+        let mut completion = StandInCompletion::default();
         let updated = self.store.update_task(local_task_id, |link| {
             link.updated_at = now_ms();
             link.completed_at = Some(link.updated_at);
@@ -506,6 +508,7 @@ impl RuntimeWorkRpcHandler {
             // Publish the terminal state before releasing it, as normal completion does.
             active.remove(local_task_id);
             drop(active);
+            completion = StandInCompletion::record(link, "cancelled", true);
         });
         if updated.is_none() {
             self.finish_local_task_execution(local_task_id, execution_id);
@@ -513,7 +516,9 @@ impl RuntimeWorkRpcHandler {
         if let Some(link) = self.local_task_link(local_task_id) {
             self.project_runtime_link_status_now(&link);
         }
-        self.record_stand_in_completion_outbox(local_task_id, "cancelled");
+        if let Some(link) = updated {
+            self.notify_stand_in_completion(&link, completion);
+        }
         self.schedule_worktree_prune();
         true
     }
@@ -795,11 +800,14 @@ impl RuntimeWorkRpcHandler {
         {
             return false;
         }
+        let mut completion = StandInCompletion::default();
         let updated = self.store.update_task(local_task_id, |link| {
             update(link);
             active.remove(local_task_id);
             // Publish completion before releasing its claim, but release before any telemetry I/O.
             drop(active);
+            // The store lock still protects the finishing request from queued admission.
+            completion = StandInCompletion::record(link, status, true);
         });
         if updated.is_none() {
             self.finish_local_task_execution(local_task_id, execution_id);
@@ -810,8 +818,10 @@ impl RuntimeWorkRpcHandler {
             }
             self.project_runtime_link_status_now(&link);
         }
+        if let Some(link) = updated {
+            self.notify_stand_in_completion(&link, completion);
+        }
         if status != "running" {
-            self.record_stand_in_completion_outbox(local_task_id, status);
             self.schedule_worktree_prune();
         }
         true

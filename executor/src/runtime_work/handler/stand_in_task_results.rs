@@ -116,6 +116,72 @@ pub(super) fn stand_in_result_activity(
     })
 }
 
+#[derive(Default)]
+pub(super) struct StandInCompletion {
+    consumed_issue_receipt: Option<(i64, Option<String>, String)>,
+    new_result: bool,
+}
+
+impl StandInCompletion {
+    pub(super) fn record(link: &mut RuntimeTaskLink, status: &str, launched: bool) -> Self {
+        let mut completion = Self::default();
+        let request = &link.runtime_handle["executionRequest"];
+        if has_result_recipient(link)
+            && link.interaction_status.is_none()
+            && matches!(status, "done" | "failed" | "cancelled")
+        {
+            let generation = completion_generation(&link.runtime_handle);
+            let role_root = &link.runtime_handle["origin"]["roleDelegation"]["root"];
+            let is_issue_parent =
+                crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
+                    &link.runtime_handle["origin"],
+                );
+            if launched
+                && ((role_root.is_string() && request["standInRoleResultRoot"] == *role_root)
+                    || (is_issue_parent && request["standInRoleResultRoot"].is_string()))
+            {
+                let command = request["runtime_command_id"].clone();
+                let child_task_id = request["standInRoleResultTaskId"]
+                    .as_str()
+                    .map(str::to_owned);
+                if is_stand_in_result_command(&command) {
+                    let mut consumed = link.runtime_handle["standInRoleConsumedResults"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    if !consumed.contains(&command) {
+                        consumed.push(command.clone());
+                        link.runtime_handle["standInRoleConsumedResults"] = json!(consumed);
+                    }
+                    if is_issue_parent {
+                        if let (Some(user), Some(receipt)) = (
+                            link.runtime_handle["origin"]["userId"].as_i64(),
+                            command.as_str(),
+                        ) {
+                            completion.consumed_issue_receipt =
+                                Some((user, child_task_id, receipt.to_owned()));
+                        }
+                    }
+                }
+            }
+            let recorded = &link.runtime_handle["standInResult"];
+            // Archive/cancel reconciliation can confirm the same terminal
+            // execution again. Its observation time is not a new result.
+            if recorded["generation"] == generation && recorded["status"] == status {
+                return completion;
+            }
+            completion.new_result = true;
+            link.runtime_handle["standInResult"] = json!({
+                "status":status,"completedAt":link.completed_at.unwrap_or_else(now_ms),
+                "turnId":link.runtime_handle["lastTurnId"],
+                "errorCode":link.runtime_handle["lastErrorCode"],
+                "generation":generation
+            });
+        }
+        completion
+    }
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) fn record_stand_in_completion_outbox(&self, id: &str, status: &str) {
         self.record_stand_in_completion(id, status, None);
@@ -142,8 +208,7 @@ impl RuntimeWorkRpcHandler {
         status: &str,
         unlaunched: Option<&RuntimeTaskLink>,
     ) {
-        let mut consumed_issue_receipt: Option<(i64, Option<String>, String)> = None;
-        let mut new_result = false;
+        let mut completion = StandInCompletion::default();
         let updated = self.store.update_task(id, |link| {
             if unlaunched.is_some_and(|projection| {
                 link.status != projection.status
@@ -153,73 +218,31 @@ impl RuntimeWorkRpcHandler {
             }) {
                 return;
             }
-            let request = &link.runtime_handle["executionRequest"];
-            if has_result_recipient(link)
-                && link.interaction_status.is_none()
-                && matches!(status, "done" | "failed" | "cancelled")
-            {
-                let generation = completion_generation(&link.runtime_handle);
-                let role_root = &link.runtime_handle["origin"]["roleDelegation"]["root"];
-                let is_issue_parent =
-                    crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
-                        &link.runtime_handle["origin"],
-                    );
-                if unlaunched.is_none()
-                    && ((role_root.is_string() && request["standInRoleResultRoot"] == *role_root)
-                        || (is_issue_parent && request["standInRoleResultRoot"].is_string()))
-                {
-                    let command = request["runtime_command_id"].clone();
-                    let child_task_id = request["standInRoleResultTaskId"]
-                        .as_str()
-                        .map(str::to_owned);
-                    if is_stand_in_result_command(&command) {
-                        let mut consumed = link.runtime_handle["standInRoleConsumedResults"]
-                            .as_array()
-                            .cloned()
-                            .unwrap_or_default();
-                        if !consumed.contains(&command) {
-                            consumed.push(command.clone());
-                            link.runtime_handle["standInRoleConsumedResults"] = json!(consumed);
-                        }
-                        if is_issue_parent {
-                            if let (Some(user), Some(receipt)) = (
-                                link.runtime_handle["origin"]["userId"].as_i64(),
-                                command.as_str(),
-                            ) {
-                                consumed_issue_receipt =
-                                    Some((user, child_task_id, receipt.to_owned()));
-                            }
-                        }
-                    }
-                }
-                let recorded = &link.runtime_handle["standInResult"];
-                // Archive/cancel reconciliation can confirm the same terminal
-                // execution again. Its observation time is not a new result.
-                if recorded["generation"] == generation && recorded["status"] == status {
-                    return;
-                }
-                new_result = true;
-                link.runtime_handle["standInResult"] = json!({
-                    "status":status,"completedAt":link.completed_at.unwrap_or_else(now_ms),
-                    "turnId":link.runtime_handle["lastTurnId"],
-                    "errorCode":link.runtime_handle["lastErrorCode"],
-                    "generation":generation
-                });
-            }
+            completion = StandInCompletion::record(link, status, unlaunched.is_none());
         });
-        if let Some((user, child_task_id, receipt)) = consumed_issue_receipt {
+        if let Some(link) = updated {
+            self.notify_stand_in_completion(&link, completion);
+        }
+    }
+
+    pub(super) fn notify_stand_in_completion(
+        &self,
+        link: &RuntimeTaskLink,
+        completion: StandInCompletion,
+    ) {
+        if let Some((user, child_task_id, receipt)) = completion.consumed_issue_receipt {
             if let Ok(store) = self.issue_store_pool.open(&self.task_store_path) {
                 let _ = store.mark_stand_in_role_result_consumed(
                     user,
                     &self.device_id,
-                    id,
+                    &link.local_task_id,
                     child_task_id.as_deref(),
                     &receipt,
                 );
             }
         }
-        if let Some(link) = updated.filter(|_| new_result) {
-            self.report_remote_role_result_ready(&link);
+        if completion.new_result {
+            self.report_remote_role_result_ready(link);
         }
     }
 
