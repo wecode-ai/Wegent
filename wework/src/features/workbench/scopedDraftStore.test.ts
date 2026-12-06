@@ -4,6 +4,7 @@ import { createScopedDraftStore } from './scopedDraftStore'
 beforeEach(() => localStorage.clear())
 afterEach(() => {
   vi.useRealTimers()
+  vi.restoreAllMocks()
   localStorage.clear()
 })
 
@@ -76,4 +77,27 @@ it('publishes a complete tab handoff after every restored scope is installed', (
   store.restore({ 'blank:0': 'New first', 'blank:1': 'New second' })
 
   expect(observed).toEqual({ 'blank:0': 'New first', 'blank:1': 'New second' })
+})
+
+it('flushes localStorage once during multi-scope restore and replace without leaking empty tombstones', () => {
+  const storageScope = 'account:one:tab:batch'
+  const store = createScopedDraftStore({ storageScope })
+  for (let i = 0; i < 40; i++) store.write(`scope:${i}`, `draft-${i}`)
+  store.flush()
+
+  const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
+  const removeItemSpy = vi.spyOn(Storage.prototype, 'removeItem')
+
+  // Replacing all 40 scopes in restore must flush localStorage at most once (not O(K) per cleared scope)
+  store.restore({ 'scope:fresh': 'Fresh' })
+  expect(setItemSpy).toHaveBeenCalledTimes(1)
+  expect(removeItemSpy).toHaveBeenCalledTimes(0)
+
+  // Clearing via replace('') must flush once (not twice) and prune unsubscribed empty entries
+  setItemSpy.mockClear()
+  removeItemSpy.mockClear()
+  store.replace('scope:fresh', '')
+  expect(removeItemSpy).toHaveBeenCalledTimes(1)
+  expect(setItemSpy).toHaveBeenCalledTimes(0)
+  expect(store.read('scope:fresh')).toEqual({ value: '', revision: 0, replacement: 0 })
 })

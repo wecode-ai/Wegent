@@ -756,4 +756,130 @@ mod tests {
         assert!(table.matches(&Method::PUT, "/api/runtime-work/im-notifications/presence"));
         assert!(!table.matches(&Method::POST, "/api/users/me"));
     }
+
+    fn normalize_route_shape(path: &str) -> String {
+        let trimmed = if path.len() > 1 {
+            path.trim_end_matches('/')
+        } else {
+            path
+        };
+        trimmed
+            .split('/')
+            .map(|seg| {
+                if seg.starts_with(':') {
+                    ":*"
+                } else if seg.starts_with('*') {
+                    "**"
+                } else {
+                    seg
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    fn method_mask_for(method: &str) -> u16 {
+        match method {
+            "DELETE" => 1 << 0,
+            "GET" => 1 << 1,
+            "HEAD" => 1 << 2,
+            "OPTIONS" => 1 << 3,
+            "PATCH" => 1 << 4,
+            "POST" => 1 << 5,
+            "PUT" => 1 << 6,
+            other => panic!("unsupported HTTP method in routes.toml: {other}"),
+        }
+    }
+
+    #[test]
+    fn every_active_route_in_routes_toml_has_a_registered_rust_handler() {
+        let socketio_path = brz_socket_io::Config::default().path;
+        let mut registered: std::collections::BTreeMap<String, u16> =
+            std::collections::BTreeMap::new();
+        let all_sources =
+            brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>
+                .into_iter()
+                .flat_map(|entry| (entry.0.routes)())
+                .map(|route| (route.path, route.methods))
+                .chain(wegent_admin_api::registered_routes())
+                .chain(wegent_attachments::registered_routes())
+                .chain(wegent_authentication::registered_routes())
+                .chain(wegent_capabilities::registered_routes())
+                .chain(wegent_chat_history::registered_routes())
+                .chain(wegent_connector_apps::registered_routes())
+                .chain(wegent_device_artifacts::registered_routes())
+                .chain(wegent_devices::registered_routes())
+                .chain(wegent_git_inbox::registered_routes())
+                .chain(wegent_git_repositories::registered_routes())
+                .chain(wegent_knowledge::registered_routes())
+                .chain(wegent_knowledge_mcp::registered_routes())
+                .chain(wegent_legacy_projects::registered_routes())
+                .chain(wegent_mcp_providers::registered_routes())
+                .chain(wegent_model_decisions::registered_routes())
+                .chain(wegent_models::registered_routes())
+                .chain(wegent_notification_inbox::registered_routes())
+                .chain(wegent_oidc::registered_routes())
+                .chain(wegent_plugin_catalog::registered_routes())
+                .chain(wegent_plugin_runtime::registered_routes())
+                .chain(wegent_project_coordination::registered_routes())
+                .chain(wegent_project_participation::registered_routes())
+                .chain(wegent_project_scheduler::registered_routes())
+                .chain(wegent_remote_workspace::registered_routes())
+                .chain(wegent_resource_library::registered_routes())
+                .chain(wegent_resource_readiness::registered_routes())
+                .chain(wegent_responses_api::registered_routes())
+                .chain(wegent_runtime_check::registered_routes())
+                .chain(wegent_runtime_observations::registered_routes())
+                .chain(wegent_runtime_work::registered_routes())
+                .chain(wegent_sites::registered_routes())
+                .chain(wegent_skill_market::registered_routes())
+                .chain(wegent_smart_apps::registered_routes())
+                .chain(wegent_subscriptions::registered_routes())
+                .chain(wegent_task_export_docx::registered_routes())
+                .chain(wegent_task_mutations::registered_routes())
+                .chain(wegent_task_views::registered_routes())
+                .chain(wegent_tasks::registered_routes())
+                .chain(wegent_teams::registered_routes())
+                .chain(wegent_backend_users::registered_routes())
+                .chain(wegent_web_content::registered_routes())
+                .chain(wegent_wework_transcripts::registered_routes())
+                .chain(wegent_workspace_archive::registered_routes())
+                .chain(wegent_workspaces::registered_routes())
+                .chain([
+                    ("/api/runtime-work/llm-responses-proxy/responses", 1 << 5),
+                    ("/api/runtime-work/llm-responses-proxy/messages", 1 << 5),
+                    (socketio_path.as_str(), (1 << 1) | (1 << 5)),
+                ]);
+
+        for (route_path, methods) in all_sources {
+            *registered
+                .entry(normalize_route_shape(route_path))
+                .or_default() |= methods;
+        }
+
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
+        let config = load_routes_config(&path).expect("routes.toml loads");
+        let mut missing = Vec::new();
+        for rule in &config.routes {
+            let shape = normalize_route_shape(&rule.path);
+            let reg_mask = registered.get(&shape).copied().unwrap_or(0);
+            for method in &rule.methods {
+                let bit = method_mask_for(method);
+                // Breeze automatically serves HEAD for GET and OPTIONS for CORS/preflight if configured,
+                // or explicit handlers register their own bit.
+                let effective = if method == "HEAD" && (reg_mask & (1 << 1)) != 0 {
+                    bit
+                } else {
+                    reg_mask & bit
+                };
+                if effective == 0 {
+                    missing.push(format!("{method} {}", rule.path));
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "Active routes in config/routes.toml without a registered Rust handler in Application: {missing:?}"
+        );
+    }
 }

@@ -35,6 +35,7 @@ async function loadTranslations() {
     'promptOptimization',
     'subscription',
     'resource-library',
+    'scheme',
     'wework-open',
   ]
 
@@ -106,6 +107,7 @@ export async function initI18n() {
       'promptOptimization',
       'subscription',
       'resource-library',
+      'scheme',
       'wework-open',
     ],
   })
