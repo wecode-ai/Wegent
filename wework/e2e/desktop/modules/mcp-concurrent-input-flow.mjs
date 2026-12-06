@@ -194,9 +194,10 @@ async function verifyConcurrentCases(control, runtime) {
       // Read the restored state after reload so this step proves persistence
       // without spending the MCP form deadline on duplicate pre-reload checks.
       await reloadMainWindow(control, 'Reload failed while both native questions were pending')
-      const [, , , transcript] = await Promise.all([
-        waitForRestoredTranscript(control, taskId, WORKBENCH_READY_TIMEOUT_MS),
-        visible(control, ordinaryFirst ? ordinaryOption : mcpOption),
+      const [, , transcript] = await Promise.all([
+        waitForRestoredTranscript(control, taskId, WORKBENCH_READY_TIMEOUT_MS).then(() =>
+          visible(control, ordinaryFirst ? ordinaryOption : mcpOption)
+        ),
         assertWaiting(control, runtime, taskId, true),
         runtime.transcript(taskId),
       ])
