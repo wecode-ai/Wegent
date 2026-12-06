@@ -86,7 +86,7 @@ The scenario seeds 156 conversations with history and issues 48 bundled-plugin s
 
 Each task-list request recomputes the visible tasks, their order, and their current state. Local IPC can reuse the compressed JSON response when subscription event histories are unchanged. Concurrent terminal transcript reads share reconciliation only when the device, conversation, Issue authorization scope, and execution outcome match.
 
-The desktop Renderer can receive complete Executor events from the same upstream read in one SSE message. It delivers events in order and advances the reconnect cursor for each event.
+The desktop Renderer can receive complete Executor events from the same upstream read in one SSE message. It delivers events in order and advances the reconnect cursor for each event. When a tool completion includes a block snapshot and a patch, the conversation applies both in order and publishes the combined state within the same delivery.
 
 ## Diagnosing Runtime Task Creation
 

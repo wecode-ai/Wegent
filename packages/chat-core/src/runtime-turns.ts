@@ -509,9 +509,10 @@ export function reduceRuntimeConversationTurns(
       });
     case "block_updated": {
       const update = (turn: RuntimeConversationTurn) => {
-        const previousBlock = turn.items.find(
+        const blockIndex = turn.items.findIndex(
           (item) => item.type === "block" && item.id === action.blockId,
         );
+        const previousBlock = turn.items[blockIndex];
         const command =
           previousBlock?.type === "block" &&
           commandExecutionPayload(previousBlock.block);
@@ -527,21 +528,21 @@ export function reduceRuntimeConversationTurns(
             isRuntimeReconnectingBlock(previousBlock.block))
             ? turn.items
             : settleRuntimeReconnectingBlocks(turn.items);
-        const items = currentItems.map((item) =>
-          item.type === "block" && item.id === action.blockId
-            ? mergeRuntimeConversationItem(
-                item,
-                {
-                  ...item,
-                  block: mergeProcessingBlockUpdate(
-                    item.block,
-                    action.updates,
-                  ),
-                },
-                false,
-              )
-            : item,
-        );
+        const items = blockIndex < 0 ? currentItems : currentItems.slice();
+        // Settlement preserves positions. Start at the block already found for
+        // the state transition, including any duplicate IDs in loaded history.
+        for (let index = blockIndex; index >= 0 && index < items.length; index++) {
+          const item = items[index];
+          if (item.type !== "block" || item.id !== action.blockId) continue;
+          items[index] = mergeRuntimeConversationItem(
+            item,
+            {
+              ...item,
+              block: mergeProcessingBlockUpdate(item.block, action.updates),
+            },
+            false,
+          );
+        }
         return {
           ...turn,
           items,
