@@ -900,6 +900,90 @@ mod tests {
     use super::*;
 
     #[test]
+    fn blocked_sequence_advances_when_goal_completion_arrives_without_a_turn_event() {
+        let _lock = crate::test_env::lock();
+        let home = tempfile::tempdir().unwrap();
+        let _home =
+            crate::test_env::ScalarEnv::set("WEGENT_EXECUTOR_HOME", home.path().to_str().unwrap());
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let task = "subscription-goal";
+                let mut handler = RuntimeWorkRpcHandler::new("device", "codex");
+                let mut link = RuntimeTaskLink::new_pending(
+                    task.into(),
+                    home.path().display().to_string(),
+                    "Goal".into(),
+                );
+                link.runtime = "codex".into();
+                link.thread_id = Some("native-thread".into());
+                link.goal_status = Some("blocked".into());
+                let batch = serde_json::from_value(json!({
+                    "id":"batch",
+                    "steps":[{"id":"step","mode":"goal","content":"Wait for the event"}]
+                }))
+                .unwrap();
+                handler
+                    .persist_initial_message_sequence(task, batch)
+                    .await
+                    .unwrap();
+                handler.store.upsert_task(link);
+                let mut request = ExecutionRequest::default();
+                request
+                    .extra
+                    .insert("runtime_command_id".into(), json!("batch"));
+                request.extra.insert("user_id".into(), json!(0));
+                request.extra.insert(
+                    "runtime_command_input".into(),
+                    json!({"message":"Wait for the event"}),
+                );
+                let turn = serde_json::from_value(json!({
+                    "localTaskId":task, "runtime":"codex", "request":request
+                }))
+                .unwrap();
+                let command =
+                    command_journal::RuntimeCommand::from_turn(&turn, CommandState::Settled)
+                        .unwrap()
+                        .unwrap();
+                handler
+                    .command_journal
+                    .lock()
+                    .unwrap()
+                    .insert(command.key(), command);
+
+                handler.advance_message_sequence(task).await.unwrap();
+                assert_eq!(
+                    handler.sequence_snapshot(task).await.unwrap()["steps"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    1
+                );
+                let (events, mut receiver) = tokio::sync::broadcast::channel(8);
+                handler.event_tx = Some(events);
+                handler.sync_runtime_task_goal_status(task, Some("complete".into()), None);
+
+                tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                    while let Ok(event) = receiver.recv().await {
+                        if event["event"] == "runtime.sequence.updated"
+                            || handler.sequence_snapshot(task).await.unwrap()["steps"] == json!([])
+                        {
+                            return;
+                        }
+                    }
+                })
+                .await
+                .expect("Goal completion must wake the sequence without another native turn");
+                assert_eq!(
+                    handler.sequence_snapshot(task).await.unwrap()["steps"],
+                    json!([])
+                );
+            });
+    }
+
+    #[test]
     fn goal_requires_its_own_completion_and_the_commands_success() {
         for status in [
             "active",

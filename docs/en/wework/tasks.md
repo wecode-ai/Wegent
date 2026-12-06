@@ -36,6 +36,8 @@ In a new or existing personal Codex or Claude Code conversation, select the **Se
 
 Choose **Send message group**. Pending messages share one queue above the composer. Individual messages you queue while the conversation is busy join the end of that queue. A message leaves the pending list once the executor confirms its turn has started. A Normal or Plan message releases the next item after its turn succeeds. A Goal can span several turns. The next item waits until the Goal is complete and its last turn has settled. After a failure or cancellation, the queue shows the failed item and holds the following messages. Retry the current message, or remove it and resume manually.
 
+While a Goal waits for a subscribed event, subsequent messages stay queued. After the event wakes the Goal, the queue advances once the Goal finishes.
+
 Choose **Edit** from a pending message's menu to change its text in the composer. Saving updates the message in its current queue position. Saving or canceling restores your previous draft.
 
 Select **Save as quick phrase** and name the group to reuse it. Choose the group from **Quick phrases** in the composer toolbar to review it before sending. Existing single-message phrases still populate the composer directly.
