@@ -1178,6 +1178,19 @@ def _apply_mount_prefix(spec: McpAppSpec, prefix: str) -> McpAppSpec:
                 "OPTIONS",
             ),
         )
+    if effective_spec.mount_path == f"/api{SUBSCRIPTION_MCP_MOUNT_PATH}":
+        return replace(
+            effective_spec,
+            transport_methods=(
+                # MIGRATION-CANDIDATE(api="GET /api/mcp/subscription/sse"):
+                # Remove after final confirmation.
+                # "GET",
+                "HEAD",  # Starlette previously added HEAD alongside GET.
+                "POST",
+                "DELETE",
+                "OPTIONS",
+            ),
+        )
     return effective_spec
 
 
