@@ -146,6 +146,14 @@ impl DeviceIdentitySnapshot {
                 let canonical = canonical_device_id(device);
                 let app = is_app_device(device);
                 self.canonical_ids.insert((*owner, canonical.clone()));
+                self.cloud_targets
+                    .entry((*owner, canonical.clone()))
+                    .or_insert_with(|| {
+                        matches!(
+                            device.json["spec"]["deviceType"].as_str(),
+                            Some("cloud" | "remote")
+                        )
+                    });
                 let mut device_aliases = device_identity_ids(device);
                 device_aliases.sort_unstable();
                 device_aliases.dedup();
@@ -198,6 +206,19 @@ impl DeviceIdentitySnapshot {
             return key.1;
         }
         self.resolve(owner, device_id)
+    }
+
+    /// Device views address canonical records; transport aliases remain accepted
+    /// only when they resolve to a known record in this same owner scope.
+    pub fn read_target(&mut self, owner: i64, device_id: &str) -> Option<(String, bool)> {
+        let canonical = self.resolve_persisted(owner, device_id);
+        if !self.canonical_ids.contains(&(owner, canonical.clone())) {
+            return None;
+        }
+        self.cloud_targets
+            .get(&(owner, canonical.clone()))
+            .copied()
+            .map(|cloud| (canonical, cloud))
     }
 
     /// Reuse the resolved target and its already loaded Device document.

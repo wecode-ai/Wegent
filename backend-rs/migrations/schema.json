@@ -1,5 +1,5 @@
 {
-  "revision": "d91c4a7e2b50",
+  "revision": "e4b7c2d9f610",
   "tables": [
     {
       "table": "background_executions",
@@ -33,7 +33,8 @@
         "CREATE INDEX ix_kinds_id ON kinds (id)",
         "CREATE INDEX ix_kinds_kind ON kinds (kind)",
         "CREATE INDEX ix_kinds_kind_ns_active ON kinds (kind, namespace, is_active)",
-        "CREATE INDEX ix_kinds_user_kind_ns_active ON kinds (user_id, kind, namespace, is_active)"
+        "CREATE INDEX ix_kinds_user_kind_ns_active ON kinds (user_id, kind, namespace, is_active)",
+        "CREATE INDEX idx_kinds_user_kind_ns_name ON kinds (user_id, kind, namespace, name)"
       ]
     },
     {

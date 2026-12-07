@@ -66,6 +66,14 @@ fn snapshot_preserves_alias_precedence_ambiguity_and_owner_boundaries() {
         "an existing canonical receipt is not an external alias"
     );
     assert_eq!(
+        snapshot.read_target(7, "collision-cloud"),
+        Some(("collision-cloud".into(), true))
+    );
+    assert_eq!(
+        snapshot.read_target(7, "app-record-9"),
+        Some(("app-record-9".into(), false))
+    );
+    assert_eq!(
         snapshot.resolve_persisted(7, "cloud-runtime"),
         "collision-cloud",
         "legacy Runtime aliases still converge"

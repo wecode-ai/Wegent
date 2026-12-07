@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { isDeepStrictEqual } from 'node:util'
+import { requestIdHash } from './plugin-reconcile-runtime-observer.mjs'
 
 // A complete snapshot can begin before baseline capture and finish afterwards.
 // Tie ordering changes to the exact observed generation, never a polling timestamp.
@@ -167,6 +168,8 @@ export function observePluginHttpTransport(proxy) {
         deviceId: url.searchParams.get('device_id'),
         trigger: url.searchParams.get('trigger'),
       }
+      const requestId = request.headers?.['x-request-id']
+      if (typeof requestId === 'string') entry.requestIdFingerprint = requestIdHash(requestId)
       observation.writes.push(entry)
       if (request.method === 'POST' && url.pathname === '/api/plugins/builtin/reconcile') {
         response.once('finish', () => {

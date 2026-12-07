@@ -23,6 +23,7 @@ import {
   RECONCILE_ENV,
   MIN_RECONCILE_DELAY_MS,
   assertReconcileSchedule,
+  bindReconcileRuntime,
   scheduledReconcileAt,
   pluginRuntime,
   reconcilePeriodMs,
@@ -31,12 +32,17 @@ import {
 import { startRealObjectStorage } from '../modules/real-object-storage.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 import {
+  observeReconcileRuntime,
+  observeBuiltinBackendCompletion,
+} from '../modules/plugin-reconcile-runtime-observer.mjs'
+import {
   builtinRegistrationSnapshot,
   builtinRegistrationDeadline,
   cloudRegistrationReadiness,
   completedBuiltinRegistration,
   registrationPluginAcknowledgement,
   verifyBuiltinLifecycle,
+  retireBuiltinRuntime,
 } from './plugin-periodic-reconcile-builtins.mjs'
 
 // Only the selected real Socket.IO change frame is withheld. MySQL, APIs,
@@ -64,9 +70,19 @@ export async function createDesktopScenario({
   let observation
   let cloudProxy
   let cloudObservation
+  let remoteProxy
+  let remoteObservation
   let missedInstalledId
   let builtinListings
   let builtinTarget
+  const localRuntime = observeReconcileRuntime(join(resultDir, 'executor.log'))
+  const cloudRuntime = observeReconcileRuntime(join(resultDir, 'cloud-executor-runtime.log'))
+  const remoteRuntime = observeReconcileRuntime(
+    join(resultDir, 'remote-docker-executor-runtime.log')
+  )
+  const backendCompletion = observeBuiltinBackendCompletion(
+    join(resultDir, 'backend-rs-logs/info.log')
+  )
   const diagnostics = () => ({
     objectStorage: 'MinIO',
     evidence,
@@ -78,6 +94,13 @@ export async function createDesktopScenario({
     requests: proxy?.requests,
     heldChange: observation?.gate.held,
     cloud: cloudObservation,
+    remoteDocker: remoteObservation,
+    runtime: {
+      app: localRuntime.snapshot(),
+      cloud: cloudRuntime.snapshot(),
+      remote: remoteRuntime.snapshot(),
+    },
+    backendCompletions: [...backendCompletion.finished.values()],
   })
 
   async function update(item, deviceId, body) {
@@ -201,6 +224,7 @@ export async function createDesktopScenario({
     let lastProgressAt = 0
     while (Date.now() < deadline) {
       if (observation.gate.error) throw observation.gate.error
+      await target.runtime.refresh()
       assert.equal(
         observation.registrations.length,
         baseline.registrationCount,
@@ -220,12 +244,7 @@ export async function createDesktopScenario({
         assert.equal(request.reconcile, true)
         assert.equal(request.trigger, 'periodic')
         assert.equal(request.deviceId, deviceRouteId, 'Periodic pull used a stale device route')
-        const schedule = assertReconcileSchedule(
-          observation,
-          baseline.registeredAt,
-          request,
-          baseline.periodMs
-        )
+        const schedule = assertReconcileSchedule(target, request)
         return { current, request, ...schedule }
       }
       const unchanged = await materializedPlugin(home, retained.installedId)
@@ -268,7 +287,9 @@ export async function createDesktopScenario({
       registrationCountBeforeStop: cloudObservation.registrations.length,
     }
     evidence.push(restart)
-    await stopProcessGroup(cloud.remoteExecutor)
+    await retireBuiltinRuntime({ proxy: cloudProxy, device: original }, backendCompletion, () =>
+      stopProcessGroup(cloud.remoteExecutor)
+    )
     await cloud.waitForDeviceStatus(CLOUD_DEVICE_ID, 'offline', cloud.remoteExecutorLogPath)
     const logicalId = 'plugin-periodic-cloud-logical'
     const changed = await cloud.executeDatabase(
@@ -351,6 +372,7 @@ export async function createDesktopScenario({
       home: dirname(cloud.remoteCodexHome),
       proxy: cloudProxy,
       observation: cloudObservation,
+      runtime: cloudRuntime,
     }
   }
 
@@ -468,6 +490,23 @@ export async function createDesktopScenario({
   }
 
   async function verifyRecovery(control) {
+    const remoteDevice = await cloud.device(REMOTE_DOCKER_DEVICE_ID)
+    assert.equal(
+      remoteDevice?.device_type,
+      'remote',
+      'The Docker fixture is not a real remote Device'
+    )
+    const remoteTarget = {
+      kind: 'docker-remote-initial',
+      device: remoteDevice,
+      deviceRouteId: REMOTE_DOCKER_DEVICE_ID,
+      persistedDeviceId: REMOTE_DOCKER_DEVICE_ID,
+      home: dirname(cloud.remoteDockerCodexHome),
+      observation: remoteObservation,
+      proxy: remoteProxy,
+      runtime: remoteRuntime,
+    }
+    await verifyBuiltinRegistration(remoteTarget)
     await verifyBuiltinRegistration({
       kind: 'cloud-initial',
       deviceRouteId: CLOUD_DEVICE_ID,
@@ -490,6 +529,7 @@ export async function createDesktopScenario({
         home: executorHome,
         proxy,
         observation,
+        runtime: localRuntime,
       },
       cloudTarget,
     ]
@@ -557,6 +597,7 @@ export async function createDesktopScenario({
         retained: target.retainedBefore,
         capturedAt: Date.now(),
       }
+      await bindReconcileRuntime(target, registered, workbenchReadyTimeoutMs)
     }
     const settledBaselines = await settleReconcileBaselines(
       targets,
@@ -578,10 +619,6 @@ export async function createDesktopScenario({
     // A third real Runtime completes the account mutation. Both observed
     // Runtimes lose their own delta; neither reconnects nor manually refreshes.
     await update(item, REMOTE_DOCKER_DEVICE_ID, { enabled: false, componentStates })
-    // This third eligible Runtime has completed its account mutation. Retire
-    // it before publishing builtin updates so only the tested registration
-    // can advance their account releases later in this checkpoint.
-    await cloud.stopRemoteDockerExecutorAndWaitOffline()
     for (const target of targets) {
       const held = await until(
         () => {
@@ -611,6 +648,11 @@ export async function createDesktopScenario({
         missed: target.missed,
       })
     }
+    // Record both lost-delivery boundaries before this potentially slow stop.
+    // Retirement still precedes publication of the newer builtin releases.
+    await retireBuiltinRuntime(remoteTarget, backendCompletion, () =>
+      cloud.stopRemoteDockerExecutorAndWaitOffline()
+    )
     assert.equal((await accountPlugin(cloud, item.slug)).spec.enabled, false)
     await Promise.all(
       targets.map(target => verifyTargetRecovery(target, item, retained, componentStates))
@@ -795,14 +837,18 @@ export async function createDesktopScenario({
               Number(plugin.installed_plugin_id) === missedInstalledId && plugin.enabled === false
           ),
       })
+      remoteProxy = await new TransportFaultProxy(backendUrl).start()
+      remoteObservation = observePluginSyncTransport(remoteProxy)
       appEnvironment.WEWORK_E2E_CLOUD_BACKEND_URL = proxy.url
       appEnvironment.WEWORK_BACKEND_URL = proxy.url
       appEnvironment.WEWORK_SOCKET_URL = proxy.url
     },
-    prepareRemoteEnvironment({ appEnvironment: remoteEnvironment }) {
+    prepareRemoteEnvironment({ appEnvironment: remoteEnvironment, dockerEnvironment }) {
       remoteEnvironment.WEGENT_BACKEND_URL = cloudProxy.url
       remoteEnvironment.WEGENT_SOCKET_URL = cloudProxy.url
       Object.assign(remoteEnvironment, RECONCILE_ENV)
+      dockerEnvironment.WEGENT_BACKEND_URL = remoteProxy.url
+      dockerEnvironment.WEGENT_SOCKET_URL = remoteProxy.url
     },
     setCloudEnvironment(value) {
       cloud = value
@@ -822,6 +868,7 @@ export async function createDesktopScenario({
           evidence,
           timeoutMs: workbenchReadyTimeoutMs,
           registrationWindowMs: MIN_RECONCILE_DELAY_MS,
+          backendCompletion,
         })
       } finally {
         await writeFile(
@@ -835,6 +882,13 @@ export async function createDesktopScenario({
       try {
         await proxy?.stop()
         await cloudProxy?.stop()
+        await remoteProxy?.stop()
+        await Promise.all([
+          localRuntime.close(),
+          cloudRuntime.close(),
+          remoteRuntime.close(),
+          backendCompletion.close(),
+        ])
       } finally {
         await objectStorage.stop()
       }

@@ -461,7 +461,10 @@ async function verifyDesktopRepair(cloud, control, { target, plugin }, timeoutMs
 function pausePluginRequests(proxy) {
   const previous = proxy.rule
   const inFlight = proxy.requests.filter(
-    entry => entry.path.startsWith('/api/plugins/') && !entry.responseCompleted && !entry.cancelled
+    entry =>
+      entry.path.startsWith('/api/plugins/') &&
+      !entry.responseCompleted &&
+      (!entry.cancelled || (entry.forwarded && entry.path === '/api/plugins/builtin/reconcile'))
   )
   const held = []
   proxy.rule = (entry, request) => {
@@ -478,15 +481,36 @@ function pausePluginRequests(proxy) {
   }
 }
 
-async function quiescePublication(cloud, target) {
+export function pluginRequestDrained(entry, completion, deviceRecordId) {
+  if (entry.responseCompleted) return true
+  if (!entry.forwarded) return Boolean(entry.cancelled)
+  if (entry.path !== '/api/plugins/builtin/reconcile') return Boolean(entry.cancelled)
+  const finished = completion.finished.get(entry.requestIdFingerprint)
+  if (!finished) return false
+  assert.equal(finished.userId, 1, 'A Backend completion belonged to another account')
+  assert.equal(
+    finished.deviceRecordId,
+    Number(deviceRecordId),
+    'A Backend completion belonged to another Device'
+  )
+  return true
+}
+
+export async function retireBuiltinRuntime(target, completion, stop) {
   const remote = pausePluginRequests(target.proxy)
   try {
     await until(
-      () => remote.inFlight.every(entry => entry.responseCompleted || entry.cancelled),
+      async () => {
+        await completion.refresh()
+        return remote.inFlight.every(entry =>
+          pluginRequestDrained(entry, completion, target.device.id)
+        )
+      },
       Boolean,
-      'Existing Runtime plugin requests did not finish before official builtin publication'
+      'Forwarded builtin work has no matched Backend completion; the Runtime cannot be retired before publication',
+      30_000
     )
-    await stopProcessGroup(cloud.remoteExecutor)
+    await stop()
   } finally {
     remote.restore()
   }
@@ -504,6 +528,7 @@ export async function verifyBuiltinLifecycle({
   evidence,
   timeoutMs,
   registrationWindowMs,
+  backendCompletion,
 }) {
   const official = new Map(listings.map(plugin => [Number(plugin.id), plugin]))
   const expected = (await pluginApi(cloud, '/plugins/installed')).items
@@ -541,7 +566,9 @@ export async function verifyBuiltinLifecycle({
   )
 
   const beforePublication = expected.map(plugin => ({ ...plugin }))
-  await quiescePublication(cloud, target)
+  await retireBuiltinRuntime(target, backendCompletion, () =>
+    stopProcessGroup(cloud.remoteExecutor)
+  )
   const releases = []
   for (const name of Object.values(STATES)) {
     const source = await nextReleaseSource(resources, resultDir, byName.get(name))

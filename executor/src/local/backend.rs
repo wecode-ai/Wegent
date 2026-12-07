@@ -50,6 +50,7 @@ mod connection_service;
 mod connector_sync;
 mod extension;
 mod handlers;
+mod reconcile_diagnostics;
 mod runtime_events;
 pub(crate) mod runtime_rpc_encoding;
 mod session_events;
@@ -171,6 +172,7 @@ pub struct LocalBackendRunner<
     runtime_pull_pending: Arc<AtomicBool>,
     plugin_reconcile_lock: Arc<AsyncMutex<()>>,
     plugin_reconcile_task: Arc<Mutex<Option<JoinHandle<()>>>>,
+    plugin_reconcile_clock: Arc<reconcile_diagnostics::ClockDomain>,
     plugin_reconcile_pending_registration: Arc<Mutex<Option<RegisteredDevice>>>,
     /// Latest backend-assigned record route id for this Runtime registration.
     device_route_id: Arc<Mutex<Option<String>>>,
@@ -379,6 +381,7 @@ where
             runtime_pull_pending: Arc::new(AtomicBool::new(false)),
             plugin_reconcile_lock: Arc::new(AsyncMutex::new(())),
             plugin_reconcile_task: Arc::new(Mutex::new(None)),
+            plugin_reconcile_clock: Arc::new(reconcile_diagnostics::ClockDomain::default()),
             plugin_reconcile_pending_registration: Arc::new(Mutex::new(None)),
             device_route_id: Arc::new(Mutex::new(None)),
             registered_device: Arc::new(Mutex::new(None)),

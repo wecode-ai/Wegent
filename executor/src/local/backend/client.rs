@@ -565,7 +565,7 @@ pub(super) enum PluginReconcileTrigger {
 }
 
 impl PluginReconcileTrigger {
-    fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Registration => "registration",
             Self::Periodic => "periodic",
@@ -577,37 +577,44 @@ pub(super) async fn reconcile_device_plugins(
     config: &LocalBackendConfig,
     registration: &RegisteredDevice,
     trigger: PluginReconcileTrigger,
+    sequence: &super::reconcile_diagnostics::Sequence,
 ) -> Result<(), String> {
     let device_id = registration.route_id.as_str();
     if matches!(registration.device_type.as_str(), "cloud" | "remote") {
         let started = std::time::Instant::now();
-        let result = if let Some(record_id) = registration.record_id.filter(|id| *id > 0) {
-            reconcile_builtin_plugins(config, device_id, record_id, trigger).await
+        if let Some(record_id) = registration.record_id.filter(|id| *id > 0) {
+            let request_id = sequence.phase_started("builtin", 30_000);
+            let result =
+                reconcile_builtin_plugins(config, device_id, record_id, trigger, &request_id).await;
+            sequence.phase_finished("builtin", result.is_ok());
+            crate::logging::log_executor_event(
+                "builtin plugin reconcile finished",
+                &[
+                    ("device_id", device_id.to_owned()),
+                    ("trigger", trigger.as_str().to_owned()),
+                    ("elapsed_ms", started.elapsed().as_millis().to_string()),
+                    ("ok", result.is_ok().to_string()),
+                    ("error", result.err().unwrap_or_default()),
+                ],
+            );
         } else {
             crate::logging::log_executor_event(
                 "builtin plugin reconcile skipped",
                 &[("reason", "registration_missing_device_record_id".to_owned())],
             );
-            return reconcile_account_plugins(
-                &config.backend_url,
-                &config.auth_token,
-                device_id,
-                trigger,
-            )
-            .await;
-        };
-        crate::logging::log_executor_event(
-            "builtin plugin reconcile finished",
-            &[
-                ("device_id", device_id.to_owned()),
-                ("trigger", trigger.as_str().to_owned()),
-                ("elapsed_ms", started.elapsed().as_millis().to_string()),
-                ("ok", result.is_ok().to_string()),
-                ("error", result.err().unwrap_or_default()),
-            ],
-        );
+        }
     }
-    reconcile_account_plugins(&config.backend_url, &config.auth_token, device_id, trigger).await
+    let request_id = sequence.phase_started("account", 130_000);
+    let result = reconcile_account_plugins(
+        &config.backend_url,
+        &config.auth_token,
+        device_id,
+        trigger,
+        &request_id,
+    )
+    .await;
+    sequence.phase_finished("account", result.is_ok());
+    result
 }
 
 async fn reconcile_builtin_plugins(
@@ -615,6 +622,7 @@ async fn reconcile_builtin_plugins(
     device_id: &str,
     device_record_id: i64,
     trigger: PluginReconcileTrigger,
+    request_id: &str,
 ) -> Result<(), String> {
     let base = config.backend_url.trim().trim_end_matches('/');
     let token = config.auth_token.trim();
@@ -624,6 +632,7 @@ async fn reconcile_builtin_plugins(
     }
     let response = crate::agents::backend_url::backend_http_client()?
         .post(format!("{base}/api/plugins/builtin/reconcile"))
+        .header("x-request-id", request_id)
         .query(&[("trigger", trigger.as_str())])
         .bearer_auth(token)
         .json(&json!({"deviceId": device_id, "deviceRecordId": device_record_id}))
@@ -652,6 +661,7 @@ async fn reconcile_account_plugins(
     auth_token: &str,
     device_id: &str,
     trigger: PluginReconcileTrigger,
+    request_id: &str,
 ) -> Result<(), String> {
     let base = backend_url.trim().trim_end_matches('/');
     let token = auth_token.trim();
@@ -667,6 +677,7 @@ async fn reconcile_account_plugins(
         .append_pair("trigger", trigger.as_str());
     let response = crate::agents::backend_url::backend_http_client()?
         .post(url)
+        .header("x-request-id", request_id)
         .bearer_auth(token)
         .timeout(Duration::from_secs(130))
         .send()

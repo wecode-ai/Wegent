@@ -19,6 +19,7 @@ use brz_mysql::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 
@@ -61,6 +62,7 @@ struct ReconcileResponse {
 async fn reconcile_builtin_plugins(
     #[inject(state)] state: &PluginState,
     #[auth] user: RuntimeAccount,
+    #[header("x-request-id")] request_id: Option<&str>,
     body: ReconcileRequest,
 ) -> Result<ReconcileResponse, FastApiError> {
     if !valid_device_target(&body) {
@@ -72,15 +74,43 @@ async fn reconcile_builtin_plugins(
     let mysql = state.mysql.clone();
     let redis = state.redis.clone();
     let user_id = i64::from(user.id);
+    let request_id_hash = request_id
+        .map(|id| format!("{:x}", Sha256::digest(id.as_bytes())))
+        .unwrap_or_default();
     super::write_coordination::complete_plugin_write(async move {
-        reconcile(
+        let started = Instant::now();
+        tracing::info!(
+            %request_id_hash, user_id, device_record_id = body.device_record_id,
+            "builtin_cloud_reconcile_start"
+        );
+        let result = reconcile(
             &mysql,
             redis.as_ref(),
             user_id,
             body.device_id.trim(),
             body.device_record_id,
         )
-        .await
+        .await;
+        let error_code = result
+            .as_ref()
+            .err()
+            .map(|error| match error {
+                brz_mysql::MysqlError::InvalidQuery { reason }
+                    if reason == "BUILTIN_CLOUD_DEVICE_REQUIRED" =>
+                {
+                    reason.as_str()
+                }
+                _ => super::write_coordination::plugin_write_error_code(error)
+                    .unwrap_or("database_error"),
+            })
+            .unwrap_or("");
+        tracing::info!(
+            %request_id_hash, user_id, device_record_id = body.device_record_id,
+            success = result.is_ok(), error_code,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "builtin_cloud_reconcile_finish"
+        );
+        result
     })
     .await
     .map_err(|error| match &error {

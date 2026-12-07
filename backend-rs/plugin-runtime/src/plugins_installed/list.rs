@@ -83,7 +83,9 @@ async fn enrich_with_projection<M: Mysql>(
                 .await?
                 .unwrap_or(true)
         }
-        (Some(user), Some(device)) => snapshot.is_cloud(user, device),
+        (Some(user), Some(device)) => snapshot
+            .read_target(user, device)
+            .is_none_or(|(_, cloud)| cloud),
         _ => false,
     };
     let hidden = super::builtin_cloud::hidden_installations(&mut &*mysql, cloud, marked).await?;
@@ -139,8 +141,14 @@ fn append_devices<'a>(
         let Some(&index) = items_by_id.get(&row.installed_kind_id) else {
             continue;
         };
-        let matches =
-            device_id.is_some_and(|id| snapshot.resolve(row.user_id, id) == *canonical_id);
+        let matches = device_id.is_some_and(|id| {
+            snapshot
+                .read_target(row.user_id, id)
+                .map(|(target, _)| target)
+                // Legacy receipts can predate Device registration and retain exact-address semantics.
+                .unwrap_or_else(|| snapshot.resolve(row.user_id, id))
+                == *canonical_id
+        });
         let display = match device_id {
             Some(request_id) if matches => request_id,
             _ => canonical_id.as_str(),

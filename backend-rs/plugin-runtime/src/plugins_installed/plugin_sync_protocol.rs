@@ -398,6 +398,11 @@ pub(crate) struct VersionedSnapshot {
     pub generation: i64,
 }
 
+pub(crate) struct BoundPluginSnapshot {
+    pub payload: Value,
+    pub binding: crate::device_identity::DeviceBinding,
+}
+
 /// The desired-state shape a versioned snapshot carries.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum VersionedSnapshotKind {
@@ -422,6 +427,12 @@ pub(crate) async fn build_versioned_snapshot<Q: MysqlQuery>(
     guard: Option<&dyn wegent_plugin_store::LeaseCheck>,
     binding: Option<&crate::device_identity::DeviceBinding>,
 ) -> Result<VersionedSnapshot, BuildError> {
+    if matches!(kind, VersionedSnapshotKind::Plugins) {
+        let binding = binding.ok_or_else(|| coordination_error("device_binding_required"))?;
+        if !binding.validate_on(query, user_id).await? {
+            return Err(coordination_error("device_binding_changed").into());
+        }
+    }
     let snapshot_state = lock_plugin_sync_state(query, user_id).await?;
     let generation = next_generation(&snapshot_state.json);
     let payload = match kind {
@@ -478,17 +489,21 @@ pub(crate) async fn load_versioned_registration_payload(
 pub(crate) async fn load_versioned_plugins_payload(
     state: &PluginState,
     user_id: i64,
-    device_id: &str,
-) -> Result<Value, BuildError> {
-    load_versioned_payload(
+    binding: &crate::device_identity::DeviceBinding,
+) -> Result<BoundPluginSnapshot, BuildError> {
+    let payload = load_versioned_payload(
         state,
         user_id,
-        device_id,
+        binding.canonical_id(),
         VersionedSnapshotKind::Plugins,
         true,
-        None,
+        Some(binding),
     )
-    .await
+    .await?;
+    Ok(BoundPluginSnapshot {
+        payload,
+        binding: binding.clone(),
+    })
 }
 
 /// `load_versioned_plugin_payload`: commit the snapshot's sequence before

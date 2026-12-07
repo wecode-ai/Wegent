@@ -728,6 +728,8 @@ mod sync_device_reconcile;
 #[cfg(test)]
 use sync_device_ack::{MAX_ROUTE_CHANGES, ROUTE_CHECK_INTERVAL, route_changed};
 use sync_device_ack::{await_acknowledgement, error_text, snapshot_failure};
+#[cfg(test)]
+pub(super) use sync_device_reconcile::load_plugins_payload;
 use sync_device_reconcile::reconcile_device_plugins;
 #[cfg(test)]
 use sync_device_reconcile::reconciliation_failure_detail;

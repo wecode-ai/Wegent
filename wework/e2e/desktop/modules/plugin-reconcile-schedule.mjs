@@ -10,11 +10,9 @@ export const RECONCILE_ENV = {
 export const MIN_RECONCILE_DELAY_MS = Number(RECONCILE_ENV.LOCAL_PLUGIN_RECONCILE_INTERVAL) * 1_000
 export const MAX_RECONCILE_DELAY_MS =
   MIN_RECONCILE_DELAY_MS + Number(RECONCILE_ENV.LOCAL_PLUGIN_RECONCILE_JITTER) * 1_000
-const REGISTRATION_ACK_TIMEOUT_MS = 10_000
+const STEP_TIMEOUT_MS = 10_000
 const SETUP_RECONCILE_MARGIN_MS = 30_000
-const MAX_RECONCILE_INFLIGHT_MS = 160_000
-const BUILTIN_REQUEST_TIMEOUT_MS = 30_000
-const ACCOUNT_REQUEST_TIMEOUT_MS = 130_000
+const SEQUENCE_HTTP_BUDGET_MS = 30_000 + 130_000
 
 export function reconcilePeriodMs(runtimeInstanceId) {
   assert.ok(runtimeInstanceId, 'The reconcile schedule requires its registered Runtime identity')
@@ -27,206 +25,193 @@ export function reconcilePeriodMs(runtimeInstanceId) {
   )
 }
 
-function reconciliationStarts(observation, registeredAt, deviceId) {
-  const builtins = (observation.writes ?? []).filter(
-    value =>
-      value.path === '/api/plugins/builtin/reconcile' &&
-      ['registration', 'periodic'].includes(value.trigger) &&
-      value.at >= registeredAt
+export async function bindReconcileRuntime(target, registration, timeoutMs) {
+  const schedule = await until(
+    async () => {
+      await target.runtime.refresh()
+      return target.runtime.forRegistration(registration)
+    },
+    Boolean,
+    `${target.kind} did not publish its real Runtime reconciliation schedule`,
+    timeoutMs
   )
-  const starts = new Map()
-  let index = 0
-  let previousAt = registeredAt
-  for (const request of observation.reconciliations) {
-    if (
-      request.at < registeredAt ||
-      request.deviceId !== deviceId ||
-      request.path !== '/api/plugins/installed/sync-device' ||
-      !request.reconcile ||
-      !['registration', 'periodic'].includes(request.trigger)
-    )
-      continue
-    let builtin
-    while (index < builtins.length && builtins[index].at <= request.at) {
-      const candidate = builtins[index++]
-      if (
-        candidate.at >= previousAt &&
-        candidate.trigger === request.trigger &&
-        (candidate.completedAt ?? candidate.closedAt) <= request.at
-      )
-        builtin = candidate
-    }
-    starts.set(request, builtin?.at ?? request.at)
-    previousAt = request.at
-  }
-  return starts
+  assert.equal(schedule.period_ms, reconcilePeriodMs(registration.runtimeInstanceId))
+  target.baseline.scheduleId = schedule.schedule_id
+  target.baseline.connectionId = schedule.connection_id
+  target.baseline.periodMs = schedule.period_ms
 }
 
-export function latestReconcileAt(observation, beforeAt, afterAt) {
-  const request = observation.reconciliations.findLast(
-    value => value.trigger === 'periodic' && value.at >= afterAt && value.at < beforeAt
-  )
-  const builtin = observation.writes?.findLast(
-    value =>
-      value.path === '/api/plugins/builtin/reconcile' &&
-      value.trigger === 'periodic' &&
-      value.at >= afterAt &&
-      value.at < beforeAt
-  )
-  return builtin?.at ?? request?.at
+function scheduleFor(target) {
+  const schedule = target.runtime.schedules.get(target.baseline.scheduleId)
+  assert.ok(schedule, `${target.kind} has no observed Runtime timer schedule`)
+  assert.equal(schedule.connection_id, target.baseline.connectionId)
+  assert.equal(schedule.period_ms, target.baseline.periodMs)
+  return schedule
 }
 
-function skippedTicks(previous, anchor, currentAt, periodMs) {
-  const completedAt = previous?.request.completedAt ?? previous?.request.closedAt
-  if (completedAt === undefined) return 0
-  const duration = completedAt - previous.startedAt
-  assert.ok(
-    duration >= 0 && duration <= MAX_RECONCILE_INFLIGHT_MS + REGISTRATION_ACK_TIMEOUT_MS,
-    'A reconcile sequence exceeded its existing bounded HTTP timeouts'
-  )
-  assert.ok(completedAt <= currentAt, 'Periodic reconciliation overlapped an admitted sequence')
-  // The previous sequence must actually span this timer's earliest next tick.
-  // A manual request or an unrelated earlier long request cannot supply credit.
-  return previous.startedAt <= anchor + periodMs
-    ? Math.max(0, Math.floor((completedAt - anchor) / periodMs))
-    : 0
+function latestTick(schedule) {
+  return schedule.ticks.get(schedule.ticks.size)
 }
 
-function ticksBetween(elapsedMs, skipped, periodMs) {
-  const ticks = Math.round(elapsedMs / periodMs)
-  assert.ok(
-    ticks >= 1 &&
-      ticks <= 1 + skipped &&
-      Math.abs(elapsedMs - ticks * periodMs) <= REGISTRATION_ACK_TIMEOUT_MS,
-    'Periodic request gap did not use the configured reconcile schedule'
-  )
-  return ticks
+export function scheduledReconcileAt(target) {
+  const schedule = scheduleFor(target)
+  return (latestTick(schedule)?.next_due_ms ?? schedule.next_due_ms) - schedule.period_ms
 }
 
-export function assertReconcileSchedule(observation, registeredAt, request, periodMs) {
-  assert.ok(
-    periodMs >= MIN_RECONCILE_DELAY_MS && periodMs < MAX_RECONCILE_DELAY_MS,
-    'The Runtime has no verified reconcile period'
-  )
-  const starts = reconciliationStarts(observation, registeredAt, request.deviceId)
-  const startedAt = starts.get(request)
-  assert.ok(Number.isFinite(startedAt), 'Recovery has no observed automatic reconcile sequence')
-  let previous
-  let anchor = registeredAt
-  let ticks = 0
-  for (const [sequence, at] of starts) {
-    if (sequence.at > request.at) break
-    if (sequence.trigger === 'periodic') {
-      ticks += ticksBetween(at - anchor, skippedTicks(previous, anchor, at, periodMs), periodMs)
-      anchor = at
-    }
-    previous = { request: sequence, startedAt: at }
-  }
-  assert.ok(ticks > 0, 'Recovery must have an observed periodic reconcile request')
-  const elapsedMs = startedAt - registeredAt
-  assert.ok(
-    elapsedMs >= ticks * periodMs && elapsedMs <= ticks * periodMs + REGISTRATION_ACK_TIMEOUT_MS,
-    `Periodic request ${ticks} did not use the configured ${periodMs}ms schedule: ${elapsedMs}ms since registration`
-  )
-  return { ticks, elapsedMs }
+function activeWorker(target) {
+  const connection = target.runtime.connections.get(target.baseline.connectionId)
+  const worker = target.runtime.workers.get(connection?.workerId)
+  return worker?.released ? null : worker
 }
 
-function currentReconciliation(target) {
-  const { observation, baseline } = target
-  const account = observation.reconciliations.findLast(
-    value =>
-      value.at >= baseline.registeredAt && ['registration', 'periodic'].includes(value.trigger)
-  )
-  const builtin = observation.writes?.findLast(
-    value =>
-      value.at >= baseline.registeredAt &&
-      value.path === '/api/plugins/builtin/reconcile' &&
-      ['registration', 'periodic'].includes(value.trigger)
-  )
-  return { account, builtin }
+function currentPhase(target) {
+  const connection = target.runtime.connections.get(target.baseline.connectionId)
+  const sequence = target.runtime.sequences.get(connection?.sequenceId)
+  const worker = activeWorker(target)
+  if (!worker || sequence?.started.worker_id !== worker.admitted?.worker_id) return null
+  return sequence.phases.get('account') ?? sequence.phases.get('builtin')
 }
 
-const finished = request => request?.completedAt !== undefined || request?.closedAt !== undefined
-
-function remainingRequestMs(request, timeoutMs, now) {
-  return finished(request)
-    ? 0
-    : Math.max(0, request.at + timeoutMs + REGISTRATION_ACK_TIMEOUT_MS - now)
+function remainingWorkerMs(target, now) {
+  const worker = activeWorker(target)
+  if (!worker) return 0
+  const phase = currentPhase(target)
+  if (!phase) return SEQUENCE_HTTP_BUDGET_MS
+  const remaining = Math.max(0, phase.started.at_ms + phase.started.timeout_ms - now)
+  return remaining + (phase.started.phase === 'builtin' ? 130_000 : 0)
 }
 
-function remainingReconcileMs(target, now) {
-  const { account, builtin } = currentReconciliation(target)
-  if (builtin && (!account || builtin.at > account.at))
-    return (
-      remainingRequestMs(builtin, BUILTIN_REQUEST_TIMEOUT_MS, now) +
-      REGISTRATION_ACK_TIMEOUT_MS +
-      ACCOUNT_REQUEST_TIMEOUT_MS
-    )
-  return account ? remainingRequestMs(account, ACCOUNT_REQUEST_TIMEOUT_MS, now) : 0
-}
-
-async function waitForReconcileCompletion(target, deadline) {
-  let { account, builtin } = currentReconciliation(target)
-  const wait = async (read, accept, message, remainingMs) => {
-    assert.ok(Date.now() < deadline, message)
-    await until(read, accept, message, Math.max(1, Math.min(remainingMs, deadline - Date.now())))
-    assert.ok(Date.now() <= deadline, message)
-  }
-  if (builtin && (!account || builtin.at > account.at)) {
-    await wait(
-      () => finished(builtin),
-      Boolean,
-      `${target.kind} builtin reconciliation did not finish within its HTTP request bound`,
-      remainingRequestMs(builtin, BUILTIN_REQUEST_TIMEOUT_MS, Date.now())
-    )
-    await wait(
-      () => {
-        account = currentReconciliation(target).account
-        return account && account.at >= builtin.at
-      },
-      Boolean,
-      `${target.kind} did not dispatch account reconciliation after its builtin request`,
-      REGISTRATION_ACK_TIMEOUT_MS
-    )
-  }
-  if (account)
-    await wait(
-      () => finished(account),
-      Boolean,
-      `${target.kind} account reconciliation did not finish within its HTTP request bound`,
-      remainingRequestMs(account, ACCOUNT_REQUEST_TIMEOUT_MS, Date.now())
-    )
-}
-
-export function scheduledReconcileAt(target, now) {
-  const { baseline } = target
-  const admission =
-    latestReconcileAt(target.observation, now, baseline.registeredAt) ?? baseline.registeredAt
-  return admission + Math.floor((now - admission) / baseline.periodMs) * baseline.periodMs
-}
-
-// Fixture setup can cross a production timer tick on a loaded runner. Align the
-// fault injection before the next tick instead of changing the timer interval.
-async function waitForSafeReconcileWindow(target, deadline) {
-  const { observation, baseline } = target
+async function waitForWorker(target, deadline) {
   while (true) {
-    await waitForReconcileCompletion(target, deadline)
-    const previous = latestReconcileAt(observation, Date.now(), baseline.registeredAt)
-    const scheduledAt = scheduledReconcileAt(target, Date.now())
-    if (scheduledAt + baseline.periodMs - Date.now() > SETUP_RECONCILE_MARGIN_MS) {
-      return scheduledAt
-    }
-    const nextAdmissionDeadline = Math.min(
+    await target.runtime.refresh()
+    const worker = activeWorker(target)
+    if (!worker) return
+    const phase = currentPhase(target)
+    const pending = phase && !phase.finished
+    const boundary = Math.min(
       deadline,
-      scheduledAt + baseline.periodMs + REGISTRATION_ACK_TIMEOUT_MS
+      phase && !phase.finished
+        ? phase.started.at_ms + phase.started.timeout_ms + STEP_TIMEOUT_MS
+        : Date.now() + STEP_TIMEOUT_MS
     )
     await until(
-      () => latestReconcileAt(observation, Date.now(), baseline.registeredAt) !== previous,
+      async () => {
+        await target.runtime.refresh()
+        return (
+          !activeWorker(target) ||
+          (pending && currentPhase(target)?.finished) ||
+          currentPhase(target) !== phase
+        )
+      },
       Boolean,
-      `${target.kind} did not reach the next production reconcile window`,
-      Math.max(1, nextAdmissionDeadline - Date.now())
+      `${target.kind} Runtime reconciliation did not reach its next phase or release its admission guard`,
+      Math.max(1, boundary - Date.now())
     )
-    assert.ok(Date.now() <= nextAdmissionDeadline, 'The next reconcile admission arrived too late')
+    assert.ok(
+      Date.now() <= boundary,
+      `${target.kind} Runtime reconciliation exceeded its observed phase bound`
+    )
+  }
+}
+
+async function waitForSafeReconcileWindow(target, deadline) {
+  while (true) {
+    await waitForWorker(target, deadline)
+    await target.runtime.refresh()
+    const schedule = scheduleFor(target)
+    const tick = latestTick(schedule)
+    const due = tick?.next_due_ms ?? schedule.next_due_ms
+    if (due - Date.now() > SETUP_RECONCILE_MARGIN_MS) return due - schedule.period_ms
+    const count = schedule.ticks.size
+    const boundary = Math.min(deadline, due + STEP_TIMEOUT_MS)
+    await until(
+      async () => {
+        await target.runtime.refresh()
+        return schedule.ticks.size > count
+      },
+      Boolean,
+      `${target.kind} did not emit its next real reconciliation timer tick`,
+      Math.max(1, boundary - Date.now())
+    )
+    assert.ok(
+      Date.now() <= boundary,
+      `${target.kind} Runtime timer tick arrived beyond its scheduled bound`
+    )
+  }
+}
+
+export function assertReconcileSchedule(target, request) {
+  const schedule = scheduleFor(target)
+  const phase = target.runtime.phases.get(request.requestIdFingerprint)
+  assert.ok(
+    phase?.started.phase === 'account',
+    'Recovery has no matching actual Runtime account phase'
+  )
+  const sequence = target.runtime.sequences.get(phase.started.sequence_id)
+  assert.equal(sequence?.started.trigger, 'periodic')
+  assert.equal(sequence.started.connection_id, schedule.connection_id)
+  const admitted = [...schedule.ticks.values()].find(
+    tick => tick.worker_id === sequence.started.worker_id
+  )
+  assert.ok(admitted, 'Recovery HTTP request has no matching admitted Runtime timer tick')
+  const workers = [...target.runtime.workers.values()]
+    .filter(worker => worker.admitted?.connection_id === schedule.connection_id)
+    .sort((left, right) => left.admitted.elapsed_ms - right.admitted.elapsed_ms)
+  const automatic = new Set(
+    [...target.runtime.sequences.values()]
+      .filter(
+        value =>
+          value.started.connection_id === schedule.connection_id &&
+          ['registration', 'periodic'].includes(value.started.trigger)
+      )
+      .map(value => value.started.worker_id)
+  )
+  for (let position = 1; position < workers.length; position += 1)
+    assert.ok(
+      workers[position - 1].released?.elapsed_ms <= workers[position].admitted.elapsed_ms,
+      'Runtime reconciliation admission guards overlapped'
+    )
+  let index = -1
+  let due = schedule.next_due_elapsed_ms
+  for (let number = 1; number <= admitted.tick; number += 1) {
+    const tick = schedule.ticks.get(number)
+    assert.ok(tick, `The Runtime omitted reconciliation tick ${number}`)
+    assert.equal(tick.due_elapsed_ms, due)
+    assert.equal(tick.period_ms, schedule.period_ms)
+    assert.ok(
+      tick.elapsed_ms + 2 >= due && tick.elapsed_ms <= due + STEP_TIMEOUT_MS,
+      'A Runtime timer tick did not run at its observed due time'
+    )
+    assert.ok(
+      tick.next_due_elapsed_ms + 2 >= tick.elapsed_ms + schedule.period_ms &&
+        tick.next_due_elapsed_ms <= tick.elapsed_ms + schedule.period_ms + STEP_TIMEOUT_MS,
+      'The Runtime rescheduled reconciliation outside its configured period'
+    )
+    due = tick.next_due_elapsed_ms
+    while (
+      index + 1 < workers.length &&
+      workers[index + 1].admitted.elapsed_ms <= tick.admission_elapsed_ms
+    )
+      index += 1
+    const worker = workers[index]
+    assert.ok(
+      automatic.has(worker?.admitted.worker_id),
+      'A Runtime tick has no automatic admitted worker'
+    )
+    if (tick.outcome === 'busy') {
+      assert.ok(
+        worker?.released && worker.released.elapsed_ms >= tick.admission_elapsed_ms,
+        'A skipped Runtime tick had no observed admission guard spanning that actual tick'
+      )
+    } else {
+      assert.equal(tick.outcome, 'admitted', 'The Runtime became ineligible instead of reconciling')
+      assert.equal(tick.worker_id, worker?.admitted.worker_id)
+    }
+  }
+  return {
+    ticks: admitted.tick,
+    elapsedMs: admitted.elapsed_ms - schedule.elapsed_ms,
+    admission: admitted,
   }
 }
 
@@ -268,7 +253,7 @@ function baselineSyncComplete(target, request) {
 
 // Waiting for another Runtime's safe window can cross this Runtime's timer.
 // Refresh ordering metadata only after its observed generation is acknowledged.
-export async function settleRetainedPluginBaseline(target, retained, timeoutMs) {
+export async function settleRetainedPluginBaseline(target, retained, timeoutMs, onPoll) {
   return until(
     async () => {
       const plugin = await materializedPlugin(target.home, retained.installedId)
@@ -290,11 +275,21 @@ export async function settleRetainedPluginBaseline(target, retained, timeoutMs) 
           : null,
       }
     },
-    value =>
+    value => {
       // A timer request may already be in flight before its capability arrives.
-      baselineSyncComplete(target, value.request) &&
-      value.acknowledgement?.success === true &&
-      value.plugin.plugin_sync_generation === value.request.pluginSync.generation,
+      const complete = baselineSyncComplete(target, value.request)
+      const accepted =
+        complete &&
+        value.acknowledgement?.success === true &&
+        value.plugin.plugin_sync_generation === value.request.pluginSync.generation
+      onPoll?.({
+        generation: value.plugin.plugin_sync_generation,
+        acknowledgement: value.acknowledgement,
+        complete,
+        accepted,
+      })
+      return accepted
+    },
     `${target.kind} retained plugin baseline did not settle after window alignment`,
     timeoutMs
   )
@@ -302,9 +297,15 @@ export async function settleRetainedPluginBaseline(target, retained, timeoutMs) 
 
 export async function settleReconcileBaselines(targets, retained, timeoutMs) {
   const now = Date.now()
+  await Promise.all(targets.map(target => target.runtime.refresh()))
+  // Account for both the currently admitted worker and one sequence admitted
+  // while crossing the next real tick. Each phase retains its own HTTP bound.
   const budgetMs =
     Math.max(
-      ...targets.map(target => remainingReconcileMs(target, now) + target.baseline.periodMs)
+      ...targets.map(
+        target =>
+          remainingWorkerMs(target, now) + target.baseline.periodMs + SEQUENCE_HTTP_BUDGET_MS
+      )
     ) + timeoutMs
   const deadline = now + budgetMs
   return until(
@@ -313,22 +314,23 @@ export async function settleReconcileBaselines(targets, retained, timeoutMs) {
       const settled = await Promise.all(
         targets.map(target => settleRetainedPluginBaseline(target, retained, timeoutMs))
       )
-      // Filesystem reads and ACK settlement can outlive an earlier safe window.
-      // All targets must still be safe at the same fault-injection boundary.
-      const now = Date.now()
-      assert.ok(now <= deadline, 'Runtime baseline reads exceeded the bounded alignment window')
-      const scheduled = targets.map(target => scheduledReconcileAt(target, now))
+      await Promise.all(targets.map(target => target.runtime.refresh()))
+      assert.ok(
+        Date.now() <= deadline,
+        'Runtime baseline reads exceeded the bounded alignment window'
+      )
+      const scheduled = targets.map(target => scheduledReconcileAt(target))
       if (
-        scheduled.some(
-          (at, index) =>
-            at + targets[index].baseline.periodMs - now <= SETUP_RECONCILE_MARGIN_MS ||
-            !baselineSyncComplete(targets[index], settled[index].request)
+        targets.some(
+          (target, index) =>
+            activeWorker(target) ||
+            scheduled[index] + target.baseline.periodMs - Date.now() <= SETUP_RECONCILE_MARGIN_MS ||
+            !baselineSyncComplete(target, settled[index].request)
         )
       )
         return null
-      for (const [index, target] of targets.entries()) {
+      for (const [index, target] of targets.entries())
         target.baseline.scheduledAt = scheduled[index]
-      }
       return settled
     },
     Boolean,

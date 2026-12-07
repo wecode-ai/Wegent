@@ -4,6 +4,11 @@ import { dirname, join } from 'node:path'
 import { DEFAULT_STEP_TIMEOUT_MS, fetchJson, resultDir } from './shared.mjs'
 import { captureVerificationScreenshot } from './workspace-flows.mjs'
 import { cleanupPluginUpgradeFixtures } from './plugin-upgrade-fixture-cleanup.mjs'
+import { until } from './plugin-regression-fixture.mjs'
+import {
+  assertRetainedPluginUnchanged,
+  observedRetainedPluginSync,
+} from './plugin-sync-observer.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
 
 const pluginKey = 'desktop-e2e-upgrade'
@@ -36,7 +41,13 @@ async function waitForManagedPlugin(manifestPath, managedKey, timeoutMs = PLUGIN
   throw new Error(`Timed out waiting for plugin sync: ${managedKey} in ${manifestPath}`)
 }
 
-export async function verifyPluginUpgrade({ cloudEnvironment: env, control, codexHome, setPhase }) {
+export async function verifyPluginUpgrade({
+  cloudEnvironment: env,
+  control,
+  codexHome,
+  pluginSyncObservation,
+  setPhase,
+}) {
   const device = await env.waitForConnectedAppDevice()
   const deviceId = device.execution_target_id
   assert.ok(deviceId, 'Plugin fixture needs a registered Runtime route')
@@ -45,6 +56,7 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
     device.socket_device_id,
     'Plugin fixture must use its registered Runtime route'
   )
+  assert.ok(pluginSyncObservation, 'Plugin upgrade requires startup Socket sync observation')
   const headers = { Authorization: `Bearer ${env.authToken}`, 'Content-Type': 'application/json' }
   const request = (path, method = 'GET', body) =>
     fetchJson(`${env.backendUrl}/api${path}`, {
@@ -131,11 +143,17 @@ export async function verifyPluginUpgrade({ cloudEnvironment: env, control, code
       'Each concurrent install must synchronize only its affected plugin'
     )
   }
-  assert.deepEqual(
-    (await readCapabilities()).plugins[managedKey],
-    managed,
-    'Installing other plugins must preserve the existing plugin and its sync generation'
-  )
+  const unchanged = (await readCapabilities()).plugins[managedKey]
+  if (unchanged?.plugin_sync_generation > managed.plugin_sync_generation) {
+    // A startup full snapshot can finish after baseline capture. Require its
+    // exact Socket frame and successful ACK before accepting that generation.
+    await until(
+      () => observedRetainedPluginSync(pluginSyncObservation, unchanged, managed, deviceId),
+      sync => Boolean(sync?.acknowledgement),
+      'The retained plugin generation advanced without its exact successful complete-sync ACK'
+    )
+  }
+  assertRetainedPluginUnchanged(unchanged, managed, pluginSyncObservation, deviceId)
   setPhase('plugin-upgrade-from-management')
   const managementPluginId = parallelInstalls[0].plugin.metadata.labels.id
   await request(`/plugins/installed/${managementPluginId}?device_id=${deviceId}`, 'PUT', {

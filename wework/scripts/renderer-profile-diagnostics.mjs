@@ -330,3 +330,357 @@ export function readRendererCatalogActivity() {
     pending: counters?.pending ?? 0,
   }
 }
+
+const rendererDomEventTypes = new Set([
+  'selectionchange',
+  'focus',
+  'blur',
+  'focusin',
+  'focusout',
+  'click',
+  'dblclick',
+  'contextmenu',
+  'pointerdown',
+  'pointerup',
+  'pointermove',
+  'pointerover',
+  'pointerout',
+  'pointerenter',
+  'pointerleave',
+  'pointercancel',
+  'gotpointercapture',
+  'lostpointercapture',
+  'mousedown',
+  'mouseup',
+  'mousemove',
+  'mouseover',
+  'mouseout',
+  'mouseenter',
+  'mouseleave',
+  'keydown',
+  'keyup',
+  'keypress',
+  'beforeinput',
+  'input',
+  'change',
+  'compositionstart',
+  'compositionupdate',
+  'compositionend',
+  'animationstart',
+  'animationiteration',
+  'animationend',
+  'animationcancel',
+  'transitionrun',
+  'transitionstart',
+  'transitionend',
+  'transitioncancel',
+  'scroll',
+  'scrollend',
+  'wheel',
+  'resize',
+  'visibilitychange',
+])
+
+export function rendererDomEventType(type) {
+  return rendererDomEventTypes.has(type) ? type : 'other'
+}
+
+// Serialized into the renderer. Keep every allowlist inside this read-only function.
+export function readRendererAnimations() {
+  const atUnixMs = Date.now()
+  try {
+    if (typeof document.getAnimations !== 'function') return { atUnixMs, unavailable: true }
+    const tags = new Set([
+      'div',
+      'span',
+      'button',
+      'input',
+      'textarea',
+      'section',
+      'aside',
+      'main',
+      'nav',
+      'header',
+      'footer',
+      'article',
+      'p',
+      'ul',
+      'li',
+      'svg',
+      'g',
+      'path',
+      'circle',
+      'rect',
+      'line',
+      'polyline',
+      'polygon',
+      'ellipse',
+      'text',
+    ])
+    const testIds = new Set([
+      'right-workspace-panel-motion-host',
+      'right-workspace-panel-shell',
+      'right-workspace-panel-motion',
+      'right-workspace-panel-spacer',
+      'titlebar-right-panel',
+      'titlebar-right-workspace-zone',
+      'environment-info-panel-container',
+      'desktop-workbench-conversation-layout',
+      'chat-loading-state',
+      'message-turn-navigation-loading',
+    ])
+    const properties = new Set([
+      'opacity',
+      'transform',
+      'translate',
+      'rotate',
+      'scale',
+      'width',
+      'height',
+      'min-width',
+      'max-width',
+      'min-height',
+      'max-height',
+      'background-color',
+      'color',
+      'border-color',
+      'box-shadow',
+      'filter',
+      'clip-path',
+      'visibility',
+      '--right-panel-w',
+      '--right-panel-p',
+    ])
+    const playStates = new Set(['idle', 'running', 'paused', 'finished'])
+    const animations = document.getAnimations()
+    const entries = animations.slice(0, 64).map(animation => {
+      const target = animation.effect?.target
+      const tag = target?.localName
+      const testId = target?.getAttribute?.('data-testid')
+      const property = animation.transitionProperty
+      const duration = animation.effect?.getTiming?.().duration
+      return {
+        tag: tags.has(tag) ? tag : 'other',
+        testId: testIds.has(testId) ? testId : null,
+        properties: properties.has(property) ? [property] : [],
+        propertiesAvailability: properties.has(property) ? 'collected' : 'not-collected',
+        playState: playStates.has(animation.playState) ? animation.playState : 'unknown',
+        duration:
+          Number.isFinite(duration) && duration >= 0
+            ? duration
+            : duration === Infinity
+              ? 'infinite'
+              : duration === 'auto'
+                ? 'auto'
+                : 'unknown',
+      }
+    })
+    return {
+      atUnixMs,
+      total: animations.length,
+      captured: entries.length,
+      truncated: animations.length > entries.length,
+      entries,
+    }
+  } catch {
+    return { atUnixMs, unavailable: true }
+  }
+}
+
+// Exact registered methods only; never persist arbitrary method names from a log.
+const idleIpcMethods = new Set([
+  'executor.health',
+  'executor.protocol.describe',
+  'executor.backend.status',
+  'executor.plugins.device_route',
+  'executor.plugins.local_sync',
+  'executor.plugins.initialize_bundled_marketplace',
+  'executor.plugins.links.list',
+  'executor.plugins.personal.list',
+  'executor.plugins.store.list',
+  'executor.plugins.manifest.read',
+  'executor.plugins.image.read',
+  'executor.codex_home.status',
+  'executor.codex_home.config.read',
+  'executor.harnesses.list',
+  'runtime.tasks.list',
+  'runtime.tasks.get',
+  'runtime.tasks.running_count',
+  'runtime.tasks.transcript',
+  'runtime.tasks.inspect_live_diagnostics',
+  'runtime.text.predict_reply',
+  'runtime.composer.catalog.read',
+  'runtime.connections.catalog',
+  'runtime.connections.host',
+  'runtime.connections.packages',
+  'runtime.connections.readiness',
+  'runtime.connections.resources',
+  'runtime.coordination.contexts',
+  'runtime.codex.plugin.sync_bundled',
+  'runtime.codex.plugin.reconcile_bundled_marketplace',
+  'runtime.worktrees.capabilities',
+  'runtime.worktrees.preflight',
+  'projects.list',
+  'todos.list',
+  'todos.bindings',
+  'todos.bindings.batch',
+  'runtime_tasks.context',
+  'runtime_tasks.system_context',
+  'runtime_tasks.user_context',
+])
+const maximumIdleIpcLogBytes = 16 * 1024 * 1024
+
+function executorLocalTimestamp(text) {
+  const parts = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(text)
+  if (!parts) return null
+  const [year, month, day, hour, minute, second] = parts.slice(1).map(Number)
+  const date = new Date(year, month - 1, day, hour, minute, second)
+  return date.getFullYear() === year &&
+    date.getMonth() === month - 1 &&
+    date.getDate() === day &&
+    date.getHours() === hour &&
+    date.getMinutes() === minute &&
+    date.getSeconds() === second
+    ? date.getTime()
+    : null
+}
+
+function loggedIpcFields(fields) {
+  const field = /([a-z_]+)=("(?:\\.|[^"\\])*"|[^\s"]+)(?: |$)/y
+  let method = 'other'
+  let foundMethod = false
+  let requestId = null
+  let foundRequestId = false
+  let duplicateRequestId = false
+  while (field.lastIndex < fields.length) {
+    const match = field.exec(fields)
+    if (!match) return { method: 'other', requestIdHash: null }
+    const value = match[2]
+    if (match[1] === 'method') {
+      if (foundMethod) return { method: 'other', requestIdHash: null }
+      foundMethod = true
+      const name = value.startsWith('"') ? value.slice(1, -1) : value
+      method = idleIpcMethods.has(name) ? name : 'other'
+    } else if (match[1] === 'request_id') {
+      duplicateRequestId ||= foundRequestId
+      foundRequestId = true
+      requestId = value.startsWith('"') ? value.slice(1, -1) : value
+    }
+  }
+  return {
+    method,
+    requestIdHash:
+      requestId && !duplicateRequestId
+        ? createHash('sha256').update(requestId).digest('hex')
+        : null,
+  }
+}
+
+/** Count starts and finishes independently; a completion can belong to an earlier window. */
+export function summarizeIdleIpcMethods(log, { startAtUnixMs, endAtUnixMs }, logTruncated = false) {
+  const started = new Map()
+  const finished = new Map()
+  const pairedFormats = new Map()
+  const coverage = {
+    requestLines: 0,
+    parseableRequestLines: 0,
+    unparseableRequestLines: 0,
+    wrappedRequestLines: 0,
+    nativeRequestLines: 0,
+    unpairableRequestLines: 0,
+    deduplicatedFormatLines: 0,
+    timestampResolutionMs: 1000,
+    timezone: 'local',
+  }
+  for (const line of log.split('\n')) {
+    const wrapper = /^(\S+) \[(?:stdout|stderr)\] (.*)$/.exec(line)
+    const match = /^(\S+(?: \S+)?) app IPC request (started|finished)(?: (.*))?$/.exec(
+      wrapper?.[2] ?? line
+    )
+    if (!match) continue
+    coverage.requestLines++
+    const atUnixMs = wrapper
+      ? /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(wrapper[1])
+        ? Date.parse(wrapper[1])
+        : NaN
+      : executorLocalTimestamp(match[1])
+    if (atUnixMs === null || !Number.isFinite(atUnixMs)) {
+      coverage.unparseableRequestLines++
+      continue
+    }
+    coverage.parseableRequestLines++
+    if (wrapper) coverage.wrappedRequestLines++
+    else coverage.nativeRequestLines++
+    const inWindow = atUnixMs >= startAtUnixMs && atUnixMs <= endAtUnixMs
+    const { method, requestIdHash } = loggedIpcFields(match[3] ?? '')
+    const phase = match[2]
+    if (!requestIdHash || executorLocalTimestamp(match[1]) === null) {
+      coverage.unpairableRequestLines++
+      const counts = phase === 'started' ? started : finished
+      if (inWindow) counts.set(method, (counts.get(method) ?? 0) + 1)
+      continue
+    }
+    const key = `${phase}\0${match[1]}\0${method}\0${requestIdHash}`
+    let group = pairedFormats.get(key)
+    if (!group) {
+      group = { phase, method, wrapped: 0, native: 0, wrappedInWindow: 0, nativeInWindow: 0 }
+      pairedFormats.set(key, group)
+    }
+    if (wrapper) {
+      group.wrapped++
+      group.wrappedInWindow += Number(inWindow)
+    } else {
+      group.native++
+      group.nativeInWindow += Number(inWindow)
+    }
+  }
+  for (const group of pairedFormats.values()) {
+    const duplicates = Math.min(group.native, group.wrapped)
+    coverage.deduplicatedFormatLines += duplicates
+    // Prefer precise wrapper timestamps while retaining repeated executions in either format.
+    const count = group.wrappedInWindow + Math.max(0, group.nativeInWindow - duplicates)
+    const counts = group.phase === 'started' ? started : finished
+    if (count) counts.set(group.method, (counts.get(group.method) ?? 0) + count)
+  }
+  if (coverage.wrappedRequestLines) {
+    coverage.timestampResolutionMs = coverage.nativeRequestLines ? 1000 : 1
+    coverage.timezone = coverage.nativeRequestLines ? 'mixed' : 'UTC'
+  }
+  return {
+    startAtUnixMs,
+    endAtUnixMs,
+    startedByMethod: Object.fromEntries(started),
+    finishedByMethod: Object.fromEntries(finished),
+    unknownMethodStarted: started.get('other') ?? 0,
+    unknownMethodFinished: finished.get('other') ?? 0,
+    logTruncated,
+    parseableTimestampCoverage: coverage,
+  }
+}
+
+export async function readIdleIpcMethods(path, window) {
+  let file
+  try {
+    file = await open(path, 'r')
+    const { size } = await file.stat()
+    const bytes = Buffer.alloc(Math.min(size, maximumIdleIpcLogBytes))
+    const offset = Math.max(0, size - bytes.length)
+    const { bytesRead } = await file.read(bytes, 0, bytes.length, offset)
+    let log = bytes.subarray(0, bytesRead).toString('utf8')
+    if (offset) {
+      const firstNewline = log.indexOf('\n')
+      log = firstNewline < 0 ? '' : log.slice(firstNewline + 1)
+    }
+    const partialLine = log.length > 0 && !log.endsWith('\n')
+    if (partialLine) log = log.slice(0, log.lastIndexOf('\n') + 1)
+    return summarizeIdleIpcMethods(
+      log,
+      window,
+      offset > 0 || bytesRead < bytes.length || partialLine
+    )
+  } catch {
+    return { ...summarizeIdleIpcMethods('', window), unavailable: true }
+  } finally {
+    await file?.close()
+  }
+}

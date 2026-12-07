@@ -261,6 +261,7 @@ export class TransportFaultProxy {
   }
 
   forwardUpstream(request, response, entry, fault, body, ready) {
+    entry.forwarded = true
     const upstream = httpRequest(this.options(request), incoming => {
       entry.status = incoming.statusCode
       if (fault === 'drop-before-headers') {

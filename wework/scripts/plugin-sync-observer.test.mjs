@@ -1,7 +1,15 @@
 import { EventEmitter } from 'node:events'
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 // @vitest-environment node
 
-import { expect, test } from 'vitest'
+import { expect, onTestFinished, test } from 'vitest'
+import {
+  observeReconcileRuntime,
+  observeBuiltinBackendCompletion,
+  requestIdHash,
+} from '../e2e/desktop/modules/plugin-reconcile-runtime-observer.mjs'
 import {
   acknowledgedPluginGeneration,
   assertRetainedPluginUnchanged,
@@ -385,4 +393,146 @@ test('binds a real registration record key only to its matching Socket ACK', () 
     observation.registrations[0].at
   )
   expect(JSON.stringify(observation)).not.toContain('private-fixture-value')
+})
+
+test('incremental Runtime evidence binds real phases and ignores duplicate or partial log lines', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'reconcile-runtime-observer-'))
+  const path = join(directory, 'executor.log')
+  const runtime = observeReconcileRuntime(path)
+  onTestFinished(async () => {
+    await runtime.close()
+    await rm(directory, { recursive: true, force: true })
+  })
+  const context = { runtime_instance_id: 'runtime', connection_id: 'connection' }
+  const event = (kind, at, fields) => ({
+    ...context,
+    event: kind,
+    at_ms: at,
+    elapsed_ms: at - 100,
+    ...fields,
+  })
+  const line = value => `2026-12-07 16:00:00 plugin_reconcile_diagnostic ${JSON.stringify(value)}\n`
+  const schedule = event('schedule', 102, {
+    schedule_id: 'schedule',
+    period_ms: 90_000,
+    next_due_ms: 90_102,
+    next_due_elapsed_ms: 90_002,
+  })
+  const encoded = line(schedule)
+  await writeFile(path, encoded.slice(0, 40))
+  await runtime.refresh()
+  expect(runtime.schedules.size).toBe(0)
+  await appendFile(path, encoded.slice(40) + `2026-12-07T16:00:00.000Z [stdout] ${encoded}`)
+  await runtime.refresh()
+  expect(runtime.schedules.size).toBe(1)
+  expect(
+    runtime.forRegistration({ runtimeInstanceId: 'runtime', acknowledgedAt: 101 }).schedule_id
+  ).toBe('schedule')
+  const admitted = event('worker_admitted', 103, { worker_id: 'worker' })
+  const sequence = event('sequence_started', 104, {
+    worker_id: 'worker',
+    sequence_id: 'sequence',
+    trigger: 'registration',
+  })
+  const phase = (kind, at, name) =>
+    event(kind, at, {
+      worker_id: 'worker',
+      sequence_id: 'sequence',
+      phase: name,
+      request_id: `sequence-${name}`,
+      timeout_ms: name === 'builtin' ? 30_000 : 130_000,
+    })
+  await appendFile(
+    path,
+    [
+      admitted,
+      sequence,
+      phase('phase_started', 105, 'builtin'),
+      phase('phase_finished', 106, 'builtin'),
+      phase('phase_started', 107, 'account'),
+      phase('phase_finished', 108, 'account'),
+      event('worker_released', 109, { worker_id: 'worker', cancelled: false }),
+      admitted,
+      sequence,
+    ]
+      .map(line)
+      .join('') + `ignored authorization=private-fixture-value ${'x'.repeat(140_000)}\n`
+  )
+  await runtime.refresh()
+  expect(runtime.phases.size).toBe(2)
+  expect(runtime.phases.get(requestIdHash('sequence-builtin')).finished.at_ms).toBe(106)
+  expect(runtime.phases.get(requestIdHash('sequence-account')).finished.at_ms).toBe(108)
+  expect(runtime.connections.get('connection').workerId).toBeNull()
+  expect(runtime.connections.get('connection').schedules).toHaveLength(1)
+  const tick = event('tick', 90_102, {
+    schedule_id: 'schedule',
+    tick: 1,
+    period_ms: 90_000,
+    due_elapsed_ms: 90_002,
+    next_due_elapsed_ms: 180_002,
+    next_due_ms: 180_102,
+    admission_elapsed_ms: 90_003,
+    outcome: 'admitted',
+    worker_id: 'second-worker',
+  })
+  await appendFile(
+    path,
+    [
+      tick,
+      event('worker_admitted', 90_103, { worker_id: 'second-worker' }),
+      event('sequence_started', 90_104, {
+        worker_id: 'second-worker',
+        sequence_id: 'second-sequence',
+        trigger: 'periodic',
+      }),
+      event('phase_started', 90_105, {
+        worker_id: 'second-worker',
+        sequence_id: 'second-sequence',
+        phase: 'account',
+        request_id: 'second-sequence-account',
+        timeout_ms: 130_000,
+      }),
+      event('worker_released', 90_106, { worker_id: 'second-worker', cancelled: true }),
+      tick,
+      sequence,
+    ]
+      .map(line)
+      .join('')
+  )
+  await runtime.refresh()
+  expect(runtime.schedules.get('schedule').ticks.size).toBe(1)
+  expect(runtime.workers.get('second-worker').released.cancelled).toBe(true)
+  expect(runtime.connections.get('connection').workerId).toBeNull()
+  expect(runtime.connections.get('connection').sequenceId).toBe('second-sequence')
+  expect(JSON.stringify(runtime.snapshot())).not.toContain('private-fixture-value')
+})
+
+test('Backend completion observation requires the matching detached task finish line', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'reconcile-backend-observer-'))
+  const path = join(directory, 'info.log')
+  const observer = observeBuiltinBackendCompletion(path)
+  onTestFinished(async () => {
+    await observer.close()
+    await rm(directory, { recursive: true, force: true })
+  })
+  const hash = requestIdHash('unique-builtin-phase')
+  await writeFile(
+    path,
+    `2026-12-07 16:00:00 [INFO] builtin_cloud_reconcile_start request_id_hash=${hash} user_id=1 device_record_id=42\n`
+  )
+  await observer.refresh()
+  expect(observer.started.has(hash)).toBe(true)
+  expect(observer.finished.has(hash)).toBe(false)
+  const finish = `2026-12-07 16:00:01 [INFO] builtin_cloud_reconcile_finish request_id_hash=${hash} user_id=1 device_record_id=42 success=true elapsed_ms=1000`
+  await appendFile(path, finish)
+  await observer.refresh()
+  expect(observer.finished.has(hash)).toBe(false)
+  await appendFile(path, '\n')
+  await observer.refresh()
+  expect(observer.finished.get(hash)).toEqual({
+    requestIdHash: hash,
+    userId: 1,
+    deviceRecordId: 42,
+    success: true,
+  })
 })

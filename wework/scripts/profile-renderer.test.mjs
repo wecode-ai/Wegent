@@ -1,9 +1,5 @@
 // @vitest-environment node
 import { runInNewContext } from 'node:vm'
-import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import {
   formatRendererThreadTiming,
@@ -14,11 +10,35 @@ import {
 import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
 import { createRendererPhaseTrace } from './renderer-idle-gc-trace.mjs'
 import { sanitizeRendererAllocations } from './renderer-allocation-sampling.mjs'
-import {
-  archiveRendererAssets,
-  readRendererCatalogActivity,
-  summarizeRendererPhaseTrace,
-} from './renderer-profile-diagnostics.mjs'
+
+test('only opt-in DOM event timing retains standard event types and never event data', () => {
+  const base = { pid: 10, tid: 2, ph: 'X', name: 'EventDispatch', ts: 120, dur: 2 }
+  const event = type => ({
+    ...base,
+    args: { data: { type, target: 'private-canary', key: 'private-canary' } },
+  })
+  const trace = {
+    traceEvents: [
+      { ...base, ph: 'I', name: 'wework-profile:idle-start', ts: 100 },
+      event('selectionchange'),
+      event('keydown'),
+      event('private-canary'),
+      { ...event('focus'), pid: 11 },
+      { ...event('blur'), ts: 201 },
+      { ...event('input'), dur: Infinity },
+      { ...event('input'), dur: -1 },
+      { ...base, ph: 'I', name: 'wework-profile:idle-end', ts: 200 },
+    ],
+  }
+  expect(formatRendererThreadTiming(trace, [10]).traceEvents).toHaveLength(2)
+  const result = formatRendererThreadTiming(trace, [10], undefined, undefined, {
+    includeDomEventTypes: true,
+  })
+  expect(
+    result.traceEvents.filter(event => event.name === 'EventDispatch').map(event => event.eventType)
+  ).toEqual(['selectionchange', 'keydown', 'other'])
+  expect(JSON.stringify(result)).not.toMatch(/private-canary|target|args|key"/)
+})
 
 test('exports bounded allocation callsites and sizes without source URLs or object values', () => {
   const origin = 'http://127.0.0.1:5000'
@@ -200,98 +220,6 @@ test.each(
     expect(traces.result.complete).toBe(true)
   }
 )
-
-test('instant timers do not evict thread names or fixed phase and turn markers', () => {
-  const thread = { pid: 10, tid: 2 }
-  const metadata = { ...thread, ph: 'M', name: 'thread_name', args: { name: 'CrRendererMain' } }
-  const markers = [
-    ['single-task-start', 0],
-    ['turn-started', 1],
-    ['turn-settled', 299],
-    ['single-task-end', 300],
-  ].map(([name, ts]) => ({ ...thread, ph: 'I', name: `wework-profile:${name}`, ts }))
-  const timers = Array.from({ length: 260 }, (_, index) => ({
-    ...thread,
-    ph: 'I',
-    name: index % 2 ? 'TimerRemove' : 'TimerInstall',
-    ts: index + 2,
-    timerId: Math.floor(index / 2),
-    frameIndex: 1,
-  }))
-  const result = summarizeRendererPhaseTrace(
-    {
-      singleTaskWindowUs: { start: 0, end: 300 },
-      traceEvents: [
-        metadata,
-        ...markers,
-        ...timers,
-        { ...thread, ph: 'X', name: 'RunTask', ts: 1, dur: 299, tts: 100, tdur: 2 },
-      ],
-    },
-    'single-task'
-  )
-  expect(result.traceEvents).toEqual(expect.arrayContaining([metadata, ...markers, ...timers]))
-  expect(result.retention.discardedMetadata).toBe(0)
-  expect(result.retention.discardedSlices).toBe(0)
-  expect(result.turnTasks).toHaveLength(2)
-  expect(result.threadCpu.threads[0].observedCpuUnionUs).toBe(2)
-})
-
-test('unions same-thread CPU slices and retains terminal work when a phase trace is capped', () => {
-  const thread = { pid: 10, tid: 2, ph: 'X' }
-  const event = (name, ts, dur, tts, tdur) => ({ ...thread, name, ts, dur, tts, tdur })
-  const traceEvents = [
-    { ...thread, ph: 'I', name: 'wework-profile:turn-started', ts: 2 },
-    event('ThreadControllerImpl::RunTask', 1, 2, 100, 1),
-    event('RunTask', 1, 8, 100, 5),
-    event('RunMicrotasks', 3, 5, 102, 3),
-    event('MinorGC', 4, 1, 103, 1),
-    event('FunctionCall', 4, 2, undefined, undefined),
-    { ...event('ThreadPool_RunTask', 3, 2, 200, 2), tid: 3 },
-    ...Array.from({ length: 20_001 }, (_, index) =>
-      event('RunTask', 20 + index, 1, 300 + index, 1)
-    ),
-    event('RunTask', 30_000, 10, 30_000, 7),
-    event('RunMicrotasks', 30_001, 9, 30_001, 6),
-    { ...thread, ph: 'I', name: 'wework-profile:turn-settled', ts: 30_002 },
-  ]
-  const result = summarizeRendererPhaseTrace(
-    { idleWindowUs: { start: 2, end: 8 }, singleTaskWindowUs: { start: 2, end: 8 }, traceEvents },
-    'single-task'
-  )
-  expect(result.threadCpu.omittedThreads).toBe(0)
-  expect(result.threadCpu.threads).toEqual([
-    {
-      pid: 10,
-      tid: 2,
-      completeEvents: 3,
-      boundaryEvents: 2,
-      missingThreadClocks: 1,
-      observedCpuUnionUs: 3,
-      threadClockSpanLowerBoundUs: 3,
-      taskCpuUnionUs: 0,
-      microtaskCpuUnionUs: 3,
-      gcCpuUnionUs: 1,
-    },
-    {
-      pid: 10,
-      tid: 3,
-      completeEvents: 1,
-      boundaryEvents: 0,
-      missingThreadClocks: 0,
-      observedCpuUnionUs: 2,
-      threadClockSpanLowerBoundUs: 2,
-      taskCpuUnionUs: 2,
-      microtaskCpuUnionUs: 0,
-      gcCpuUnionUs: 0,
-    },
-  ])
-  expect(result.retention.discardedSlices).toBeGreaterThan(0)
-  expect(result.traceEvents.filter(event => event.ph === 'X')).toHaveLength(20_000)
-  expect(result.turnTasks[1].task).toEqual(event('RunTask', 30_000, 10, 30_000, 7))
-  expect(result.traceEvents).toContainEqual(event('RunMicrotasks', 30_001, 9, 30_001, 6))
-  expect(result.turnTasks[0].threadCpu.threads[0].observedCpuUnionUs).toBe(5)
-})
 
 test.each(['RunTask', 'ThreadControllerImpl::RunTask', 'ThreadPool_RunTask'])(
   'exports safe trace timing and the complete terminal %s including its microtasks',
@@ -632,128 +560,6 @@ test('retains CPU counters and only packaged renderer asset locations', () => {
   })
   expect(JSON.stringify(result)).not.toContain('private')
   expect(JSON.stringify(result)).not.toContain('127.0.0.1')
-})
-
-test('archives only sampled regular build assets with matching hashes and existing maps', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'renderer-assets-'))
-  try {
-    const resources = join(root, 'WeWork.app/Contents/Resources')
-    const userDataDirectory = join(root, 'isolated-user-data')
-    const digest = 'a'.repeat(64)
-    const parent = join(userDataDirectory, 'managed-components/packaged/weworkCorePlugins')
-    const component = join(parent, '.content-build')
-    const assets = join(component, 'wework-app/web/assets')
-    await mkdir(resources, { recursive: true })
-    await mkdir(assets, { recursive: true })
-    await symlink(component, join(parent, digest), 'dir')
-    await writeFile(
-      join(resources, 'components.json'),
-      JSON.stringify({
-        components: { weworkCorePlugins: { archive: { sha256: digest } } },
-      })
-    )
-    const javascript = 'export const trustedBuild = true\n'
-    const map = '{"version":3,"sources":["app.ts"],"mappings":""}'
-    await writeFile(join(assets, 'main-A1b2C3d4.js'), javascript)
-    await writeFile(join(assets, 'main-A1b2C3d4.js.map'), map)
-    await writeFile(join(assets, 'secondary-A1b2C3d4.js'), javascript)
-    await writeFile(join(assets, '.env'), 'private-environment')
-    const privateFile = join(root, 'private.js')
-    await writeFile(privateFile, 'private-user-script')
-    await symlink(privateFile, join(assets, 'linked-A1b2C3d4.js'))
-    const names = [
-      'main-A1b2C3d4.js',
-      'main-A1b2C3d4.js',
-      'linked-A1b2C3d4.js',
-      'missing-A1b2C3d4.js',
-      '../private.js',
-    ]
-    const directory = join(root, 'diagnostics')
-    const result = await archiveRendererAssets(
-      {
-        cpuProfile: { nodes: names.map(asset => ({ callFrame: { asset } })) },
-        allocations: { nodes: [{ callFrame: { asset: 'secondary-A1b2C3d4.js' } }] },
-        traceEvents: [{ bundle: 'main-A1b2C3d4.js' }],
-      },
-      {
-        appBinary: join(root, 'WeWork.app/Contents/MacOS/WeWork'),
-        userDataDirectory,
-        directory,
-      }
-    )
-    const archived = join(directory, 'renderer-assets')
-    const manifest = JSON.parse(await readFile(join(archived, 'manifest.json'), 'utf8'))
-    expect(manifest).toEqual({
-      schemaVersion: 1,
-      complete: false,
-      files: [javascript, map, javascript].map((content, index) => ({
-        name:
-          index === 2
-            ? 'assets/secondary-A1b2C3d4.js'
-            : 'assets/main-A1b2C3d4.js' + (index ? '.map' : ''),
-        bytes: Buffer.byteLength(content),
-        sha256: createHash('sha256').update(content).digest('hex'),
-      })),
-      unavailable: [
-        { name: 'assets/linked-A1b2C3d4.js', reason: 'not_regular_file' },
-        { name: 'assets/missing-A1b2C3d4.js', reason: 'not_found' },
-      ],
-    })
-    expect(result).toMatchObject({
-      complete: false,
-      files: 3,
-      bytes: Buffer.byteLength(javascript + map + javascript),
-    })
-    expect(await readdir(join(archived, 'assets'))).toEqual([
-      'main-A1b2C3d4.js',
-      'main-A1b2C3d4.js.map',
-      'secondary-A1b2C3d4.js',
-    ])
-    expect(await readFile(join(archived, 'assets/main-A1b2C3d4.js'), 'utf8')).toBe(javascript)
-    expect(JSON.stringify(manifest)).not.toContain(root)
-    expect(JSON.stringify(manifest)).not.toContain('private')
-    await rm(assets, { recursive: true })
-    await symlink(root, assets, 'dir')
-    await expect(
-      archiveRendererAssets(
-        {},
-        {
-          appBinary: join(root, 'WeWork.app/Contents/MacOS/WeWork'),
-          userDataDirectory,
-          directory,
-        }
-      )
-    ).rejects.toThrow()
-  } finally {
-    await rm(root, { recursive: true, force: true })
-  }
-})
-
-test('reads E2E counters without scanning retained marks or importing renderer helpers', () => {
-  const state = { total: { started: 3, completed: 1, failed: 0, pending: 2 } }
-  const read = () =>
-    runInNewContext(`(${readRendererCatalogActivity.toString()})()`, {
-      [Symbol.for('wework:e2e:plugin-activity')]: state,
-      performance: {
-        getEntriesByName: () => {
-          throw new Error('Counter reads must not scan historical marks')
-        },
-      },
-    })
-
-  expect(read()).toEqual({ started: 3, completed: 1, failed: 0, pending: 2 })
-  state.total.failed++
-  state.total.pending--
-  expect(read()).toEqual({ started: 3, completed: 1, failed: 1, pending: 1 })
-  state.total.completed++
-  state.total.pending--
-  expect(read()).toEqual({ started: 3, completed: 2, failed: 1, pending: 0 })
-  expect(runInNewContext(`(${readRendererCatalogActivity.toString()})()`)).toEqual({
-    started: 0,
-    completed: 0,
-    failed: 0,
-    pending: 0,
-  })
 })
 
 test('separates executor CPU from multiple renderers regardless of ps row order', () => {

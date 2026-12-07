@@ -1,0 +1,13 @@
+{
+  "revision": "e4b7c2d9f610",
+  "parents": ["d91c4a7e2b50"],
+  "source": "20261207_e4b7c2d9f610_index_kind_account_names.py",
+  "upgrade": [
+    {
+      "sql": [
+        "CREATE INDEX idx_kinds_user_kind_ns_name ON kinds (user_id, kind, namespace, name)"
+      ]
+    }
+  ],
+  "downgrade": [{ "sql": ["DROP INDEX idx_kinds_user_kind_ns_name ON kinds"] }]
+}

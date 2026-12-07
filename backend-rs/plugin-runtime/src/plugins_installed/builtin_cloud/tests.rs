@@ -265,6 +265,7 @@ pub(crate) async fn mysql_contract() {
         let skipped = reconcile(&mysql,Some(&redis),7,"runtime-route",9001).await.unwrap();
         assert_eq!(skipped.created_count+skipped.updated_count,0,"registration must preserve uninstall intent");
         large_batch_documents_preserve_json_and_fences(&mysql).await;
+        account_history_index_contract(&mysql).await;
     }).await;
 }
 
@@ -385,6 +386,7 @@ async fn registration_alias_snapshot(
             .await
             .unwrap();
         let probe = Probe(std::sync::Mutex::new(None));
+        assert_cloud_read_target(mysql, installed_id, false).await;
         let result =
             crate::sync_registration_capabilities(&state, 7, "runtime-route", true, &probe).await;
         let explicit = crate::plugins_installed::sync_device::sync_latest_device_capabilities(
@@ -422,6 +424,7 @@ async fn registration_alias_snapshot(
             vec!["cloud-fixture"],
             "only the resolved cloud owns the receipt"
         );
+        assert_cloud_read_target(mysql, installed_id, true).await;
         // A later unrelated App operation must not reinterpret that persisted key.
         let app = crate::plugins_installed::record_sync_result::SyncResult::from_ack(
             "app-record-8999",
@@ -484,6 +487,144 @@ async fn registration_alias_snapshot(
         "both legacy and v2 explicit snapshots used the real Redis dispatch"
     );
     mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.appDeviceId','desktop-runtime') WHERE id=8999",()).await.unwrap();
+}
+
+async fn assert_cloud_read_target(
+    mysql: &brz_mysql::MysqlService,
+    installed_id: i64,
+    delivered: bool,
+) {
+    let row:InstalledKindRow=mysql.fetch_one(format!("SELECT {KIND_COLUMNS} FROM kinds WHERE user_id=7 AND kind='InstalledPlugin' AND namespace='default' AND id=?"),(installed_id,)).await.unwrap();
+    let item = crate::plugins_installed::kind_to_item(&crate::plugins_installed::KindRow {
+        id: installed_id,
+        json: row.json.0.to_value(),
+    })
+    .unwrap();
+    let mut cloud = vec![item.clone()];
+    crate::plugins_installed::list::enrich_device_list(mysql, 7, &mut cloud, Some("cloud-fixture"))
+        .await
+        .unwrap();
+    assert_eq!(
+        cloud.len(),
+        1,
+        "canonical cloud eligibility is stable across its first receipt"
+    );
+    let devices = cloud[0]["status"]["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), usize::from(delivered));
+    if delivered {
+        assert_eq!(devices[0]["deviceId"], "cloud-fixture");
+    }
+    let mut app = vec![item];
+    crate::plugins_installed::list::enrich_device_list(mysql, 7, &mut app, Some("app-record-8999"))
+        .await
+        .unwrap();
+    assert!(
+        app.is_empty(),
+        "the explicit App record still excludes the cloud default"
+    );
+}
+
+async fn account_history_index_contract(mysql: &brz_mysql::MysqlService) {
+    let schema: Value =
+        serde_json::from_str(include_str!("../../../../migrations/schema.json")).unwrap();
+    let kinds = schema["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|table| table["table"] == "kinds")
+        .unwrap();
+    for statement in kinds["statements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .filter_map(Value::as_str)
+    {
+        if !statement.contains("idx_kinds_name_kind_ns_active")
+            && !statement.contains("idx_kinds_user_kind_ns_name")
+        {
+            mysql.execute(statement, ()).await.unwrap();
+        }
+    }
+    let names: Vec<_> = builtin_plugin_names().iter().cloned().collect();
+    let mut values = Vec::new();
+    for owner in 100..300 {
+        for name in &names {
+            let name = super::super::auto_update::kind_name(OFFICIAL_CATALOG, name);
+            values.push(format!(
+                "({owner},'InstalledPlugin','{name}','default',JSON_OBJECT(),false)"
+            ));
+        }
+    }
+    for index in 0..2000 {
+        values.push(format!(
+            "(7,'InstalledPlugin','index-unrelated-{index}','default',JSON_OBJECT(),true)"
+        ));
+    }
+    mysql
+        .execute(
+            format!(
+                "INSERT INTO kinds (user_id,kind,name,namespace,json,is_active) VALUES {}",
+                values.join(",")
+            ),
+            (),
+        )
+        .await
+        .unwrap();
+    let migration: Value = serde_json::from_str(include_str!(
+        "../../../../migrations/revisions/e4b7c2d9f610.json"
+    ))
+    .unwrap();
+    mysql
+        .execute(migration["upgrade"][0]["sql"][0].as_str().unwrap(), ())
+        .await
+        .unwrap();
+    let observed = crate::plugins_installed::test_support::ObservedMysql::new(mysql.clone());
+    load_snapshot(&mut &observed, 7).await.unwrap();
+    let sql = observed
+        .take_reads()
+        .into_iter()
+        .find(|(sql, _)| sql.contains("kind='InstalledPlugin'"))
+        .unwrap()
+        .0;
+    let args = std::iter::once(Int(7))
+        .chain(
+            names
+                .iter()
+                .map(|name| Str(super::super::auto_update::kind_name(OFFICIAL_CATALOG, name))),
+        )
+        .collect::<Vec<_>>();
+    let explain: String = mysql
+        .fetch_one(format!("EXPLAIN FORMAT=JSON {sql}"), args)
+        .await
+        .unwrap();
+    let explain: Value = serde_json::from_str(&explain).unwrap();
+    let table = &explain["query_block"]["table"];
+    assert_eq!(
+        table["key"], "idx_kinds_user_kind_ns_name",
+        "history uses the shipped account/name index"
+    );
+    assert!(
+        table["rows_examined_per_scan"].as_u64().unwrap() <= names.len() as u64,
+        "unrelated accounts and account installations cannot amplify examined rows: {explain}"
+    );
+    let before:i64=mysql.fetch_one("SELECT COUNT(*) FROM kinds WHERE user_id=7 AND kind='InstalledPlugin' AND namespace='default' AND is_active=false",()).await.unwrap();
+    assert!(
+        before > 0,
+        "retained inactive uninstall intent is part of the indexed history"
+    );
+    mysql
+        .execute(migration["downgrade"][0]["sql"][0].as_str().unwrap(), ())
+        .await
+        .unwrap();
+    let absent:i64=mysql.fetch_one("SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='kinds' AND index_name='idx_kinds_user_kind_ns_name'",()).await.unwrap();
+    assert_eq!(absent, 0, "the real rollback removes only the new index");
+    let after:i64=mysql.fetch_one("SELECT COUNT(*) FROM kinds WHERE user_id=7 AND kind='InstalledPlugin' AND namespace='default' AND is_active=false",()).await.unwrap();
+    assert_eq!(after, before, "rollback preserves all uninstall intent");
+    mysql
+        .execute(migration["upgrade"][0]["sql"][0].as_str().unwrap(), ())
+        .await
+        .unwrap();
 }
 
 async fn binding_contract_rpc(
@@ -615,6 +756,49 @@ async fn registration_binding_change(
         installed_id,
         calls: Default::default(),
     };
+    let mut state = fixture_plugin_state(mysql, redis);
+    let (rpc, observed) = binding_contract_rpc(redis).await;
+    state.socketio_rpc = Some(rpc);
+    for versioned in [false, true] {
+        let binding = crate::device_identity::resolve_plugin_runtime_binding_on(
+            &mut &*mysql,
+            7,
+            "runtime-route",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let snapshot = crate::plugins_installed::sync_device::load_plugins_payload(
+            &state, 7, &binding, versioned,
+        )
+        .await
+        .unwrap();
+        mysql.execute("INSERT INTO kinds (id,user_id,kind,name,namespace,json,is_active) VALUES (8998,7,'Device','runtime-route','default',JSON_OBJECT('spec',JSON_OBJECT('deviceType','app')),true)",()).await.unwrap();
+        let result = crate::plugins_installed::sync_device::sync_device_payload(
+            &state,
+            7,
+            "runtime-route",
+            &snapshot.payload,
+            None,
+            std::time::Duration::from_secs(1),
+            Some(&snapshot.binding),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            result.error.as_deref(),
+            Some("Device binding changed; retry synchronization"),
+            "plugins-only snapshots remain bound across rebinds (v2={versioned})"
+        );
+        assert!(
+            observed.lock().unwrap().is_empty(),
+            "no plugins-only snapshot reaches the replacement socket"
+        );
+        mysql
+            .execute("DELETE FROM kinds WHERE id=8998", ())
+            .await
+            .unwrap();
+    }
     let result = crate::sync_registration_capabilities(
         &fixture_plugin_state(mysql, redis),
         7,

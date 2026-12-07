@@ -4,6 +4,48 @@
 
 use super::*;
 
+#[test]
+fn diagnostic_deadlines_share_the_timer_anchor_across_late_observation_and_runtimes() {
+    use super::super::reconcile_diagnostics::{Admission, ClockDomain, Schedule};
+    let period = Duration::from_secs(90);
+    for initial_advance in [Duration::from_secs(3600), Duration::ZERO] {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            tokio::time::advance(initial_advance).await;
+            let clock = Arc::new(ClockDomain::default());
+            let origin = clock.now();
+            assert_eq!(origin.elapsed_ms, 0);
+            let config = backend_config("diagnostic-clock-device");
+            let (mut schedule, first) = Schedule::new(&config, 0, period, Arc::clone(&clock));
+            assert_eq!(first.instant, origin.instant + period);
+            assert_eq!(first.elapsed_ms, 90_000);
+
+            tokio::time::advance(Duration::from_millis(17)).await;
+            let late_observation = clock.now();
+            assert_eq!(late_observation.elapsed_ms, 17);
+            assert_eq!(first.elapsed_ms - late_observation.elapsed_ms, 89_983);
+            assert_eq!(
+                first.instant - late_observation.instant,
+                Duration::from_millis(89_983)
+            );
+
+            tokio::time::advance(Duration::from_millis(89_983)).await;
+            let tick = clock.now();
+            assert_eq!(tick.elapsed_ms, first.elapsed_ms);
+            tokio::time::advance(Duration::from_millis(23)).await;
+            let next = schedule.tick(tick, Admission::Busy(clock.now()), period);
+            assert_eq!(next.instant, tokio::time::Instant::now() + period);
+            assert_eq!(next.elapsed_ms, 180_023);
+            tokio::time::advance(period).await;
+            assert_eq!(clock.now().elapsed_ms, next.elapsed_ms);
+        });
+    }
+}
+
 #[tokio::test]
 async fn builtin_plugin_reconcile_is_cloud_scoped_and_failure_preserves_account_sync() {
     use axum::{extract::Query, http::HeaderMap, http::StatusCode, routing::post, Json};
@@ -18,7 +60,7 @@ async fn builtin_plugin_reconcile_is_cloud_scoped_and_failure_preserves_account_
                     assert_eq!(headers["authorization"], "Bearer token");
                     assert_eq!(query["trigger"], "periodic");
                     assert_eq!(body, json!({"deviceId":"record-route-42","deviceRecordId":42}));
-                    requests.send("builtin").unwrap();
+                    requests.send(("builtin", headers["x-request-id"].to_str().unwrap().to_owned())).unwrap();
                     StatusCode::SERVICE_UNAVAILABLE
                 }
             }),
@@ -32,7 +74,7 @@ async fn builtin_plugin_reconcile_is_cloud_scoped_and_failure_preserves_account_
                     assert_eq!(query["device_id"], "record-route-42");
                     assert_eq!(query["reconcile"], "true");
                     assert_eq!(query["trigger"], "periodic");
-                    requests.send("account").unwrap();
+                    requests.send(("account", headers["x-request-id"].to_str().unwrap().to_owned())).unwrap();
                     Json(json!({"success":true}))
                 }
             }),
@@ -50,6 +92,14 @@ async fn builtin_plugin_reconcile_is_cloud_scoped_and_failure_preserves_account_
         ("remote", Some(0)),
     ] {
         config.device_type = "local".to_owned();
+        let guard = Arc::new(AsyncMutex::new(())).lock_owned().await;
+        let mut worker = super::super::reconcile_diagnostics::Worker::new(
+            &config,
+            0,
+            guard,
+            Arc::new(super::super::reconcile_diagnostics::ClockDomain::default()),
+        );
+        let sequence = worker.sequence(client::PluginReconcileTrigger::Periodic);
         tokio::time::timeout(
             Duration::from_secs(2),
             client::reconcile_device_plugins(
@@ -60,15 +110,34 @@ async fn builtin_plugin_reconcile_is_cloud_scoped_and_failure_preserves_account_
                     device_type: device_type.to_owned(),
                 },
                 client::PluginReconcileTrigger::Periodic,
+                &sequence,
             ),
         )
         .await
         .expect("both plugin HTTP requests must finish promptly")
         .expect("builtin failure must not fail ordinary account reconciliation");
-        if matches!(device_type, "cloud" | "remote") && record_id.is_some_and(|id| id > 0) {
-            assert_eq!(received.try_recv().unwrap(), "builtin");
+        worker.release();
+        let builtin =
+            if matches!(device_type, "cloud" | "remote") && record_id.is_some_and(|id| id > 0) {
+                let (kind, id) = received.try_recv().unwrap();
+                assert_eq!(kind, "builtin");
+                Some(id)
+            } else {
+                None
+            };
+        let (kind, id) = received.try_recv().unwrap();
+        assert_eq!(kind, "account");
+        assert!(id.ends_with("-account"));
+        if let Some(builtin) = builtin {
+            assert_eq!(
+                builtin.strip_suffix("-builtin"),
+                id.strip_suffix("-account")
+            );
+            assert_ne!(
+                builtin, id,
+                "each HTTP phase needs its own request identity"
+            );
         }
-        assert_eq!(received.try_recv().unwrap(), "account");
         assert!(received.try_recv().is_err());
     }
     server.abort();

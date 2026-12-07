@@ -39,10 +39,13 @@ import {
 } from './ai-verify-devtools.mjs'
 import {
   archiveRendererAssets,
+  readIdleIpcMethods,
+  readRendererAnimations,
   readRendererCatalogActivity,
   readRendererCpuDiagnostics,
   sanitizeRendererCpuProfile,
   rendererCpuFrame,
+  rendererDomEventType,
   rendererTaskEventNames,
   sampleNativeProcess,
 } from './renderer-profile-diagnostics.mjs'
@@ -172,7 +175,13 @@ function rendererInitiatorLocation(args, rendererOrigin) {
 
 // Export only renderer timing and static asset locations. The source trace and CDP events can
 // contain request headers, application data, and arbitrary script arguments.
-export function formatRendererThreadTiming(trace, rendererPids, profile, rendererOrigin) {
+export function formatRendererThreadTiming(
+  trace,
+  rendererPids,
+  profile,
+  rendererOrigin,
+  { includeDomEventTypes = false } = {}
+) {
   const rendererEvents = trace.traceEvents.filter(({ pid }) => rendererPids.includes(pid))
   const markers = rendererEvents.filter(
     ({ name, ph, ts }) => ph === 'I' && rendererTimingMarkers.has(name) && Number.isFinite(ts)
@@ -286,11 +295,13 @@ export function formatRendererThreadTiming(trace, rendererPids, profile, rendere
         },
       ]
     }
+    const domEvent = includeDomEventTypes && name === 'EventDispatch'
     if (
       ph !== 'X' ||
-      (!rendererTimingEvents.has(name) && !/^V8\.GC[A-Z0-9_a-z]+$/.test(name)) ||
+      (!domEvent && !rendererTimingEvents.has(name) && !/^V8\.GC[A-Z0-9_a-z]+$/.test(name)) ||
       !Number.isFinite(ts) ||
       !Number.isFinite(dur) ||
+      (domEvent && dur < 0) ||
       !overlapsWindow({ ts, dur })
     )
       return []
@@ -305,6 +316,7 @@ export function formatRendererThreadTiming(trace, rendererPids, profile, rendere
         tid,
         ts,
         dur,
+        ...(domEvent && { eventType: rendererDomEventType(args?.data?.type) }),
         ...(bundle &&
           Number.isSafeInteger(location.lineNumber) &&
           Number.isSafeInteger(location.columnNumber) && {
@@ -1190,6 +1202,8 @@ export function createDesktopScenario({
       )
       let concurrentCpuEvidence = null
       let componentRenderCaptureStarted = false
+      let idleAnimations = null
+      let idleIpcWindow = null
       const finishRecording = async () => {
         const componentRenderDiagnostics = componentRenderCaptureStarted
           ? await evaluate(
@@ -1197,6 +1211,10 @@ export function createDesktopScenario({
             )
           : null
         componentRenderCaptureStarted = false
+        const idleIpcMethods =
+          capture && threadTiming && idleIpcWindow
+            ? await readIdleIpcMethods(join(resultDir, 'executor.log'), idleIpcWindow)
+            : null
         const report = await stopPerformanceRecording(
           client,
           resultDir,
@@ -1204,9 +1222,13 @@ export function createDesktopScenario({
           reportPath,
           threadTiming
             ? (trace, profile) => ({
-                ...formatRendererThreadTiming(trace, pids, profile, rendererOrigin),
+                ...formatRendererThreadTiming(trace, pids, profile, rendererOrigin, {
+                  includeDomEventTypes: true,
+                }),
                 concurrentCpuSamples: concurrentCpuEvidence,
                 componentRenderDiagnostics,
+                idleAnimations,
+                idleIpcMethods,
                 allocations: allocationSampling?.result ?? null,
               })
             : undefined
@@ -1392,6 +1414,10 @@ export function createDesktopScenario({
           if (!(await rendererNativeSample.ready))
             console.warn('[renderer-profile] Renderer native sample was not ready')
         }
+        const readAnimations = () =>
+          evaluate(`(${readRendererAnimations.toString()})()`).catch(() => ({ unavailable: true }))
+        if (capture && threadTiming)
+          idleAnimations = { before: await readAnimations(), after: null }
         await idleGcTrace?.start()
         let idleStart
         let idleStartMetrics
@@ -1408,6 +1434,13 @@ export function createDesktopScenario({
           idleEnd = await sampleCpu()
           await mark('idle-end')
           idleEndMetrics = await readRendererMetrics?.()
+          if (capture && threadTiming) {
+            idleIpcWindow = {
+              startAtUnixMs: idleStart.atUnixMs,
+              endAtUnixMs: idleEnd.atUnixMs,
+            }
+            idleAnimations.after = await readAnimations()
+          }
         } finally {
           await idleGcTrace?.stop()
           await idleGcTrace?.cleanup()

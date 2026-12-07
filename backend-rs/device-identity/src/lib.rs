@@ -497,16 +497,13 @@ pub fn runtime_device_id(device: &DeviceKindRow) -> String {
 /// Source `app/services/plugin_device_identity.py::resolve_plugin_runtime_device_id`:
 /// resolve an owned plugin target, including registered cloud socket aliases.
 ///
-/// The leading read lists the owner's active devices to detect a cloud route;
-/// the identity then resolves through `resolve_runtime_route_identity` exactly
-/// like the source's second read.
-/// `resolve_plugin_runtime_device_id` on a borrowed session handle: the shared
-/// pool for read-only callers, or the request-session transaction.
-pub async fn resolve_plugin_runtime_device_id_on<Q>(
+/// Reuse the owner's active Device rows to return a binding rather than a name
+/// that could be reinterpreted as another Device's alias during snapshot work.
+pub async fn resolve_plugin_runtime_binding_on<Q>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
-) -> MysqlResult<Option<String>>
+) -> MysqlResult<Option<DeviceBinding>>
 where
     Q: MysqlQuery,
 {
@@ -520,8 +517,8 @@ where
         })
         .collect();
     if cloud_matches.is_empty() {
-        let identity = resolve_runtime_route_identity_on(query, user_id, submitted).await?;
-        return Ok(identity.map(|identity| identity.logical_device_id));
+        return Ok(resolve_device_alias(&devices, submitted)
+            .and_then(|device| DeviceBinding::from_owned_record(user_id, device)));
     }
     let mut matches: HashSet<i64> = devices
         .iter()
@@ -532,17 +529,7 @@ where
     if matches.len() != 1 {
         return Ok(None);
     }
-    let identity =
-        resolve_runtime_route_identity_on(query, user_id, cloud_matches[0].name.as_str()).await?;
-    match identity {
-        Some(identity)
-            if identity.device_type == DeviceType::Cloud
-                && identity.runtime_device_id == submitted =>
-        {
-            Ok(Some(identity.logical_device_id))
-        }
-        _ => Ok(None),
-    }
+    Ok(DeviceBinding::from_owned_record(user_id, cloud_matches[0]))
 }
 
 /// Source `app/services/device/runtime_route.py::_identity_from_device` plus
