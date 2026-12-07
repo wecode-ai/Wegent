@@ -170,12 +170,20 @@ class MarkdownWriter {
   text = "";
   positions = new Map<number, number>();
   prefix = "";
+  private lastWasNewline = false;
 
   emit(value: string) {
+    if (!value) return;
+    if (!this.prefix) {
+      this.text += value;
+      this.lastWasNewline = value.endsWith("\n");
+      return;
+    }
     for (const character of value) {
-      if (this.text.endsWith("\n") && character !== "\n")
+      if (this.lastWasNewline && character !== "\n")
         this.text += this.prefix;
       this.text += character;
+      this.lastWasNewline = character === "\n";
     }
   }
 

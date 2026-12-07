@@ -4,7 +4,11 @@ import { EditorState } from 'prosemirror-state'
 import { Activity, Suspense, createRef, startTransition, useState } from 'react'
 import { describe, expect, test, vi } from 'vitest'
 import { ComposerProseMirrorEditor, type ComposerEditorHandle } from './ComposerProseMirrorEditor'
-import { workspacePathReferenceText } from '@wegent/collaboration/composer'
+import {
+  materializeComposerReferences,
+  workspacePathReferenceText,
+} from '@wegent/collaboration/composer'
+import { composerPathReference } from '@wegent/collaboration/composer/composerMentions'
 import {
   applyStepTransfer,
   resolveSequenceStepTransfers,
@@ -117,7 +121,7 @@ describe('ComposerProseMirrorEditor', () => {
     })
     const reference = ' ' + GMAIL_REFERENCE + ' '
     const withReference = edited.slice(0, tracked.offset) + reference + edited.slice(tracked.offset)
-    act(() => handle.applyExternalInsertion(edited, tracked, reference))
+    act(() => handle.applyExternalInsertion(edited, tracked, [GMAIL_REFERENCE]))
     expect(handle.getSnapshot()).toMatchObject({
       value: withReference,
       selectionOffset: 6 + reference.length,
@@ -144,7 +148,7 @@ describe('ComposerProseMirrorEditor', () => {
     let applied
     act(() => {
       const position = kind === 'native' ? anchor : { offset: anchor.offset }
-      applied = handle.applyExternalInsertion(before, position, ' ' + GMAIL_REFERENCE)
+      applied = handle.applyExternalInsertion(before, position, [GMAIL_REFERENCE])
     })
     expect(applied).toMatchObject({ value: reference })
     expect(handle.getSnapshot()).toMatchObject({ value: reference, selectionOffset: 4 })
@@ -156,7 +160,7 @@ describe('ComposerProseMirrorEditor', () => {
     const handle = editorRef.current!
     act(() => {
       handle.setValue(before, delimiter.length + 'alpha'.length)
-      handle.applyExternalInsertion(before, handle.getPosition()!, ' ' + GMAIL_REFERENCE)
+      handle.applyExternalInsertion(before, handle.getPosition()!, [GMAIL_REFERENCE])
     })
     expect(handle.getSnapshot().value).toBe(
       delimiter + 'alpha ' + GMAIL_REFERENCE + ' beta' + delimiter
@@ -171,7 +175,7 @@ describe('ComposerProseMirrorEditor', () => {
     previous.unmount()
 
     const { editorRef } = renderEditor(value)
-    act(() => editorRef.current!.applyExternalInsertion(value, anchor, GMAIL_REFERENCE))
+    act(() => editorRef.current!.applyExternalInsertion(value, anchor, [GMAIL_REFERENCE]))
     expect(editorRef.current!.getSnapshot().value).toBe(value + '\n\n' + GMAIL_REFERENCE)
   })
 
@@ -230,6 +234,72 @@ describe('ComposerProseMirrorEditor', () => {
       expect((await resolveSequenceStepTransfers(draft)).content).toBe(expected)
     }
   )
+
+  test('preserves emphasis and complete paths in live and submitted reference insertions', async () => {
+    const content = '**alpha** beta'
+    const { editorRef } = renderEditor(content)
+    const editor = screen.getByTestId('composer-editor')
+    const handle = editorRef.current!
+    act(() => handle.setValue(content, 2))
+    const result = {
+      referenceEntries: ['/workspace/first\n\nsecond](draft)|\uFFFC', '/workspace/keep'].map(
+        path => ({
+          path,
+          isDirectory: true,
+        })
+      ),
+      attachmentFiles: [],
+    }
+    const transfer = { position: handle.getPosition()!, result: Promise.resolve(result) }
+    const draft: ComposerMessageStep = {
+      id: 'step',
+      mode: 'normal',
+      content,
+      pendingTransfers: [transfer],
+    }
+    let live
+    act(() => {
+      live = applyStepTransfer(draft, transfer, result, handle.applyExternalInsertion)
+    })
+    const submitted = await resolveSequenceStepTransfers(draft)
+    const expected = workspacePathReferenceText(result.referenceEntries) + ' ' + content
+    expect(submitted.content).toBe(expected)
+    expect(live).toMatchObject({ content: expected })
+    expect(editor.querySelector('strong')).toHaveTextContent('alpha')
+    expect(
+      Array.from(editor.querySelectorAll('[data-composer-skill-reference]')).map(
+        node => composerPathReference(node.getAttribute('data-composer-skill-reference')!)?.path
+      )
+    ).toEqual(result.referenceEntries.map(entry => entry.path))
+  })
+
+  test('materializes separate anchors in nested Markdown blocks', () => {
+    const content = '> alpha\n\n- beta'
+    expect(
+      materializeComposerReferences(content, [
+        { anchor: { offset: content.length }, references: [GMAIL_REFERENCE] },
+        { anchor: { offset: '> alpha'.length }, references: [GMAIL_REFERENCE] },
+      ])
+    ).toBe('> alpha ' + GMAIL_REFERENCE + '\n\n- beta ' + GMAIL_REFERENCE)
+  })
+
+  test('inserts a file reference inside a link without nesting its destination', () => {
+    const url = 'https://example.org/'
+    const content = '[alpha beta](' + url + ')'
+    const { editorRef } = renderEditor(content)
+    const handle = editorRef.current!
+    const reference = workspacePathReferenceText([{ path: '/workspace/report', isDirectory: true }])
+    act(() => {
+      handle.setValue(content, '[alpha'.length)
+      handle.applyExternalInsertion(content, handle.getPosition()!, [reference])
+    })
+    expect(handle.getSnapshot().value).toBe(
+      '[alpha](' + url + ') ' + reference + '[ beta](' + url + ')'
+    )
+    expect(serializeComposerDocument(createComposerDocument(handle.getSnapshot().value))).toBe(
+      handle.getSnapshot().value
+    )
+  })
 
   test('releases the editor value accessor when a retained DOM node is unmounted', async () => {
     const { unmount } = renderEditor('draft')

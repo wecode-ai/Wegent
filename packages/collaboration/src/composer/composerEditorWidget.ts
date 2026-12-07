@@ -1,5 +1,9 @@
-import { positionFromSerializedOffset, serializedOffsetFromPosition } from './composerMarkdownSerializer'
-import type { ComposerPosition, MapComposerPosition } from './composerInputTypes'
+import type { MapComposerPosition } from './composerInputTypes'
+import {
+  insertComposerReferences,
+  positionInDocument,
+  trackedPosition,
+} from './composerReferenceInsertion'
 import {
   moveCaretAcrossComposerMention,
   moveComposerCaretToBoundary,
@@ -103,24 +107,6 @@ function stopWatchingDetachedWidget(mount: HTMLElement) {
   }
 }
 
-function trackedPosition(document: EditorState['doc'], position: number): ComposerPosition {
-  return { document, position, offset: serializedOffsetFromPosition(document, position) }
-}
-
-function positionInDocument(document: EditorState['doc'], anchor: ComposerPosition) {
-  const { position, offset } = anchor
-  if (
-    position !== undefined &&
-    (anchor.document === document ||
-      (position <= document.content.size &&
-        serializedOffsetFromPosition(document, position) === offset &&
-        document.resolve(position).parent.isTextblock))
-  ) {
-    return position
-  }
-  return positionFromSerializedOffset(document, offset, -1)
-}
-
 function mapReplacedValue(before: string, after: string): MapComposerPosition {
   let start = 0
   const commonLength = Math.min(before.length, after.length)
@@ -134,19 +120,6 @@ function mapReplacedValue(before: string, after: string): MapComposerPosition {
   return ({ offset }) => ({
     offset: offset <= start ? offset : offset < beforeEnd ? afterEnd : offset + afterEnd - beforeEnd,
   })
-}
-
-function inlineInsertion(doc: EditorState['doc'], position: number, text: string) {
-  const target = doc.resolve(position)
-  const marks = target.marks()
-  if (target.parent.type.spec.code || marks.some(mark => mark.type.spec.code)) {
-    return doc.type.schema.text(text, marks)
-  }
-  const nodes: EditorState['doc'][] = []
-  createComposerDocument(text).firstChild!.forEach(node => {
-    nodes.push(node.mark(marks.reduce((current, mark) => mark.addToSet(current), node.marks)))
-  })
-  return Fragment.fromArray(nodes)
 }
 
 /** Owns the actual ProseMirror view, committed native properties and widget lifetime. */
@@ -738,12 +711,11 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
       const view = currentView
       return view && isActive(view) ? trackedPosition(view.state.doc, view.state.selection.head) : undefined
     },
-    applyExternalInsertion(before, anchor, text) {
+    applyExternalInsertion(before, anchor, references) {
       const view = currentView
       if (!view || !isActive(view) || serializeComposerDocument(view.state.doc) !== before) return
-      const doc = view.state.doc
-      const position = positionInDocument(doc, anchor)
-      const transaction = view.state.tr.insert(position, inlineInsertion(doc, position, text))
+      const transaction = view.state.tr
+      insertComposerReferences(transaction, anchor, references)
       if (!transaction.docChanged) return
       let mapPosition: MapComposerPosition | undefined
       transaction.setMeta(EXTERNAL_VALUE_META, true)

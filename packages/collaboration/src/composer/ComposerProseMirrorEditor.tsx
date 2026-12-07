@@ -25,7 +25,7 @@ export interface ComposerEditorHandle {
   applyExternalInsertion(
     before: string,
     anchor: ComposerPosition,
-    text: string
+    references: readonly string[]
   ): ComposerAppliedInsertion | undefined
   captureInsertion: () => { insertText(text: string): boolean }
   element: HTMLElement | null

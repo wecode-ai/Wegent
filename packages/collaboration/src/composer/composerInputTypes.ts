@@ -22,7 +22,7 @@ export interface ComposerInputHandle {
   applyExternalInsertion?(
     before: string,
     anchor: ComposerPosition,
-    text: string
+    references: readonly string[]
   ): ComposerAppliedInsertion | undefined
   captureInsertion?(): { insertText(text: string): boolean } | null
   readonly element: HTMLElement | null

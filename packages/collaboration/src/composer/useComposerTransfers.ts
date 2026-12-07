@@ -28,7 +28,10 @@ export const browserComposerTransferServices: ComposerTransferServices = {
   }),
 }
 export function workspacePathReferenceText(entries: ComposerPathEntry[]): string {
-  return entries.map(entry => createComposerPathReference(entry.path, entry.isDirectory)).join(' ')
+  return workspacePathReferences(entries).join(' ')
+}
+export function workspacePathReferences(entries: readonly ComposerPathEntry[]): string[] {
+  return entries.map(entry => createComposerPathReference(entry.path, entry.isDirectory))
 }
 export function useComposerTransfers({
   editorRef,
