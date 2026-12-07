@@ -15,7 +15,7 @@ import type { DeviceInfo } from '@/types/api'
 import {
   configuredPrimaryStandInDevice,
   resolveReachableStandInDevice,
-} from './standInAccountInstanceSource'
+} from './standInAccountDevices'
 import { getStandInAccountStopIntent, localStopGeneration } from './standInLocalInstanceSource'
 
 interface AccountScope {

@@ -4,6 +4,7 @@ import type {
   RequestUserInputResponse,
   TurnFileChangesSummary,
 } from '@wegent/chat-core/runtime'
+import { recordComponentRenderDiagnostic } from './conversationDiagnostics'
 import type {
   ProcessingBlock,
   RuntimeConversationTurn,
@@ -153,6 +154,7 @@ function projectProcessingSegments(
 }
 
 export function AssistantMessage(props: AssistantMessageProps) {
+  recordComponentRenderDiagnostic('assistant-message')
   const { message } = props
   const [projected, setProjected] = useState(() => {
     const result = getAssistantRenderProjection(message)

@@ -54,7 +54,7 @@ import {
 } from '../modules/dots-story-fixtures.mjs'
 
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
-const OWNER_TASK_PERMISSIONS = { permissionMode: 'workspace-write' }
+const OWNER_TASK_PERMISSIONS = { permissionMode: 'workspace-write', commandApproval: 'manual' }
 const INPUT_CARD = `${ACTIVE} [data-testid="request-user-input-card"]`
 const REQUEST = (story, phase) => `DOTS_${story}_REQUEST_${phase}`
 const WORK = (story, phase) => `DOTS_${story}_WORK_${phase}`
@@ -681,7 +681,7 @@ export function createDesktopScenario(options) {
               prompt: '',
               preferences: '',
               model,
-              taskPermissions: OWNER_TASK_PERMISSIONS,
+              taskPermissions: { permissionMode: 'workspace-write' },
               workspace: {
                 projectKey: 'dots-closed-loops',
                 workspacePath: root,

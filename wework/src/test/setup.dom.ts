@@ -1,6 +1,7 @@
 import '../../../packages/collaboration/src/test/setup'
 import * as matchers from '@testing-library/jest-dom/matchers'
 import { afterAll, beforeEach, expect, vi } from 'vitest'
+import type {} from 'vitest/jsdom'
 import { setTimeout as yieldToTimers } from 'node:timers/promises'
 import { createTestWebLocks } from './web-locks'
 import {
@@ -456,73 +457,12 @@ if (typeof window.matchMedia === 'undefined') {
 
 type StorageName = 'localStorage' | 'sessionStorage'
 
-function hasStorageApi(value: unknown): value is Storage {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    typeof (value as Storage).getItem === 'function' &&
-    typeof (value as Storage).setItem === 'function' &&
-    typeof (value as Storage).removeItem === 'function' &&
-    typeof (value as Storage).clear === 'function'
-  )
+// Vitest's window alias may retain Node's incomplete Web Storage globals.
+const testStorage = {
+  constructor: jsdom.window.Storage,
+  localStorage: jsdom.window.localStorage,
+  sessionStorage: jsdom.window.sessionStorage,
 }
-
-class MemoryStorage implements Storage {
-  private readonly values = new Map<string, string>()
-
-  get length() {
-    return this.values.size
-  }
-
-  clear() {
-    this.values.clear()
-  }
-
-  getItem(key: string) {
-    return this.values.get(String(key)) ?? null
-  }
-
-  key(index: number) {
-    return Array.from(this.values.keys())[index] ?? null
-  }
-
-  removeItem(key: string) {
-    this.values.delete(String(key))
-  }
-
-  setItem(key: string, value: string) {
-    this.values.set(String(key), String(value))
-  }
-}
-
-function resolveTestStorage() {
-  try {
-    const localStorage = window.localStorage
-    const sessionStorage = window.sessionStorage
-    if (!hasStorageApi(localStorage) || !hasStorageApi(sessionStorage)) {
-      throw new Error('Incomplete browser storage API')
-    }
-    return {
-      constructor: window.Storage,
-      localStorage,
-      sessionStorage,
-    }
-  } catch {
-    const localStorage = new MemoryStorage()
-    const sessionStorage = new MemoryStorage()
-    Object.defineProperties(window, {
-      localStorage: { configurable: true, value: localStorage },
-      sessionStorage: { configurable: true, value: sessionStorage },
-    })
-    return {
-      constructor: MemoryStorage,
-      localStorage,
-      sessionStorage,
-    }
-  }
-}
-
-const testStorage = resolveTestStorage()
 
 Object.defineProperty(globalThis, 'Storage', {
   configurable: true,

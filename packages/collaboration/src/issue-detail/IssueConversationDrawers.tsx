@@ -38,7 +38,7 @@ export function IssueConversationDrawers({
     null
   )
   const dismissing = dismissRequest !== null
-  // A new deep link can reopen the same mounted drawer during its exit transition.
+  // A new open request can reopen the same mounted drawer during its exit transition.
   if (dismissRequest && openRequestKey && openRequestKey !== dismissRequest.openRequestKey) {
     setDismissRequest(null)
   }

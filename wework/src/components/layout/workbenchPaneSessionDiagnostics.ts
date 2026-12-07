@@ -1,9 +1,9 @@
+import { summarizeMessages } from '@/lib/runtimePaneMessageSummary'
 import {
   type RuntimePaneDebugSnapshotInput,
   compareMessageStyles,
   recordRuntimePaneLifecycleTransition,
   registerRuntimePaneDebugSnapshotProvider,
-  summarizeMessages,
   summarizeRuntimePaneMemory,
   unregisterRuntimePaneDebugSnapshotProvider,
 } from '@/lib/debugPanel'

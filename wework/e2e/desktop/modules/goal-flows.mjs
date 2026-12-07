@@ -1189,10 +1189,27 @@ async function verifyGoalRestartRecoveryLifecycle({
   control,
   executorLogPath,
   restartDesktopApp,
+  newChatSelector,
+  verifyTaskOwner,
+  readExecutorProcessId = async () => {
+    const { processIds } = await waitForExecutorRuntimeEvidence(control, executorLogPath)
+    return processIds.at(-1)
+  },
+  readRuntimeWork = async () => JSON.parse(await control.command('getLocalRuntimeWork', 'body')),
+  setMaxConcurrentTasks = async maxConcurrentTasks =>
+    JSON.parse(
+      await control.command('setLocalRuntimeMaxConcurrentTasks', 'body', {
+        value: String(maxConcurrentTasks),
+      })
+    ),
+  restartExecutor = restartDesktopApp,
+  restoredConcurrencyLimit = 10,
 }) {
   const { taskId: blockerTaskId } = await startRestartGoal({
     composerSelector,
     control,
+    newChatSelector,
+    verifyTaskOwner,
     scenario: 'goal_restart_blocker',
     prompt: GOAL_RESTART_BLOCKER_PROMPT,
     rowText: 'WEWORK_DESKTOP_E2E_GOAL_RESTART_BLOCKER',
@@ -1203,6 +1220,8 @@ async function verifyGoalRestartRecoveryLifecycle({
   await verifyRestartGoal({
     composerSelector,
     control,
+    newChatSelector,
+    verifyTaskOwner,
     scenario: 'goal_restart',
     continuationMissing: 'The active Goal did not enter automatic continuation before restart',
     runningMissing: 'The user did not see the Goal running in the sidebar before Wework restarted',
@@ -1237,9 +1256,7 @@ async function verifyGoalRestartRecoveryLifecycle({
         [blockerTaskId]: control.scenarioRequests.get('goal_restart_blocker')?.length ?? 0,
         [goalTaskId]: control.scenarioRequests.get('goal_restart')?.length ?? 0,
       }
-      const concurrencyResponse = JSON.parse(
-        await control.command('setLocalRuntimeMaxConcurrentTasks', 'body', { value: '1' })
-      )
+      const concurrencyResponse = await setMaxConcurrentTasks(1)
       assert.equal(
         concurrencyResponse.maxConcurrentTasks,
         1,
@@ -1247,34 +1264,35 @@ async function verifyGoalRestartRecoveryLifecycle({
       )
     },
     async restart() {
-      const executorReadyBeforeRestart = await waitForExecutorRuntimeEvidence(control, executorLogPath)
-      const executorProcessIdBeforeRestart = executorReadyBeforeRestart.processIds.at(-1)
+      const executorProcessIdBeforeRestart = await readExecutorProcessId()
       assert.ok(executorProcessIdBeforeRestart, 'The original executor process ID was not recorded')
       restartExecutorLogOffset = (await readFile(executorLogPath, 'utf8')).length
 
-      await restartDesktopApp()
+      await restartExecutor()
 
-      const executorReadyAfterRestart = await waitForExecutorRuntimeEvidence(
-        control,
-        executorLogPath,
-        DEFAULT_STEP_TIMEOUT_MS,
-        executorReadyBeforeRestart.processIds.length + 1
-      )
-      const executorProcessIdAfterRestart = executorReadyAfterRestart.processIds.at(-1)
+      const executorProcessIdAfterRestart = await readExecutorProcessId()
       assert.ok(executorProcessIdAfterRestart, 'The restarted executor process ID was not recorded')
       assert.notEqual(
         executorProcessIdAfterRestart,
         executorProcessIdBeforeRestart,
-        'Restarting Wework reused the executor process that owned the active Goal'
+        'Restart reused the executor process that owned the active Goal'
       )
       assert.equal(
         processIsAlive(executorProcessIdBeforeRestart),
         false,
-        'The original executor remained alive after a full Wework restart'
+        'The original executor remained alive after restart'
+      )
+      assert.equal(
+        processIsAlive(executorProcessIdAfterRestart),
+        true,
+        'The replacement executor exited before recovering the Goals'
       )
     },
     async recover({ taskId: goalTaskId }) {
-      const recoveringTask = await waitForRecoveringExecutorGoal(control, [blockerTaskId, goalTaskId])
+      const recoveringTask = await waitForRecoveringExecutorGoal(readRuntimeWork, [
+        blockerTaskId,
+        goalTaskId,
+      ])
       const recoveringTaskId = recoveringTask.taskId ?? recoveringTask.task_id
       const recovered = goalTaskIdentifiers(recoveringTaskId)
       const recoveringScenario =
@@ -1376,12 +1394,10 @@ async function verifyGoalRestartRecoveryLifecycle({
       )
     },
     async afterCompletion() {
-      const restoredConcurrency = JSON.parse(
-        await control.command('setLocalRuntimeMaxConcurrentTasks', 'body', { value: '10' })
-      )
+      const restoredConcurrency = await setMaxConcurrentTasks(restoredConcurrencyLimit)
       assert.equal(
         restoredConcurrency.maxConcurrentTasks,
-        10,
+        restoredConcurrencyLimit,
         'The Goal restart fixture did not restore executor concurrency'
       )
       const restartExecutorLog = (await readFile(executorLogPath, 'utf8')).slice(
@@ -1397,11 +1413,11 @@ async function verifyGoalRestartRecoveryLifecycle({
   })
 }
 
-async function waitForRecoveringExecutorGoal(control, taskIds) {
+async function waitForRecoveringExecutorGoal(readRuntimeWork, taskIds) {
   const startedAt = Date.now()
   let observedTasks = []
   while (Date.now() - startedAt < DEFAULT_STEP_TIMEOUT_MS) {
-    const runtimeWork = JSON.parse(await control.command('getLocalRuntimeWork', 'body'))
+    const runtimeWork = await readRuntimeWork()
     const workspaces = Array.isArray(runtimeWork.workspaces)
       ? runtimeWork.workspaces
       : Object.values(runtimeWork.workspaces ?? {})
@@ -1531,7 +1547,7 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
       return {
         ...goal,
         completionText: GOAL_RESTART_COMPLETION_TEXT,
-        release: () => control.releaseGoalRestartResponse(),
+        release: () => control.releaseCloudGoalRestartResponse(),
       }
     },
     async verifySettlement(goal) {

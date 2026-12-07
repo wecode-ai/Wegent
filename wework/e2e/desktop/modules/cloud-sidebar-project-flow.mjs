@@ -123,8 +123,15 @@ export async function verifyGitCloneDeviceRecovery(control, workspacePath, cloud
     await control.command('clickWhenEnabled', '[data-testid="remote-project-git-submit"]')
     await control.command('waitFor', '[data-testid="remote-project-git-error"]', {
       text: '未找到执行设备，请确认设备在线，或切换到其他可用设备。',
+      visible: true,
     })
-    await control.command('click', '[data-testid="remote-project-git-reselect-device"]')
+    await control.command(
+      'clickWhenEnabled',
+      '[data-testid="remote-project-git-reselect-device"]',
+      {
+        visible: true,
+      }
+    )
     await control.command('setExpanded', '[data-testid="standalone-remote-device-select"]', {
       value: 'true',
       visible: true,

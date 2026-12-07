@@ -263,6 +263,10 @@ impl RuntimeWorkRpcHandler {
             .as_str()
             .or_else(|| settings["executionDeviceId"].as_str())
             .unwrap_or(&self.device_id);
+        if origin["type"] != "issue_dispatch" {
+            request.stand_in_command_approval =
+                crate::protocol::StandInTaskPermissions::from_role(role).command_approval;
+        }
         let runs_here = self.stand_in_device_runs_here(role_device);
         let memories = store
             .recall_stand_in_memories(

@@ -23,7 +23,8 @@
     "wework/e2e/desktop/modules/cloud-team-member-devices.mjs",
     "wework/e2e/desktop/modules/stand-in-reciprocal-delegation.mjs",
     "wework/e2e/desktop/modules/stand-in-delegation-recovery.mjs",
-    "wework/e2e/desktop/modules/stand-in-task-followup.mjs"
+    "wework/e2e/desktop/modules/stand-in-task-followup.mjs",
+    "wework/e2e/desktop/scenarios/stand-in-cloud.scenario.mjs"
   ],
   "ci": {
     "core": { "order": 43520, "shard": 7, "position": 8250 }
