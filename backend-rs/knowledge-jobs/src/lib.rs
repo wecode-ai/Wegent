@@ -153,5 +153,16 @@ async fn scan_stale(
             }
         }
     }
+    // Backend owns the Redis lease check for Runtime attempts.
+    if web_auto_update_enabled() {
+        let broker = state
+            .web_task_broker
+            .publisher(state.redis.as_ref())
+            .await?;
+        state
+            .web_task_broker
+            .submit(broker, STALE_SCAN, json!({"leased_only":true}), Some(300))
+            .await?;
+    }
     Ok(json!({"marked_count":marked,"scanned_count":scanned}))
 }

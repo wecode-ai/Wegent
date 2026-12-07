@@ -34,6 +34,15 @@ struct DocumentRow {
 }
 
 impl DocumentRow {
+    fn runtime_owns_attempt(&self) -> bool {
+        self.index_status == "indexing"
+            && self
+                .source_config
+                .0
+                .get("_index_submission_id")
+                .is_some_and(Value::is_string)
+    }
+
     fn snapshot(&self) -> Snapshot {
         Snapshot {
             status: self.index_status.clone(),
@@ -223,7 +232,8 @@ pub async fn enqueue(
             let row = locked(transaction, id).await?;
             let previous_status = row.as_ref().map(|row| row.index_status.clone());
             let stale = row.as_ref().is_some_and(|row| {
-                StaleThresholds::from_env().expired(&row.index_status, row.age_seconds)
+                !row.runtime_owns_attempt()
+                    && StaleThresholds::from_env().expired(&row.index_status, row.age_seconds)
             });
             let decision = state::decide(
                 row.as_ref().map(DocumentRow::snapshot).as_ref(),
@@ -405,7 +415,10 @@ async fn fail_with(
                 return Ok(Transition::skipped(decision.reason));
             }
             let row = row.expect("accepted decision requires a document");
-            if require_stale && !thresholds.expired(&row.index_status, row.age_seconds) {
+            if require_stale
+                && (row.runtime_owns_attempt()
+                    || !thresholds.expired(&row.index_status, row.age_seconds))
+            {
                 return Ok(Transition::skipped("no_longer_stale"));
             }
             let mut doc = row.into_document();
@@ -571,7 +584,7 @@ pub struct ActiveAttempt {
 }
 
 pub async fn active_attempts<M: Mysql>(mysql: &M) -> MysqlResult<Vec<ActiveAttempt>> {
-    mysql.fetch_all("SELECT id,index_generation,index_status,TIMESTAMPDIFF(SECOND,updated_at,NOW()) AS age_seconds FROM knowledge_documents WHERE index_status IN ('queued','pending_conversion','converting','indexing')", ()).await
+    mysql.fetch_all("SELECT id,index_generation,index_status,TIMESTAMPDIFF(SECOND,updated_at,NOW()) AS age_seconds FROM knowledge_documents WHERE index_status IN ('queued','pending_conversion','converting','indexing') AND (index_status<>'indexing' OR NOT COALESCE(JSON_TYPE(JSON_EXTRACT(source_config,'$._index_submission_id'))='STRING',FALSE))", ()).await
 }
 
 #[cfg(test)]

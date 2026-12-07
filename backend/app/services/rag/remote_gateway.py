@@ -324,6 +324,7 @@ def _build_remote_index_request(
             document_id=spec.document_id,
             attempt=RemoteIndexAttempt(
                 generation=spec.generation,
+                submission_id=spec.submission_id,
                 trigger_summary=spec.trigger_summary,
                 trigger=spec.trigger,
             ),

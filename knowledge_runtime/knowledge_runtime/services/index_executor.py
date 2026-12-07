@@ -104,10 +104,13 @@ class IndexExecutor:
 
         # Create document service
         document_service = DocumentService(storage_backend=storage_backend)
+        document_ref = str(request.document_id)
+        if request.index_generation is not None:
+            document_ref = f"{document_ref}@{request.index_generation}"
         job.cleanup = partial(
             document_service.delete_document,
             knowledge_id=str(request.knowledge_base_id),
-            doc_ref=str(request.document_id),
+            doc_ref=document_ref,
             user_id=config.index_owner_user_id,
         )
 

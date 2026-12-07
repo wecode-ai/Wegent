@@ -179,7 +179,8 @@ Current policy:
 - new document: create a new generation
 - retry for failed document: create a new generation
 - content update / web refresh: replace the active generation so old tasks become stale
-- long-lived `queued / pending_conversion / converting / indexing`: allow takeover after stale detection based on `updated_at`
+- long-lived `queued / pending_conversion / converting` attempts use `updated_at` for stale detection
+- Runtime `indexing` attempts use a Redis lease renewed by Runtime heartbeats. The Rust stale scanner delegates leased attempts to the Python worker.
 
 Current default thresholds:
 

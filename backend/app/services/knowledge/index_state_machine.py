@@ -66,7 +66,12 @@ def _clear_index_replacement(document: KnowledgeDocument) -> None:
 
 
 def update_running_index(
-    db: Session, document_id: int, generation: int, event: str
+    db: Session,
+    document_id: int,
+    generation: int,
+    event: str,
+    *,
+    submission_id: str | None = None,
 ) -> str:
     """Check the active Runtime attempt and lock the row only for updates."""
     query = (
@@ -90,6 +95,22 @@ def update_running_index(
         or document.index_status != DocumentIndexStatus.INDEXING
     ):
         return "inactive_attempt"
+    from app.services.knowledge.web_publication import candidate_for
+
+    candidate = candidate_for(document, generation)
+    if candidate is not None and not candidate.get("draft"):
+        if (
+            submission_id is None
+            or (document.source_config or {}).get(INDEX_SUBMISSION_KEY) != submission_id
+        ):
+            return "inactive_attempt"
+        # Runtime writes the candidate's own physical reference. Keep the
+        # published version visible, and release any row lock before Redis I/O.
+        db.rollback()
+        return "active"
+    if submission_id is not None:
+        return "inactive_attempt"
+
     if event == "replace":
         if not _index_replacement_started(document, generation):
             config = dict(document.source_config or {})
@@ -104,9 +125,15 @@ def update_running_index(
 
 
 def read_index_heartbeat(
-    db: Session, document_id: int, generation: int
+    db: Session,
+    document_id: int,
+    generation: int,
+    *,
+    submission_id: str | None = None,
 ) -> tuple[str, str | None]:
     """Read the active submission without locking the document or loading its body."""
+    from app.services.knowledge.web_publication import CANDIDATE_KEY
+
     attempt = (
         db.query(
             KnowledgeDocument.index_status,
@@ -114,6 +141,12 @@ def read_index_heartbeat(
             KnowledgeDocument.source_config[INDEX_SUBMISSION_KEY]
             .as_string()
             .label("submission_id"),
+            KnowledgeDocument.source_config[CANDIDATE_KEY]["generation"]
+            .as_integer()
+            .label("publication_generation"),
+            KnowledgeDocument.source_config[CANDIDATE_KEY]["draft"]
+            .as_boolean()
+            .label("publication_draft"),
         )
         .filter_by(id=document_id)
         .first()
@@ -124,6 +157,13 @@ def read_index_heartbeat(
         attempt.index_status != DocumentIndexStatus.INDEXING
         or attempt.index_generation != generation
     ):
+        return "inactive_attempt", None
+    versioned = (
+        attempt.publication_generation == generation and not attempt.publication_draft
+    )
+    if versioned and (submission_id is None or submission_id != attempt.submission_id):
+        return "inactive_attempt", None
+    if not versioned and submission_id is not None:
         return "inactive_attempt", None
     return "active", attempt.submission_id
 
@@ -451,6 +491,7 @@ def mark_document_index_started(
     generation: int,
     *,
     submission_id: str | None = None,
+    publication_attachment_id: int | None = None,
 ) -> IndexExecutionDecision:
     """Transition a queued generation into indexing state."""
     document = (
@@ -485,6 +526,17 @@ def mark_document_index_started(
             previous_status=current_status,
         )
         return IndexExecutionDecision(False, decision.reason)
+
+    from app.services.knowledge.web_publication import candidate_for
+
+    candidate = candidate_for(document, generation)
+    versioned = candidate is not None and not candidate.get("draft")
+    expected_attachment_id = candidate.get("attachment_id") if versioned else None
+    if publication_attachment_id != expected_attachment_id or (
+        versioned and (expected_attachment_id is None or not submission_id)
+    ):
+        db.rollback()
+        return IndexExecutionDecision(False, "stale_publication")
 
     if submission_id is not None:
         document.source_config = {

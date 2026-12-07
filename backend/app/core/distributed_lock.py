@@ -37,7 +37,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager, contextmanager
 from threading import Event, Thread
-from typing import AsyncGenerator, Generator, Optional
+from typing import AsyncGenerator, Generator, Optional, Protocol
 
 import redis
 from redis.asyncio import Redis as AsyncRedis
@@ -55,7 +55,11 @@ class DistributedLockUnavailableError(RuntimeError):
     """Redis is unavailable for an operation requiring mutual exclusion."""
 
 
-def check_lease_ownership(lease: Lock) -> bool:
+class OwnedLease(Protocol):
+    def owned(self) -> bool: ...
+
+
+def check_lease_ownership(lease: OwnedLease) -> bool:
     """Distinguish a lost lease from an unavailable ownership check."""
     try:
         return lease.owned()

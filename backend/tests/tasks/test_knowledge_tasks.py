@@ -456,9 +456,11 @@ def test_index_document_task_retries_when_lock_is_held(
     )
 
 
+@pytest.mark.parametrize("versioned", [False, True])
 def test_index_document_task_keeps_accepted_generation_active_after_duplicate(
     test_db: Session,
     lease_store,
+    versioned,
 ) -> None:
     task_kwargs = _task_kwargs()
     document = KnowledgeDocument(
@@ -470,6 +472,16 @@ def test_index_document_task_keeps_accepted_generation_active_after_duplicate(
         index_status=DocumentIndexStatus.QUEUED,
         index_generation=task_kwargs["index_generation"],
     )
+    if versioned:
+        task_kwargs["publication_generation"] = task_kwargs["index_generation"]
+        task_kwargs["attachment_id"] += 1
+        document.source_type = "web"
+        document.source_config = {
+            "_web_refresh": {
+                "generation": task_kwargs["publication_generation"],
+                "attachment_id": task_kwargs["attachment_id"],
+            },
+        }
     test_db.add(document)
     test_db.commit()
     task_kwargs["document_id"] = document.id
@@ -482,7 +494,7 @@ def test_index_document_task_keeps_accepted_generation_active_after_duplicate(
 
     lease_store.set.side_effect = create_lease
 
-    def finish_indexing(**_: object) -> dict[str, str | int]:
+    def finish_indexing(**kwargs: object) -> dict[str, str | int]:
         with _task_request_context(retries=index_document_task.max_retries):
             duplicate = index_document_task.run(**task_kwargs)
 
@@ -491,6 +503,12 @@ def test_index_document_task_keeps_accepted_generation_active_after_duplicate(
             (duplicate["status"], duplicate["reason"], document.index_status)
         )
         assert lease_store.set.call_count == 1
+        if versioned:
+            assert kwargs["attachment_id"] != document.attachment_id
+            assert kwargs["publication_generation"] == document.index_generation
+            assert kwargs["submission_id"] == lease_store.set.call_args.args[1]
+        else:
+            assert "submission_id" not in kwargs
         return {"status": "accepted"}
 
     with (

@@ -426,6 +426,25 @@ async fn legacy_failure_and_timeout_recheck(mysql: &MysqlService) -> Result<()> 
             .await?
             .accepted
     );
+    seed(mysql, 90, Some(json!({"_index_submission_id":"running"}))).await?;
+    mysql.execute(
+        "UPDATE knowledge_documents SET index_status='indexing',updated_at=DATE_SUB(NOW(),INTERVAL 10 DAY) WHERE id=90",
+        (),
+    ).await?;
+    assert!(
+        !store::active_attempts(mysql)
+            .await?
+            .iter()
+            .any(|row| row.id == 90)
+    );
+    let stale = store::fail(mysql, 90, 0, json!({}), false, true).await?;
+    assert!(!stale.accepted);
+    assert_eq!(stale.reason, "no_longer_stale");
+    assert!(
+        !store::enqueue(mysql, 90, Some(0), false, false)
+            .await?
+            .accepted
+    );
     Ok(())
 }
 

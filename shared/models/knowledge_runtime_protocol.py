@@ -131,6 +131,7 @@ class RemoteAuthorizedIndexResources(KnowledgeRuntimeProtocolModel):
 
 class RemoteIndexAttempt(KnowledgeRuntimeProtocolModel):
     generation: int = Field(ge=0)
+    submission_id: str | None = None
     trigger_summary: bool = True
     trigger: str = "upload"
 
@@ -158,6 +159,7 @@ class RemoteIndexRequest(KnowledgeRuntimeProtocolModel):
 
 class RemoteIndexUpdate(KnowledgeRuntimeProtocolModel):
     generation: int = Field(ge=0)
+    submission_id: str | None = None
     event: Literal["heartbeat", "replace", "check", "success", "failure"]
     chunks: dict[str, Any] | None = None
     error: RemoteRagError | None = None

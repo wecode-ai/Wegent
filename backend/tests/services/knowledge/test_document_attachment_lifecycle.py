@@ -418,7 +418,6 @@ async def test_manager_web_refresh_preserves_document_attachment_ownership(
 ) -> None:
     from app.models.knowledge import DocumentIndexStatus
     from app.models.resource_member import MemberStatus, ResourceMember, ResourceRole
-    from app.services.knowledge.index_state_machine import mark_document_index_started
     from app.services.knowledge.web_publication import publish_candidate
     from app.services.knowledge.web_refresh import distributed_lock
     from tests.utils.retrieval_resources import embedding_model_kind, retriever_kind
@@ -519,9 +518,7 @@ async def test_manager_web_refresh_preserves_document_attachment_ownership(
     assert result["success"], result
     if indexed:
         assert document.attachment_id == source.id
-        assert mark_document_index_started(
-            test_db, document.id, document.index_generation
-        ).should_execute
+        _start_web_candidate(test_db, document)
         assert publish_candidate(
             test_db,
             document_id=document.id,
@@ -897,7 +894,6 @@ def test_web_refresh_keeps_live_body_until_publish(
             context_service.get_attachment_binary_data(test_db, source) == b"original"
         )
         from app.services.knowledge.index_state_machine import (
-            mark_document_index_started,
             prepare_document_index_enqueue,
         )
 
@@ -930,9 +926,7 @@ def test_web_refresh_keeps_live_body_until_publish(
             assert candidate["config_fingerprint"] == config_fingerprint(
                 kb, document, test_db
             )
-        assert mark_document_index_started(
-            test_db, document.id, document.index_generation
-        ).should_execute
+        _start_web_candidate(test_db, document)
         assert publish_candidate(
             test_db,
             document_id=document.id,
@@ -1157,6 +1151,20 @@ def test_web_cleanup_processes_multiple_batches_and_resumes_budgeted_cursor(
     assert gateway.delete_document_index.await_count == len(retired_ids) + 1
 
 
+def _start_web_candidate(test_db, document, submission_id="test-submission"):
+    from app.services.knowledge.index_state_machine import mark_document_index_started
+
+    assert mark_document_index_started(
+        test_db,
+        document.id,
+        document.index_generation,
+        submission_id=submission_id,
+        publication_attachment_id=document.source_config["_web_refresh"][
+            "attachment_id"
+        ],
+    ).should_execute
+
+
 @pytest.fixture
 def staged_web(test_db, test_user, kb, bodies, monkeypatch):
     from app.models.knowledge import DocumentIndexStatus
@@ -1223,13 +1231,92 @@ def staged_web(test_db, test_user, kb, bodies, monkeypatch):
     return document, lease
 
 
+@pytest.mark.parametrize("outcome", ["success", "failure", "lost", "unavailable"])
+def test_runtime_callback_fences_web_candidate(
+    test_db, test_user, staged_web, monkeypatch, outcome
+):
+    from fastapi import HTTPException
+    from redis.exceptions import RedisError
+
+    from app.api.endpoints.internal.index_callback import index_callback
+    from app.core.config import settings
+    from app.models.knowledge import DocumentIndexStatus
+    from app.services.knowledge import index_lease
+    from shared.models.knowledge_runtime_protocol import RemoteIndexUpdate
+
+    document, _ = staged_web
+    original_attachment = document.attachment_id
+    assert knowledge_orchestrator.reindex_document(test_db, test_user, document.id)[
+        "success"
+    ]
+    generation = document.index_generation
+    candidate_attachment = document.source_config["_web_refresh"]["attachment_id"]
+    _start_web_candidate(test_db, document, submission_id="current")
+    client = MagicMock()
+    client.get.return_value = b"current"
+    client.expire.return_value = True
+    monkeypatch.setattr(index_lease, "_client", lambda: client)
+
+    def send(event, submission_id="current", **kwargs):
+        update = RemoteIndexUpdate(
+            generation=kwargs.get("generation", generation),
+            event=event,
+            submission_id=submission_id,
+        )
+        return index_callback(document.id, update, test_db).status_code
+
+    with pytest.raises(HTTPException) as rejected:
+        send("replace", "stale")
+    assert rejected.value.status_code == 409
+    assert send("heartbeat") == 204
+    client.expire.assert_called_once_with(
+        index_lease._key(document.id, generation, "current"),
+        settings.KNOWLEDGE_INDEX_STALE_INDEXING_SECONDS,
+    )
+    assert send("replace") == 204
+    assert send("check") == 204
+    assert send("success", "stale") == 204
+    assert send("success", None) == 204
+    assert send("success", generation=generation - 1) == 204
+    test_db.refresh(document)
+    assert document.is_active
+    assert document.attachment_id == original_attachment
+    assert document.index_status == DocumentIndexStatus.INDEXING
+
+    if outcome == "lost":
+        client.get.return_value = None
+        with pytest.raises(HTTPException) as stopped:
+            send("check")
+        assert stopped.value.status_code == 409
+    if outcome == "unavailable":
+        client.get.side_effect = RedisError("unavailable")
+        with pytest.raises(HTTPException) as retry:
+            send("success")
+        assert retry.value.status_code == 503
+    else:
+        assert send("failure" if outcome == "failure" else "success") == 204
+    test_db.refresh(document)
+
+    if outcome == "success":
+        assert document.source_config["published_generation"] == generation
+        assert document.attachment_id == candidate_attachment
+        assert "_web_refresh" not in document.source_config
+    else:
+        assert "published_generation" not in document.source_config
+        assert document.attachment_id == original_attachment
+        if outcome == "failure":
+            assert document.source_config["_web_refresh"]["draft"]
+        else:
+            assert document.index_status == DocumentIndexStatus.INDEXING
+    assert document.is_active and document.status == "enabled"
+
+
 @pytest.mark.parametrize(
     "record_type", ["captured", "uncaptured", "missing", "missing_attachment"]
 )
 def test_delete_versioned_web_defers_to_recorded_storage(
     test_db, test_user, kb, staged_web, monkeypatch, record_type
 ):
-    from app.services.knowledge.index_state_machine import mark_document_index_started
     from app.services.knowledge.web_publication import publish_candidate
     from app.services.knowledge.web_version_cleanup import cleanup_retired_versions
     from app.services.rag.remote_gateway import RemoteRagGatewayError
@@ -1240,7 +1327,7 @@ def test_delete_versioned_web_defers_to_recorded_storage(
         "success"
     ]
     generation = document.index_generation
-    assert mark_document_index_started(test_db, document_id, generation).should_execute
+    _start_web_candidate(test_db, document)
     assert publish_candidate(
         test_db,
         document_id=document_id,
@@ -1329,7 +1416,6 @@ def test_web_refresh_recovers_missing_published_attachment(
     test_db, test_user, staged_web, monkeypatch, changed
 ):
     from app.services.knowledge import web_refresh
-    from app.services.knowledge.index_state_machine import mark_document_index_started
     from app.services.knowledge.web_publication import publish_candidate
     from app.services.knowledge.web_version_cleanup import cleanup_retired_versions
     from app.services.web_scraper import ScrapedContent
@@ -1341,9 +1427,7 @@ def test_web_refresh_recovers_missing_published_attachment(
 
     def publish():
         generation = document.index_generation
-        assert mark_document_index_started(
-            test_db, document.id, generation
-        ).should_execute
+        _start_web_candidate(test_db, document)
         assert publish_candidate(
             test_db,
             document_id=document.id,
@@ -1413,7 +1497,6 @@ def test_web_refresh_recovers_missing_published_attachment(
 def test_transfer_versioned_web_reindexes_as_first_publication_in_target(
     test_db, test_user, kb, staged_web, monkeypatch, disabled, target_has_retrieval
 ):
-    from app.services.knowledge.index_state_machine import mark_document_index_started
     from app.services.knowledge.knowledge_transfer import KnowledgeTransferService
     from app.services.knowledge.web_publication import publish_candidate
 
@@ -1421,9 +1504,7 @@ def test_transfer_versioned_web_reindexes_as_first_publication_in_target(
 
     def publish():
         generation = document.index_generation
-        assert mark_document_index_started(
-            test_db, document.id, generation
-        ).should_execute
+        _start_web_candidate(test_db, document)
         assert publish_candidate(
             test_db,
             document_id=document.id,
@@ -1859,11 +1940,8 @@ def test_staged_web_body_remains_retryable_after_failed_work(
     assert knowledge_orchestrator.reindex_document(test_db, test_user, document.id)[
         "success"
     ]
-    from app.services.knowledge.index_state_machine import mark_document_index_started
 
-    assert mark_document_index_started(
-        test_db, document.id, document.index_generation
-    ).should_execute
+    _start_web_candidate(test_db, document)
     assert publish_candidate(
         test_db,
         document_id=document.id,
@@ -1927,14 +2005,13 @@ def test_publication_lease_lost_before_commit_keeps_candidate(
     test_db, test_user, staged_web, monkeypatch, lose_during
 ):
     from app.services.knowledge import web_publication
-    from app.services.knowledge.index_state_machine import mark_document_index_started
 
     document, lease = staged_web
     assert knowledge_orchestrator.reindex_document(test_db, test_user, document.id)[
         "success"
     ]
     generation = document.index_generation
-    assert mark_document_index_started(test_db, document.id, generation).should_execute
+    _start_web_candidate(test_db, document)
     before = dict(document.source_config)
     attachment_id = document.attachment_id
 
@@ -2029,7 +2106,6 @@ def test_expired_draft_cleanup_invalidates_reference_and_requires_refetch(
 def test_same_body_reindex_preserves_summary_and_attachment_reference(
     test_db, test_user, staged_web, summary, expected
 ):
-    from app.services.knowledge.index_state_machine import mark_document_index_started
     from app.services.knowledge.summary_service import SummaryService
     from app.services.knowledge.web_publication import publish_candidate
 
@@ -2043,9 +2119,7 @@ def test_same_body_reindex_preserves_summary_and_attachment_reference(
     source_attachment_id = document.attachment_id
     test_db.commit()
     knowledge_orchestrator.reindex_document(test_db, test_user, document.id)
-    assert mark_document_index_started(
-        test_db, document.id, document.index_generation
-    ).should_execute
+    _start_web_candidate(test_db, document)
     assert publish_candidate(
         test_db,
         document_id=document.id,

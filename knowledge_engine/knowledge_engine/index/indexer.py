@@ -289,6 +289,7 @@ class DocumentIndexer:
             nodes,
             parser_subtype=parser_subtype,
         )
+        versioned = "@" in chunk_metadata.doc_ref
         if replacement is not None:
             prepared = self.storage_backend.prepare_index_vectors(
                 nodes,
@@ -299,18 +300,19 @@ class DocumentIndexer:
             )
             replacement.begin()
             with guard_index_writes(replacement.before_write):
-                self.storage_backend.delete_document(
-                    knowledge_id=chunk_metadata.knowledge_id,
-                    doc_ref=chunk_metadata.doc_ref,
-                    **kwargs,
-                )
+                if not versioned:
+                    self.storage_backend.delete_document(
+                        knowledge_id=chunk_metadata.knowledge_id,
+                        doc_ref=chunk_metadata.doc_ref,
+                        **kwargs,
+                    )
                 result = self._store_nodes(
                     prepared, parent_nodes, chunk_metadata, **kwargs
                 )
         else:
             result = self._store_nodes(nodes, parent_nodes, chunk_metadata, **kwargs)
 
-        if "@" in chunk_metadata.doc_ref:
+        if versioned:
             self.storage_backend.prepare_document_publication(
                 knowledge_id=chunk_metadata.knowledge_id,
                 doc_ref=chunk_metadata.doc_ref,

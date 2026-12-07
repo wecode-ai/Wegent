@@ -472,10 +472,20 @@ def test_web_index_redelivery_cannot_restart_an_inflight_physical_version(
     document.source_type = "web"
     document.source_config = {
         "published_generation": 1,
-        "_web_refresh": {"generation": 2, "previous_index_status": "success"},
+        "_web_refresh": {
+            "generation": 2,
+            "attachment_id": 22,
+            "previous_index_status": "success",
+        },
     }
     test_db.commit()
-    assert mark_document_index_started(test_db, document.id, 2).should_execute
+    rejected = mark_document_index_started(
+        test_db, document.id, 2, submission_id="wrong", publication_attachment_id=23
+    )
+    assert not rejected.should_execute and rejected.reason == "stale_publication"
+    assert mark_document_index_started(
+        test_db, document.id, 2, submission_id="first", publication_attachment_id=22
+    ).should_execute
     redelivery = mark_document_index_started(test_db, document.id, 2)
     assert not redelivery.should_execute
     assert redelivery.reason == "already_in_progress"
@@ -1403,17 +1413,20 @@ def test_scanner_does_not_fail_worker_that_started_after_snapshot(
     assert doc.index_generation == 1
 
 
+@pytest.mark.parametrize("leased_only", [False, True])
 @pytest.mark.parametrize("redis_state", ["live", "missing", "unavailable"])
 def test_scanner_uses_index_lease_even_when_business_timestamp_changes(
     test_db,
     test_user,
     monkeypatch,
     redis_state,
+    leased_only,
 ):
     from contextlib import nullcontext
 
     from redis.exceptions import RedisError
 
+    from app.models.knowledge import INDEX_SUBMISSION_KEY
     from app.tasks.knowledge_tasks import scan_stale_index_tasks
 
     kb = _create_knowledge_base(test_db, test_user)
@@ -1424,6 +1437,11 @@ def test_scanner_uses_index_lease_even_when_business_timestamp_changes(
         index_status=DocumentIndexStatus.INDEXING,
         index_generation=3,
     )
+    if leased_only:
+        doc.source_config = {INDEX_SUBMISSION_KEY: "submission"}
+        _create_document(
+            test_db, test_user, kb, index_status=DocumentIndexStatus.INDEXING
+        )
     if redis_state != "missing":
         doc.updated_at = datetime(2025, 10, 1)
     test_db.commit()
@@ -1437,14 +1455,20 @@ def test_scanner_uses_index_lease_even_when_business_timestamp_changes(
         "app.tasks.knowledge_tasks.SessionLocal", lambda: nullcontext(test_db)
     )
 
-    assert scan_stale_index_tasks.run()["marked_count"] == int(redis_state == "missing")
+    assert scan_stale_index_tasks.run(leased_only=leased_only) == {
+        "scanned_count": 1,
+        "marked_count": int(redis_state == "missing"),
+    }
     test_db.refresh(doc)
     assert doc.index_status == (
         DocumentIndexStatus.FAILED
         if redis_state == "missing"
         else DocumentIndexStatus.INDEXING
     )
-    client.mget.assert_called_once_with([f"wegent:knowledge:index-lease:{doc.id}:3"])
+    key = f"wegent:knowledge:index-lease:{doc.id}:3"
+    if leased_only:
+        key += ":submission"
+    client.mget.assert_called_once_with([key])
 
 
 def test_scanner_cannot_apply_an_expired_lease_to_a_requeued_submission(
@@ -1808,7 +1832,11 @@ def test_first_web_publication_respects_readiness_and_explicit_status(
     }
     test_db.commit()
     assert mark_document_index_started(
-        test_db, document.id, decision.generation
+        test_db,
+        document.id,
+        decision.generation,
+        submission_id="test-submission",
+        publication_attachment_id=22,
     ).should_execute
     if user_choice == "disable_inflight":
         # This is a no-op status value change from the system's disabled default.

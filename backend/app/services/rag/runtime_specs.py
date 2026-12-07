@@ -53,6 +53,7 @@ class IndexRuntimeSpec(RuntimeSpecModel):
     knowledge_base_id: int
     document_id: Optional[int] = None
     generation: int = 0
+    submission_id: str | None = None
     trigger_summary: bool = True
     trigger: str = "upload"
     index_owner_user_id: int

@@ -141,7 +141,8 @@ PUT 要求创建者或 Maintainer，非 JSON 布尔值返回 422。其余已有�
 - 新建文档：正常生成新 generation
 - 失败文档重试：生成新 generation
 - 文档内容被更新 / Web 文档刷新：允许覆盖当前世代，旧任务会自动变 stale
-- 长时间停留在 `queued / pending_conversion / converting / indexing`：按 `updated_at` 判定为 stale 后允许接管
+- 长时间停留在 `queued / pending_conversion / converting`：按 `updated_at` 判定超时
+- Runtime 的 `indexing` 任务由心跳续期 Redis 租约，Rust 超时扫描将有租约标记的任务交给 Python worker 检查
 
 当前默认阈值：
 

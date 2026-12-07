@@ -12,12 +12,11 @@ from __future__ import annotations
 
 import hashlib
 from datetime import datetime, timedelta, timezone
-from typing import Any
 
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.distributed_lock import check_lease_ownership
+from app.core.distributed_lock import OwnedLease, check_lease_ownership
 from app.models.kind import Kind
 from app.models.knowledge import DocumentIndexStatus, DocumentStatus, KnowledgeDocument
 from app.models.subtask_context import ContextStatus, ContextType, SubtaskContext
@@ -373,16 +372,19 @@ def publish_candidate(
     document_id: int,
     generation: int,
     chunks: dict | None,
-    lease: Any,
+    lease: OwnedLease | None,
+    locked_document: KnowledgeDocument | None = None,
 ) -> bool:
     """Validate fencing and switch body, derived content and pointer together."""
-    document = (
-        db.query(KnowledgeDocument)
-        .filter(KnowledgeDocument.id == document_id)
-        .populate_existing()
-        .with_for_update()
-        .first()
-    )
+    document = locked_document
+    if document is None:
+        document = (
+            db.query(KnowledgeDocument)
+            .filter(KnowledgeDocument.id == document_id)
+            .populate_existing()
+            .with_for_update()
+            .first()
+        )
     if document is None or document.index_generation != generation:
         db.rollback()
         return False
