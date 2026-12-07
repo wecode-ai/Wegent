@@ -414,7 +414,7 @@ fn read_binding(path: &Path) -> Result<Option<Value>, AuthError> {
     if path.is_symlink() {
         return Err(AuthError("plugin_auth_invalid_local_configuration"));
     }
-    let metadata = match fs::metadata(&path) {
+    let metadata = match fs::metadata(path) {
         Ok(value) => value,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(AuthError("plugin_auth_source_unavailable")),
