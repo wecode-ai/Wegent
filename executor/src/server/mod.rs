@@ -291,7 +291,8 @@ pub fn create_docker_router_from_env() -> Result<Router, String> {
 }
 
 pub async fn serve(config: ServerConfig) -> Result<(), String> {
-    serve_bound(bind(config).await?).await
+    let listener = bind(config).await?;
+    serve_bound(listener).await
 }
 
 pub(crate) async fn bind(config: ServerConfig) -> Result<tokio::net::TcpListener, String> {

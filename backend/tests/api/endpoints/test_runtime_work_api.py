@@ -1242,19 +1242,21 @@ def test_runtime_task_im_notification_unsubscribe_endpoint_dispatches_address(
 
 
 @pytest.mark.parametrize("endpoint", ["chat/completions", "messages", "v1/messages"])
-@pytest.mark.parametrize("inference_only", [False, True])
+@pytest.mark.parametrize("credential", ["session", "inference", "device"])
 def test_llm_responses_proxy_endpoint_streams_from_provider(
     test_client,
     test_token,
     monkeypatch,
     endpoint,
-    inference_only,
+    credential,
     test_user,
+    test_db,
 ):
     from app.core.security import create_access_token
     from app.services import llm_proxy_service
+    from app.services.api_key_service import create_api_key_for_remote_device
 
-    if inference_only:
+    if credential == "inference":
         test_token = create_access_token(
             {"sub": test_user.user_name, "scope": "model:inference", "model_kind_id": 7}
         )
@@ -1262,6 +1264,10 @@ def test_llm_responses_proxy_endpoint_streams_from_provider(
             "/api/plugin-connections", headers=_auth_headers(test_token)
         )
         assert connections.status_code == 401
+    elif credential == "device":
+        _, test_token = create_api_key_for_remote_device(
+            test_db, test_user.id, test_user.user_name
+        )
 
     async def stream():
         yield b"data: ok\n\n"
@@ -1290,17 +1296,23 @@ def test_llm_responses_proxy_endpoint_streams_from_provider(
     proxy_mock.assert_awaited_once()
     call_args = proxy_mock.await_args
     assert call_args.args[0].headers["authorization"] == f"Bearer {test_token}"
-    assert call_args.args[2].id > 0
-    assert call_args.kwargs["model_kind_id"] == (7 if inference_only else None)
+    assert call_args.args[2].id == test_user.id
+    assert call_args.kwargs["model_kind_id"] == (
+        7 if credential == "inference" else None
+    )
 
 
 @pytest.mark.parametrize("endpoint", ["chat/completions", "messages", "v1/messages"])
-def test_llm_responses_proxy_endpoint_rejects_missing_authorization(
-    test_client, endpoint
+@pytest.mark.parametrize("token", [None, "wg-unregistered-model-device-key"])
+def test_llm_responses_proxy_endpoint_rejects_invalid_authorization(
+    test_client, endpoint, token
 ):
+    headers = {"content-type": "application/json", "accept": "text/event-stream"}
+    if token is not None:
+        headers.update(_auth_headers(token))
     response = test_client.post(
         f"/api/runtime-work/llm-responses-proxy/{endpoint}",
-        headers={"content-type": "application/json", "accept": "text/event-stream"},
+        headers=headers,
         json={"model": "gpt-4-turbo", "input": "hello"},
     )
 

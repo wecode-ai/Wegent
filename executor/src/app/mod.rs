@@ -250,7 +250,7 @@ async fn serve_runtime_plan(
             .await
             .map_err(AppError::Server),
         (Some(http_server), Some(local_sidecar)) => {
-            // Restored turns need the actual loopback port to configure their model proxy.
+            // Restored turns can configure the model router as soon as the sidecar starts.
             let listener = server::bind(http_server.server_config())
                 .await
                 .map_err(AppError::Server)?;

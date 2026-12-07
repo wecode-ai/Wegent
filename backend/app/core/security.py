@@ -155,6 +155,10 @@ def get_runtime_control_user(
 def get_model_inference_user(
     token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)
 ) -> tuple[User, int | None]:
+    from app.core.auth_utils import is_api_key
+
+    if is_api_key(token):
+        return get_runtime_account(token, db).user, None
     return _authenticated_user(token, db, allow_inference=True)
 
 

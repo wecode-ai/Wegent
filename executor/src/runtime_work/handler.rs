@@ -598,6 +598,7 @@ pub struct RuntimeWorkRpcHandler {
     remote_role_result_hints:
         Arc<Mutex<std::collections::VecDeque<stand_in_role_results::RemoteRoleResultHint>>>,
     remote_role_result_wakeup: Arc<tokio::sync::Notify>,
+    device_role_relay: Arc<Mutex<Option<super::reader::DeviceRoleConnection>>>,
     turn_scheduler: Arc<Mutex<RuntimeTurnScheduler>>,
     active_goal_turns: Arc<Mutex<HashMap<String, SpawnTurnRequest>>>,
     connection_goal_reconciliations: Arc<Mutex<HashMap<String, u64>>>,
@@ -655,6 +656,7 @@ pub struct RuntimeWorkRpcHandler {
     /// project-space MCP server.
     backend_connection: Arc<Mutex<Option<ConnectionConfig>>>,
     verified_connection_owner: runtime_owner::ConnectionOwnerCache,
+    connection_owner_initialization: Arc<AsyncMutex<()>>,
     remote_comment_scope_cache:
         Arc<Mutex<Option<stand_in_issue_follow::passive::RemoteCommentScopeCache>>>,
     stand_in_intake_workers: Arc<Mutex<stand_in_processing::StandInIntakeWorkers>>,
@@ -1200,6 +1202,7 @@ impl RuntimeWorkRpcHandler {
             stand_in_lifecycle_gate: Arc::new(Mutex::new(())),
             remote_role_result_hints: Arc::default(),
             remote_role_result_wakeup: Arc::default(),
+            device_role_relay: Arc::default(),
             turn_scheduler: Arc::new(Mutex::new({
                 let mut scheduler = RuntimeTurnScheduler::new(runtime_settings, queued_turns);
                 scheduler.bind_backend_connection(backend_connection.clone());
@@ -1263,6 +1266,7 @@ impl RuntimeWorkRpcHandler {
             ),
             backend_connection,
             verified_connection_owner,
+            connection_owner_initialization: Arc::new(AsyncMutex::new(())),
             remote_comment_scope_cache: Arc::new(Mutex::new(None)),
             stand_in_intake_workers: Arc::new(Mutex::new(Default::default())),
             backend_device_route,
