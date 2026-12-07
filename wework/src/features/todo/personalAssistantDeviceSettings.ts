@@ -475,44 +475,52 @@ export function personalAssistantDeviceSettings(
       entries = await readRetirements(prefix)
     } catch (cause) {
       reportStandInError('recover-assistant-retirement', cause, deviceId)
-      return account
+      return readAccount() ?? account
     }
+    account = readAccount() ?? account
     for (const [key, raw] of Object.entries(entries)) {
       const roleId = key.slice(prefix.length)
-      try {
-        if (!account.retiredRoleIds.includes(roleId)) {
-          if (settings.roles.some(role => role.id === roleId)) continue
-          let intent: ReturnType<typeof parseRetirementIntent>
-          try {
-            intent = parseRetirementIntent(raw)
-          } catch (cause) {
-            reportStandInError('recover-assistant-retirement', cause, deviceId)
-            await acknowledgeRetirement(key, raw).catch(() => {})
-            continue
-          }
-          if (!intent) {
-            await acknowledgeRetirement(key, raw).catch(() => {})
-            continue
-          }
-          const definitions = definitionInputs(account)
-          // A concurrent edit to this role requires a fresh deletion confirmation.
-          if (
-            settings.version <= intent.version ||
-            (account.revision !== intent.cloudRevision &&
-              (intent.hadCloudDefinition || definitions.has(roleId)))
-          )
-            continue
-          definitions.delete(roleId)
+      if (!account.retiredRoleIds.includes(roleId)) {
+        if (settings.roles.some(role => role.id === roleId)) continue
+        let intent: ReturnType<typeof parseRetirementIntent>
+        try {
+          intent = parseRetirementIntent(raw)
+        } catch (cause) {
+          reportStandInError('recover-assistant-retirement', cause, deviceId)
+          await acknowledgeRetirement(key, raw).catch(() => {})
+          continue
+        }
+        if (!intent) {
+          await acknowledgeRetirement(key, raw).catch(() => {})
+          continue
+        }
+        const definitions = definitionInputs(account)
+        // A concurrent edit to this role requires a fresh deletion confirmation.
+        if (
+          settings.version <= intent.version ||
+          (account.revision !== intent.cloudRevision &&
+            (intent.hadCloudDefinition || definitions.has(roleId)))
+        )
+          continue
+        definitions.delete(roleId)
+        try {
           await syncDefinitions(account, settings, definitions, roleId)
           account = readAccount() ?? account
+        } catch (cause) {
+          reportStandInError('recover-assistant-retirement', cause, deviceId)
+          account = readAccount() ?? account
+          // Stop further cloud mutations so a later role cannot advance the revision
+          // and invalidate this pending intent before the next retry.
+          break
         }
-        if (account.retiredRoleIds.includes(roleId)) await acknowledgeRetirement(key, raw)
-      } catch (cause) {
-        reportStandInError('recover-assistant-retirement', cause, deviceId)
-        account = readAccount() ?? account
+      }
+      if (account.retiredRoleIds.includes(roleId)) {
+        await acknowledgeRetirement(key, raw).catch(cause =>
+          reportStandInError('recover-assistant-retirement', cause, deviceId)
+        )
       }
     }
-    return account
+    return readAccount() ?? account
   }
   return {
     ...services,

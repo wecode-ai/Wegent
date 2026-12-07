@@ -743,6 +743,8 @@ test('failed retirement recovery does not block reading settings and preserves H
     ).standInApi!
 
   const initial = await reopen().personalGet(7, 'mac')
+  const corruptKey = `wework.assistant-retirement.${JSON.stringify([backend, 7, 'mac'])}.corrupt`
+  localStorage.setItem(corruptKey, '{not-json')
   await expect(
     reopen().personalSave(7, { ...initial, roles: [kept] }, 'mac', undefined, {
       kind: 'delete',
@@ -750,13 +752,22 @@ test('failed retirement recovery does not block reading settings and preserves H
     })
   ).rejects.toMatchObject({ code: 'cloud_definition_save_unconfirmed' })
 
-  const corruptKey = `wework.assistant-retirement.${JSON.stringify([backend, 7, 'mac'])}.corrupt`
-  localStorage.setItem(corruptKey, '{not-json')
+  const secondKey = `wework.assistant-retirement.${JSON.stringify([backend, 7, 'mac'])}.second-pending`
+  localStorage.setItem(
+    secondKey,
+    JSON.stringify({
+      requestId: 'second-req',
+      version: initial.version,
+      cloudRevision: current.revision,
+      hadCloudDefinition: false,
+    })
+  )
   const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {})
   try {
     const degraded = await reopen().personalGet(7, 'mac')
     expect(degraded.roles.map(role => role.id)).toEqual([kept.id, doomed.id])
     expect(localStorage.getItem(corruptKey)).toBeNull()
+    expect(updateDefinitions).toHaveBeenCalledTimes(2)
     const logged = infoSpy.mock.calls
       .filter(([prefix]) => prefix === '[Wework] Runtime task create diagnostic')
       .map(([, payload]) => JSON.parse(String(payload)) as Record<string, unknown>)
@@ -773,6 +784,7 @@ test('failed retirement recovery does not block reading settings and preserves H
     infoSpy.mockRestore()
   }
 
+  localStorage.removeItem(secondKey)
   const recovered = await reopen().personalGet(7, 'mac')
   expect(recovered.roles.map(role => role.id)).toEqual([kept.id])
   expect(recovered.cloudDefinitionRevision).toBe('retired')
