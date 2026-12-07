@@ -32,12 +32,15 @@ fn route_table_selects_only_the_registered_subscription_sse_get() {
 async fn subscription_sse_get_preserves_stream_headers_and_protocol_errors() {
     use std::{sync::Arc, time::Duration};
 
+    const LEGACY_JWT_KEY: &str = "subscription-sse-contract-legacy-key";
     let fixture = crate::sql_test_support::mysql_rows::MysqlRows::start(|_| Vec::new()).await;
     let app = crate::app_test_support::app(fixture.mysql.clone());
+    let mut auth = app.auth.clone();
+    auth.legacy_jwt_keys.push(LEGACY_JWT_KEY.to_owned());
     let router = wegent_subscriptions::routes(Arc::new(wegent_subscriptions::SubscriptionState {
         mysql: app.mysql.clone(),
         redis: None,
-        auth: app.auth.clone(),
+        auth,
         workspace_repository: Arc::clone(&app.workspace_repository),
     }))
     .unwrap();
@@ -74,7 +77,7 @@ async fn subscription_sse_get_preserves_stream_headers_and_protocol_errors() {
     drop(response);
 
     let response = client
-        .get(url)
+        .get(url.as_str())
         .unwrap()
         .header("accept", "text/event-stream")
         .header(
@@ -90,7 +93,60 @@ async fn subscription_sse_get_preserves_stream_headers_and_protocol_errors() {
         body["error"]["message"],
         "Bad Request: Unsupported protocol version: é. Supported versions: 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25"
     );
+    assert_subscription_sse_get_token_handling(&client, &url, &app.auth.jwt_key, LEGACY_JWT_KEY)
+        .await;
+    assert!(fixture.queries().is_empty());
     task.abort();
+}
+
+async fn assert_subscription_sse_get_token_handling(
+    client: &brz_http::Client,
+    url: &str,
+    active_key: &str,
+    legacy_key: &str,
+) {
+    let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256);
+    let signed_task_token = |expires, signing_key: &str| {
+        jsonwebtoken::encode(
+            &header,
+            &serde_json::json!({
+                "type": "task_token", "task_id": 1, "subtask_id": 2,
+                "user_id": 3, "user_name": "tester", "exp": expires,
+            }),
+            &jsonwebtoken::EncodingKey::from_secret(signing_key.as_bytes()),
+        )
+        .unwrap()
+    };
+    let cases = [
+        ("invalid".to_owned(), http::StatusCode::NOT_ACCEPTABLE),
+        (
+            signed_task_token(serde_json::json!(4_102_444_800_i64), legacy_key),
+            http::StatusCode::NOT_ACCEPTABLE,
+        ),
+        (
+            signed_task_token(serde_json::Value::Null, "unknown-signing-key"),
+            http::StatusCode::NOT_ACCEPTABLE,
+        ),
+        (
+            signed_task_token(serde_json::Value::Null, active_key),
+            http::StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+        (
+            signed_task_token(serde_json::Value::Null, legacy_key),
+            http::StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+    ];
+    for (token, expected) in cases {
+        let response = client
+            .get(url)
+            .unwrap()
+            .header("accept", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
 }
 
 #[test]

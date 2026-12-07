@@ -353,6 +353,8 @@ pub(super) fn initialize_sse_get_security() {
 /// `GET /api/mcp/subscription/sse`: open the server-to-client SSE stream.
 #[brz_http_server::get("/api/mcp/subscription/sse", access = public)]
 async fn subscription_sse_get(
+    #[inject(state)] state: &Arc<SubscriptionState>,
+    #[header("authorization")] authorization: Option<McpHeader<'_>>,
     #[header("host")] host: Option<McpHeader<'_>>,
     #[header("accept")] accept: Option<McpHeader<'_>>,
     #[header("mcp-protocol-version")] protocol_version: Option<McpHeader<'_>>,
@@ -360,6 +362,9 @@ async fn subscription_sse_get(
     #[header("origin")] origin: Option<McpHeader<'_>>,
 ) -> Response {
     let origin = origin.as_deref();
+    if security::authenticate_task_authorization(&state.auth, authorization.as_deref()).is_err() {
+        return transport::source_cors(internal_server_error(), origin);
+    }
     let Some(security) = SubscriptionMcpSecurity::configured() else {
         return transport::source_cors(internal_server_error(), origin);
     };

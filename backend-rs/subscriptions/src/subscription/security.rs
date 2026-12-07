@@ -7,10 +7,43 @@ use std::sync::OnceLock;
 
 use brz_http_server::{Response, StatusCode};
 use serde_json::Value;
-use wegent_backend_config::{ConfigError, optional_env_or_dotenv};
+use wegent_backend_config::{AuthConfig, ConfigError, optional_env_or_dotenv};
+use wegent_identity::jwt_compat::TaskTokenValidationError;
+use wegent_identity::task_token::{extract_token_from_header, verify_mcp_task_token};
 use wegent_python_compat::json_compat::{python_str, python_strip};
 
 static SETTINGS: OnceLock<Option<SubscriptionMcpSecurity>> = OnceLock::new();
+
+/// Observe the optional task identity before the SSE transport validates headers.
+pub(super) fn authenticate_task_authorization(
+    auth: &AuthConfig,
+    authorization: Option<&str>,
+) -> Result<(), TaskTokenValidationError> {
+    let Some(token) = authorization.and_then(extract_token_from_header) else {
+        return Ok(());
+    };
+    match verify_mcp_task_token(auth, token) {
+        Ok((claims, key_index)) => {
+            if key_index > 0 {
+                tracing::info!(key_index, "JWT verified with legacy secret key");
+            }
+            tracing::debug!(
+                task_id = ?claims["task_id"].as_i64(),
+                subtask_id = ?claims["subtask_id"].as_i64(),
+                user_id = ?claims["user_id"].as_i64(),
+                "Subscription MCP task token authenticated"
+            );
+        }
+        Err(TaskTokenValidationError::Invalid) => {
+            tracing::warn!("Subscription MCP task token is invalid");
+        }
+        Err(error) => {
+            tracing::error!("Subscription MCP task token has an invalid timestamp type");
+            return Err(error);
+        }
+    }
+    Ok(())
+}
 
 #[derive(Default)]
 pub(super) struct SubscriptionMcpSecurity {
