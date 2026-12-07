@@ -2,7 +2,12 @@ import { personalNativeMatrix } from '../modules/personal-native-matrix.mjs'
 import { readRequestBody } from '../modules/response-protocol.mjs'
 import { CLAUDE_BINARY, writeText, writeToolCall } from './claude-runtime.scenario.mjs'
 
-export async function createDesktopScenario({ captureScreenshot, resultDir, uiTimeoutMs }) {
+export async function createDesktopScenario({
+  captureScreenshot,
+  resultDir,
+  uiTimeoutMs,
+  workbenchReadyTimeoutMs,
+}) {
   const matrix = personalNativeMatrix({
     captureScreenshot,
     resultDir,
@@ -37,6 +42,9 @@ export async function createDesktopScenario({ captureScreenshot, resultDir, uiTi
         value: JSON.stringify({ claude_code: CLAUDE_BINARY }),
       })
       active = true
+      await control.command('ensureLocalModelCatalogReady', 'body', {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
       await matrix.verify(control, cloud)
     },
   }
