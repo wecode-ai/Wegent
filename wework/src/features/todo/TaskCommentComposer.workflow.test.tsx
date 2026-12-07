@@ -90,7 +90,7 @@ describe('Issue comment staged workflow', () => {
     setup()
     expect(screen.getByRole('textbox', { name: '输入评论' })).toBeVisible()
     expect(screen.getByTestId('task-comment-form-assignee')).toHaveAccessibleName('分配给…')
-    expect(screen.getByTestId('task-comment-form-move')).toHaveAccessibleName('移动泳道…')
+    expect(screen.getByTestId('task-comment-form-move')).toHaveAccessibleName('不移动')
   })
 
   it('keeps lifecycle actions in the send menu and ordinary sending never closes', async () => {
