@@ -584,7 +584,8 @@ class IssueAssignmentService:
     ) -> Query[LoopItemComment]:
         comment = LoopItemComment
         query = db.query(comment)
-        if len(issue_ids) > 1 and db.get_bind().dialect.name == "mysql":
+        mysql = db.get_bind().dialect.name == "mysql"
+        if len(issue_ids) > 1 and mysql:
             # MySQL 5.7 can use the resource_type index for medium-sized IN
             # lists and read every comment. Drive the join from the Issue IDs.
             scope = IssueAssignmentService._mysql_history_scope(issue_ids)
@@ -595,6 +596,8 @@ class IssueAssignmentService:
             )
         else:
             query = query.filter(comment.loop_item_id.in_(issue_ids))
+        if mysql:
+            query = query.filter(comment.comment_event_type == ASSIGNMENT_EVENT_TYPE)
         return (
             query.options(
                 load_only(

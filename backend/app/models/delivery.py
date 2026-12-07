@@ -10,6 +10,7 @@ from sqlalchemy import (
     JSON,
     Boolean,
     Column,
+    Computed,
     DateTime,
     ForeignKey,
     Index,
@@ -25,7 +26,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import column_property
+from sqlalchemy.orm import column_property, deferred
 from sqlalchemy.sql import func
 
 from app.core.provider_credentials import mask_provider_config
@@ -159,6 +160,20 @@ class LoopNode(Base):
     chat_object_key = Column(String(1024), nullable=True)
     manifest_object_key = Column(String(1024), nullable=True)
     metadata_json = Column("metadata", JSON, nullable=True)
+    comment_event_type = deferred(
+        Column(
+            String(64),
+            Computed(
+                case(
+                    (
+                        resource_type == "comment",
+                        func.substr(metadata_json["event_type"].as_string(), 1, 64),
+                    )
+                ),
+                persisted=True,
+            ),
+        )
+    )
     version = Column(Integer, nullable=False, default=1, server_default="1")
     created_at = Column(DateTime, nullable=False, default=func.now())
     updated_at = Column(
@@ -171,6 +186,12 @@ class LoopNode(Base):
     __mapper_args__ = {"polymorphic_on": resource_type, "polymorphic_identity": "node"}
 
     __table_args__ = (
+        Index(
+            "idx_loop_items_comment_event",
+            "comment_event_type",
+            "resource_type",
+            "loop_item_id",
+        ),
         Index(
             "idx_loop_items_assignment_history",
             "loop_item_id",
