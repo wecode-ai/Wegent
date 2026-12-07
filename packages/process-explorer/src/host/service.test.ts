@@ -189,6 +189,29 @@ describe('ProcessExplorerService', () => {
     ])
   })
 
+  it('does not mark a newer Electron process exited after an older fresh read resumes', async () => {
+    const table = deferredSystemTable()
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({ processes: [], degraded: [] })
+      .mockImplementation(table.read)
+    let utilityStarted = false
+    const { service, advance } = createService({
+      metrics: () => [metric(10, 'Browser'), ...(utilityStarted ? [metric(44, 'Utility')] : [])],
+      systemTable: { read },
+    })
+    await service.snapshot()
+    advance(1000)
+    const older = service.snapshot({ fresh: true })
+    await vi.waitFor(() => expect(table.read).toHaveBeenCalledOnce())
+    utilityStarted = true
+    const newer = await service.snapshot({ waitForSystemProcesses: false })
+    expect(newer.processes.some(row => row.pid === 44)).toBe(true)
+    table.complete()
+
+    expect((await older).recentlyExited).toEqual([])
+  })
+
   it('bounds fresh waits without accumulating external collectors behind a hung read', async () => {
     vi.useFakeTimers()
     try {

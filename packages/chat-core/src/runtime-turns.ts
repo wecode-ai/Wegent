@@ -84,18 +84,31 @@ export function hydrateRuntimeConversationTurns(
     return !userIds.some((id) => localUserIds.has(id));
   });
   let observed = mergeRuntimeConversationTurns(local, newSnapshotTurns);
+  const recoveredById = new Map<string, RuntimeConversationTurn>();
+  if (recoveredStreamingTurnIds.size > 0) {
+    for (const turn of observed) {
+      if (turn.id && recoveredStreamingTurnIds.has(turn.id)) {
+        recoveredById.set(turn.id, turn);
+      }
+    }
+  }
   const updatedTextIds = new Set<string>();
   const recoveringTurnIds = new Set<string>();
   for (const action of actions) {
     // A block delivered before a missing start is restored could not attach
     // to the local turn. Reapply it only to an active turn supplied by history.
-    if (
-      !actionsAlreadyApplied ||
-      ((action.type === "block_created" || action.type === "block_updated") &&
-        action.subtaskId &&
-        recoveredStreamingTurnIds.has(action.subtaskId))
-    )
+    if (!actionsAlreadyApplied) {
       observed = reduceRuntimeConversationTurns(observed, action);
+    } else if (
+      (action.type === "block_created" || action.type === "block_updated") &&
+      action.subtaskId
+    ) {
+      const turn = recoveredById.get(action.subtaskId);
+      if (turn) {
+        const [updated] = reduceRuntimeConversationTurns([turn], action);
+        recoveredById.set(action.subtaskId, updated);
+      }
+    }
     if (
       (action.type === "assistant_chunk" || action.type === "assistant_done") &&
       action.itemId
@@ -109,6 +122,9 @@ export function hydrateRuntimeConversationTurns(
     ) {
       recoveringTurnIds.add(action.subtaskId);
     }
+  }
+  if (recoveredById.size > 0) {
+    observed = observed.map((turn) => (turn.id && recoveredById.get(turn.id)) || turn);
   }
   const observedByTurn = new Map(observed.map((turn) => [turn.id, turn]));
   const classifiedSnapshot = preserveLiveClassifications(
