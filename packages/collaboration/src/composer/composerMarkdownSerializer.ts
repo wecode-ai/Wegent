@@ -353,10 +353,13 @@ class MarkdownWriter {
       this.emit(String(node.attrs.reference));
     } else if (node.type.name === "composer_link") {
       this.emit(
-        serializeComposerLink({
-          label: String(node.attrs.label ?? ""),
-          url: String(node.attrs.url),
-        }),
+        serializeComposerLink(
+          {
+            label: String(node.attrs.label ?? ""),
+            url: String(node.attrs.url),
+          },
+          { inCell },
+        ),
       );
     } else if (node.type.name === "hard_break")
       this.emit(inCell ? "<br>" : "\n");

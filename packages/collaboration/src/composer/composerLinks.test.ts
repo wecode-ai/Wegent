@@ -2,7 +2,11 @@
 import { expect, it } from "vitest";
 import { parseComposerClipboardHtml } from "./composerClipboard";
 import { createComposerLinkElement } from "./composerLinks";
-import { serializeComposerDocument } from "./composerProseMirrorModel";
+import { composerMarkdownText } from "./composerMarkdownParser";
+import {
+  createComposerDocument,
+  serializeComposerDocument,
+} from "./composerProseMirrorModel";
 
 it("allows long composer link labels to wrap", () => {
   const element = createComposerLinkElement({
@@ -90,4 +94,76 @@ it("keeps unrecognized, richly formatted, empty, and unsafe HTML links out of co
     `<a data-composer-link-url="javascript:alert(1)" href="javascript:alert(1)">click</a>`,
   );
   expect(unsafeDoc).toBeNull();
+});
+
+it("preserves CSS bold, italic, and strikethrough styles on pasted HTML links", () => {
+  const githubUrl = "https://github.com/wecode-ai/Wegent/pull/5305";
+  const styledCases: [string, string][] = [
+    [
+      `<a href="${githubUrl}"><span style="font-weight: bold">PR #5305</span></a>`,
+      `**[PR #5305](${githubUrl})**`,
+    ],
+    [
+      `<a href="${githubUrl}"><span style="font-weight: 700">PR #5305</span></a>`,
+      `**[PR #5305](${githubUrl})**`,
+    ],
+    [
+      `<a href="${githubUrl}"><span style="font-style: italic">PR #5305</span></a>`,
+      `*[PR #5305](${githubUrl})*`,
+    ],
+    [
+      `<a href="${githubUrl}"><span style="text-decoration: line-through">PR #5305</span></a>`,
+      `~~[PR #5305](${githubUrl})~~`,
+    ],
+    [
+      `<a href="${githubUrl}" style="font-style: italic">PR #5305</a>`,
+      `*[PR #5305](${githubUrl})*`,
+    ],
+    [
+      `<a href="${githubUrl}" style="text-decoration-line: line-through">PR #5305</a>`,
+      `~~[PR #5305](${githubUrl})~~`,
+    ],
+  ];
+
+  for (const [html, expectedMarkdown] of styledCases) {
+    const doc = parseComposerClipboardHtml(html);
+    expect(doc?.firstChild?.firstChild?.type.name).toBe("text");
+    expect(serializeComposerDocument(doc!)).toBe(expectedMarkdown);
+  }
+
+  const plainStyledDoc = parseComposerClipboardHtml(
+    `<a href="${githubUrl}" style="color: rgb(9, 105, 218); font-weight: 400; text-decoration: underline">wecode-ai/Wegent#5305</a>`,
+  );
+  expect(plainStyledDoc?.firstChild?.firstChild?.type.name).toBe(
+    "composer_link",
+  );
+});
+
+it("escapes Markdown syntax in composer_link labels so literal punctuation survives serialization and parsing", () => {
+  const githubUrl = "https://github.com/wecode-ai/Wegent/pull/5305";
+  const literalLabel = "*literal* _under_ `code` ~strike~ <tag> [a] \\b";
+  const doc = parseComposerClipboardHtml(
+    `<a href="${githubUrl}">*literal* _under_ \`code\` ~strike~ &lt;tag&gt; [a] \\b</a>`,
+  );
+
+  expect(doc?.firstChild?.firstChild?.type.name).toBe("composer_link");
+  expect(doc?.firstChild?.firstChild?.attrs.label).toBe(literalLabel);
+
+  const serialized = serializeComposerDocument(doc!);
+  expect(serialized).toBe(
+    `[\\*literal\\* \\_under\\_ \\\`code\\\` \\~strike\\~ \\<tag\\> \\[a\\] \\\\b](${githubUrl})`,
+  );
+  expect(composerMarkdownText(serialized)).toBe(literalLabel);
+
+  const restored = createComposerDocument(serialized);
+  expect(restored.firstChild?.firstChild?.type.name).toBe("composer_link");
+  expect(restored.firstChild?.firstChild?.attrs.label).toBe(literalLabel);
+  expect(serializeComposerDocument(restored)).toBe(serialized);
+
+  const tableDoc = parseComposerClipboardHtml(
+    `<table><tr><th>PR</th></tr><tr><td><a href="${githubUrl}">a | b</a></td></tr></table>`,
+  );
+  expect(serializeComposerDocument(tableDoc!)).toContain(
+    `[a \\| b](${githubUrl})`,
+  );
 });
