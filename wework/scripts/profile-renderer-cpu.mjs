@@ -59,7 +59,7 @@ export function peakTenSecondCpuWindow(samples, counter = 'seconds') {
     while (end < samples.length && samples[end].time - start.time < 10_000) end++
     if (end === samples.length) break
     const candidate = cpuPercent(start, samples[end], counter)
-    if (!window || candidate > peak) window = { before: start, after: samples[end] }
+    if (!window || candidate > peak) window = { start, end: samples[end] }
     peak = Math.max(peak ?? 0, candidate)
   }
   assert.notEqual(peak, undefined, 'Concurrent phase did not yield a ten-second CPU window')

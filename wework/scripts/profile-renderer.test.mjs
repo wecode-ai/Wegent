@@ -15,6 +15,7 @@ import {
 } from './profile-renderer-cpu.mjs'
 import { createRendererPhaseTrace } from './renderer-idle-gc-trace.mjs'
 import { sanitizeRendererAllocations } from './renderer-allocation-sampling.mjs'
+import { resolveRendererLongFrames } from './renderer-profile-diagnostics.mjs'
 
 test('only opt-in DOM event timing retains standard event types and never event data', () => {
   const base = { pid: 10, tid: 2, ph: 'X', name: 'EventDispatch', ts: 120, dur: 2 }
@@ -741,8 +742,8 @@ test('measures executor concurrency against the same windows as the renderer', (
   expect(concurrentPercent(samples).foregroundPeakTenSecondCpu).toBe(10)
   expect(peakTenSecondCpuWindow(foreground, 'executorSeconds')).toEqual({
     percent: 20,
-    before: foreground[1],
-    after: foreground[2],
+    start: foreground[1],
+    end: foreground[2],
   })
 })
 
@@ -756,16 +757,16 @@ test('uses full ten-second windows to measure the concurrent CPU peak', () => {
   expect(peakTenSecondCpu(samples)).toBe(50)
   expect(peakTenSecondCpuWindow(samples)).toEqual({
     percent: 50,
-    before: samples[1],
-    after: samples[3],
+    start: samples[1],
+    end: samples[3],
   })
   const tied = [0, 10_000, 20_000].map((time, seconds) => ({ time, seconds }))
-  expect(peakTenSecondCpuWindow(tied)).toEqual({ percent: 10, before: tied[0], after: tied[1] })
+  expect(peakTenSecondCpuWindow(tied)).toEqual({ percent: 10, start: tied[0], end: tied[1] })
   const zero = [
     { time: 0, seconds: 2 },
     { time: 10_000, seconds: 2 },
   ]
-  expect(peakTenSecondCpuWindow(zero)).toEqual({ percent: 0, before: zero[0], after: zero[1] })
+  expect(peakTenSecondCpuWindow(zero)).toEqual({ percent: 0, start: zero[0], end: zero[1] })
   const invalid = [...tied.slice(0, 2), { time: NaN, seconds: 2 }]
   expect(peakTenSecondCpu(invalid)).toBeNaN()
   expect(peakTenSecondCpuWindow(invalid)).toEqual({
@@ -866,4 +867,24 @@ test('keeps delivery timing for measured event sequences and excludes unrelated 
     '[Wework] Runtime task create diagnostic {"stage":"executor-turn-delivery-timing"',
   ].join('\n')
   expect(readTurnDeliveryTimings(log, [{ sequence: 23 }])).toEqual([timing])
+})
+
+test('includes long frames that overlap either end of the measured CPU window', async () => {
+  const log = [600, 900, 1900, 2100]
+    .map(
+      startedAtUnixMs =>
+        '[Wework] Runtime task create diagnostic ' +
+        JSON.stringify({
+          stage: 'browser-long-frame',
+          startedAtUnixMs,
+          duration: 300,
+          scripts: [],
+        })
+    )
+    .join('\n')
+  const frames = await resolveRendererLongFrames(log, 'http://127.0.0.1', [
+    { atUnixMs: 1000 },
+    { atUnixMs: 2000 },
+  ])
+  expect(frames.map(frame => frame.startedAtUnixMs)).toEqual([900, 1900])
 })

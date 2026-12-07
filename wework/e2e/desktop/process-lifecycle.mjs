@@ -467,7 +467,15 @@ export async function collectWindowsProcessIdentity(processId) {
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      `$ErrorActionPreference = 'Stop'; @(Get-Process -Id ${processId} -ErrorAction SilentlyContinue | Select-Object Id, ProcessName, @{Name='StartedAt'; Expression={$_.StartTime.ToUniversalTime().ToString('o')}}) | ConvertTo-Json -Compress`,
+      // CIM returns a snapshot, including creation time, without opening a second process handle.
+      `$ErrorActionPreference = 'Stop'
+      $p = Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId = ${processId}' -Property ProcessId, Name, CreationDate
+      if ($null -eq $p) { return }
+      @{
+        Id = $p.ProcessId
+        ProcessName = [IO.Path]::GetFileNameWithoutExtension($p.Name)
+        StartedAt = $p.CreationDate.ToUniversalTime().ToString('o')
+      } | ConvertTo-Json -Compress`,
     ],
     {
       encoding: 'utf8',
@@ -492,7 +500,11 @@ export async function collectWindowsProcessIdentity(processId) {
     elapsedMs: Date.now() - startedAt,
   })
   const identity = stdout.trim() ? JSON.parse(stdout) : null
-  if (identity !== null) processInstanceMatches(identity, identity)
+  if (identity !== null) {
+    processInstanceMatches(identity, identity)
+    if (identity.Id !== processId)
+      throw new Error('Windows process identity returned the wrong PID')
+  }
   return identity
 }
 
@@ -615,10 +627,6 @@ export async function stopRecoveryProcess(
 
 export class InvalidOwnedProcessSnapshotError extends Error {}
 
-function ownedCrashTargets(child, snapshot) {
-  return ownedProcessIdentities(child, snapshot).map(target => target.pid)
-}
-
 function ownedProcessIdentities(child, snapshot) {
   if (
     !Number.isSafeInteger(child?.pid) ||
@@ -683,9 +691,12 @@ export function validateOwnedProcessSnapshot(child, snapshot) {
 }
 
 export async function crashOwnedProcessTree(child, snapshot) {
-  const targets = ownedCrashTargets(child, snapshot)
+  const identities = ownedProcessIdentities(child, snapshot)
+  const targets = identities.map(target => target.pid)
   if (process.platform === 'win32') {
     await stopWindowsProcessTree(child)
+    await waitForWindowsOwnedProcessExit(identities, PROCESS_STOP_TIMEOUT_MS)
+    return
   } else {
     const frozen = []
     try {

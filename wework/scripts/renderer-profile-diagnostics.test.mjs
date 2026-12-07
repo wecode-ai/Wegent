@@ -78,8 +78,8 @@ test('aligns the exact concurrent peak samples and excludes uncertain boundary C
   }
   const result = summarizeConcurrentCpuTrace(trace, bounds, samples)
   expect(result.alignment.offsetUs).toEqual({ lower: 99_000, upper: 101_000, uncertainty: 2_000 })
-  expect(result.peaks.pending.before).toBe(samples.pending[1])
-  expect(result.peaks.pending.after).toBe(samples.pending[2])
+  expect(result.peaks.pending.start).toBe(samples.pending[1])
+  expect(result.peaks.pending.end).toBe(samples.pending[2])
   expect(result.peaks.pending.percent).toBe(30)
   expect(result.peaks.pending.certainTraceWindowUs).toEqual({ start: 31_104_000, end: 41_102_000 })
   expect(result.peaks.pending.possibleTraceWindowUs).toEqual({ start: 31_102_000, end: 41_104_000 })
@@ -100,7 +100,7 @@ test('aligns the exact concurrent peak samples and excludes uncertain boundary C
     unavailable: true,
     reason: 'incompatible-clock-bounds',
   })
-  expect(unavailable.selectedPeaks.pending.before).toBe(samples.pending[1])
+  expect(unavailable.selectedPeaks.pending.start).toBe(samples.pending[1])
   expect(summarizeConcurrentCpuTrace({ unavailable: true }, bounds, samples)).toMatchObject({
     unavailable: true,
     reason: 'native-trace-unavailable',

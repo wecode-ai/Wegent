@@ -71,24 +71,24 @@ function alignMarkerClocks(trace, bounds) {
 
 function summarizePeak(trace, bounds, alignment, phase, selected) {
   if (selected.unavailable) return selected
-  const { before, after } = selected
-  const start = bounds[`${phase}-start`]
-  const end = bounds[`${phase}-end`]
+  const { start, end } = selected
+  const phaseStart = bounds[`${phase}-start`]
+  const phaseEnd = bounds[`${phase}-end`]
   if (
-    !Number.isFinite(before.time) ||
-    !Number.isFinite(after.time) ||
-    before.time < start.afterMs ||
-    after.time > end.beforeMs
+    !Number.isFinite(start.time) ||
+    !Number.isFinite(end.time) ||
+    start.time < phaseStart.afterMs ||
+    end.time > phaseEnd.beforeMs
   )
     return { ...selected, unavailable: true, reason: 'samples-outside-phase-markers' }
   const { lower, upper } = alignment.offsetUs
   const certainTraceWindowUs = {
-    start: before.time * 1000 + upper,
-    end: after.time * 1000 + lower,
+    start: start.time * 1000 + upper,
+    end: end.time * 1000 + lower,
   }
   const possibleTraceWindowUs = {
-    start: before.time * 1000 + lower,
-    end: after.time * 1000 + upper,
+    start: start.time * 1000 + lower,
+    end: end.time * 1000 + upper,
   }
   if (certainTraceWindowUs.end <= certainTraceWindowUs.start)
     return { ...selected, unavailable: true, reason: 'no-certain-peak-window' }
