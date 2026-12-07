@@ -489,13 +489,14 @@ class SandboxManager(metaclass=SingletonMeta):
 
         if lease.lost.is_set():
             return sandbox, unavailable
-        if error:
-            if sandbox.status is not SandboxStatus.RUNNING:
-                sandbox.set_failed(error)
+        if error and sandbox.status is not SandboxStatus.RUNNING:
+            sandbox.set_failed(error)
         else:
-            error = await self._ensure_sandbox_workspace(sandbox)
-            if error:
+            workspace_error = await self._ensure_sandbox_workspace(sandbox)
+            if workspace_error:
+                error = workspace_error
                 sandbox.set_failed(error)
+                sandbox.base_url = None
             elif not lease.lost.is_set():
                 await self._restore_sandbox_after_create(sandbox)
 
@@ -528,6 +529,7 @@ class SandboxManager(metaclass=SingletonMeta):
             return sandbox, SANDBOX_LIFECYCLE_LOCK_LOST
         if error:
             sandbox.set_failed(error)
+            sandbox.base_url = None
         else:
             # A Skill transport failure must not leave a healthy runtime expired.
             sandbox.extend_timeout(timeout)

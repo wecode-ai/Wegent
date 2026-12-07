@@ -31,7 +31,7 @@ sidebar_position: 19
 恢复路径：
 
 1. 后续对话需要 Sandbox 时，Executor Manager 新建 Sandbox。
-2. 新 Sandbox 启动成功后，Executor Manager 调用 Backend 内部接口 `POST /api/internal/workspace-archives/{task_id}/restore-sandbox`。
+2. Sandbox 运行且工作区初始化后，Executor Manager 调用 Backend 内部接口 `POST /api/internal/workspace-archives/{task_id}/restore-sandbox`。如果 Skill 同步失败，恢复仍会执行，创建请求仍会返回对应的 Skill 错误。
 3. Backend 检查 `Task.status.archive` 是否存在、未过期且对象仍存在。
 4. Backend 生成预签名下载 URL，并调用 Executor Manager `/executor/restore`。
 5. Executor Manager 将 `runtime_type=sandbox` 转发到新 Sandbox envd `/api/restore`。

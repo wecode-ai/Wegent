@@ -628,18 +628,24 @@ class TestSandboxManager:
         assert error == "Container creation failed"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("skill_error", [None, "Skill sync failed"])
     async def test_create_sandbox_initializes_workspace_before_restoring_archive(
-        self, sandbox_manager_with_mock_redis, mock_redis_client, mocker
+        self, sandbox_manager_with_mock_redis, mock_redis_client, mocker, skill_error
     ):
         """Test workspace initialization happens before archive restoration."""
         manager = sandbox_manager_with_mock_redis
         mock_redis_client.hget.return_value = None
         call_order = []
+
+        async def start_container(sandbox, *, lease=None):
+            sandbox.set_running("http://sandbox.example:8080")
+            return skill_error
+
         mocker.patch.object(
             manager,
             "_start_sandbox_container",
             new_callable=AsyncMock,
-            return_value=None,
+            side_effect=start_container,
         )
         ensure_workspace = mocker.patch.object(
             manager,
@@ -661,8 +667,8 @@ class TestSandboxManager:
             metadata={"task_id": 99999},
         )
 
-        assert error is None
-        assert sandbox is not None
+        assert error == skill_error
+        assert sandbox.base_url == "http://sandbox.example:8080"
         ensure_workspace.assert_awaited_once_with(sandbox)
         restore.assert_awaited_once_with(sandbox)
         assert call_order == ["ensure", "restore"]
@@ -674,11 +680,15 @@ class TestSandboxManager:
         """Test a sandbox is not returned as ready without its task workspace."""
         manager = sandbox_manager_with_mock_redis
         mock_redis_client.hget.return_value = None
+
+        async def start_container(sandbox, *, lease=None):
+            sandbox.set_running("http://sandbox.example:8080")
+
         mocker.patch.object(
             manager,
             "_start_sandbox_container",
             new_callable=AsyncMock,
-            return_value=None,
+            side_effect=start_container,
         )
         mocker.patch.object(
             manager,
@@ -701,6 +711,7 @@ class TestSandboxManager:
 
         assert error == "Workspace initialization failed"
         assert sandbox.error_message == error
+        assert sandbox.base_url is None
         restore.assert_not_awaited()
 
     @pytest.mark.asyncio

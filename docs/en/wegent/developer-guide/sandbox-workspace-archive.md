@@ -31,7 +31,7 @@ Archive flow:
 Restore flow:
 
 1. A later conversation needs a Sandbox, so Executor Manager creates one.
-2. After the new Sandbox starts, Executor Manager calls Backend internal API `POST /api/internal/workspace-archives/{task_id}/restore-sandbox`.
+2. Once the Sandbox is running and its workspace is initialized, Executor Manager calls the Backend internal API `POST /api/internal/workspace-archives/{task_id}/restore-sandbox`. If skill synchronization failed, restore still runs and the create request returns the skill error.
 3. Backend checks that `Task.status.archive` exists, has not expired, and the object still exists.
 4. Backend generates a presigned download URL and calls Executor Manager `/executor/restore`.
 5. Executor Manager forwards `runtime_type=sandbox` to the new Sandbox envd `/api/restore`.
