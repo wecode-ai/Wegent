@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import { contentTracing } from 'electron'
 import { cleanupStaleTemporaryImages } from './image-context-actions.js'
@@ -25,7 +26,17 @@ export async function startE2EFilesystemTrace() {
     try {
       await cleanupStaleTemporaryImages(imageRoot)
     } finally {
-      if (stopAfterCleanup) await contentTracing.stopRecording(path)
+      if (stopAfterCleanup) {
+        const output = await contentTracing.stopRecording(path)
+        const artifact = await stat(path).then(
+          file => ({ bytes: file.size }),
+          (error: NodeJS.ErrnoException) => ({ errorCode: error.code })
+        )
+        console.info('[e2e-filesystem-trace] recording stopped', {
+          returnedPath: output ? (output === path ? 'requested' : 'different') : 'empty',
+          ...artifact,
+        })
+      }
     }
   }
 }

@@ -165,11 +165,16 @@ export function mergeLocalInstalledWithStorePackages(
   return [...enriched, ...extra]
 }
 
+export function cloudPluginInstallationKey(item: InstalledPlugin): string {
+  return JSON.stringify([item.spec.pluginId, item.spec.releaseId, localPluginId(item)])
+}
+
 export function mergeInstalledPlugins(
   cloudItems: InstalledPlugin[],
   localItems: InstalledPlugin[],
   currentDeviceId = '',
-  cloudMembershipAuthoritative = false
+  cloudMembershipAuthoritative = false,
+  localMaterializations?: Map<string, InstalledPlugin>
 ): InstalledPlugin[] {
   const merged = new Map<string, InstalledPlugin>()
   const cloudPluginIdentities = new Set<string>()
@@ -246,6 +251,8 @@ export function mergeInstalledPlugins(
             }
           : item
       merged.set(`market:${item.spec.pluginId}:${mergedItem.spec.releaseId}`, mergedItem)
+      if (localMaterializations && localMatch)
+        localMaterializations.set(cloudPluginInstallationKey(mergedItem), localMatch)
       if (identity) cloudPluginIdentities.add(identity)
       for (const matchedLocal of localMatches) {
         markMatchedLocalKeys(matchedLocalKeys, matchedLocal)

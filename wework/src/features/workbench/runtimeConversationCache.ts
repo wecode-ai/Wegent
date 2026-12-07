@@ -1081,11 +1081,11 @@ function isStreamingConversationAction(
   if (action.type === 'block_created') return isStreamingTextBlock(action.block)
   if (action.type !== 'block_updated' || action.snapshotBlock) return false
 
-  const { toolOutputDelta, status, ...metadata } = action.updates
+  const updates = action.updates
   if (
-    toolOutputDelta !== undefined &&
-    (status === undefined || status === 'streaming') &&
-    !Object.keys(metadata).length
+    updates.toolOutputDelta !== undefined &&
+    (updates.status === undefined || updates.status === 'streaming') &&
+    Object.keys(updates).every(key => key === 'toolOutputDelta' || key === 'status')
   )
     return true
 

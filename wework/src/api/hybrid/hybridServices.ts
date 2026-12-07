@@ -492,6 +492,12 @@ export function createHybridWorkbenchServices(
   const localRuntimeProjectKeys = new Set<string>()
   let rememberedCloudDevices: DeviceInfo[] = []
   let rememberedAppDeviceRegistrations: DeviceInfo[] = []
+  let appRegistrationRoutes: {
+    localDevices: DeviceInfo[]
+    registrations: DeviceInfo[]
+    current: DeviceInfo[]
+    ids: Set<string>
+  } | null = null
   let rememberedCloudDevicesRevision = 0
   let nextCloudDevicesRevision = 1
   let unscopedLocalDevicesRequest: Promise<DeviceInfo[]> | null = null
@@ -608,16 +614,31 @@ export function createHybridWorkbenchServices(
   }
   const deviceMatchesId = (device: RuntimeDeviceInfo, deviceId: string) =>
     getWorkbenchDeviceIds(device).includes(deviceId)
-  const currentAppDeviceRegistrations = () =>
-    rememberedAppDeviceRegistrations.filter(device =>
+  const currentAppRegistrationRoutes = () => {
+    if (
+      appRegistrationRoutes?.localDevices === rememberedLocalDevices &&
+      appRegistrationRoutes.registrations === rememberedAppDeviceRegistrations
+    ) {
+      return appRegistrationRoutes
+    }
+    const current = rememberedAppDeviceRegistrations.filter(device =>
       rememberedLocalDevices.some(local => workbenchDevicesShareRuntimeIdentity(local, device))
     )
+    appRegistrationRoutes = {
+      localDevices: rememberedLocalDevices,
+      registrations: rememberedAppDeviceRegistrations,
+      current,
+      ids: new Set(current.flatMap(getWorkbenchDeviceIds)),
+    }
+    return appRegistrationRoutes
+  }
+  const currentAppDeviceRegistrations = () => currentAppRegistrationRoutes().current
   const isLocalDeviceId = (deviceId?: string | null) =>
     Boolean(
       deviceId &&
       (deviceId === 'local-device' ||
         localDeviceIds.has(deviceId) ||
-        currentAppDeviceRegistrations().some(device => deviceMatchesId(device, deviceId)))
+        currentAppRegistrationRoutes().ids.has(deviceId))
     )
   const isKnownCloudDeviceId = (deviceId?: string | null) =>
     Boolean(deviceId && rememberedCloudDevices.some(device => deviceMatchesId(device, deviceId)))
