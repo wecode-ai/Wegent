@@ -1146,21 +1146,30 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn record_active_goal_thread(&self, local_task_id: &str, thread_id: &str) {
-        {
-            let mut active_goal_turns = self
-                .active_goal_turns
-                .lock()
-                .expect("active Goal turn map lock should not be poisoned");
-            let Some(turn) = active_goal_turns.get_mut(local_task_id) else {
-                return;
-            };
-            turn.direct_thread_id = None;
-            turn.fork_thread_id = None;
-            turn.fork_thread_path = None;
-            turn.resume_thread_id = Some(thread_id.to_owned());
-            turn.initial_thread_goal = None;
+        if self.bind_active_goal_thread(local_task_id, thread_id) {
+            self.set_goal_execution_status(local_task_id, Some("running"));
+            self.persist_active_goal_thread(local_task_id);
         }
-        self.set_goal_execution_status(local_task_id, Some("running"));
+    }
+
+    pub(super) fn bind_active_goal_thread(&self, local_task_id: &str, thread_id: &str) -> bool {
+        let mut active_goal_turns = self
+            .active_goal_turns
+            .lock()
+            .expect("active Goal turn map lock should not be poisoned");
+        let Some(turn) = active_goal_turns.get_mut(local_task_id) else {
+            return false;
+        };
+        turn.direct_thread_id = None;
+        turn.fork_thread_id = None;
+        turn.fork_thread_path = None;
+        turn.resume_thread_id = Some(thread_id.to_owned());
+        turn.initial_thread_goal = None;
+        turn.request.extra.remove(GOAL_NEEDS_ATTENTION_MARKER);
+        true
+    }
+
+    pub(super) fn persist_active_goal_thread(&self, local_task_id: &str) {
         let handler = self.clone();
         let local_task_id = local_task_id.to_owned();
         tokio::spawn(async move {
@@ -1295,53 +1304,26 @@ impl RuntimeWorkRpcHandler {
         });
     }
 
-    pub(super) fn mark_active_goal_turn_needs_attention(
-        &self,
-        local_task_id: &str,
-        settled_turn_id: Option<&str>,
-    ) {
-        let mut marked = false;
-        self.store
-            .update_task_without_snapshot(local_task_id, |link| {
-                let has_newer_turn =
-                    link.execution_state
-                        .as_ref()
-                        .is_some_and(|state| match settled_turn_id {
-                            Some(settled) => state
-                                .latest_turn_id
-                                .as_deref()
-                                .is_some_and(|latest| latest != settled),
-                            None => state.turn_id.is_some(),
-                        });
-                if link.goal_status.as_deref() != Some("active") || has_newer_turn {
-                    return;
-                }
-                let mut active_goal_turns = self
-                    .active_goal_turns
-                    .lock()
-                    .expect("active Goal turn map lock should not be poisoned");
-                let Some(turn) = active_goal_turns.get_mut(local_task_id) else {
-                    return;
-                };
-                link.goal_execution_status = Some("needsAttention".to_owned());
-                link.updated_at = now_ms().max(link.updated_at);
-                turn.request
-                    .extra
-                    .insert(GOAL_NEEDS_ATTENTION_MARKER.to_owned(), Value::Bool(true));
-                marked = true;
-            });
-        if marked {
-            self.persist_goal_attention_change(local_task_id);
+    pub(super) fn mark_active_goal_turn_needs_attention(&self, local_task_id: &str) {
+        {
+            let mut active_goal_turns = self
+                .active_goal_turns
+                .lock()
+                .expect("active Goal turn map lock should not be poisoned");
+            let Some(turn) = active_goal_turns.get_mut(local_task_id) else {
+                return;
+            };
+            turn.request
+                .extra
+                .insert(GOAL_NEEDS_ATTENTION_MARKER.to_owned(), Value::Bool(true));
         }
-    }
-
-    pub(super) fn persist_goal_attention_change(&self, local_task_id: &str) {
+        self.set_goal_execution_status(local_task_id, Some("needsAttention"));
         let handler = self.clone();
         let local_task_id = local_task_id.to_owned();
         tokio::spawn(async move {
             if let Err(error) = handler.persist_goal(&local_task_id).await {
                 log_executor_event(
-                    "Goal attention state persistence failed",
+                    "active Goal attention state persistence failed",
                     &[("error", error.message)],
                 );
             }
@@ -1576,6 +1558,9 @@ impl RuntimeWorkRpcHandler {
             .extra
             .remove("deferred_worktree_ref")
             .and_then(|value| value.as_str().map(ToOwned::to_owned));
+        let explicit_ref = git_ref
+            .as_ref()
+            .is_some_and(|value| !value.trim().is_empty());
         let planned_path = turn
             .request
             .extra
@@ -1633,6 +1618,7 @@ impl RuntimeWorkRpcHandler {
                 ("local_task_id", turn.local_task_id.clone()),
                 ("source_path", previous_root),
                 ("workspace_path", record.path.clone()),
+                ("explicit_start_ref", explicit_ref.to_string()),
                 (
                     "runtime_workspace_roots",
                     json!(turn.request.runtime_workspace_roots).to_string(),

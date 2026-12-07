@@ -282,15 +282,18 @@ export function createDesktopScenario(options) {
             await control.command('reloadMainWindow', 'body')
             await control.awaitReadyAfter(readyCount)
             await control.command('waitFor', ACTIVE_WORKBENCH_SELECTOR, { text: RECOVERED })
-            if (action === 'continue') {
-              const log = await readFile(
-                executorLogPath ?? join(options.resultDir, 'executor.log'),
-                'utf8'
-              )
-              const threadLog = log
-                .split('\n')
-                .filter(line => line.includes(` thread_id=${before.threadId} `))
-                .join('\n')
+            const log = await readFile(
+              executorLogPath ?? join(options.resultDir, 'executor.log'),
+              'utf8'
+            )
+            const threadLog = log
+              .split('\n')
+              .filter(line => line.includes(` thread_id=${before.threadId} `))
+              .join('\n')
+            // Explicit activation can win admission before the failed turn
+            // schedules its native retry. Only unattended continuation must
+            // prove the automatic backoff was used.
+            if (action === 'continue' || threadLog.includes('codex overloaded turn recovery')) {
               assertOverloadRetryTiming(threadLog)
             }
             assert.equal((await rpc('runtime.tasks.goal.get', { address })).goal.status, 'complete')

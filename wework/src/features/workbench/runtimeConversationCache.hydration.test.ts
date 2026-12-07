@@ -171,6 +171,50 @@ describe('runtime conversation hydration settlement', () => {
     })
   })
 
+  test.each([undefined, 'new-user'])(
+    'attaches streamed blocks after recovering a missing start (%s)',
+    clientUserMessageId => {
+      replaceRuntimeConversationSnapshot(address, oldSnapshot)
+      bufferFollowUp()
+      const token = beginRuntimeConversationHydration(address)
+      applyRuntimeConversationAction(address, {
+        type: 'block_created',
+        subtaskId: 'new-turn',
+        block: {
+          id: 'progress',
+          type: 'text',
+          content: 'Working',
+          status: 'streaming',
+          createdAt: 1,
+        },
+      })
+      applyRuntimeConversationAction(address, {
+        type: 'block_updated',
+        subtaskId: 'new-turn',
+        blockId: 'progress',
+        updates: { contentDelta: ' now', contentOffset: 7 },
+      })
+      expect(getRuntimeConversationTurns(address).some(turn => turn.id === 'new-turn')).toBe(false)
+
+      completeRuntimeConversationHydration(address, token, [
+        ...oldSnapshot,
+        { id: 'new-turn', clientUserMessageId, status: 'streaming', items: [] },
+      ])
+
+      expect(
+        getRuntimeConversationTurns(address).find(turn => turn.id === 'new-turn')
+      ).toMatchObject({
+        status: 'streaming',
+        items: expect.arrayContaining([
+          expect.objectContaining({
+            id: 'progress',
+            block: expect.objectContaining({ content: 'Working now', status: 'streaming' }),
+          }),
+        ]),
+      })
+    }
+  )
+
   test.each(['message', 'process-message'])(
     'preserves live classification as %s during an older transcript read',
     blockId => {

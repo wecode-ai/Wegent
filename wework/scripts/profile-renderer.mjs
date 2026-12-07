@@ -44,6 +44,8 @@ import {
   archiveRendererAssets,
   readRendererCatalogActivity,
   readRendererCpuDiagnostics,
+  resolveRendererLongFrames,
+  resolveRendererSingleTaskHotspots,
   sanitizeRendererCpuProfile,
   rendererCpuFrame,
   rendererTaskEventNames,
@@ -51,7 +53,12 @@ import {
 } from './renderer-profile-diagnostics.mjs'
 
 import { measureBoundRefresh, seedIssueHistory } from './profile-renderer-bound-refresh.mjs'
-import { concurrentPercent, cpuPercent, cpuSnapshot } from './profile-renderer-cpu.mjs'
+import {
+  concurrentPercent,
+  cpuPercent,
+  cpuSnapshot,
+  peakTenSecondCpuWindow,
+} from './profile-renderer-cpu.mjs'
 import { createRendererPhaseTrace } from './renderer-idle-gc-trace.mjs'
 import { createRendererAllocationSampling } from './renderer-allocation-sampling.mjs'
 import {
@@ -680,29 +687,40 @@ export async function stopRendererThreadTiming(
       directory,
       target,
       outputPath,
-      (trace, stoppedProfile) => ({
-        ...formatRendererThreadTiming(
+      async (trace, stoppedProfile) => {
+        const timing = formatRendererThreadTiming(
           trace,
           rendererPids,
           Array.isArray(stoppedProfile?.nodes) ? stoppedProfile : undefined,
           rendererOrigin
-        ),
-        concurrentCpuSamples,
-        idleCpuWindow: idleCpuWindow ?? null,
-        componentRenderDiagnostics,
-        allocations,
-        functions: summarizeRendererFunctions(trace, rendererPids, profile, maps),
-        evidence: {
-          protocolLostEvents,
-          metadataLostEvents: state.metadataLostEvents ?? 0,
-          sourceMapsUnavailable,
-        },
-        notes: [
-          'Function identities are repository locations. Samples are not invocation counts.',
-          'Sampled and nested call costs must not be summed; missing thread time is reported separately.',
-          'Capture is diagnostic and cannot establish a passing performance budget.',
-        ],
-      })
+        )
+        const bundleMaps = new Map()
+        for (const { callFrame } of profile?.nodes ?? []) {
+          const map = maps.get(String(callFrame?.scriptId))
+          if (!map) continue
+          const { asset } = rendererCpuFrame(callFrame, rendererOrigin)
+          if (asset) bundleMaps.set(asset, map)
+        }
+        return {
+          ...timing,
+          concurrentCpuSamples,
+          idleCpuWindow: idleCpuWindow ?? null,
+          componentRenderDiagnostics,
+          allocations,
+          functions: summarizeRendererFunctions(trace, rendererPids, profile, maps),
+          evidence: {
+            protocolLostEvents,
+            metadataLostEvents: state.metadataLostEvents ?? 0,
+            sourceMapsUnavailable,
+          },
+          notes: [
+            'Function identities are repository locations. Samples are not invocation counts.',
+            'Sampled and nested call costs must not be summed; missing thread time is reported separately.',
+            'Capture is diagnostic and cannot establish a passing performance budget.',
+          ],
+          singleTaskHotspots: resolveRendererSingleTaskHotspots(timing, bundleMaps),
+        }
+      }
     )
   } finally {
     profile = undefined
@@ -2075,6 +2093,33 @@ export function createDesktopScenario({
             'utf8'
           ).catch(() => '')
           report.turnDeliveryTimings = readTurnDeliveryTimings(runtimeLog, turnUpdates)
+        }
+        const singleCpuExceeded = measurements.singleTaskCpuPercent >= limits.singleTaskCpuPercent
+        const concurrentCpuExceeded = measurements.tenTaskCpuPercent >= limits.tenTaskCpuPercent
+        if (enforceBudgets && (singleCpuExceeded || concurrentCpuExceeded)) {
+          const windows = Object.fromEntries(
+            Object.entries(concurrentCpuSamples)
+              .map(([phase, samples]) => [phase, peakTenSecondCpuWindow(samples)])
+              .filter(([, window]) => window.percent >= limits.tenTaskCpuPercent)
+          )
+          const log = await readFile(
+            join(resultDir, 'electron-user-data', 'logs', 'runtime-launch.log'),
+            'utf8'
+          ).catch(() => '')
+          if (singleCpuExceeded) {
+            report.singleTaskLongFrames = await resolveRendererLongFrames(log, rendererOrigin, [
+              start,
+              end,
+            ]).catch(() => [])
+          }
+          report.concurrentLongFrames = Object.fromEntries(
+            await Promise.all(
+              Object.entries(windows).map(async ([phase, { start, end }]) => [
+                phase,
+                await resolveRendererLongFrames(log, rendererOrigin, [start, end]).catch(() => []),
+              ])
+            )
+          )
         }
         await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), report)
         console.log('[renderer-profile]', JSON.stringify(measurements))
