@@ -146,9 +146,7 @@ pub async fn project_access_details<M: Mysql>(
     let Some(row) = row else {
         return Ok(None);
     };
-    // The joined aggregate supplies the caller's role priority and the leading
-    // scalar subquery the parent workspace id; read both before the typed
-    // project projection consumes the row.
+    // Read authorization fields before the typed project projection consumes the row.
     let priority: i64 = row.get_required("anon_3_priority")?;
     let workspace_id: Option<i64> = row.get("anon_1")?;
     let project = ProjectListRow::from_mysql_row(row)?;

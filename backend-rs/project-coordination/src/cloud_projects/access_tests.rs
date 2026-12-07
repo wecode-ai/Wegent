@@ -163,7 +163,7 @@ fn point_form_renders_the_unified_permission_contract() {
     // inside the string literal (`'$.\"membership_mode\"'`).
     assert!(sql.contains("'$.\\\"membership_mode\\\"'"), "{sql}");
     // The project row carries its parent workspace id and effective role.
-    assert!(sql.contains(") AS anon_1,"));
+    assert!(sql.starts_with("SELECT anon_7.workspace_id AS anon_1,"));
     assert!(sql.contains("anon_3.priority AS anon_3_priority"));
     assert!(sql.contains("EXISTS (SELECT users.id"));
     assert!(sql.contains("users.id = 52 AND users.is_active IS true"));

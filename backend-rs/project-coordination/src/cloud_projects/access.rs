@@ -50,8 +50,7 @@ pub const WORKSPACE_ID_EXPRESSION: &str = workspace_id_expression!("");
 
 /// `cloud_project_visibility.project_access_query(db, user_id, project_id)`:
 /// the single-project form of the unified permission contract. The source
-/// inlines every value as a literal, so the statement carries the caller and
-/// project ids inline exactly as the recorded COM_QUERY shows.
+/// inlines the caller and project IDs. The projection keeps the source's column labels.
 ///
 /// Three grants are unioned — the direct `resource_members` grant (all five
 /// collaboration roles, with the legacy `Owner`->`Maintainer` and
@@ -63,15 +62,15 @@ pub const WORKSPACE_ID_EXPRESSION: &str = workspace_id_expression!("");
 /// class the source assigns. The reduction keeps the best authority class and
 /// then the best role within it (`coalesce(min(case authority ...))`),
 /// matching `project_access_query`'s `priority` expression. Creators are not
-/// implicit administrators. The outer statement loads the project's parent
-/// workspace id (the `CloudProject.workspace_id` column property, rendered as
-/// the leading `anon_1` scalar subquery), joins the active parent workspace,
-/// and keeps the caller only while their `users` row is active.
+/// implicit administrators. The outer statement projects the resolved parent
+/// workspace as `anon_1` and keeps the caller only while their `users` row is active.
 pub fn project_access_point_statement(user_id: i32, project_id: i64) -> String {
     permission_statement(
         user_id,
         project_id,
-        &format!("{WORKSPACE_ID_COLUMN}, {LOOP_ITEMS_COLUMNS}, anon_3.priority AS anon_3_priority"),
+        &format!(
+            "anon_7.workspace_id AS anon_1, {LOOP_ITEMS_COLUMNS}, anon_3.priority AS anon_3_priority"
+        ),
     )
 }
 
