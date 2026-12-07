@@ -182,7 +182,7 @@
 
 .issue-conversation-drawers-backdrop:not(.issue-conversation-drawers-embedded)
   .issue-drawer-viewport:has(.desktop-issue-detail):not(
-    :has(.task-detail-workspace-panel-shell.is-expanded, [data-retains-conversation='true'])
+    :has(.task-detail-workspace-panel-shell.is-expanded)
   ) {
   --issue-drawer-width: min(720px, 100cqw);
 }

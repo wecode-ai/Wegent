@@ -101,24 +101,11 @@ export async function verifyCollaborationPersonalHome(
     'waitFor',
     scoped(`[data-testid="personal-home-tab-${issue.id}"][aria-selected="true"]`)
   )
-  assert.equal(
-    Number(
-      await control.command(
-        'getElementCount',
-        scoped('[data-testid="issue-persistent-task-action"]')
-      )
-    ),
-    0,
-    'The AI assistance bar must not appear before scrolling past linked tasks'
+  const start = scoped(
+    '[data-testid="issue-persistent-task-action"] [data-testid="cloud-todo-personal-task-start"]'
   )
-  await control.command(
-    'waitFor',
-    scoped('[data-testid="cloud-todo-tasks"] [data-testid="cloud-todo-create-task"]')
-  )
-  await control.command(
-    'click',
-    scoped('[data-testid="cloud-todo-tasks"] [data-testid="cloud-todo-create-task"]')
-  )
+  await control.command('waitFor', start, { visible: true, timeoutMs: 10_000 })
+  await control.command('clickWhenEnabled', start)
   await control.command(
     'waitFor',
     scoped('[data-testid="issue-conversation-drawers"][data-has-conversation="true"]')
