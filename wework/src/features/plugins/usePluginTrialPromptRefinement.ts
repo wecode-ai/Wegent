@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { useCallback } from 'react'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -121,9 +122,7 @@ export function usePluginTrialPromptRefinement({
             if (address && !activeAddress) subscribe(address)
           })
           .catch(error => {
-            fail(
-              error instanceof Error ? error.message : t('workbench.plugin_trial_refinement_failed')
-            )
+            fail(formatOperationError(error, t('workbench.plugin_trial_refinement_failed')))
           })
       }),
     [

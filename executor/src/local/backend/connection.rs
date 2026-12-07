@@ -2,6 +2,11 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use futures_util::{
+    future::{Fuse, FusedFuture},
+    FutureExt,
+};
+
 use super::{client::reconcile_account_plugins, *};
 
 pub(super) mod retry;
@@ -71,13 +76,6 @@ where
                         &self.client.config.device_id,
                     ));
                     let stable_connection = self.heartbeat_until_reconnect().await;
-                    self.connection_status.store(false, Ordering::Release);
-                    if let Err(error) = self.client.transport.disconnect().await {
-                        write_executor_error_line(&format_executor_log(
-                            "local backend stale connection cleanup failed",
-                            &[("error", error)],
-                        ));
-                    }
                     if stable_connection {
                         retry.reset();
                     } else {
@@ -126,10 +124,6 @@ where
             .await
         {
             Ok(Some(route_id)) => {
-                if let Err(error) = self.client.emit_liveness_heartbeat().await {
-                    let _ = self.client.disconnect().await;
-                    return Err(error);
-                }
                 if let Some(handler) = &self.session_handler {
                     handler
                         .lock()
@@ -177,6 +171,7 @@ where
         enum RunnerTick {
             ConnectionStatus,
             Heartbeat,
+            HeartbeatResult(Result<bool, String>),
             RuntimeWork,
             PluginReconcile,
         }
@@ -185,7 +180,9 @@ where
         let mut observed_successful_heartbeat = false;
         let mut next_connection_status_poll_at =
             Instant::now() + RUNTIME_EVENT_CONNECTION_POLL_INTERVAL;
-        let mut next_heartbeat_at = Instant::now() + self.client.config.heartbeat_interval;
+        let mut next_heartbeat_at = Instant::now();
+        let heartbeat = Fuse::terminated();
+        tokio::pin!(heartbeat);
         let mut next_runtime_work_poll_at =
             Instant::now() + self.client.config.runtime_work_poll_interval;
         let mut next_plugin_reconcile_at =
@@ -201,7 +198,8 @@ where
         loop {
             let tick = tokio::select! {
                 _ = sleep_until(next_connection_status_poll_at) => RunnerTick::ConnectionStatus,
-                _ = sleep_until(next_heartbeat_at) => RunnerTick::Heartbeat,
+                result = &mut heartbeat => RunnerTick::HeartbeatResult(result),
+                _ = sleep_until(next_heartbeat_at), if heartbeat.is_terminated() => RunnerTick::Heartbeat,
                 _ = self.client.remote_task_access.changed(),
                     if self.client.config.device_type == "app" => RunnerTick::Heartbeat,
                 _ = sleep_until(next_runtime_work_poll_at) => RunnerTick::RuntimeWork,
@@ -212,14 +210,12 @@ where
                         "terminal event relay paused until reconnect",
                         &[("error", error)],
                     ));
-                    let _ = self.client.disconnect().await;
-                    return observed_successful_heartbeat;
+                    break;
                 }
             };
             if matches!(tick, RunnerTick::ConnectionStatus) {
                 if !self.connection_status.load(Ordering::Acquire) {
-                    let _ = self.client.disconnect().await;
-                    return observed_successful_heartbeat;
+                    break;
                 }
                 next_connection_status_poll_at =
                     Instant::now() + RUNTIME_EVENT_CONNECTION_POLL_INTERVAL;
@@ -258,22 +254,38 @@ where
                     + plugin_reconcile_delay(&self.client.config.runtime_instance_id);
                 continue;
             }
-            if let Some(handler) = &self.session_handler {
-                handler
-                    .lock()
-                    .expect("session handler lock")
-                    .reap_expired_sessions();
-            }
-            let failure = match self.client.emit_liveness_heartbeat().await {
-                Ok(()) => {
+            let RunnerTick::HeartbeatResult(result) = tick else {
+                if let Some(handler) = &self.session_handler {
+                    handler
+                        .lock()
+                        .expect("session handler lock")
+                        .reap_expired_sessions();
+                }
+                let now = Instant::now();
+                if heartbeat.is_terminated() {
+                    next_heartbeat_at = now + self.client.config.heartbeat_timeout;
+                }
+                // A consent change supersedes the payload without extending the
+                // in-flight acknowledgement deadline.
+                let deadline = next_heartbeat_at;
+                heartbeat.set(
+                    async move {
+                        self.client
+                            .send_heartbeat(deadline.saturating_duration_since(Instant::now()))
+                            .await
+                    }
+                    .fuse(),
+                );
+                continue;
+            };
+            let failure = match result {
+                Ok(true) => {
                     consecutive_failures = 0;
                     observed_successful_heartbeat = true;
-                    self.trigger_runtime_work_poll();
                     next_heartbeat_at = Instant::now() + self.client.config.heartbeat_interval;
-                    next_runtime_work_poll_at =
-                        Instant::now() + self.client.config.runtime_work_poll_interval;
                     continue;
                 }
+                Ok(false) => "device heartbeat was rejected by backend".to_owned(),
                 Err(error) => error,
             };
 
@@ -283,10 +295,17 @@ where
                 &failure,
             ));
             if consecutive_failures >= MAX_CONSECUTIVE_HEARTBEAT_FAILURES {
-                let _ = self.client.disconnect().await;
-                return observed_successful_heartbeat;
+                break;
             }
-            next_heartbeat_at = Instant::now() + self.client.config.heartbeat_timeout;
         }
+
+        self.connection_status.store(false, Ordering::Release);
+        if let Err(error) = self.client.disconnect().await {
+            write_executor_error_line(&format_executor_log(
+                "local backend stale connection cleanup failed",
+                &[("error", error)],
+            ));
+        }
+        observed_successful_heartbeat
     }
 }

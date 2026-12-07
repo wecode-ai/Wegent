@@ -3,8 +3,7 @@ import { createLocalAppServices } from '@/api/local/localServices'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 import type { WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
 import { notifyHarnessAppInstallationsChanged } from './harnessAppInstallationsChanged'
-import { harnessAppInstallationIdFromPath } from './harnessAppLaunchState'
-import { unregisterHarnessAppTab } from './harnessAppTabs'
+import { harnessAppInstallationIdFromPath, updateHarnessAppTabState } from './harnessAppLaunchState'
 import { releaseHarnessAppRoutes } from './harnessAppRoutes'
 import { runHarnessAppRuntimeOperation } from './harnessAppRuntimeOperations'
 
@@ -24,7 +23,7 @@ export function synchronizeHarnessAppTabs(previous: WorkspaceTab[], next: Worksp
   const current = installationIds(next)
   for (const installationId of installationIds(previous)) {
     if (current.has(installationId)) continue
-    unregisterHarnessAppTab(installationId)
+    updateHarnessAppTabState(installationId, { installation: null, launch: null })
     const services = createLocalAppServices()
     void runHarnessAppRuntimeOperation(installationId, async () => {
       let stopped = false

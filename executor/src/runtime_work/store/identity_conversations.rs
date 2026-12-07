@@ -222,6 +222,17 @@ impl RuntimeWorkStore {
             return true;
         }
         self.refresh_index_from_disk_if_changed();
+        self.identity_conversation_matches_loaded(identity, task)
+    }
+
+    pub(in crate::runtime_work) fn identity_conversation_matches_loaded(
+        &self,
+        identity: &str,
+        task: &str,
+    ) -> bool {
+        if identity == task {
+            return true;
+        }
         self.index.lock().is_ok_and(|index| {
             index
                 .identity_conversation_instances

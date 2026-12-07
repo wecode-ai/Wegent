@@ -80,6 +80,7 @@ export function createWeworkProjectSession({
   let dispatchFocus: string | null | undefined
   let runtimeSignature = ''
   let statusTimers: ReturnType<typeof setTimeout>[] = []
+  let observesBackendIssueChanges = false
   let expandedCallback: ((expanded: boolean) => void) | undefined
   let reportedExpanded: boolean | undefined
   const acceptedDispatches = new Set<string>()
@@ -105,15 +106,40 @@ export function createWeworkProjectSession({
   function notify(message: string, tone: 'success' | 'error' = 'success') {
     if (active()) publish({ notice: { message, tone } })
   }
-  function requestRefresh() {
-    if (active()) publish({ refreshProjectRequestKey: snapshot.refreshProjectRequestKey + 1 })
+  function requestRefresh(
+    source = 'session-action',
+    event?: { itemId: string; version: number; reason: string }
+  ) {
+    if (!active()) return
+    const refreshKey = snapshot.refreshProjectRequestKey + 1
+    if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true') {
+      console.info(
+        '[wework-board-refresh] ' +
+          JSON.stringify({
+            projectId: projectRef.projectId,
+            projectStore: projectRef.projectStore,
+            refreshKey,
+            source,
+            issueId: event?.itemId,
+            issueVersion: event?.version,
+            reason: event?.reason,
+            timestampMs: Date.now(),
+          })
+      )
+    }
+    publish({ refreshProjectRequestKey: refreshKey })
   }
   function refreshRuntimeSignature() {
+    if (observesBackendIssueChanges) return
     const signature = projectRuntimeStatusSignature(input?.runtimeTaskLifecycle, projectRef)
     if (runtimeSignature === signature) return
     runtimeSignature = signature
     statusTimers.forEach(clearTimeout)
-    statusTimers = signature ? [0, 500, 1500].map(delay => setTimeout(requestRefresh, delay)) : []
+    statusTimers = signature
+      ? [0, 500, 1500].map(delay =>
+          setTimeout(() => requestRefresh(`runtime-status:${delay}`), delay)
+        )
+      : []
   }
   function closeConversation() {
     conversationSequence++
@@ -372,11 +398,11 @@ export function createWeworkProjectSession({
     started = true
     releaseBindings = subscribeProjectSpaceTaskBindingChanged(change => {
       if (!active() || !sameProjectSpace(change.project, projectRef)) return
-      requestRefresh()
+      requestRefresh('task-binding')
       refreshRuntimeSignature()
     })
     releaseContext = subscribeProjectSpaceTaskContextChanged(change => {
-      if (active() && sameProjectSpace(change.project, projectRef)) requestRefresh()
+      if (active() && sameProjectSpace(change.project, projectRef)) requestRefresh('task-context')
     })
   }
   function bindChat() {
@@ -386,17 +412,18 @@ export function createWeworkProjectSession({
     const revision = ++chatRevision
     releaseChat?.()
     releaseChat = undefined
+    if (observesBackendIssueChanges) {
+      observesBackendIssueChanges = false
+      runtimeSignature = ''
+    }
     const subscribe = client?.subscribeLoopItemChanges
     if (!subscribe) return
     const epoch = generation
+    const isCurrent = () => active() && generation === epoch && chatRevision === revision
     void subscribe(event => {
-      if (
-        active() &&
-        generation === epoch &&
-        chatRevision === revision &&
-        event.projectId === String(project.id)
-      )
-        requestRefresh()
+      if (isCurrent() && event.projectId === projectRef.projectId) {
+        requestRefresh('issue-push', event)
+      }
     })
       .then(release => {
         if (generation !== epoch || chatRevision !== revision) {
@@ -404,9 +431,23 @@ export function createWeworkProjectSession({
           return
         }
         releaseChat = release
+        if (projectRef.projectStore === 'backend' && client?.onReconnect) {
+          // Backend pushes follow persisted updates. Runtime indicators render from lifecycle.
+          observesBackendIssueChanges = true
+          statusTimers.forEach(clearTimeout)
+          statusTimers = []
+          const releaseReconnect = client.onReconnect(() => {
+            if (isCurrent()) requestRefresh('issue-reconnect')
+          })
+          releaseChat = () => {
+            releaseReconnect()
+            release()
+          }
+          requestRefresh('issue-subscription-ready')
+        }
       })
       .catch(cause => {
-        if (active() && generation === epoch && chatRevision === revision)
+        if (isCurrent())
           console.warn('[Wework collaboration] issue-change subscription failed', cause)
       })
   }
@@ -465,6 +506,7 @@ export function createWeworkProjectSession({
           statusTimers.forEach(clearTimeout)
           statusTimers = []
           runtimeSignature = ''
+          observesBackendIssueChanges = false
           started = false
           expandedCallback?.(false)
           reportedExpanded = undefined

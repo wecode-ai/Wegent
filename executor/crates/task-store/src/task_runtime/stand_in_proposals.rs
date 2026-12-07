@@ -34,7 +34,6 @@ pub(super) fn manual_proposal_on(
 const OWNER_CHOICES: &[&str] = &[
     "selfLearningEnabled",
     "taskPermissions",
-    "routineIssueDelegationRoles",
     "reviewModel",
     "selfLearningModel",
 ];
@@ -72,11 +71,6 @@ fn preserve_owner_choices(before: &Value, draft: &mut Value, accepted: bool) {
         let previous = id.and_then(|id| prior_roles.get(id).copied());
         let create = accepted && id.is_some() && previous.is_none();
         preserve_identity_owner_choices(previous.unwrap_or(&Value::Null), role);
-        if previous.is_some_and(|before| before["executionDeviceId"] != role["executionDeviceId"]) {
-            if let Some(fields) = role.as_object_mut() {
-                fields.remove("routineIssueDelegationRoles");
-            }
-        }
         if create && role.get("migrationSource").is_none() {
             role["taskPermissions"] = json!({"permissionMode":"full-access"});
         }
@@ -695,43 +689,6 @@ mod tests {
     }
 
     #[test]
-    fn role_proposals_clear_routine_delegation_grants_when_the_device_changes() {
-        let root = tempfile::tempdir().unwrap();
-        let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
-        let mut settings = store.personal_stand_in(7, "mac").unwrap();
-        settings["roles"] = json!([
-            crate::task_runtime::personal_stand_in::empty_role("coordinator", "mac"),
-            crate::task_runtime::personal_stand_in::empty_role("review", "mac")
-        ]);
-        settings["roles"][0]["routineIssueDelegationRoles"] = json!(["review"]);
-        let saved = store.save_personal_stand_in(7, "mac", settings).unwrap();
-        let mut draft = saved.clone();
-        draft["roles"][0]["name"] = json!("Coordinator");
-        let proposal = store
-            .propose_stand_in_settings(7, "mac", None, "Rename role", draft)
-            .unwrap();
-        assert_eq!(
-            proposal["settings"]["roles"][0]["routineIssueDelegationRoles"],
-            json!(["review"])
-        );
-        let mut moved = proposal["settings"].clone();
-        moved["roles"][0]["executionDeviceId"] = json!("peer");
-        let applied = store
-            .resolve_stand_in_proposal(
-                7,
-                "mac",
-                proposal["id"].as_str().unwrap(),
-                true,
-                Some(moved),
-            )
-            .unwrap();
-        assert_eq!(applied["roles"][0]["executionDeviceId"], "peer");
-        assert!(applied["roles"][0]
-            .get("routineIssueDelegationRoles")
-            .is_none());
-    }
-
-    #[test]
     fn role_proposals_cannot_change_primary_preferences() {
         let root = tempfile::tempdir().unwrap();
         let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
@@ -798,7 +755,6 @@ mod tests {
         });
         draft["roles"][0]["modelOptions"] = json!({"reasoningEffort": "high"});
         draft["roles"][0]["taskPermissions"] = json!({"permissionMode": "full-access"});
-        draft["roles"][0]["routineIssueDelegationRoles"] = json!(["review"]);
         draft["roles"][1]["workspace"] = json!({
             "projectKey": "local-worktree-repo",
             "executionMode": "git_worktree",
@@ -829,9 +785,6 @@ mod tests {
             json!({"reasoning": "high"})
         );
         assert!(applied["roles"][0].get("taskPermissions").is_none());
-        assert!(applied["roles"][0]
-            .get("routineIssueDelegationRoles")
-            .is_none());
         assert_eq!(
             applied["roles"][1]["workspace"],
             json!({"projectKey": "local-worktree-repo", "executionMode": "git_worktree", "branch": null})

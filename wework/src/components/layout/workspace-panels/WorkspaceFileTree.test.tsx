@@ -1,3 +1,4 @@
+import zhCommon from '@/i18n/locales/zh-CN/common.json'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type {
@@ -111,7 +112,9 @@ test('loads and retries a directory through SDK expansion, retains its children 
   )
   expect(row('src/')).toHaveAttribute('data-loading')
   await act(async () => rejectLoad(new Error('Directory unavailable')))
-  expect(screen.getByRole('alert')).toHaveTextContent('Directory unavailable')
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    zhCommon.workbench.project_directory_load_failed
+  )
   expect(row('src/')).toHaveAttribute('data-failed')
   listWorkspaceEntries.mockResolvedValueOnce({
     path: '/repo/src',

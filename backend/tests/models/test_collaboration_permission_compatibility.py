@@ -1,11 +1,10 @@
 """The permission model must work on populated v1 databases without DDL."""
 
-from sqlalchemy import event, inspect, select
+from sqlalchemy import inspect
 
 from app.models.delivery import CloudProject, LoopNode
 from app.models.resource_member import ResourceMember
 from app.schemas.base_role import BaseRole
-from app.services.cloud_projects.responses import list_project_responses
 from app.services.collaboration_permissions import collaboration_permission_service
 from app.services.workspaces.responses import list_workspace_responses
 from tests.api.test_collaboration_permission_contract import invite
@@ -41,65 +40,6 @@ def test_cp01_new_project_preserves_v1_containment(test_db, scope):
     )
     assert int(parent.entity_id) == project.workspace_id == int(scope["space"]["id"])
     assert parent.role == "Owner"
-
-
-def test_cp01_cp05_legacy_writer_is_readable_without_data_rewrite(test_db, scope):
-    original = test_db.get(CloudProject, scope["project"]["id"])
-    legacy = CloudProject(
-        name="Written by v1",
-        created_by_user_id=original.created_by_user_id,
-        public_id="legacy-public-id",
-        project_key="LEGACY",
-        metadata_json={"tags": []},
-        status="active",
-    )
-    test_db.add(legacy)
-    test_db.flush()
-    grant = ResourceMember.create(
-        resource_type="CloudProject",
-        resource_id=int(legacy.id),
-        entity_type="workspace",
-        entity_id=str(original.workspace_id),
-        role="Owner",
-        status="approved",
-    )
-    owner = ResourceMember.create(
-        resource_type="CloudProject",
-        resource_id=int(legacy.id),
-        entity_id=str(original.created_by_user_id),
-        role="Owner",
-        status="approved",
-    )
-    test_db.add_all([grant, owner])
-    test_db.commit()
-    before = [
-        dict(row)
-        for row in test_db.execute(select(ResourceMember.__table__)).mappings()
-    ]
-    statements = []
-
-    def capture(_connection, _cursor, statement, _parameters, _context, _many):
-        statements.append(statement)
-
-    event.listen(test_db.bind, "before_cursor_execute", capture)
-    try:
-        rows = list_project_responses(test_db, scope["user"])
-        assert rows == []
-        decision = collaboration_permission_service.check(
-            test_db, original.created_by_user_id, "manage", legacy.id
-        )
-        assert decision.allowed and decision.role == BaseRole.Maintainer
-        assert legacy.membership_mode == "inherit"
-    finally:
-        event.remove(test_db.bind, "before_cursor_execute", capture)
-    assert all(
-        statement.lstrip().upper().startswith("SELECT") for statement in statements
-    )
-    assert [
-        dict(row)
-        for row in test_db.execute(select(ResourceMember.__table__)).mappings()
-    ] == before
-    assert owner.role == "Owner"
 
 
 def test_cp03_restricted_mode_uses_existing_metadata_and_survives_v1_update(

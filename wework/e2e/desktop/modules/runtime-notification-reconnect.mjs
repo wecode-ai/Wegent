@@ -21,6 +21,43 @@ import {
 
 const PREFIX = 'WEWORK_CI_NOTIFICATION_RECONNECT_'
 
+class HeartbeatRecoveryProxy extends RuntimeEventProxy {
+  requests = new WeakMap()
+  lastConfirmedSocket = null
+  faultSocket = null
+  droppedConfirmations = 0
+  registrations = new WeakSet()
+
+  forwardMessage(socket, message) {
+    const packet = /^42\/local-executor,(\d*)\["device:(register|heartbeat)"[,\]]/.exec(
+      message.text
+    )
+    if (packet?.[2] === 'register') this.registrations.add(socket)
+    if (packet?.[2] === 'heartbeat' && packet[1]) {
+      const requests = this.requests.get(socket) ?? new Set()
+      requests.add(packet[1])
+      this.requests.set(socket, requests)
+    }
+    super.forwardMessage(socket, message)
+  }
+
+  consumeAcknowledgement(text, socket) {
+    const packet = /^43\/local-executor,(\d+)(\[.*)$/s.exec(text)
+    if (
+      packet &&
+      this.requests.get(socket)?.delete(packet[1]) &&
+      JSON.parse(packet[2])[0]?.success
+    ) {
+      if (socket === this.faultSocket) {
+        this.droppedConfirmations += 1
+        return true
+      }
+      this.lastConfirmedSocket = socket
+    }
+    return super.consumeAcknowledgement(text, socket)
+  }
+}
+
 // Protocol integration: real Executor, reconnect, Rust Backend and Redis receipts.
 // Only the model and the external DingTalk API are substituted.
 export function createRuntimeNotificationReconnect({
@@ -135,7 +172,7 @@ export function createRuntimeNotificationReconnect({
   async function reconnect() {
     // A new real socket endpoint forces the desktop controller to rebuild its
     // runner while retaining the app's shared Runtime handler and event journal.
-    proxy = await new RuntimeEventProxy(cloud.socketUrl).start()
+    proxy = await new HeartbeatRecoveryProxy(cloud.socketUrl).start()
     proxies.push(proxy)
     await control.command('setAppPreferences', 'body', {
       value: JSON.stringify({
@@ -173,6 +210,37 @@ export function createRuntimeNotificationReconnect({
     )
     assert.equal(status.connected, true)
     return device.runtime_instance_id
+  }
+
+  async function verifyHeartbeatRecovery() {
+    const originalSocket = await until(
+      () => proxy.lastConfirmedSocket,
+      Boolean,
+      'The original Runtime socket did not acknowledge a heartbeat',
+      8_000
+    )
+    proxy.faultSocket = originalSocket
+    // The real settings IPC wakes the heartbeat loop without changing consent.
+    const { enabled } = await requestExecutor(
+      control,
+      'executor.remote_task_access.get',
+      {},
+      uiTimeoutMs
+    )
+    await requestExecutor(control, 'executor.remote_task_access.update', { enabled }, uiTimeoutMs)
+    const recoveredSocket = await until(
+      () => {
+        assert.ifError(proxy.failure)
+        return proxy.lastConfirmedSocket
+      },
+      socket => socket !== originalSocket,
+      'Executor did not reconnect after losing consecutive heartbeat confirmations',
+      15_000
+    )
+    assert.equal(proxy.droppedConfirmations, 2, 'Reconnect must follow two missed confirmations')
+    assert.ok(proxy.registrations.has(recoveredSocket), 'The replacement socket did not register')
+    assert.ok(originalSocket.destroyed, 'The unanswered socket was left open')
+    console.log('[desktop-e2e] Heartbeat ACK loss triggered automatic registration and recovery')
   }
 
   return {
@@ -269,6 +337,7 @@ export function createRuntimeNotificationReconnect({
       await new Promise(resolve => api.listen(0, '127.0.0.1', resolve))
       try {
         assert.equal(await reconnect(), instance, 'Setup replaced the Runtime identity')
+        await verifyHeartbeatRecovery()
         // No receipt exists for the old task. Enabling its subscription afterwards
         // makes an incorrect replay observable even if receipt deduplication works.
         await fixture({ operation: 'disable' })

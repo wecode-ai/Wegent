@@ -110,6 +110,7 @@ export class RuntimeTaskLifecycleStore {
   private currentTaskKey: string | null = null
   private windowFocused = true
   private persistedUnreadSerialized: string | null = null
+  private unreadPersistenceDirty = false
   private persistedRunningSerialized: string | null = null
   private persistedDeferredCompletionSerialized: string | null = null
   private unreadRevision = 0
@@ -438,6 +439,10 @@ export class RuntimeTaskLifecycleStore {
     this.dispatch(address, { type: 'send_rejected' })
   }
 
+  pendingSendCancelled(address: RuntimeTaskAddress): void {
+    this.dispatch(address, { type: 'pending_send_cancelled' })
+  }
+
   sendBlockedByActiveTurn(address: RuntimeTaskAddress): void {
     this.dispatch(address, { type: 'send_blocked_by_active_turn' })
   }
@@ -525,14 +530,22 @@ export class RuntimeTaskLifecycleStore {
         })
       }
     }
-    if (this.getTask(address)?.task?.executionState) return
+    const before = this.getTask(address)
+    if (before?.task?.executionState) return
+    // Only the latest canonical turn can identify the current execution.
+    const latestTurn = transcript.turns.at(-1)
+    const streamingTurn =
+      latestTurn?.status === 'pending' || latestTurn?.status === 'streaming'
+        ? latestTurn
+        : undefined
+    if (before?.sendCancelled && (transcript.running === true || streamingTurn)) return
     logRuntimeTaskCreateStage('lifecycle-transcript-received', {
       taskId: address.taskId,
       deviceId: address.deviceId,
       running: transcript.running ?? null,
       preserveActiveTurn: options.preserveActiveTurn === true,
     })
-    const recoveredTurn = this.getTask(address)?.turn
+    const recoveredTurn = before?.turn
     const completedRecoveredTurn =
       transcript.running === false && recoveredTurn?.phase === 'streaming'
         ? transcript.turns.find(
@@ -547,18 +560,14 @@ export class RuntimeTaskLifecycleStore {
     const terminalTurn = transcript.turns.findLast(turn => isTerminalTurnStatus(turn.status))
     const ignoreStaleIdleTranscript =
       transcript.running === false &&
-      ((options.preserveActiveTurn === true &&
-        (this.getTask(address)?.derived.isRunning ?? false)) ||
+      ((currentTurn?.phase === 'submitting' && currentTurn.id === null) ||
+        (currentTurn?.phase === 'awaiting' && currentTurn.id === null && !terminalTurn?.id) ||
+        (options.preserveActiveTurn === true &&
+          (this.getTask(address)?.derived.isRunning ?? false)) ||
         Boolean(
           currentTurn?.active && terminalTurn?.id && this.isPriorTurn(address, terminalTurn.id)
         ))
     if (!ignoreStaleIdleTranscript) this.syncRuntimeTranscriptSnapshot(address, transcript)
-    // Only the latest canonical turn can identify the current execution.
-    const latestTurn = transcript.turns.at(-1)
-    const streamingTurn =
-      latestTurn?.status === 'pending' || latestTurn?.status === 'streaming'
-        ? latestTurn
-        : undefined
     const hasStreamingTurn = Boolean(streamingTurn)
     const current = this.getTask(address)
     const ignoreStaleRunningTranscript = shouldIgnoreStaleRunningTranscript(current)
@@ -628,7 +637,7 @@ export class RuntimeTaskLifecycleStore {
     if (removed) this.removedTaskKeys.add(key)
     const changes = [
       removed,
-      this.unreadStateByTask.delete(key),
+      this.deleteUnreadState(key),
       this.previousRunningTaskKeys.delete(key),
       this.deferredCompletionTaskKeys.delete(key),
     ]
@@ -789,7 +798,7 @@ export class RuntimeTaskLifecycleStore {
       this.recordUnreadState(key, false)
     } else if (next.derived.isRunning) {
       // An old running projection must not acknowledge a newer completion on another alias.
-      this.unreadStateByTask.delete(key)
+      this.deleteUnreadState(key)
     } else if (previous.unread !== machine.getState().unread) {
       this.recordUnreadState(key, machine.getState().unread)
     }
@@ -907,9 +916,9 @@ export class RuntimeTaskLifecycleStore {
     this.messageReceipts.merge(previousKey, nextKey)
     const previousUnread = this.unreadStateByTask.get(previousKey)
     const nextUnread = this.unreadStateByTask.get(nextKey)
-    let changed = this.unreadStateByTask.delete(previousKey)
+    let changed = this.deleteUnreadState(previousKey)
     if (previousUnread && (!nextUnread || previousUnread.revision > nextUnread.revision)) {
-      this.unreadStateByTask.set(nextKey, previousUnread)
+      this.setUnreadState(nextKey, previousUnread)
     }
     for (const keys of [this.previousRunningTaskKeys, this.deferredCompletionTaskKeys]) {
       if (!keys.delete(previousKey)) continue
@@ -944,7 +953,7 @@ export class RuntimeTaskLifecycleStore {
     if (snapshot.derived.isRunning || currentTaskVisible) {
       machine.dispatch({ type: 'marked_read' })
       if (currentTaskVisible) this.recordUnreadState(key, false)
-      else this.unreadStateByTask.delete(key)
+      else this.deleteUnreadState(key)
       this.deferredCompletionTaskKeys.delete(key)
     } else {
       const unread = this.unreadStateByTask.get(key)
@@ -959,7 +968,19 @@ export class RuntimeTaskLifecycleStore {
   }
 
   private recordUnreadState(key: string, unread: boolean): void {
-    this.unreadStateByTask.set(key, { unread, revision: ++this.unreadRevision })
+    this.setUnreadState(key, { unread, revision: ++this.unreadRevision })
+  }
+
+  private setUnreadState(key: string, state: TaskUnreadState): void {
+    if (state.unread !== (this.unreadStateByTask.get(key)?.unread ?? false)) {
+      this.unreadPersistenceDirty = true
+    }
+    this.unreadStateByTask.set(key, state)
+  }
+
+  private deleteUnreadState(key: string): boolean {
+    if (this.unreadStateByTask.get(key)?.unread) this.unreadPersistenceDirty = true
+    return this.unreadStateByTask.delete(key)
   }
 
   private mergeMachineState(
@@ -1023,10 +1044,20 @@ export class RuntimeTaskLifecycleStore {
     const busyTaskKeys = new Set<string>()
     for (const [key, machine] of this.machines) {
       const task = machine.getSnapshot()
+      const previousTask = previousTasks.get(key)
       tasks.set(key, task)
       if (task.turn.active) activeTurnAddresses.push(task.address)
-      if ((trackTaskChanges || this.taskListeners.has(key)) && previousTasks.get(key) !== task)
-        changedKeys.add(key)
+      if (previousTask !== task) {
+        if (trackTaskChanges || this.taskListeners.has(key)) changedKeys.add(key)
+        // Unknown machines keep their persisted unread state until their first projection.
+        if (
+          !this.unreadPersistenceDirty &&
+          (previousTask?.derived.shouldShowUnread ?? true) !== task.derived.shouldShowUnread &&
+          this.unreadStateByTask.get(key)?.unread
+        ) {
+          this.unreadPersistenceDirty = true
+        }
+      }
       if (task.derived.isRunning) runningTaskKeys.add(key)
       if (task.derived.isQueued) queuedTaskKeys.add(key)
       if (task.derived.shouldShowUnread) unreadTaskKeys.add(key)
@@ -1101,17 +1132,19 @@ export class RuntimeTaskLifecycleStore {
   }
 
   private persistUnreadKeys(): void {
-    if (typeof window === 'undefined') return
+    if (!this.unreadPersistenceDirty || typeof window === 'undefined') return
     const { tasks, unreadTaskKeys } = this.snapshot
     const keys = new Set<string>()
     for (const [key, state] of this.unreadStateByTask) {
       if (state.unread && (!tasks.has(key) || unreadTaskKeys.has(key))) keys.add(key)
     }
     const serialized = serializeTaskKeys(keys)
-    if (serialized === this.persistedUnreadSerialized) return
     try {
-      window.localStorage.setItem(this.unreadStorageKey, serialized)
+      if (serialized !== this.persistedUnreadSerialized) {
+        window.localStorage.setItem(this.unreadStorageKey, serialized)
+      }
       this.persistedUnreadSerialized = serialized
+      this.unreadPersistenceDirty = false
     } catch (error) {
       console.warn('Failed to persist runtime task unread state', error)
     }
@@ -1186,6 +1219,7 @@ export function runtimeTaskLifecycleTransitionChanged(
     expected.turn.id !== current.turn.id ||
     expected.turn.latestId !== current.turn.latestId ||
     expected.turn.outcome !== current.turn.outcome ||
+    expected.sendCancelled !== current.sendCancelled ||
     expected.goalStatus !== current.goalStatus ||
     expected.continuable !== current.continuable
   )
@@ -1196,6 +1230,7 @@ function shouldIgnoreStaleRunningTranscript(current: RuntimeTaskLifecycleSnapsho
     current &&
     !current.derived.isRunning &&
     (current.task?.goalExecutionStatus === 'needsAttention' ||
+      current.sendCancelled ||
       current.turn.outcome !== null ||
       (current.goalStatus !== 'active' &&
         current.task !== null &&

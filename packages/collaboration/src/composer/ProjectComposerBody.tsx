@@ -59,6 +59,7 @@ export interface ProjectComposerBodyProps {
   onConfigureSupervisor?(): void
   inputLeadingContext?: ReactNode
   contextHeader?: ReactNode
+  allowContextHeaderCollapse?: boolean
   onDismissInputLeadingContext?(): void
   hasToolbarLeadingContext?: boolean
   planModeActive?: boolean
@@ -111,6 +112,7 @@ export const ProjectComposerBody = forwardRef<ComposerInputHandle, ProjectCompos
       onConfigureSupervisor,
       inputLeadingContext,
       contextHeader,
+      allowContextHeaderCollapse,
       onDismissInputLeadingContext,
       hasToolbarLeadingContext,
       planModeActive,
@@ -175,7 +177,7 @@ export const ProjectComposerBody = forwardRef<ComposerInputHandle, ProjectCompos
       !disabledReason &&
       !supervisorPending &&
       !inputLeadingContext &&
-      !contextHeader &&
+      (!contextHeader || allowContextHeaderCollapse) &&
       !hasToolbarLeadingContext &&
       !planModeActive &&
       !goalDraftActive

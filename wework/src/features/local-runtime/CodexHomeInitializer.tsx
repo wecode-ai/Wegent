@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { createLocalCodexPluginApi } from '@/api/local/codexPlugins'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -12,12 +13,6 @@ const SHOULD_SKIP_CODEX_HOME_INITIALIZATION =
   import.meta.env.VITE_WEWORK_E2E === 'true'
     ? getDesktopE2ERuntimeConfig().codexHomeInitialization !== true
     : isElectronRuntime()
-
-function errorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message.trim()) return error.message
-  if (typeof error === 'string' && error.trim()) return error
-  return fallback
-}
 
 function CodexHomeInitializationDialog({
   isInitializing,
@@ -137,7 +132,7 @@ export function CodexHomeInitializer({ children }: { children?: ReactNode }) {
     isInitializing,
     error: failure,
   } = useSyncExternalStore(source.subscribe, source.getSnapshot)
-  const error = failure ? errorMessage(failure.cause, t('fallback_error')) : null
+  const error = failure ? formatOperationError(failure.cause, t('codex_setup_error')) : null
   const initialize = source.initialize
 
   if (checked && !checking && !status && error === null) return <>{children}</>

@@ -1,5 +1,9 @@
 import { createCloudActionConfirmation } from '../modules/stand-in-cloud-action-confirmation.mjs'
-import { join } from 'node:path'
+import { execFile } from 'node:child_process'
+import { delimiter, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { writeFile } from 'node:fs/promises'
 import { verifyArchivedStandInNotification } from '../modules/stand-in-archived-notification.mjs'
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import {
@@ -9,13 +13,27 @@ import {
 } from '../modules/stand-in-flows.mjs'
 import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import { verifyCloudAssignmentReceipts } from '../modules/issue-assignment-receipts.mjs'
+import { createStandInAssignmentFirstReview } from '../modules/stand-in-assignment-first-review.mjs'
+import {
+  createReciprocalDelegation,
+  runReciprocalDelegation,
+} from '../modules/stand-in-reciprocal-delegation.mjs'
 import { verifyStandInAssignmentDelivery } from '../modules/stand-in-assignment-delivery.mjs'
+import { measureResourceUsage } from '../resource-usage.mjs'
 import { verifyRemoteStandInProjectScope } from '../modules/stand-in-project-connections.mjs'
 import { createRemoteControlAuthProbe } from '../modules/remote-control-auth.mjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID } from '../modules/shared.mjs'
+import {
+  CLOUD_DEVICE_ID,
+  REMOTE_DOCKER_DEVICE_ID,
+  processIsAlive,
+  waitForExecutorRuntimeEvidence,
+} from '../modules/shared.mjs'
+import { withTimeout } from '../modules/wait.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { standInDelegationRecovery } from '../modules/stand-in-delegation-recovery.mjs'
+import { createStandInIssueCloudFollowup } from '../modules/stand-in-issue-cloud-followup.mjs'
 import {
   assertStandInAccountDevice,
   chooseStandInExecutionDevice,
@@ -35,6 +53,7 @@ import {
   assistantMessage,
   codexRequestKind,
   createSse,
+  delegatedTaskResultEvents,
   latestModelInputText,
   readRequestBody,
   responseCompleted,
@@ -42,10 +61,44 @@ import {
 } from '../modules/response-protocol.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
+const run = promisify(execFile)
+const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url))
 const MARKER = `STAND_IN_CLOUD_${process.pid}`
 
 const NOTIFICATION_FOLLOW_UP = MARKER + '_NOTIFICATION_FOLLOW_UP'
 const NOTIFICATION_REPLY = '云端原任务已收到追问。'
+const REVERSE_WORKER_ROLE = 'reciprocal-desktop-worker'
+const REVERSE_WORKER_TITLE = '本机反向验收'
+const REVERSE_WORKER_MESSAGE = '请在本机执行反向验收，并委派给云端整理与复核。'
+const REVERSE_OWNER_ROLE = 'reciprocal-cloud-owner'
+const REVERSE_OWNER_TITLE = '云端验收发起人'
+const REVERSE_REQUEST = '在云端发起跨设备反向验收。'
+const REVERSE_WORKER_RESULT = '本机核验完成，云端清单与复核均通过。'
+const REVERSE_FINAL = '云端原会话已收到反向验收结果。'
+async function captureAssignmentResources(snapshotResourceUsage) {
+  const startedAt = new Date().toISOString()
+  const startedAtMs = performance.now()
+  const counters = await snapshotResourceUsage()
+  const finishedAtMs = performance.now()
+  const timing = {
+    startedAt,
+    finishedAt: new Date().toISOString(),
+    durationMs: Math.round(finishedAtMs - startedAtMs),
+  }
+  return { counters, timing, startedAtMs, finishedAtMs }
+}
+
+function measureAssignmentResources(before, after) {
+  const { digests, ...usage } = measureResourceUsage(before.counters, after.counters)
+  return {
+    durationMs: Math.round(after.startedAtMs - before.finishedAtMs),
+    ...usage,
+    topDigestsByStatements: digests.toSorted((a, b) => b.statements - a.statements).slice(0, 10),
+    topDigestsByRowsExamined: digests
+      .toSorted((a, b) => b.rowsExamined - a.rowsExamined)
+      .slice(0, 10),
+  }
+}
 
 async function until(load, accept, timeoutMs, message) {
   const deadline = Date.now() + timeoutMs
@@ -66,15 +119,42 @@ export function createDesktopScenario({
   workbenchReadyTimeoutMs,
   captureScreenshot,
   workspacePath,
+  resultDir,
 }) {
   let backendUrl
   let cloudEnvironment
+  let runtimeCloud
+  let snapshotResourceUsage
+  let assignmentPlanDatabaseUrl
+  let remoteExecutorRuntimeLogPath
+  let restartDesktopApp
+  let reverseWorkerRequests = 0
+  const reverseDispatchReady = Promise.withResolvers()
+  const reverseDispatchDecision = Promise.withResolvers()
   let authToken
   let deviceKey
   let socket
   let requests = 0
   let agentRequests = 0
   let assignmentDelivery
+  let assignmentFirstReviews
+  const assignmentFirstReview = createStandInAssignmentFirstReview(workspacePath)
+  const reverseReciprocal = createReciprocalDelegation(REVERSE_WORKER_RESULT, REVERSE_FINAL, {
+    owner: { roleId: REVERSE_OWNER_ROLE, title: REVERSE_OWNER_TITLE },
+    worker: {
+      roleId: REVERSE_WORKER_ROLE,
+      title: REVERSE_WORKER_TITLE,
+      message: REVERSE_WORKER_MESSAGE,
+    },
+    message: REVERSE_REQUEST,
+    beforeWorkerDispatch() {
+      reverseDispatchReady.resolve()
+      return reverseDispatchDecision.promise
+    },
+  })
+  const reverseRecovery = standInDelegationRecovery()
+  const issueCloudFollowup = createStandInIssueCloudFollowup()
+  let reverseWorkerDeviceId
   let actionConfirmation
   let user
   let project
@@ -152,6 +232,8 @@ export function createDesktopScenario({
 
   return {
     requiresCloudEnvironment: true,
+    backendEnv: { WEGENT_E2E_TRACE_ASSIGNMENT_HISTORY: '1' },
+    reviewApproval: body => assignmentFirstReview.reviewApproval(body),
     async prepareCloud(cloud) {
       cloudEnvironment = cloud
       backendUrl = cloud.backendUrl
@@ -172,17 +254,100 @@ export function createDesktopScenario({
       })
     },
     setCloudEnvironment(cloud) {
+      runtimeCloud = cloud
+      assignmentPlanDatabaseUrl = cloud.databaseUrl
+      snapshotResourceUsage = () => cloud.snapshotResourceUsage()
+      remoteExecutorRuntimeLogPath = cloud.remoteExecutorRuntimeLogPath
       actionConfirmation = createCloudActionConfirmation(
         join(cloud.runtimeWorkspaceRoot, 'cloud-stand-in-confirmation')
       )
     },
+    setRestartDesktopApp(restart) {
+      restartDesktopApp = restart
+    },
     prepareRemoteEnvironment({ dockerEnvironment }) {
       dockerEnvironment.WEGENT_AUTH_TOKEN = deviceKey
+    },
+    async cleanup() {
+      reverseDispatchDecision.resolve(false)
+      reverseRecovery.release()
+      reverseReciprocal.release()
+      if (process.env.GITHUB_ACTIONS !== 'true' || !project || !user) return
+      // The runner finalizes the resource budget before scenario cleanup.
+      try {
+        assert.ok(
+          assignmentPlanDatabaseUrl,
+          'The assignment plan requires the isolated CI database'
+        )
+        const { stdout } = await run(
+          'uv',
+          [
+            'run',
+            '--no-sync',
+            'python',
+            join(repoRoot, 'wework/e2e/desktop/support/assignment-history-query-plan.py'),
+            String(project.id),
+            String(user.id),
+          ],
+          {
+            cwd: join(repoRoot, 'backend'),
+            env: {
+              ...process.env,
+              PYTHONPATH: [join(repoRoot, 'backend'), repoRoot, process.env.PYTHONPATH]
+                .filter(Boolean)
+                .join(delimiter),
+              WEWORK_E2E_DATABASE_URL: assignmentPlanDatabaseUrl,
+            },
+            timeout: 20_000,
+          }
+        )
+        await writeFile(join(resultDir, 'assignment-history-query-plan.json'), stdout)
+      } catch (error) {
+        const stderr = typeof error.stderr === 'string' ? error.stderr : ''
+        const exception = stderr.match(/^([\w.]+(?:Error|Exception)):\s*(?:\((\d+),)?/m)
+        const frames = [...stderr.matchAll(/assignment-history-query-plan\.py", line (\d+),/g)]
+        console.warn('[assignment-history-query-plan] capture failed', {
+          code: error.code,
+          signal: error.signal,
+          exception: exception?.[1],
+          databaseErrorCode: exception?.[2],
+          helperLine: frames.at(-1)?.[1],
+        })
+      }
     },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
+      const input = Array.isArray(body.input) ? body.input : []
+      const latest = JSON.stringify(input.filter(item => item.role === 'user').at(-1) ?? '')
+      if (latest.includes(REVERSE_WORKER_MESSAGE)) reverseWorkerRequests++
+      const reply = (response, resultEvents) => {
+        const resultId = `${MARKER}-result-${crypto.randomUUID()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+      }
+      if (
+        await reverseRecovery.handleModel(
+          body,
+          latest,
+          response,
+          reply,
+          REVERSE_WORKER_ROLE,
+          reverseWorkerDeviceId
+        )
+      )
+        return true
+      const resultEvents =
+        issueCloudFollowup.model(body, latest) ??
+        (await reverseReciprocal.handleModel(body, latest)) ??
+        delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        reply(response, resultEvents)
+        return true
+      }
       const text = JSON.stringify(body)
       if (text.includes(MARKER) && !['prewarm', 'compaction'].includes(codexRequestKind(body)))
         requests += 1
@@ -198,6 +363,7 @@ export function createDesktopScenario({
         createSse([
           responseCreated(id),
           ...(remoteControlAuth.respond(body) ??
+            assignmentFirstReview.respond(body) ??
             actionEvents ?? [
               assistantMessage(
                 latestModelInputText(body).includes(NOTIFICATION_FOLLOW_UP)
@@ -211,6 +377,22 @@ export function createDesktopScenario({
       return true
     },
     async verify(control) {
+      async function openCloudProject() {
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="workspace-tab-select-fixed-board"]',
+          { timeoutMs: uiTimeoutMs }
+        )
+        await selectCollaborationDomain(control, CONTENT, 'cloud')
+        const projectSelector = `${CONTENT} [data-testid="collaboration-workspace-project-${project.id}"]`
+        await revealCollaborationSidebarElement(control, projectSelector, uiTimeoutMs)
+        await control.command('click', projectSelector)
+        await control.command('waitFor', `${projectSelector}[aria-current="page"]`, {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+      }
+
       const { io } = createRequire(
         new URL('../../../../packages/chat-core/package.json', import.meta.url)
       )(process.env.WEWORK_E2E_SOCKET_IO_CLIENT || 'socket.io-client')
@@ -253,16 +435,7 @@ export function createDesktopScenario({
           uiTimeoutMs
         )
         await ensureExperimentalFeaturesEnabled(control)
-        await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
-        await selectCollaborationDomain(control, CONTENT, 'cloud')
-        await revealCollaborationSidebarElement(
-          control,
-          `${CONTENT} [data-testid="collaboration-workspace-project-${project.id}"]`
-        )
-        await control.command(
-          'click',
-          `${CONTENT} [data-testid="collaboration-workspace-project-${project.id}"]`
-        )
+        await openCloudProject()
         await configureFirstProjectExecutionEnvironment(
           control,
           CONTENT,
@@ -574,6 +747,7 @@ export function createDesktopScenario({
           language: 'zh-CN',
         })
         const context = {
+          control,
           request,
           params: settingsParams(),
           marker: MARKER,
@@ -581,19 +755,296 @@ export function createDesktopScenario({
           modelResponseTimeoutMs,
           until,
         }
-        const local = await verifyStandInAssignmentDelivery(
-          {
-            label: 'local',
-            rpc: localRpc,
-            deviceId: localIdentity.backendDeviceId,
-            workspace: { projectKey, workspacePath, executionMode: 'current_workspace' },
+        const localExecutor = {
+          label: 'local',
+          rpc: localRpc,
+          deviceId: localIdentity.backendDeviceId,
+          workspace: { projectKey, workspacePath, executionMode: 'current_workspace' },
+        }
+        const cloudExecutor = { label: 'cloud', rpc: cloudRpc, deviceId: CLOUD_DEVICE_ID }
+        reverseWorkerDeviceId = localIdentity.backendDeviceId
+        const reverseRole = `${CONTENT} [data-testid="stand-in-overview-role-${REVERSE_OWNER_ROLE}"]`
+        const reverseConversation = `${CONTENT} [data-testid="stand-in-conversation"]`
+        const openReverseConversation = async () => {
+          await control.command(
+            'clickWhenEnabled',
+            '[data-testid="workspace-tab-select-fixed-task"]',
+            { timeoutMs: uiTimeoutMs }
+          )
+          await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]', {
+            timeoutMs: uiTimeoutMs,
+          })
+          await control.command('clickWhenEnabled', reverseRole, { timeoutMs: uiTimeoutMs })
+          await control.command('waitFor', `${reverseRole}[aria-current="page"]`, {
+            visible: true,
+            timeoutMs: uiTimeoutMs,
+          })
+        }
+        const executorLogPath = join(resultDir, 'executor.log')
+        await runReciprocalDelegation({
+          delegation: reverseReciprocal,
+          fixture: {
+            local: localRpc,
+            cloud: cloudRpc,
+            account: body =>
+              body ? patchPersonalAssistant(body) : request('/v1/personal-assistant'),
+            userId: user.id,
           },
-          context
+          verification: {
+            accountGrant: roleId =>
+              request(`/v1/personal-assistant?roleId=${encodeURIComponent(roleId)}`),
+            userId: user.id,
+            localLogPath: join(resultDir, 'executor.log'),
+            remoteLogPath: remoteExecutorRuntimeLogPath,
+            timeoutMs: modelResponseTimeoutMs,
+          },
+          evidencePath: join(resultDir, 'stand-in-reverse-reciprocal-delegation-evidence.json'),
+          async start() {
+            try {
+              await openReverseConversation()
+              const input = `${reverseConversation} [data-testid="chat-message-input"]`
+              await control.command('waitFor', input, { timeoutMs: uiTimeoutMs })
+              await control.command('fill', input, { value: REVERSE_REQUEST })
+              await control.command(
+                'clickWhenEnabled',
+                `${reverseConversation} [data-testid="send-message-button"]`,
+                { timeoutMs: uiTimeoutMs }
+              )
+              const parent = `stand-in-chat-${user.id}-role-${REVERSE_OWNER_ROLE}`
+              await withTimeout(
+                reverseDispatchReady.promise,
+                modelResponseTimeoutMs,
+                'The Cloud owner did not prepare its first worker dispatch'
+              )
+              const sourcePid = runtimeCloud.remoteExecutor.pid
+              const previousPid = (await waitForExecutorRuntimeEvidence(control, executorLogPath))
+                .processIds.at(-1)
+              assert.ok(processIsAlive(previousPid))
+              assert.ok(processIsAlive(sourcePid))
+              const localApp = (await runtimeCloud.devices()).find(
+                device =>
+                  device.device_type === 'app' &&
+                  device.execution_target_id === localIdentity.backendDeviceId
+              )
+              assert.ok(localApp?.device_id, 'The reciprocal worker must have a registered App record')
+              assert.equal(localApp.status, 'online')
+              const readCloudOwner = async () =>
+                (await cloudRpc('runtime.tasks.get', { taskId: parent })).task
+              const { threadId } = await readCloudOwner()
+              assert.ok(threadId, 'The Cloud owner must have a native thread before delegating')
+              let worker
+              let modelRequestsWhileOffline
+              const startedAt = performance.now()
+              await restartDesktopApp({
+                async afterStop() {
+                  assert.equal(processIsAlive(previousPid), false)
+                  const offline = await runtimeCloud.waitForDeviceStatus(
+                    localApp.device_id,
+                    'offline',
+                    executorLogPath
+                  )
+                  assert.equal(offline.id, localApp.id)
+                  assert.equal(offline.execution_target_id, localIdentity.backendDeviceId)
+                  assert.equal(runtimeCloud.remoteExecutor.pid, sourcePid)
+                  assert.ok(processIsAlive(sourcePid))
+                  reverseDispatchDecision.resolve(true)
+                  worker = await until(
+                    () =>
+                      cloudRpc('runtime.stand_in.role_task.branches', {
+                        userId: user.id,
+                        taskId: parent,
+                      }),
+                    ({ items }) =>
+                      items.find(
+                        branch =>
+                          branch.title === REVERSE_WORKER_TITLE &&
+                          branch.parentTaskId === parent &&
+                          branch.deviceId === localIdentity.backendDeviceId &&
+                          branch.status === 'waiting_for_device'
+                      ),
+                    uiTimeoutMs,
+                    'The reciprocal worker did not wait for the offline local Executor'
+                  )
+                  assert.ok(worker.taskId, 'The queued worker must have a durable task ID')
+                  assert.ok(worker.root, 'The queued worker must have a durable delegation root')
+                  modelRequestsWhileOffline = reverseWorkerRequests
+                  assert.equal(
+                    modelRequestsWhileOffline,
+                    0,
+                    'The offline worker must not run the model'
+                  )
+                },
+              })
+              const currentPid = (await waitForExecutorRuntimeEvidence(control, executorLogPath))
+                .processIds.at(-1)
+              assert.notEqual(currentPid, previousPid)
+              assert.ok(processIsAlive(currentPid))
+              const online = await runtimeCloud.waitForDeviceStatus(
+                localApp.device_id,
+                'online',
+                executorLogPath
+              )
+              assert.equal(online.id, localApp.id)
+              assert.equal(online.execution_target_id, localIdentity.backendDeviceId)
+              assert.equal(runtimeCloud.remoteExecutor.pid, sourcePid)
+              assert.ok(processIsAlive(sourcePid))
+              assert.equal((await readCloudOwner()).threadId, threadId)
+              const restartDurationMs = Math.round(performance.now() - startedAt)
+              await openReverseConversation()
+              await writeFile(
+                join(resultDir, 'stand-in-reverse-reciprocal-offline-evidence.json'),
+                JSON.stringify(
+                  {
+                    parent,
+                    threadId,
+                    worker,
+                    previousPid,
+                    currentPid,
+                    sourcePid,
+                    registeredAppId: localApp.device_id,
+                    modelRequestsWhileOffline,
+                    restartDurationMs,
+                  },
+                  null,
+                  2
+                )
+              )
+              return { parent, intermediate: worker.taskId, intermediateRoot: worker.root }
+            } finally {
+              reverseDispatchDecision.resolve(false)
+            }
+          },
+          async waitForOwnerResult() {
+            await reverseReciprocal.waitForOwnerResult(modelResponseTimeoutMs)
+            await control.command('waitFor', reverseConversation, {
+              text: REVERSE_FINAL,
+              timeoutMs: modelResponseTimeoutMs,
+            })
+          },
+          async afterVerify({ parent }) {
+            const evidence = await reverseRecovery.verify({
+              target: localRpc,
+              targetLogPath: join(resultDir, 'executor.log'),
+              userId: user.id,
+              timeoutMs: modelResponseTimeoutMs,
+              readBranches: () =>
+                cloudRpc('runtime.stand_in.role_task.branches', {
+                  userId: user.id,
+                  taskId: parent,
+                }),
+              async start(message) {
+                const address = await reverseReciprocal.startOwner(user.id, message)
+                assert.equal(address.deviceId, CLOUD_DEVICE_ID)
+                assert.equal(address.taskId, parent)
+              },
+              retry: branch =>
+                cloudRpc('runtime.stand_in.role_task.retry', {
+                  userId: user.id,
+                  taskId: parent,
+                  root: branch.root,
+                  branchTaskId: branch.taskId,
+                  attempt: branch.attempt,
+                }),
+              async waitForOwnerReplies(replies) {
+                await until(
+                  () => cloudRpc('runtime.tasks.transcript', { taskId: parent, limit: 30 }),
+                  ({ messages }) =>
+                    replies.every(text =>
+                      messages.some(
+                        entry =>
+                          entry.role === 'assistant' &&
+                          entry.status === 'done' &&
+                          entry.content === text
+                      )
+                    ),
+                  modelResponseTimeoutMs,
+                  'The original Cloud owner must persist the review and rework replies'
+                )
+              },
+            })
+            await writeFile(
+              join(resultDir, 'stand-in-reverse-delegation-recovery-evidence.json'),
+              JSON.stringify({ parent, ...evidence }, null, 2)
+            )
+          },
+        })
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="workspace-tab-select-fixed-board"]',
+          { timeoutMs: uiTimeoutMs }
         )
-        const cloud = await verifyStandInAssignmentDelivery(
-          { label: 'cloud', rpc: cloudRpc, deviceId: CLOUD_DEVICE_ID },
-          context
+        const beforeLocal = await captureAssignmentResources(snapshotResourceUsage)
+        const local = await verifyStandInAssignmentDelivery(localExecutor, context)
+        const between = await captureAssignmentResources(snapshotResourceUsage)
+        const cloud = await verifyStandInAssignmentDelivery(cloudExecutor, context)
+        const afterCloud = await captureAssignmentResources(snapshotResourceUsage)
+        await writeFile(
+          join(resultDir, 'stand-in-assignment-delivery-resource-usage.json'),
+          `${JSON.stringify(
+            {
+              counterScope: 'Shared MySQL schema and Redis instance, including background work',
+              workload: {
+                projectStore: context.params.projectStore,
+                projectId: context.params.projectId,
+                userId: context.params.userId,
+                steps: [
+                  'Read the default Codex model and enable stand-in for one tag',
+                  'Assign one Issue and verify the execution binding and receipt',
+                  'Confirm the public result and finalize one Delivery',
+                  'Refresh the completion receipt and disable stand-in',
+                ],
+              },
+              samples: {
+                beforeLocal: beforeLocal.timing,
+                between: between.timing,
+                afterCloud: afterCloud.timing,
+              },
+              local: {
+                transport: 'desktop local Runtime HTTP',
+                workspaceMode: localExecutor.workspace.executionMode,
+                ...local,
+                ...measureAssignmentResources(beforeLocal, between),
+              },
+              cloud: {
+                transport: 'backend Socket.IO device RPC',
+                workspaceMode: 'device default',
+                ...cloud,
+                ...measureAssignmentResources(between, afterCloud),
+              },
+            },
+            null,
+            2
+          )}\n`,
+          'utf8'
         )
+        // Keep the follow-up and its settings changes outside the assignment measurements.
+        const assignmentSettings = await localRpc('runtime.stand_in.get', context.params)
+        await localRpc('runtime.stand_in.save', {
+          ...context.params,
+          settings: { ...assignmentSettings, enabled: true },
+        })
+        try {
+          await issueCloudFollowup.verify(local, {
+            userId: user.id,
+            projectId: project.id,
+            bindings,
+            control,
+            cloudRpc,
+            localRpc,
+            uiTimeoutMs,
+            modelResponseTimeoutMs,
+            request,
+            resultDir,
+            until,
+          })
+        } finally {
+          const current = await localRpc('runtime.stand_in.get', context.params)
+          await localRpc('runtime.stand_in.save', {
+            ...context.params,
+            settings: { ...current, enabled: assignmentSettings.enabled },
+          })
+        }
+        await openCloudProject()
         const cloudIssue = await request(`/v1/loop-items/${cloud.issueId}`)
         const detailTitle = `${CONTENT} [data-testid="cloud-todo-detail-title"]`
         await selectCollaborationProjectView(control, CONTENT, 'board')
@@ -723,6 +1174,31 @@ export function createDesktopScenario({
         )
         assert.equal(agentRequests, requestsBeforeArchive, 'The archived assignment ran again')
         assignmentDelivery = { local, cloud }
+        assignmentFirstReviews = {
+          cloud: await assignmentFirstReview.verify(
+            {
+              ...cloudExecutor,
+              peer: localExecutor,
+              async readMissingTaskCode(taskId) {
+                const ack = await requestAck('runtime.tasks.get', { taskId }, CLOUD_DEVICE_ID)
+                assert.equal(ack.ok, false, 'The owning cloud executor must reject a missing task')
+                return ack.error?.code
+              },
+            },
+            context
+          ),
+        }
+        await writeFile(
+          join(resultDir, 'stand-in-assignment-first-review-evidence.json'),
+          JSON.stringify(assignmentFirstReviews, null, 2)
+        )
+        const commandModes = {
+          cloud: await assignmentFirstReview.verifyCommandModes(cloudExecutor, context),
+        }
+        await writeFile(
+          join(resultDir, 'stand-in-assignment-command-modes-evidence.json'),
+          JSON.stringify(commandModes, null, 2)
+        )
         await actionConfirmation.verify({
           control,
           rpc: cloudRpc,
@@ -892,14 +1368,14 @@ export function createDesktopScenario({
             cause: error,
           })
         }
+        const unreachableToggle = `[data-testid="stand-in-project-toggle-${probeRoleId}"][disabled]`
+        await control.command('waitFor', unreachableToggle, { timeoutMs: uiTimeoutMs })
         assert.equal(
-          await control.command(
-            'getElementCount',
-            `[data-testid="stand-in-project-toggle-${probeRoleId}"][disabled]`
-          ),
+          await control.command('getElementCount', unreachableToggle),
           '1',
           'Assistant on an unreachable device must have its project toggle disabled'
         )
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-reload"]')
         await patchPersonalAssistant({
           revision: withUnreachableProbe.assistant.revision,
           desired: {
@@ -914,7 +1390,8 @@ export function createDesktopScenario({
             ],
           },
         })
-        await control.command('clickWhenEnabled', '[data-testid="stand-in-reload"]')
+        // Live account updates may resolve the error before the retry button can be clicked.
+        await control.command('clickIfPresent', '[data-testid="stand-in-reload"]')
         await control.command('waitFor', '[data-testid="stand-in-dialog"] [role="alert"]', {
           visible: false,
           timeoutMs: uiTimeoutMs,
@@ -997,6 +1474,7 @@ export function createDesktopScenario({
         requests,
         agentRequests,
         assignmentDelivery,
+        assignmentFirstReviews,
       }
     },
   }

@@ -50,10 +50,11 @@ const SOCKET_ACK_GRACE_SECONDS: i64 = 5;
 pub(crate) const REMOTE_CONTROL_DISABLED_MESSAGE: &str =
     "Remote control is disabled for this app device";
 /// `RUNTIME_MODEL_CONFIG_METHODS`.
-const RUNTIME_MODEL_CONFIG_METHODS: [&str; 8] = [
+const RUNTIME_MODEL_CONFIG_METHODS: [&str; 9] = [
     "runtime.text.generate",
     "runtime.tasks.create",
     "runtime.tasks.send",
+    "runtime.tasks.compact",
     "runtime.tasks.rollback",
     "runtime.tasks.interrupt_and_send",
     "runtime.tasks.supervisor.set",
@@ -421,6 +422,29 @@ pub(super) async fn call_with_device_read(
     .map_err(|error| CallFailure::Rpc(*error))
 }
 
+/// Forward a scheduling hint received on an authenticated device session.
+/// Ordinary account Runtime requests cannot invoke this method.
+pub async fn relay_role_result_ready(
+    app: &RuntimeRequestServices<'_>,
+    user: i64,
+    sender: [&str; 2],
+    source_route: &str,
+    task: &str,
+    attempt: u64,
+) {
+    let Ok(route) = resolve_route(app, user, source_route).await else {
+        return;
+    };
+    let payload = json!({"taskId": task, "userId": user, "attempt": attempt, "sender": sender});
+    let method = runtime_rpc_policy::STAND_IN_ROLE_RESULT_READY_METHOD;
+    let Ok(mut request) = runtime_request_envelope(method, payload, user, &route.runtime_device_id)
+    else {
+        return;
+    };
+    request["appTaskAccessScope"] = json!("stand-in-role-result-ready");
+    let _ = call_runtime_method_envelope(app.transport, user, &route.socket_id, request, 3).await;
+}
+
 fn stand_in_owner_payload(method: &str, user_id: i64, payload: &Value) -> bool {
     match method {
         "runtime.stand_in.device_identity" => true,
@@ -610,7 +634,9 @@ fn runtime_request_envelope(
             task_id = Some(id);
         }
     }
-    let command_id = identifier(&payload, "commandId")
+    let client_command = identifier(&payload, "commandId");
+    let generated_command = client_command.is_none();
+    let command_id = client_command
         .unwrap_or_else(|| format!("remote-command-{}", super::runtime_request::uuid4()));
     payload["commandId"] = json!(command_id);
     Ok(json!({
@@ -618,6 +644,7 @@ fn runtime_request_envelope(
         "modelBinding":{
             "kind":"submitted_interface", "actorUserId":user_id, "deviceId":runtime_device_id,
             "taskId":task_id, "commandId":command_id, "modelConfig":config,
+            "generatedCommandId":generated_command,
         },
     }))
 }
@@ -953,15 +980,9 @@ async fn enforce_remote_runtime_proxy(
     user_id: i64,
     device_type: DeviceType,
     method: &str,
-    payload: Value,
+    mut payload: Value,
 ) -> Result<Value, ()> {
-    if !REMOTE_RUNTIME_DEVICE_TYPES.contains(&device_type)
-        || !RUNTIME_MODEL_CONFIG_METHODS.contains(&method)
-    {
-        return Ok(payload);
-    }
-    let mut next_payload = payload.clone();
-    if !next_payload_has_model_configs(&next_payload) {
+    if !needs_account_runtime_proxy(device_type, method, &payload) {
         return Ok(payload);
     }
     let proxy_url = app
@@ -969,14 +990,20 @@ async fn enforce_remote_runtime_proxy(
         .execution_proxy_url(app.mysql, i32::try_from(user_id).map_err(|_| ())?)
         .await
         .ok_or(())?;
-    apply_runtime_proxy(&mut next_payload, &proxy_url);
+    apply_runtime_proxy(&mut payload, &proxy_url);
     tracing::info!(
         user_id,
         method,
         configured = !proxy_url.is_empty(),
         "runtime RPC account proxy policy applied"
     );
-    Ok(next_payload)
+    Ok(payload)
+}
+
+fn needs_account_runtime_proxy(device_type: DeviceType, method: &str, payload: &Value) -> bool {
+    REMOTE_RUNTIME_DEVICE_TYPES.contains(&device_type)
+        && RUNTIME_MODEL_CONFIG_METHODS.contains(&method)
+        && next_payload_has_model_configs(payload)
 }
 
 /// `if not model_configs`: whether any model configuration is addressable.

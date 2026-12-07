@@ -439,8 +439,12 @@ export async function apply(ctx) {
                   body.input.catalog
                 )
           }
-          if (body.method === 'initializeObservation')
-            return initializeObservation(registry, body.providerId, body.input)
+          if (body.method === 'initializeObservation') {
+            // Dependency inventory uses the last registration received by the Executor.
+            if (registry.entries.get(body.providerId)?.provider.uses.length)
+              await publishHost(false, signal)
+            return initializeObservation(registry, body.providerId, body.input, { signal })
+          }
           if (body.method === 'collectCloudObservation') {
             if (
               !Number.isSafeInteger(body.input?.expectedOwnerId) ||

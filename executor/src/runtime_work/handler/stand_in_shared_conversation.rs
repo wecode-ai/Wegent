@@ -55,7 +55,7 @@ impl RuntimeWorkRpcHandler {
         reference: &SharedConversation<'_>,
     ) -> Result<AssistantShareSnapshot, AppIpcError> {
         let connection = self.require_runtime_connection()?;
-        if Self::connected_runtime_user(&connection).await? != user {
+        if self.connected_runtime_user(&connection).await? != user {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Share recipient must match the connected account",

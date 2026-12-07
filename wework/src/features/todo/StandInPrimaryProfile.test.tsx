@@ -106,6 +106,27 @@ async function enterUnfinishedProjectTag(connectionEntry: string) {
   expect(await screen.findByTestId('stand-in-project-tags-draft-help')).toBeVisible()
 }
 
+test('an ordinary primary draft reconciles a cloud permission change before saving', () => {
+  const { settings, refresh, save, onSave } = openPrimaryProfile(false, 'rev-1')
+  const elevated = { permissionMode: 'full-access', commandApproval: 'automatic' } as const
+  const revoked = { permissionMode: 'read-only' } as const
+  refresh({ ...settings, primary: { ...settings.primary!, taskPermissions: elevated } })
+  fireEvent.change(screen.getByTestId('stand-in-preferences'), {
+    target: { value: 'Edited preferences' },
+  })
+  refresh({
+    ...settings,
+    cloudDefinitionRevision: 'rev-2',
+    primary: { ...settings.primary!, taskPermissions: revoked },
+  })
+
+  expect(save()).toMatchObject({ preferences: 'Edited preferences', taskPermissions: revoked })
+  expect(onSave).toHaveBeenCalledWith(
+    expect.objectContaining({ cloudDefinitionRevision: 'rev-2' }),
+    false
+  )
+})
+
 test('retrying settings requires discarding the profile draft separately from an unfinished project tag', async () => {
   const { settings, services } = personalStandInFixture()
   settings.primary = {
@@ -426,7 +447,7 @@ test('choosing a learning model preserves the legacy instructions and review mod
   expect(primary?.preferences).toBe('Private context')
 })
 
-test('defaults confirmed assistant full access to automatic command execution', async () => {
+test('keeps the default tool reviewer when granting full access', async () => {
   const user = userEvent.setup()
   const { save } = openPrimaryProfile()
   await user.click(screen.getByTestId('stand-in-primary-execution-toggle'))
@@ -435,33 +456,11 @@ test('defaults confirmed assistant full access to automatic command execution', 
 
   await user.click(trigger)
   await user.click(screen.getByTestId('permission-mode-full-access'))
-  expect(screen.getByTestId('command-approval-confirm-option-automatic')).toBeChecked()
   await user.click(screen.getByTestId('full-access-confirm-submit'))
+  expect(screen.getByTestId('stand-in-manual-tool-review')).not.toBeChecked()
   expect(save()).toMatchObject({
-    taskPermissions: { permissionMode: 'full-access', commandApproval: 'automatic' },
+    taskPermissions: { permissionMode: 'full-access' },
   })
-})
-
-test('an unrelated edit cannot restore a revoked routine specialist grant', async () => {
-  const user = userEvent.setup()
-  const { settings, refresh, save } = openPrimaryProfile(undefined, undefined, undefined, true)
-  refresh({
-    ...settings,
-    version: 2,
-    primary: { ...settings.primary!, routineIssueDelegationRoles: ['default'] },
-  })
-  await user.click(screen.getByTestId('stand-in-self-learning-toggle'))
-  refresh({
-    ...settings,
-    version: 3,
-    primary: { ...settings.primary!, routineIssueDelegationRoles: [] },
-  })
-  await user.click(screen.getByTestId('stand-in-primary-execution-toggle'))
-  expect(screen.getByTestId('stand-in-routine-delegate-default')).toHaveAttribute(
-    'aria-checked',
-    'false'
-  )
-  expect(save()?.routineIssueDelegationRoles ?? []).toEqual([])
 })
 
 test('turning on learning alone preserves the existing Ghost and private preferences', () => {

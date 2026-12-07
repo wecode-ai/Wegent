@@ -297,10 +297,10 @@ impl RuntimeWorkRpcHandler {
         if let Some(id) = claim_id {
             state["claimId"] = json!(id);
         }
-        state["useSavedPermissions"] = json!(
-            StandInPermissionSource::from_queued_request(request)
-                != StandInPermissionSource::SourcePolicy
-        );
+        state["useSavedPermissions"] = match StandInPermissionSource::from_queued_request(request) {
+            StandInPermissionSource::OwnerTurn => Value::Bool(true),
+            source => source.queued_value().unwrap_or(Value::Bool(false)),
+        };
         turn.runtime = stage_request(request, &state)?;
         self.store
             .try_update_task(&turn.local_task_id, |link| {
@@ -500,7 +500,8 @@ impl RuntimeWorkRpcHandler {
             .extra
             .insert("runtime_command_input".into(), command_input);
         let previous = link.runtime_handle[STATE].clone();
-        let saved_permissions = state["useSavedPermissions"] == true;
+        let permission_source =
+            StandInPermissionSource::from_queued_value(state.get("useSavedPermissions"));
         let mut claimed = false;
         self.store
             .try_update_task(task, |link| {
@@ -523,11 +524,7 @@ impl RuntimeWorkRpcHandler {
         if let Err(error) = self
             .submit_continuation(
                 SpawnTurnRequest::new(task.into(), runtime, request),
-                if saved_permissions {
-                    StandInPermissionSource::SavedTask
-                } else {
-                    StandInPermissionSource::SourcePolicy
-                },
+                permission_source,
             )
             .await
         {

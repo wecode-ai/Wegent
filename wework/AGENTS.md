@@ -120,6 +120,7 @@ inside its own surface can stay without a menu entry.
 
 - Use the local `@/hooks/useTranslation` wrapper for new Wework code.
 - Add new copy to the appropriate Wework namespace in both `src/i18n/locales/en/` and `src/i18n/locales/zh-CN/`; register a new namespace in `src/i18n/index.ts`.
+- Translate application errors at the user-facing boundary. Prefer a stable error code or status and provide a localized, operation-specific message for an unknown failure. Describe what failed and what the user can do next. Keep diagnostic messages in the existing diagnostic views and logs.
 
 ## User-facing navigation documentation
 

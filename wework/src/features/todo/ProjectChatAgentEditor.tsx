@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { createAgentResourceSaveOperation } from '@/features/collaboration/agentResourceSaveOperation'
 import {
   AgentEnvironmentFields,
@@ -243,21 +244,15 @@ function ProjectChatAgentEditorContent({
   const loadingAgent = Boolean(agentResource && !agentSnapshot.settled)
   const skillLoadError =
     skillSnapshot.status === 'error'
-      ? skillSnapshot.error instanceof Error
-        ? skillSnapshot.error.message
-        : String(skillSnapshot.error)
+      ? formatOperationError(skillSnapshot.error, t('workbench.agent_creator_skills_load_failed'))
       : null
   const pluginLoadError =
     pluginSnapshot.status === 'error'
-      ? pluginSnapshot.error instanceof Error
-        ? pluginSnapshot.error.message
-        : t('workbench.agent_creator_plugins_load_failed', '加载插件失败')
+      ? formatOperationError(pluginSnapshot.error, t('workbench.agent_creator_plugins_load_failed'))
       : null
   const detailError =
     agentSnapshot.status === 'error'
-      ? agentSnapshot.error instanceof Error
-        ? agentSnapshot.error.message
-        : t('workbench.project_chat_agents_load_failed')
+      ? formatOperationError(agentSnapshot.error, t('workbench.agent_editor_load_failed'))
       : editing && agentSnapshot.settled && !detail
         ? t('workbench.project_chat_agent_unavailable')
         : null
@@ -645,9 +640,10 @@ function ProjectChatAgentEditorContent({
             {modelSnapshot.status === 'error' && (
               <div role="alert" className="text-sm text-destructive">
                 <p>
-                  {modelSnapshot.error instanceof Error
-                    ? modelSnapshot.error.message
-                    : t('workbench.agent_creator_models_load_failed', '加载模型失败')}
+                  {formatOperationError(
+                    modelSnapshot.error,
+                    t('workbench.agent_creator_models_load_failed')
+                  )}
                 </p>
                 <ControlButton
                   variant="unstyled"

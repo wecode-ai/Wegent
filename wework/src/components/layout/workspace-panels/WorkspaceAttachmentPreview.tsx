@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { useTranslation } from '@/hooks/useTranslation'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
 import type {
@@ -68,9 +69,7 @@ export function WorkspaceAttachmentPreview({
   const text = snapshot.data?.text ?? null
   const error =
     snapshot.status === 'error'
-      ? snapshot.error instanceof Error
-        ? snapshot.error.message
-        : String(snapshot.error)
+      ? formatOperationError(snapshot.error, t('workbench.workspace_file_preview_failed'))
       : file && failedImage === file
         ? t('image_preview.load_failed')
         : (snapshot.data?.downloadError ?? null)

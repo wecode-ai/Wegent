@@ -129,7 +129,7 @@ fn public_subscription(record: &Value) -> Value {
         "status":record["status"],"wait_for_event":record["wait_for_event"],"waiting_goal":!record["waiting_goal"].is_null(),
         "error_code":record["error_code"],"operation_id":record["operation_id"],
         "observed_events":record["observed_events"],"last_collected_at":record["last_collected_at"],
-        "observation_id":record["observation_id"],"refresh_pending":record["refresh_pending"]==true,"handled_events":record["handled_events"],"resource_events":record["resource_events"],"resource_states":record["resource_states"]})
+        "observation_id":record["observation_id"],"retry_pending":record["retry_pending"]==true,"refresh_pending":record["refresh_pending"]==true,"handled_events":record["handled_events"],"resource_events":record["resource_events"],"resource_states":record["resource_states"]})
 }
 
 fn mark_cloud_cancellation(record: &mut Value) {
@@ -355,7 +355,9 @@ impl RuntimeWorkRpcHandler {
         let Value::Object(operations) = projected["operations"].take() else {
             unreachable!("event subscription projection always contains operations");
         };
-        let subscriptions = Value::Array(operations.into_values().collect());
+        let subscriptions = Value::Array(
+            crate::runtime_work::response::task_connection_subscriptions(operations.values()),
+        );
         if let Some(task) = record["task_id"].as_str() {
             let mut changed = false;
             self.store.update_task_without_snapshot(task, |link| {
@@ -585,6 +587,7 @@ impl RuntimeWorkRpcHandler {
                             source.is_some_and(|source| {
                                 source["last_collected_at"] != record["last_collected_at"]
                                     || source["error_code"] != record["error_code"]
+                                    || source["retry_pending"] != record["retry_pending"]
                             })
                         })
                         .map(|(id, record)| (id.clone(), record.clone()))
@@ -803,6 +806,7 @@ impl RuntimeWorkRpcHandler {
                 .saturating_sub(record["initial_sequence"].as_u64().unwrap_or_default()));
             if record["error_code"] != "observation_history_gap" {
                 record["error_code"] = observation["error_code"].clone();
+                record["retry_pending"] = observation["retry_pending"].clone();
             }
             if !record["error_code"].is_null() && record["status"] == "armed" {
                 return self.save_event_subscription(id, &record);

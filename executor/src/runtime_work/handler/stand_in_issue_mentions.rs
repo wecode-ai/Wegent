@@ -341,6 +341,14 @@ impl RuntimeWorkRpcHandler {
             config["intakeRouted"] = json!(true);
             eligible.push(config);
         }
+        if !eligible.is_empty() {
+            let project_name = self
+                .stand_in_cloud_project_name(project, &payload["projectName"])
+                .await;
+            for config in &mut eligible {
+                config["projectName"] = project_name.clone();
+            }
+        }
         let binding = json!({"humanAssignmentId":format!("mention:{}",payload["commentId"].as_str().unwrap_or_default()),"triggerCommentId":payload["commentId"]});
         self.dispatch_cloud_stand_in_roles(
             &eligible.iter().collect::<Vec<_>>(),

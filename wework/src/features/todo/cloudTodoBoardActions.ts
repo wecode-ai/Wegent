@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import type { LocatedLoopItem } from './cloudTodoWorkspaceTypes'
 import { externalBoardColumnPageSize, toWeworkCloudProject } from './cloudTodoWorkspaceSupport'
 import type { ProjectBoardDrop } from '@wegent/collaboration/project-board/projectBoardDnd'
@@ -97,7 +98,7 @@ export function createCloudTodoBoardActions(data: CloudTodoWorkspaceData) {
       setItemTaskBindingsProjectKey(selectedProjectKey)
     } catch (error) {
       if (!workspaceSource.isCurrentBoard(selectedProject, boardParentId)) return
-      setBoardError(error instanceof Error ? error.message : t('todo.load_more_issues_failed'))
+      setBoardError(formatOperationError(error, t('todo.load_more_issues_failed')))
     } finally {
       if (workspaceSource.isCurrentBoard(selectedProject, boardParentId))
         setLocalExternalPageLoading(current => ({ ...current, [itemStatus]: false }))

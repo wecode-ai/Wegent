@@ -64,7 +64,7 @@ impl RuntimeWorkRpcHandler {
                 account.as_ref(),
             )
             .await?;
-        let configs: Vec<Value> = project_configs
+        let mut configs: Vec<Value> = project_configs
             .iter()
             .filter(|config| {
                 config["enabled"] == true
@@ -136,6 +136,13 @@ impl RuntimeWorkRpcHandler {
         {
             self.log_stand_in_decision(&context, &issue, "assignment_already_handled", json!({}));
             return Ok(());
+        }
+
+        let project_name = self
+            .stand_in_cloud_project_name(project, &payload["projectName"])
+            .await;
+        for config in &mut configs {
+            config["projectName"] = project_name.clone();
         }
 
         // Explicit assignments use the existing native dispatch lifecycle, including

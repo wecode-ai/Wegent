@@ -173,6 +173,18 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
     const method = init.method ?? 'GET'
     const startedAt = nowMs()
     const requestId = createRequestId('wework-http')
+    if (
+      (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true') &&
+      method === 'GET'
+    ) {
+      const board = /^\/v1\/cloud-projects\/([^/]+)\/board-snapshot$/.exec(endpoint)
+      if (board) {
+        console.info(
+          '[wework-board-read] ' +
+            JSON.stringify({ requestId, projectId: board[1], timestampMs: Date.now() })
+        )
+      }
+    }
     const logContext = {
       requestId,
       method,

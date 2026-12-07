@@ -2,7 +2,12 @@ import { waitForValue } from './wait.mjs'
 import assert from 'node:assert/strict'
 import { openStandInSettings } from './stand-in-profile-navigation.mjs'
 
-export async function verifyAssistantTeamCreation(control, rpc, settings, captureScreenshot) {
+export async function verifyAssistantTeamCreation(
+  control,
+  rpc,
+  settings,
+  { captureScreenshot, readPermissions }
+) {
   const userId = settings.userId
   const projectId = 'default-work-items'
   const select = id => `[data-testid="${id}"]`
@@ -36,7 +41,12 @@ export async function verifyAssistantTeamCreation(control, rpc, settings, captur
     await click('stand-in-advanced-open')
     await control.command(
       'waitFor',
-      `${mode}:is([aria-label*="完整访问"][aria-label*="人工确认高危命令"], [aria-label*="Full access"][aria-label*="Confirm risky commands manually"])`,
+      `${mode}:is([aria-label*="完整访问"], [aria-label*="Full access"])`,
+      { visible: true, timeoutMs: 5000 }
+    )
+    await control.command(
+      'waitFor',
+      `${select('stand-in-manual-tool-review')}[aria-checked="false"]`,
       { visible: true, timeoutMs: 5000 }
     )
     await click('stand-in-back')
@@ -67,7 +77,9 @@ export async function verifyAssistantTeamCreation(control, rpc, settings, captur
     const added = (await read()).filter(role => !previous.has(role.id))
     assert.equal(added.length, 1)
     assert.equal(added[0].name, name)
-    assert.equal(added[0].taskPermissions?.permissionMode, 'full-access')
+    const permissions = await readPermissions(added[0].id)
+    assert.equal(permissions?.permissionMode, 'full-access')
+    assert.notEqual(permissions.commandApproval, 'manual')
     return added[0]
   }
 

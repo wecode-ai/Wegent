@@ -21,6 +21,7 @@ import {
 } from './ComposerTextarea'
 import { ProjectWorkBar } from './ProjectWorkBar'
 import type { QuickPhrase } from '@/desktop/appPreferences'
+import type { QuickPhraseGroup } from '@wegent/chat-core/composer-quick-phrases'
 import type { CloudProject } from '@/api/deliveries'
 import { resolveStoredWorkspacePaths } from '@/lib/workspace-path-transfer'
 import { mergePopoutWorkspaceProjects } from '@/features/workbench/popoutWorkspaceContext'
@@ -32,7 +33,10 @@ import {
   type ComposerExternalMentionCandidate,
   type ComposerFollowUpBehavior,
 } from './composerTextareaTypes'
-import type { ModelSelectorCloseReason } from '@wegent/collaboration/controls/model-selector-types'
+import type {
+  ModelSelectorCloseReason,
+  ParallelModelSelection,
+} from '@wegent/collaboration/controls/model-selector-types'
 import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
 import { applyWorkspacePathTransfer } from './composerPathTransfer'
 import { applyQuickPhrase } from '@wegent/collaboration/composer/applyQuickPhrase'
@@ -73,6 +77,7 @@ interface ProjectChatComposerProps {
   activeModel?: UnifiedModel | null
   selectedModelOptions: ModelOptions
   permissionControls?: ComposerPermissionControls | null
+  parallelSelection?: ParallelModelSelection
   modelSelectorOpenSignal?: number
   onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
   isModelSelectionReady: boolean
@@ -114,6 +119,7 @@ interface ProjectChatComposerProps {
   onListLocalApps?: () => Promise<LocalDeviceApp[]>
   projectWork?: ProjectWorkControls
   projectPhrases?: QuickPhrase[]
+  onSelectQuickPhraseGroup?: (group: QuickPhraseGroup) => void
   showProjectWorkBar?: boolean
   projectWorkBar?: ReactNode
   showModelSelector?: boolean
@@ -126,9 +132,11 @@ interface ProjectChatComposerProps {
   alwaysShowComposerToolbar?: boolean
   inputLeadingContext?: ReactNode
   contextHeader?: ReactNode
+  allowContextHeaderCollapse?: boolean
   /** Called when Backspace is pressed on an empty composer (e.g. dismiss Plugin Creator). */
   onDismissInputLeadingContext?: () => void
   toolbarLeadingContext?: ReactNode
+  messageSequenceAction?: ReactNode
   projectWorkBarMiddleContext?: ReactNode
   projectWorkBarTrailingContext?: ReactNode
   projectWorkBarEndContext?: ReactNode
@@ -167,6 +175,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       activeModel,
       selectedModelOptions,
       permissionControls,
+      parallelSelection,
       modelSelectorOpenSignal,
       onModelSelectorOpenChange,
       isModelSelectionReady,
@@ -208,6 +217,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       onListLocalApps,
       projectWork,
       projectPhrases,
+      onSelectQuickPhraseGroup,
       showProjectWorkBar = true,
       showExecutionTools = true,
       showModelSelector,
@@ -219,8 +229,10 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       alwaysShowComposerToolbar = false,
       inputLeadingContext,
       contextHeader,
+      allowContextHeaderCollapse,
       onDismissInputLeadingContext,
       toolbarLeadingContext,
+      messageSequenceAction,
       projectWorkBarMiddleContext,
       projectWorkBar,
       projectWorkBarTrailingContext,
@@ -336,6 +348,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
           onConfigureSupervisor={onConfigureSupervisor}
           inputLeadingContext={inputLeadingContext}
           contextHeader={contextHeader}
+          allowContextHeaderCollapse={allowContextHeaderCollapse}
           onDismissInputLeadingContext={onDismissInputLeadingContext}
           hasToolbarLeadingContext={Boolean(toolbarLeadingContext)}
           planModeActive={planModeActive}
@@ -451,6 +464,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               selectedModel={selectedModel}
               activeModel={activeModel}
               selectedModelOptions={selectedModelOptions}
+              parallelSelection={parallelSelection}
               modelSelectorOpenSignal={modelSelector.openSignal}
               onModelSelectorOpenChange={modelSelector.onOpenChange}
               isModelSelectionReady={isModelSelectionReady}
@@ -487,6 +501,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
                   : undefined
               }
               onQuickPhraseSelect={handleQuickPhraseSelect}
+              onSelectQuickPhraseGroup={onSelectQuickPhraseGroup}
               projectPhrases={projectPhrases}
               onSubmit={toolbarProps.onSubmit}
               sendKey={sendKey}
@@ -494,6 +509,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               leadingContext={
                 <>
                   {toolbarLeadingContext}
+                  {messageSequenceAction}
                   <div ref={setPredictionStatusTarget} className="empty:hidden" />
                 </>
               }

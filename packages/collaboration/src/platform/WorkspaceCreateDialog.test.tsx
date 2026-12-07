@@ -11,6 +11,7 @@ const messages = {
   createWorkspace: 'Create cloud space',
   creatingWorkspace: 'Creating…',
   createWorkspaceFailed: 'Failed to create cloud space. Please try again.',
+  createWorkspaceInvalid: 'Check the group name, description, and owner, then try again.',
   cloudStorageNotice: 'Stored in the cloud',
   name: 'Name',
   description: 'Description',
@@ -165,7 +166,7 @@ describe('WorkspaceCreateDialog', () => {
     await render(vi.fn().mockRejectedValue(new Error('Invalid workspace')))
     await change('collaboration-workspace-name-input', 'New space')
     await click('collaboration-workspace-create-confirm')
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe('Invalid workspace')
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(messages.createWorkspaceFailed)
 
     await change(field, value)
 
@@ -173,8 +174,9 @@ describe('WorkspaceCreateDialog', () => {
   })
 
   it.each([
-    [new Error('Workspace could not be created'), 'Workspace could not be created'],
+    [new Error('Workspace could not be created'), messages.createWorkspaceFailed],
     [null, messages.createWorkspaceFailed],
+    [Object.assign(new Error('Request parameter validation failed'), { status: 422 }), messages.createWorkspaceInvalid],
   ])(
     'retains input after failure and allows a successful retry (%s)',
     async (failure, expectedError) => {

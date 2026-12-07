@@ -378,6 +378,10 @@ fn collection_backoff_preserves_the_cursor_and_manual_refresh_recovers_suspended
         input
     };
     run(&mut state, fail(&first, Some(30_000)), 2);
+    assert_eq!(
+        state::observation_projection(&state["observations"][observation_id.as_str().unwrap()])["retryPending"],
+        true
+    );
     assert!(run(&mut state, json!({"action":"claim"}), 30_001)["lease"].is_null());
     let second = run(&mut state, json!({"action":"claim"}), 30_002);
     assert_eq!(second["observation"]["checkpoint"], json!({"cursor":0}));
@@ -385,6 +389,10 @@ fn collection_backoff_preserves_the_cursor_and_manual_refresh_recovers_suspended
     assert!(run(&mut state, json!({"action":"claim"}), 90_002)["lease"].is_null());
     let third = run(&mut state, json!({"action":"claim"}), 90_003);
     run(&mut state, fail(&third, None), 90_004);
+    assert_eq!(
+        state::observation_projection(&state["observations"][observation_id.as_str().unwrap()])["retryPending"],
+        false
+    );
     assert!(run(&mut state, json!({"action":"claim"}), 9_000_000)["lease"].is_null());
     run(
         &mut state,

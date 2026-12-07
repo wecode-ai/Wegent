@@ -5,6 +5,7 @@ export const E2E_EMBEDDING_DIMENSIONS = 32
 
 type EmbeddingBarrier = {
   parties: number
+  hold: boolean
   waiting: Map<string, { release: () => void; fail: () => void }>
   peakPending: number
   arrivals: number
@@ -40,7 +41,7 @@ async function waitForEmbeddingPeers(model: string, inputs: string[]): Promise<v
       fail,
     })
     barrier.peakPending = Math.max(barrier.peakPending, barrier.waiting.size)
-    if (barrier.waiting.size === barrier.parties) {
+    if (!barrier.hold && barrier.waiting.size === barrier.parties) {
       barrier.released = true
       for (const pending of barrier.waiting.values()) pending.release()
       barrier.waiting.clear()
@@ -55,7 +56,7 @@ export async function handleEmbeddingRequest(
   body: string
 ): Promise<boolean> {
   if (request.url === '/embedding-control/barrier' && request.method === 'POST') {
-    const { model, action } = JSON.parse(body)
+    const { model, action, hold } = JSON.parse(body)
     if (typeof model !== 'string' || !model) {
       response.writeHead(400).end('A dedicated model name is required')
       return true
@@ -63,12 +64,20 @@ export async function handleEmbeddingRequest(
     if (action === 'arm') {
       barriers.set(model, {
         parties: 4,
+        hold: hold === true,
         waiting: new Map(),
         peakPending: 0,
         arrivals: 0,
         released: false,
         timedOut: false,
       })
+    } else if (action === 'release') {
+      const barrier = barriers.get(model)
+      if (barrier && !barrier.timedOut) {
+        barrier.released = true
+        for (const pending of barrier.waiting.values()) pending.release()
+        barrier.waiting.clear()
+      }
     } else if (action === 'clear') {
       barriers.delete(model)
     } else if (action !== 'status') {

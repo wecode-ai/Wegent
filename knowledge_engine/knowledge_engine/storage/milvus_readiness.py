@@ -15,6 +15,8 @@ from pymilvus.client.utils import check_status
 from pymilvus.exceptions import MilvusException
 from pymilvus.grpc_gen import milvus_pb2
 
+from knowledge_engine.storage.cleanup_timeout import remaining_cleanup_seconds
+
 logger = logging.getLogger(__name__)
 
 INDEX_READINESS_TIMEOUT_SECONDS = 5.0
@@ -58,7 +60,8 @@ def load_for_document_cleanup(client: MilvusClient, collection_name: str) -> Non
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise last_error
-        return remaining
+        cleanup_remaining = remaining_cleanup_seconds()
+        return min(remaining, cleanup_remaining or remaining)
 
     # Public synchronous SDK methods reuse timeout across RPCs and retries.
     # Reuse the authenticated channel, but issue single RPCs under our deadline.

@@ -4,7 +4,16 @@ import {
   type GuidanceWorkbenchMessage,
   type QueuedWorkbenchMessage,
 } from '@wegent/chat-core/conversation-queue'
-import { CornerDownRight, GripVertical, MoreHorizontal, Pencil, Trash2, Zap } from 'lucide-react'
+import {
+  ArrowDown,
+  ArrowUp,
+  CornerDownRight,
+  GripVertical,
+  MoreHorizontal,
+  Pencil,
+  Trash2,
+  Zap,
+} from 'lucide-react'
 import { useMemo } from 'react'
 import { ActionMenu } from '../controls/ActionMenu'
 import { controlActionDensity, controlIconActionDensity } from '../controls/recipes'
@@ -16,12 +25,19 @@ export interface ConversationQueuePanelProps {
   queuedMessages: QueuedWorkbenchMessage[]
   guidanceMessages: GuidanceWorkbenchMessage[]
   onCancelQueuedMessage?: (id: string) => void
+  canCancelQueuedMessage?: (id: string) => boolean
   onForceStartQueuedMessage?: (id: string) => void
   onSendQueuedAsGuidance?: (id: string) => void
   onInterruptAndSendQueuedMessage?: (id: string) => void
   onEditQueuedMessage?: (id: string) => void
+  canEditQueuedMessage?: (id: string) => boolean
   onReorderQueuedMessages?: (sourceId: string, targetId: string) => void
+  canDragQueuedMessage?: (id: string) => boolean
+  canExpediteQueuedMessage?: (id: string) => boolean
   queuePaused?: boolean
+  preserveQueueOrder?: boolean
+  resumeQueueLabel?: string
+  getQueueMoveActions?: (id: string) => { up?: () => void; down?: () => void }
   onResumeQueue?: () => void
   onCancelGuidanceMessage?: (id: string) => void
 }
@@ -31,12 +47,19 @@ export function ConversationQueuePanel({
   queuedMessages,
   guidanceMessages,
   onCancelQueuedMessage,
+  canCancelQueuedMessage,
   onForceStartQueuedMessage,
   onSendQueuedAsGuidance,
   onInterruptAndSendQueuedMessage,
   onEditQueuedMessage,
+  canEditQueuedMessage,
   onReorderQueuedMessages,
+  canDragQueuedMessage,
+  canExpediteQueuedMessage,
   queuePaused = false,
+  preserveQueueOrder = false,
+  resumeQueueLabel,
+  getQueueMoveActions,
   onResumeQueue,
   onCancelGuidanceMessage,
 }: ConversationQueuePanelProps) {
@@ -45,16 +68,24 @@ export function ConversationQueuePanel({
     [queuedMessages]
   )
   const queuedMessageIds = useMemo(
-    () => visibleQueuedMessages.filter(canReorderQueuedMessage).map(message => message.id),
-    [visibleQueuedMessages]
+    () =>
+      visibleQueuedMessages
+        .filter(
+          message =>
+            canReorderQueuedMessage(message) && canDragQueuedMessage?.(message.id) !== false
+        )
+        .map(message => message.id),
+    [visibleQueuedMessages, canDragQueuedMessage]
   )
   const displayedQueuedMessages = useMemo(
     () =>
-      [...visibleQueuedMessages].sort(
-        (left, right) =>
-          queuedMessageDisplayPriority(left.status) - queuedMessageDisplayPriority(right.status)
-      ),
-    [visibleQueuedMessages]
+      preserveQueueOrder
+        ? visibleQueuedMessages
+        : [...visibleQueuedMessages].sort(
+            (left, right) =>
+              queuedMessageDisplayPriority(left.status) - queuedMessageDisplayPriority(right.status)
+          ),
+    [visibleQueuedMessages, preserveQueueOrder]
   )
   if (visibleQueuedMessages.length === 0 && guidanceMessages.length === 0) {
     return null
@@ -80,11 +111,10 @@ export function ConversationQueuePanel({
         {state => {
           const draft = state.moving?.order ?? state.value
           const byId = new Map(displayedQueuedMessages.map(message => [message.id, message]))
+          const reorderable = new Set(queuedMessageIds)
           let next = 0
           const renderedMessages = displayedQueuedMessages
-            .map(message =>
-              queuedMessageIds.includes(message.id) ? byId.get(draft[next++]) : message
-            )
+            .map(message => (reorderable.has(message.id) ? byId.get(draft[next++]) : message))
             .filter((message): message is (typeof displayedQueuedMessages)[number] =>
               Boolean(message)
             )
@@ -101,7 +131,7 @@ export function ConversationQueuePanel({
                     disabled={!onResumeQueue}
                     className={`${controlActionDensity.dense} rounded-lg px-2 text-xs text-text-secondary hover:bg-muted hover:text-text-primary`}
                   >
-                    {t('conversation.queue.resume')}
+                    {resumeQueueLabel ?? t('conversation.queue.resume')}
                   </ControlButton>
                 </div>
               )}
@@ -131,16 +161,33 @@ export function ConversationQueuePanel({
                   runtimeQueued={message.runtimeQueued}
                   runtimeQueuePosition={message.runtimeQueuePosition}
                   mode="queue"
-                  onForceStart={onForceStartQueuedMessage}
-                  onGuide={onSendQueuedAsGuidance}
-                  onInterrupt={onInterruptAndSendQueuedMessage}
-                  onEdit={onEditQueuedMessage}
+                  onForceStart={message.sequenceTransfer ? undefined : onForceStartQueuedMessage}
+                  onGuide={
+                    canExpediteQueuedMessage?.(message.id) === false
+                      ? undefined
+                      : onSendQueuedAsGuidance
+                  }
+                  onInterrupt={
+                    canExpediteQueuedMessage?.(message.id) === false
+                      ? undefined
+                      : onInterruptAndSendQueuedMessage
+                  }
+                  onEdit={
+                    message.sequenceTransfer || canEditQueuedMessage?.(message.id) === false
+                      ? undefined
+                      : onEditQueuedMessage
+                  }
+                  moves={getQueueMoveActions?.(message.id)}
                   canReorder={
-                    canReorderQueuedMessage(message) &&
+                    reorderable.has(message.id) &&
                     queuedMessageIds.length > 1 &&
                     Boolean(onReorderQueuedMessages)
                   }
-                  onCancel={onCancelQueuedMessage}
+                  onCancel={
+                    message.sequenceTransfer || canCancelQueuedMessage?.(message.id) === false
+                      ? undefined
+                      : onCancelQueuedMessage
+                  }
                 />
               ))}
             </div>
@@ -171,6 +218,7 @@ interface QueueRowProps {
   onForceStart?: (id: string) => void
   onGuide?: (id: string) => void
   onEdit?: (id: string) => void
+  moves?: { up?: () => void; down?: () => void }
   onInterrupt?: (id: string) => void
   canReorder?: boolean
   onCancel?: (id: string) => void
@@ -190,6 +238,7 @@ function QueueRow({
   onForceStart,
   onGuide,
   onEdit,
+  moves,
   onInterrupt,
   canReorder = false,
   onCancel,
@@ -305,7 +354,7 @@ function QueueRow({
             {runtimeQueued && <span>{t('common.cancel')}</span>}
           </ControlButton>
         )}
-        {mode === 'queue' && !runtimeQueued && !isBusy && onEdit && (
+        {mode === 'queue' && !runtimeQueued && !isBusy && (onEdit || moves?.up || moves?.down) && (
           <ActionMenu
             density="dense"
             ariaLabel={t('conversation.queue.more')}
@@ -313,12 +362,36 @@ function QueueRow({
             icon={MoreHorizontal}
             triggerClassName="inline-flex items-center justify-center rounded-lg text-text-muted hover:bg-muted hover:text-text-secondary"
             items={[
-              {
-                label: t('conversation.queue.edit'),
-                icon: Pencil,
-                testId: `queue-edit-button-${id}`,
-                onSelect: () => onEdit?.(id),
-              },
+              ...(onEdit
+                ? [
+                    {
+                      label: t('conversation.queue.edit'),
+                      icon: Pencil,
+                      testId: `queue-edit-button-${id}`,
+                      onSelect: () => onEdit(id),
+                    },
+                  ]
+                : []),
+              ...(moves?.up
+                ? [
+                    {
+                      label: t('workbench.move_up', '上移'),
+                      icon: ArrowUp,
+                      testId: `queue-move-up-${id}`,
+                      onSelect: moves.up,
+                    },
+                  ]
+                : []),
+              ...(moves?.down
+                ? [
+                    {
+                      label: t('workbench.move_down', '下移'),
+                      icon: ArrowDown,
+                      testId: `queue-move-down-${id}`,
+                      onSelect: moves.down,
+                    },
+                  ]
+                : []),
             ]}
           />
         )}

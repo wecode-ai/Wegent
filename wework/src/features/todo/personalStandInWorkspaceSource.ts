@@ -7,7 +7,7 @@ import { reportStandInError } from '@/lib/stand-in-error-message'
 interface RoleLocation {
   deviceId: string
   roleId?: string
-  settings?: boolean
+  settingsRequestKey?: string
 }
 interface WorkspaceObservation {
   api: SharedWorkspaceApi | null
@@ -137,9 +137,10 @@ export function createPersonalStandInWorkspaceSource() {
         })
       }
     },
-    selectLocation(deviceId: string, roleId?: string, settings?: boolean) {
+    selectLocation(deviceId: string, roleId?: string, openSettings?: boolean) {
       if (!observation || !listeners.size) return
-      publish({ roleLocation: { deviceId, roleId, settings } })
+      const settingsRequestKey = openSettings ? crypto.randomUUID() : undefined
+      publish({ roleLocation: { deviceId, roleId, settingsRequestKey } })
     },
     reloadProjects: () => {
       void loadProjects()

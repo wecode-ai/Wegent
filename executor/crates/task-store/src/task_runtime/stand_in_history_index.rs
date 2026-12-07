@@ -1,8 +1,7 @@
 //! Indexed retention facts are recorded with new writes; legacy payloads are not backfilled.
 use super::*;
 
-pub(super) fn schema_is_current(connection: &Connection) -> Result<bool, rusqlite::Error> {
-    let sql = "SELECT count(*) = 17 FROM sqlite_master WHERE
+pub(super) const SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 17 FROM sqlite_master WHERE
          (type='table' AND name IN ('stand_in_history','stand_in_history_refs','stand_in_retention_cursor'))
          OR (type='index' AND name IN (
            'ix_stand_in_history_status','ix_stand_in_history_batch',
@@ -11,8 +10,11 @@ pub(super) fn schema_is_current(connection: &Connection) -> Result<bool, rusqlit
            'ix_loop_items_loop_item_id','ix_loop_items_delivery_id','ix_stand_in_live_work',
            'ix_stand_in_recent_actions','ix_stand_in_recent_suggestions',
            'ix_stand_in_work_messages','ix_stand_in_pending_messages','ix_stand_in_sending_work'))";
+
+#[cfg(test)]
+pub(super) fn schema_is_current(connection: &Connection) -> Result<bool, rusqlite::Error> {
     connection
-        .prepare_cached(sql)?
+        .prepare_cached(SCHEMA_IS_CURRENT_SQL)?
         .query_row([], |row| row.get(0))
 }
 

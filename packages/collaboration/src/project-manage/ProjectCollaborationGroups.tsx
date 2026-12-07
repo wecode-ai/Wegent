@@ -15,7 +15,6 @@ import { readTemplateAgents, templateRoutingResolver } from '../templates/agents
 import { applyProjectTemplate } from '../templates/projectConfiguration'
 import { templateMessages } from '../templates/messages'
 import { createCollaborationTranslator } from '../i18n'
-import { requestFailureMessage } from '../controls/requestFailure'
 import {
   useProjectSettingsRefresh,
   ProjectSettingsRefreshFeedback,
@@ -99,22 +98,12 @@ function ScopedProjectCollaborationGroups({
     membersResource.getSnapshot
   )
   const availableMembers = memberSnapshot.data ?? initialMembers
-  const membersError =
-    memberSnapshot.status === 'error'
-      ? String(
-          memberSnapshot.error instanceof Error
-            ? memberSnapshot.error.message
-            : memberSnapshot.error
-        )
-      : null
+  const membersFailed = memberSnapshot.status === 'error'
   const groups = collection.data?.groups ?? []
   const workspaceGroups = collection.data?.workspaceGroups ?? []
   const collectionState =
     collection.status === 'ready' ? 'ready' : collection.status === 'error' ? 'error' : 'loading'
-  const groupsError =
-    collection.status === 'error'
-      ? String(collection.error instanceof Error ? collection.error.message : collection.error)
-      : null
+  const groupsFailed = collection.status === 'error'
   const [agentCatalog, setAgentCatalog] = useState({
     data: collection.data,
     source: agents,
@@ -234,13 +223,10 @@ function ScopedProjectCollaborationGroups({
         testId="project-groups-refresh"
         translate={translate}
       />
-      {groupsError ? (
+      {groupsFailed ? (
         <div className="collaboration-alert" role="alert" data-testid="project-groups-load-error">
           {locale === 'zh-CN' ? '加载协作小组失败：' : 'Failed to load collaboration groups: '}
-          {requestFailureMessage(
-            groupsError,
-            translate('todo.settings_connection_failed', '无法连接服务，请检查连接后重试。')
-          )}
+          {translate('todo.settings_connection_failed', '无法连接服务，请检查连接后重试。')}
           <ControlButton variant="unstyled"
             type="button"
             className="collaboration-link-button"
@@ -251,13 +237,10 @@ function ScopedProjectCollaborationGroups({
           </ControlButton>
         </div>
       ) : null}
-      {membersError ? (
+      {membersFailed ? (
         <div className="collaboration-alert" role="alert" data-testid="project-group-members-error">
           {locale === 'zh-CN' ? '加载项目成员失败：' : 'Failed to load project members: '}
-          {requestFailureMessage(
-            membersError,
-            translate('todo.settings_connection_failed', '无法连接服务，请检查连接后重试。')
-          )}
+          {translate('todo.settings_connection_failed', '无法连接服务，请检查连接后重试。')}
           <ControlButton variant="unstyled"
             className="collaboration-link-button"
             data-testid="project-group-members-retry"

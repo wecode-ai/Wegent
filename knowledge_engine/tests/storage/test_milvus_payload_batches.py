@@ -19,7 +19,10 @@ from knowledge_engine.storage.milvus_backend import (
     LazyAsyncMilvusVectorStore,
     MilvusBackend,
 )
-from knowledge_engine.storage.milvus_batching import MilvusRowTooLargeError
+from knowledge_engine.storage.milvus_batching import (
+    MilvusRowTooLargeError,
+    MilvusWriteClient,
+)
 
 
 class MilvusBoundary:
@@ -440,6 +443,37 @@ def test_schema_error_remaining_after_refresh_is_not_hidden_or_retried(
         create().add(nodes(1, text="short"))
     assert boundary.schema_refreshes == 1
     assert not boundary.calls
+
+
+@pytest.mark.parametrize("requested", [None, 4.0])
+def test_milvus_schema_refresh_and_insert_share_the_request_timeout(requested):
+    client = MagicMock()
+    connection = client._get_connection.return_value
+    encoded = MagicMock()
+    encoded.ByteSize.return_value = 64
+    connection._prepare_row_insert_request.side_effect = [
+        DataNotMatchException(),
+        encoded,
+    ]
+    client.insert.return_value = {"insert_count": 1, "ids": ["1"]}
+    writer = MilvusWriteClient(
+        client,
+        max_batch_bytes=1024,
+        batch_headroom_bytes=0,
+        max_rows=10,
+        request_timeout=20.0,
+    )
+
+    assert (
+        writer.insert("chunks", [{"id": "1"}], timeout=requested)["insert_count"] == 1
+    )
+
+    expected = requested or 20.0
+    assert connection.update_schema.call_args.args[1] == expected
+    assert (
+        connection._prepare_row_insert_request.call_args.kwargs["timeout"] == expected
+    )
+    assert client.insert.call_args.kwargs["timeout"] == expected
 
 
 def test_single_oversized_parent_does_not_delete_previous_parent_set(monkeypatch):

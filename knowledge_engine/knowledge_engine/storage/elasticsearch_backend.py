@@ -20,7 +20,7 @@ from elasticsearch.helpers.vectorstore._async.strategies import (
     AsyncBM25Strategy,
     AsyncDenseVectorStrategy,
 )
-from llama_index.core import StorageContext, VectorStoreIndex
+from llama_index.core import StorageContext
 from llama_index.core.schema import BaseNode
 from llama_index.core.vector_stores import ExactMatchFilter, MetadataFilters
 from llama_index.core.vector_stores.types import (
@@ -39,10 +39,15 @@ from knowledge_engine.retrieval.search_hints import (
     resolve_search_queries,
 )
 from knowledge_engine.storage.base import BaseStorageBackend
+from knowledge_engine.storage.base import CheckedVectorStoreIndex as VectorStoreIndex
 from knowledge_engine.storage.capabilities import STORAGE_BACKEND_SPECS
 from knowledge_engine.storage.chunk_metadata import ChunkMetadata
 from knowledge_engine.storage.elasticsearch_cleanup import delete_matching_chunks
 from knowledge_engine.storage.elasticsearch_clients import managed_es_client
+from knowledge_engine.storage.index_writes import (
+    check_index_write,
+    index_write_guarded,
+)
 from shared.event_reporting.operations import storage_fact
 from shared.knowledge_contracts import RetrievalScope
 from shared.telemetry.decorators import add_span_event
@@ -171,6 +176,7 @@ class ElasticsearchBackend(BaseStorageBackend):
                 storage_context=storage_context,
                 embed_model=embed_model,
                 show_progress=True,
+                **({"insert_batch_size": 64} if index_write_guarded() else {}),
             )
 
             add_span_event(
@@ -845,7 +851,11 @@ class ElasticsearchBackend(BaseStorageBackend):
         with managed_es_client(Elasticsearch(self.url, **self.es_kwargs)) as es_client:
             doc_ref = parent_nodes[0].metadata.get("doc_ref")
 
-            if es_client.indices.exists(index=index_name) and doc_ref:
+            if (
+                not index_write_guarded()
+                and es_client.indices.exists(index=index_name)
+                and doc_ref
+            ):
                 self.delete_parent_nodes(
                     knowledge_id=knowledge_id,
                     doc_ref=doc_ref,
@@ -870,7 +880,12 @@ class ElasticsearchBackend(BaseStorageBackend):
                 for node in parent_nodes
             ]
 
-            helpers.bulk(es_client, actions, refresh="wait_for")
+            batch_size = 64 if index_write_guarded() else len(actions)
+            for start in range(0, len(actions), batch_size):
+                check_index_write()
+                helpers.bulk(
+                    es_client, actions[start : start + batch_size], refresh="wait_for"
+                )
 
             return {"stored_count": len(parent_nodes)}
 
