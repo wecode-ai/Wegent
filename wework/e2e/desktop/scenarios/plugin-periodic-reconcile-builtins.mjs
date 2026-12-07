@@ -518,6 +518,8 @@ export function pluginRequestDrained(entry, completion, deviceRecordId) {
 
 export async function retireBuiltinRuntime(target, completion, stop) {
   const remote = pausePluginRequests(target.proxy)
+  const deliveryWasPaused = target.proxy.paused
+  const socketsWereDisconnected = target.proxy.webSocketsDisconnected
   try {
     await until(
       async () => {
@@ -530,8 +532,20 @@ export async function retireBuiltinRuntime(target, completion, stop) {
       'Forwarded builtin work has no matched Backend completion; the Runtime cannot be retired before publication',
       30_000
     )
+    // Freeze incoming Socket.IO work while already delivered batches can still ACK.
+    target.proxy.pauseDeviceDelivery(true)
     await stop()
+    // A paused upstream can remain half-open after the Runtime exits.
+    target.proxy.disconnectWebSockets(true)
+    await until(
+      () => target.proxy.websockets.size,
+      count => count === 0,
+      'The retired Runtime socket must close before downstream delivery resumes',
+      10_000
+    )
   } finally {
+    target.proxy.disconnectWebSockets(socketsWereDisconnected)
+    target.proxy.pauseDeviceDelivery(deliveryWasPaused)
     remote.restore()
   }
 }
