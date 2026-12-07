@@ -233,6 +233,7 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
     "fetch_url",
     "fetch_optional_asset",
     "verify_archive_checksum",
+    "install_owner_pid",
     "acquire_install_lock",
     "release_install_lock",
     "install_runtime_archive",
@@ -788,6 +789,77 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
       true,
       `Concurrent installers left mixed components: bin=${finalBin} dws=${finalDws} runtime=${finalRuntime}`,
     );
+    assert.equal(existsSync(join(concurrentDir, ".install.lock")), false);
+
+    // An active lock held by another live process must block concurrent mutation until timeout.
+    const lockContention = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+        set -euo pipefail
+        BINARY_NAME=wegent-executor
+        INSTALL_DIR="$TEST_INSTALL_DIR"
+        WEGENT_INSTALL_LOCK_TIMEOUT_SECONDS=1
+        print_info() { :; }
+        print_success() { :; }
+        print_warning() { :; }
+        print_error() { printf '%s\\n' "$*" >&2; }
+        ${installFunctions}
+        sleep 5 &
+        holder_pid=$!
+        trap 'kill "$holder_pid" 2>/dev/null || true' EXIT
+        mkdir -p "$INSTALL_DIR/.install.lock"
+        printf '%s\\n' "$holder_pid" > "$INSTALL_DIR/.install.lock/pid"
+        printf '%s\\n' "external-holder" > "$INSTALL_DIR/.install.lock/owner"
+        install_runtime_archive "$TEST_ARCHIVE_B"
+      `,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          TEST_INSTALL_DIR: concurrentDir,
+          TEST_ARCHIVE_B: rollbackArchive,
+        },
+      },
+    );
+    assert.notEqual(lockContention.status, 0);
+    assert.match(lockContention.stderr, /installation is already in progress/);
+    assert.equal(existsSync(join(concurrentDir, ".install.lock")), true);
+
+    // A stale lock whose recorded PID is dead must be reclaimed atomically.
+    const staleReclaim = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+        set -euo pipefail
+        BINARY_NAME=wegent-executor
+        INSTALL_DIR="$TEST_INSTALL_DIR"
+        print_info() { :; }
+        print_success() { :; }
+        print_warning() { :; }
+        print_error() { printf '%s\\n' "$*" >&2; }
+        ${installFunctions}
+        true &
+        dead_pid=$!
+        wait "$dead_pid"
+        printf '%s\\n' "$dead_pid" > "$INSTALL_DIR/.install.lock/pid"
+        install_runtime_archive "$TEST_ARCHIVE_A"
+      `,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          TEST_INSTALL_DIR: concurrentDir,
+          TEST_ARCHIVE_A: archivePath,
+        },
+      },
+    );
+    assert.equal(staleReclaim.status, 0, staleReclaim.stderr);
+    assert.match(readFileSync(join(concurrentDir, "wegent-executor"), "utf8"), /2\.0\.39/);
     assert.equal(existsSync(join(concurrentDir, ".install.lock")), false);
   } finally {
     rmSync(workDir, { recursive: true, force: true });

@@ -721,10 +721,22 @@ verify_archive_checksum() {
     print_success "Verified SHA-256 checksum"
 }
 
+install_owner_pid() {
+    if [[ -n "${BASHPID:-}" ]]; then
+        printf '%s' "$BASHPID"
+    else
+        sh -c 'echo "$PPID"'
+    fi
+}
+
 acquire_install_lock() {
     local lock_dir="${INSTALL_DIR}/.install.lock"
     local timeout_seconds="${WEGENT_INSTALL_LOCK_TIMEOUT_SECONDS:-30}"
-    local attempts=0 max_attempts=0 lock_pid=""
+    local attempts=0 max_attempts=0 lock_pid="" owner_pid="" owner_token="" pid_tmp="" owner_tmp="" stale_dir=""
+
+    owner_pid="$(install_owner_pid)"
+    owner_token="${owner_pid}.${RANDOM}.${RANDOM}"
+    INSTALL_LOCK_OWNER=""
 
     if [[ ! "$timeout_seconds" =~ ^[0-9]+$ ]]; then
         timeout_seconds=30
@@ -736,19 +748,28 @@ acquire_install_lock() {
 
     while true; do
         if mkdir "$lock_dir" 2>/dev/null; then
-            printf '%s\n' "$$" > "${lock_dir}/pid" || {
-                rm -rf "$lock_dir"
-                print_error "Failed to record installation lock owner in ${lock_dir}"
-                return 1
-            }
-            return 0
+            pid_tmp="${lock_dir}/.pid.${owner_token}"
+            owner_tmp="${lock_dir}/.owner.${owner_token}"
+            if printf '%s\n' "$owner_pid" > "$pid_tmp" \
+                && mv -f "$pid_tmp" "${lock_dir}/pid" \
+                && printf '%s\n' "$owner_token" > "$owner_tmp" \
+                && mv -f "$owner_tmp" "${lock_dir}/owner"; then
+                INSTALL_LOCK_OWNER="$owner_token"
+                return 0
+            fi
+            rm -rf "$lock_dir"
+            print_error "Failed to record installation lock owner in ${lock_dir}"
+            return 1
         fi
 
         if [[ -f "${lock_dir}/pid" ]]; then
             lock_pid="$(tr -d '[:space:]' < "${lock_dir}/pid" 2>/dev/null || true)"
             if [[ "$lock_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$lock_pid" 2>/dev/null; then
-                rm -rf "$lock_dir"
-                continue
+                stale_dir="${INSTALL_DIR}/.install.lock.stale.${owner_token}"
+                if mv "$lock_dir" "$stale_dir" 2>/dev/null; then
+                    rm -rf "$stale_dir"
+                    continue
+                fi
             fi
         fi
 
@@ -763,18 +784,15 @@ acquire_install_lock() {
 
 release_install_lock() {
     local lock_dir="${INSTALL_DIR}/.install.lock"
-    local lock_pid=""
+    local lock_owner=""
 
-    if [[ -d "$lock_dir" ]]; then
-        if [[ -f "${lock_dir}/pid" ]]; then
-            lock_pid="$(tr -d '[:space:]' < "${lock_dir}/pid" 2>/dev/null || true)"
-            if [[ "$lock_pid" == "$$" ]]; then
-                rm -rf "$lock_dir"
-            fi
-        else
+    if [[ -n "${INSTALL_LOCK_OWNER:-}" && -d "$lock_dir" && -f "${lock_dir}/owner" ]]; then
+        lock_owner="$(tr -d '[:space:]' < "${lock_dir}/owner" 2>/dev/null || true)"
+        if [[ "$lock_owner" == "$INSTALL_LOCK_OWNER" ]]; then
             rm -rf "$lock_dir"
         fi
     fi
+    INSTALL_LOCK_OWNER=""
 }
 
 install_runtime_archive() {
@@ -806,17 +824,19 @@ install_runtime_archive() {
         return 1
     fi
 
-    staged_bin="${INSTALL_DIR}/.${BINARY_NAME}.new.$$"
-    staged_dws="${INSTALL_DIR}/.dws.new.$$"
-    staged_runtime="${INSTALL_DIR}/.connection-runtime.new.$$"
-    staged_mode="${INSTALL_DIR}/.install-mode.new.$$"
-    staged_installing_mode="${INSTALL_DIR}/.install-mode.installing.$$"
-    staged_release="${INSTALL_DIR}/.release.json.new.$$"
-    old_bin="${INSTALL_DIR}/.${BINARY_NAME}.old.$$"
-    old_dws="${INSTALL_DIR}/.dws.old.$$"
-    old_runtime="${INSTALL_DIR}/.connection-runtime.old.$$"
-    old_mode="${INSTALL_DIR}/.install-mode.old.$$"
-    old_release="${INSTALL_DIR}/.release.json.old.$$"
+    local tx_id
+    tx_id="$(install_owner_pid).${RANDOM}"
+    staged_bin="${INSTALL_DIR}/.${BINARY_NAME}.new.${tx_id}"
+    staged_dws="${INSTALL_DIR}/.dws.new.${tx_id}"
+    staged_runtime="${INSTALL_DIR}/.connection-runtime.new.${tx_id}"
+    staged_mode="${INSTALL_DIR}/.install-mode.new.${tx_id}"
+    staged_installing_mode="${INSTALL_DIR}/.install-mode.installing.${tx_id}"
+    staged_release="${INSTALL_DIR}/.release.json.new.${tx_id}"
+    old_bin="${INSTALL_DIR}/.${BINARY_NAME}.old.${tx_id}"
+    old_dws="${INSTALL_DIR}/.dws.old.${tx_id}"
+    old_runtime="${INSTALL_DIR}/.connection-runtime.old.${tx_id}"
+    old_mode="${INSTALL_DIR}/.install-mode.old.${tx_id}"
+    old_release="${INSTALL_DIR}/.release.json.old.${tx_id}"
 
     cleanup_runtime_staging() {
         rm -rf "$staged_bin" "$staged_dws" "$staged_runtime" "$staged_mode" "$staged_installing_mode" "$staged_release" "$stage_dir"
@@ -1010,14 +1030,16 @@ install_runtime_archive() {
 
 install_standalone_binary() {
     local binary_path="$1"
-    local staged_bin="${INSTALL_DIR}/.${BINARY_NAME}.new.$$"
-    local staged_mode="${INSTALL_DIR}/.install-mode.new.$$"
-    local staged_installing_mode="${INSTALL_DIR}/.install-mode.installing.$$"
-    local old_bin="${INSTALL_DIR}/.${BINARY_NAME}.old.$$"
-    local old_dws="${INSTALL_DIR}/.dws.old.$$"
-    local old_runtime="${INSTALL_DIR}/.connection-runtime.old.$$"
-    local old_release="${INSTALL_DIR}/.release.json.old.$$"
-    local old_mode="${INSTALL_DIR}/.install-mode.old.$$"
+    local tx_id
+    tx_id="$(install_owner_pid).${RANDOM}"
+    local staged_bin="${INSTALL_DIR}/.${BINARY_NAME}.new.${tx_id}"
+    local staged_mode="${INSTALL_DIR}/.install-mode.new.${tx_id}"
+    local staged_installing_mode="${INSTALL_DIR}/.install-mode.installing.${tx_id}"
+    local old_bin="${INSTALL_DIR}/.${BINARY_NAME}.old.${tx_id}"
+    local old_dws="${INSTALL_DIR}/.dws.old.${tx_id}"
+    local old_runtime="${INSTALL_DIR}/.connection-runtime.old.${tx_id}"
+    local old_release="${INSTALL_DIR}/.release.json.old.${tx_id}"
+    local old_mode="${INSTALL_DIR}/.install-mode.old.${tx_id}"
     local replaced_bin=false wrote_installing_mode=false
 
     acquire_install_lock || return 1
