@@ -461,12 +461,25 @@ function createProcessSnapshotSource(client: ProcessExplorerClient, refreshInter
   let completeOnResume = false
   const resource = createAsyncResource<SnapshotRead>(
     'process-explorer-snapshot',
-    async signal => {
+    async (signal, publishPreview) => {
       const sequence = ++nextSnapshotSequence
       const startedAt = Date.now()
       traceSnapshotLoad('requested', sequence, startedAt)
       try {
         const complete = completeOnResume
+        if (complete) {
+          void client.snapshot({ waitForSystemProcesses: false }).then(
+            preview =>
+              publishPreview({
+                snapshot: { ...preview, collectingSystemProcesses: true },
+                sequence,
+                startedAt,
+              }),
+            () => {
+              // The complete request owns error reporting.
+            }
+          )
+        }
         const snapshot = await client.snapshot({ waitForSystemProcesses: complete })
         if (complete && !signal.aborted) completeOnResume = false
         if (signal.aborted)

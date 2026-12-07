@@ -18,7 +18,7 @@ export const subscribeIdleResource = () => () => {}
  */
 export function createAsyncResource<T>(
   key: string,
-  load: (signal: AbortSignal) => Promise<T>,
+  load: (signal: AbortSignal, publishPreview: (data: T) => void) => Promise<T>,
   options: {
     initialData?: T
     refreshOnSubscribe?: boolean
@@ -81,7 +81,18 @@ export function createAsyncResource<T>(
     controller = new AbortController()
     let request: Promise<T>
     try {
-      request = delayedRequest(load, controller.signal, options.delayMs ?? 0)
+      request = delayedRequest(
+        signal =>
+          load(signal, data => {
+            if (current !== revision || !listeners.size || snapshot.status !== 'loading') {
+              if (data !== snapshot.data) options.release?.(data)
+              return
+            }
+            publish({ ...snapshot, data, error: undefined })
+          }),
+        controller.signal,
+        options.delayMs ?? 0
+      )
     } catch (error) {
       request = Promise.reject(error)
     }
