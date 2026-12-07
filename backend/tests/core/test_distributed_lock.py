@@ -1,6 +1,7 @@
 """Strict owned locks coexist with the scheduler's availability policy."""
 
-from unittest.mock import Mock
+import asyncio
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from redis import Redis
@@ -50,3 +51,66 @@ def test_owned_lock_propagates_redis_failure_instead_of_granting_ownership(monke
 
         with pytest.raises(ConnectionError):
             lock.acquire(token="owner-token")
+
+
+@pytest.mark.asyncio
+async def test_acquire_watchdog_context_async_propagates_outer_cancellation_during_watchdog_cleanup(
+    monkeypatch,
+):
+    locks = DistributedLock()
+    locks._async_redis_client = object()
+    release_async = AsyncMock(return_value=True)
+    monkeypatch.setattr(locks, "acquire_async", AsyncMock(return_value=True))
+    monkeypatch.setattr(locks, "extend_async", AsyncMock(return_value=True))
+    monkeypatch.setattr(locks, "release_async", release_async)
+
+    entered_body = asyncio.Event()
+    body_can_exit = asyncio.Event()
+    exited_normally = False
+
+    async def runner() -> None:
+        nonlocal exited_normally
+        async with locks.acquire_watchdog_context_async(
+            "example-lock",
+            expire_seconds=30,
+            extend_interval_seconds=10,
+        ) as acquired:
+            assert acquired is True
+            entered_body.set()
+            await body_can_exit.wait()
+        exited_normally = True
+
+    task = asyncio.create_task(runner())
+    await entered_body.wait()
+    body_can_exit.set()
+    # Advance runner past the body so it suspends on `await watchdog_task`.
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert exited_normally is False
+    release_async.assert_awaited_once_with("example-lock")
+
+
+@pytest.mark.asyncio
+async def test_acquire_watchdog_context_async_exits_normally_when_watchdog_cancelled_before_first_tick(
+    monkeypatch,
+):
+    locks = DistributedLock()
+    locks._async_redis_client = object()
+    release_async = AsyncMock(return_value=True)
+    monkeypatch.setattr(locks, "acquire_async", AsyncMock(return_value=True))
+    monkeypatch.setattr(locks, "extend_async", AsyncMock(return_value=True))
+    monkeypatch.setattr(locks, "release_async", release_async)
+
+    async with locks.acquire_watchdog_context_async(
+        "example-lock",
+        expire_seconds=30,
+        extend_interval_seconds=10,
+    ) as acquired:
+        assert acquired is True
+
+    release_async.assert_awaited_once_with("example-lock")

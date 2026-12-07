@@ -173,6 +173,9 @@ async def monitor_device_heartbeat() -> None:
         except Exception as e:
             logger.error(f"[DeviceMonitor] Unexpected error in monitor loop: {e}")
 
+        if not _monitor_running:
+            break
+
         # Wait before next check
         await asyncio.sleep(MONITOR_INTERVAL_SECONDS)
 

@@ -400,14 +400,23 @@ class DistributedLock:
         try:
             yield acquired
         finally:
+            outer_cancelled = False
             if watchdog_task is not None:
                 watchdog_task.cancel()
                 try:
                     await watchdog_task
                 except asyncio.CancelledError:
-                    pass
+                    current_task = asyncio.current_task()
+                    if current_task is not None and (
+                        current_task.cancelling() > 0
+                        if hasattr(current_task, "cancelling")
+                        else not watchdog_task.cancelled()
+                    ):
+                        outer_cancelled = True
             if acquired:
                 await self.release_async(lock_name)
+            if outer_cancelled:
+                raise asyncio.CancelledError
 
 
 # Singleton instance

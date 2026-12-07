@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 from contextlib import asynccontextmanager, contextmanager
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -185,3 +186,64 @@ async def test_monitor_uses_async_distributed_lock() -> None:
         )
     ]
     check_subtasks.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_stop_device_monitor_exits_promptly_when_cancelled_during_watchdog_cleanup() -> (
+    None
+):
+    check_entered = asyncio.Event()
+    release_lock = AsyncMock(return_value=True)
+
+    async def fake_check() -> int:
+        check_entered.set()
+        await asyncio.sleep(0)
+        return 0
+
+    with (
+        patch.object(
+            device_monitor.distributed_lock,
+            "_async_redis_client",
+            object(),
+        ),
+        patch.object(
+            device_monitor.distributed_lock,
+            "acquire_async",
+            new=AsyncMock(return_value=True),
+        ),
+        patch.object(
+            device_monitor.distributed_lock,
+            "extend_async",
+            new=AsyncMock(return_value=True),
+        ),
+        patch.object(
+            device_monitor.distributed_lock,
+            "release_async",
+            new=release_lock,
+        ),
+        patch.object(
+            device_monitor,
+            "check_and_mark_failed_subtasks",
+            new=fake_check,
+        ),
+    ):
+        device_monitor.start_device_monitor()
+        try:
+            await asyncio.wait_for(check_entered.wait(), timeout=1.0)
+            # Advance to the finally block's `await watchdog_task` suspension point.
+            await asyncio.sleep(0)
+            await asyncio.wait_for(
+                device_monitor.stop_device_monitor_async(),
+                timeout=1.0,
+            )
+        finally:
+            device_monitor._monitor_running = False
+            if device_monitor._monitor_task is not None:
+                device_monitor._monitor_task.cancel()
+                try:
+                    await device_monitor._monitor_task
+                except asyncio.CancelledError:
+                    pass
+                device_monitor._monitor_task = None
+
+    release_lock.assert_awaited_once_with("device_heartbeat_monitor")
