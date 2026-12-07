@@ -1,5 +1,5 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:net'
+import { createServer, type Socket } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
@@ -262,6 +262,44 @@ describe('managed executor runtime', () => {
       await directory.remove()
     }
   })
+
+  test('retries a readiness probe whose connection never acknowledges authentication', async () => {
+    const directory = await temporaryDirectory('managed-endpoint-silent-')
+    const endpoint =
+      process.platform === 'win32'
+        ? `\\\\.\\pipe\\managed-silent-${process.pid}-${Date.now()}`
+        : join(directory.path, 'executor.sock')
+    const sockets = new Set<Socket>()
+    let connections = 0
+    let firstProbeClosed = false
+    const server = createServer(socket => {
+      const attempt = ++connections
+      sockets.add(socket)
+      socket.once('close', () => {
+        sockets.delete(socket)
+        if (attempt === 1) firstProbeClosed = true
+      })
+      socket.once('data', () => {
+        if (attempt === 1) return
+        socket.end('{"type":"authenticated","ok":true,"protocol_version":1}\n')
+      })
+    })
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(endpoint, resolve)
+      })
+      await expect(
+        waitForEndpointAuthentication(endpoint, 'test-token', AbortSignal.timeout(6_000))
+      ).resolves.toBeUndefined()
+      expect(connections).toBe(2)
+      await expect.poll(() => firstProbeClosed).toBe(true)
+    } finally {
+      for (const socket of sockets) socket.destroy()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+      await directory.remove()
+    }
+  }, 10_000)
 
   test('reports the last endpoint error when readiness times out', async () => {
     const directory = await temporaryDirectory('managed-endpoint-timeout-')
