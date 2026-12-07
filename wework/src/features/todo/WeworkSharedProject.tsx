@@ -106,6 +106,36 @@ export function WeworkSharedProject({
   const { t } = useTranslation('common')
   const preferences = useAppPreferencesState()
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled()
+  const activeFocusedTarget =
+    focusedItemId && focusedCommentRequestKey
+      ? `${focusedItemId}:${focusedCommentRequestKey}`
+      : null
+  const [issueOpenState, setIssueOpenState] = useState(() => ({
+    issueId: activeFocusedTarget ? (focusedItemId ?? '') : '',
+    sequence: activeFocusedTarget ? 1 : 0,
+    lastFocusedTarget: activeFocusedTarget,
+  }))
+  if (activeFocusedTarget !== issueOpenState.lastFocusedTarget) {
+    setIssueOpenState(current =>
+      activeFocusedTarget && focusedItemId
+        ? {
+            issueId: focusedItemId,
+            sequence: current.sequence + 1,
+            lastFocusedTarget: activeFocusedTarget,
+          }
+        : {
+            ...current,
+            lastFocusedTarget: null,
+          }
+    )
+  }
+  const recordIssueOpen = useCallback((issueId: string) => {
+    setIssueOpenState(current => ({
+      ...current,
+      issueId,
+      sequence: current.sequence + 1,
+    }))
+  }, [])
   const [closedConversationRequestKey, setClosedConversationRequestKey] = useState<string>()
   const projectChatOpen = Boolean(
     conversationRequestKey && conversationRequestKey !== closedConversationRequestKey
@@ -257,6 +287,7 @@ export function WeworkSharedProject({
               onPublished={() => session.requestRefresh()}
               onOpenIssue={issueId => {
                 session.closeConversation()
+                recordIssueOpen(issueId)
                 setLocation(current => ({ ...current, projectView: 'board', issueId }))
                 if (focusedItemId) onFocusedItemHandled?.()
               }}
@@ -298,6 +329,7 @@ export function WeworkSharedProject({
       navigate: next => {
         if (session.openPersonalIssue(next.issueId)) return
         session.retainConversationForIssue(next.issueId)
+        if (next.issueId) recordIssueOpen(next.issueId)
         setLocation(current => ({
           ...current,
           workspaceId,
@@ -352,6 +384,7 @@ export function WeworkSharedProject({
       notify,
       project.id,
       project.project_store,
+      recordIssueOpen,
       setLocation,
       workspaceId,
     ]
@@ -718,7 +751,11 @@ export function WeworkSharedProject({
       label={createCollaborationTranslator(locale)('todo.issue_details')}
       conversation={taskComposer?.issue.id === context.issue.id ? conversationPanel : null}
       conversationKey={taskComposer?.conversationKey}
-      openRequestKey={focusedItemId === context.issue.id ? focusedCommentRequestKey : undefined}
+      openRequestKey={
+        issueOpenState.issueId === context.issue.id && issueOpenState.sequence > 0
+          ? String(issueOpenState.sequence)
+          : undefined
+      }
       onClose={() => {
         closeTaskConversation()
         context.onClose()
