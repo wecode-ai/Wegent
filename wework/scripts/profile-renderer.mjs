@@ -993,7 +993,7 @@ async function measureConcurrentTasks({
   startConcurrent,
   finishConcurrent,
   streamMilestones,
-  capturePendingExecutor,
+  capturePendingProcesses,
 }) {
   const origin = await control.command('getLocationOrigin', 'body')
   const rpc = (method, params, requestId) =>
@@ -1123,7 +1123,7 @@ async function measureConcurrentTasks({
     'All ten streams must still be running when the pending Issues measurement starts'
   )
   await mark('concurrent-pending-start')
-  const pendingExecutorSample = capturePendingExecutor?.()
+  const pendingProcessSamples = capturePendingProcesses?.()
   const pendingSamples = [await sampleCpu()]
   const refreshes = []
   const boundIssues = issues.slice(0, taskIds.length)
@@ -1162,7 +1162,7 @@ async function measureConcurrentTasks({
   pendingSamples.push(await sampleCpu())
   await mark('concurrent-pending-end')
   const pendingEndMetrics = await readRendererMetrics?.()
-  await pendingExecutorSample
+  await pendingProcessSamples
   return {
     boundRefresh: { databaseIssueCount, refreshes },
     concurrentCpuSamples: { foreground: foregroundSamples, pending: pendingSamples },
@@ -1932,8 +1932,13 @@ export function createDesktopScenario({
         await sampleHeap('settled')
         if (measureProcesses) await sampleProcesses('settled')
         // Stack sampling runs only in the separate post-failure capture.
-        const capturePendingExecutor = threadTiming
-          ? () => sampleNativeProcess(executorPid, 18, resultDir, 'executor-pending').completed
+        const capturePendingProcesses = threadTiming
+          ? () =>
+              Promise.all([
+                sampleNativeProcess(executorPid, 18, resultDir, 'executor-pending').completed,
+                sampleNativeProcess(rendererTarget.pid, 18, resultDir, 'renderer-pending')
+                  .completed,
+              ])
           : undefined
         const {
           boundRefresh,
@@ -1963,7 +1968,7 @@ export function createDesktopScenario({
           startConcurrent,
           finishConcurrent,
           streamMilestones,
-          capturePendingExecutor,
+          capturePendingProcesses,
         })
         concurrentCpuEvidence = concurrentCpuSamples
         await sampleHeap('ten-tasks')
