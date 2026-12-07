@@ -22,7 +22,7 @@ import { BrowserTaskDrafts } from './issue-detail/BrowserTaskDrafts'
 import { issuePriorityLabels } from './issue-detail/issueEditorSupport'
 import { saveProjectBoardViews } from './project-board/saveProjectBoardViews'
 import { RuntimeConfigurationProvider } from './runtime-profile/RuntimeConfigurationProvider'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { InvitedIssuePanel } from './issue-detail/InvitedIssuePanel'
 
 import { collaborationMessages, createCollaborationTranslator } from './i18n'
@@ -199,6 +199,19 @@ export function CollaborationApp({
     project?.project_store === 'local' ||
     project?.access_role === 'Owner' ||
     project?.access_role === 'Maintainer'
+  const [issueOpenRequest, setIssueOpenRequest] = useState<{
+    issueId: string
+    sequence: number
+  } | null>(null)
+  const openIssue = (
+    next: Parameters<typeof host.navigate>[0] & { issueId: string }
+  ) => {
+    setIssueOpenRequest(current => ({
+      issueId: next.issueId,
+      sequence: (current?.sequence ?? 0) + 1,
+    }))
+    host.navigate(next)
+  }
   const requestIssueCreate = () => {
     if (!project) return
     setCreateIssueDefaults(undefined)
@@ -355,7 +368,7 @@ export function CollaborationApp({
             : requestIssueCreate
         }
         onOpen={issue =>
-          host.navigate({
+          openIssue({
             projectId: project.id,
             issueId: issue.id,
             view,
@@ -458,7 +471,7 @@ export function CollaborationApp({
                 })
               }
               onSelectItem={item =>
-                host.navigate({
+                openIssue({
                   projectId: item.cloud_project_id,
                   issueId: item.id,
                   view: 'board',
@@ -541,7 +554,7 @@ export function CollaborationApp({
                       onResetViewOptions={scheduleView.resetOptions}
                       onSaveProjectViewOptions={canSaveScheduleView ? saveScheduleView : undefined}
                       onOpen={issue =>
-                        host.navigate({
+                        openIssue({
                           projectId: project.id,
                           issueId: issue.id,
                           view: 'calendar',
@@ -571,7 +584,7 @@ export function CollaborationApp({
                       onResetViewOptions={scheduleView.resetOptions}
                       onSaveProjectViewOptions={canSaveScheduleView ? saveScheduleView : undefined}
                       onOpen={issue =>
-                        host.navigate({
+                        openIssue({
                           projectId: project.id,
                           issueId: issue.id,
                           view: 'gantt',
@@ -755,7 +768,7 @@ export function CollaborationApp({
                               }
                             : null
                         )
-                        host.navigate({
+                        openIssue({
                           projectId: project.id,
                           issueId: issue.id,
                           view: 'board',
@@ -930,7 +943,7 @@ export function CollaborationApp({
                   onOpenRelatedIssue: related => {
                     if (related.can_view_detail === false || related.cloud_project_id !== project.id)
                       return
-                    host.navigate({
+                    openIssue({
                       projectId: project.id,
                       issueId: related.id,
                       view: host.location.view,
@@ -955,6 +968,11 @@ export function CollaborationApp({
                 })
               ) : (
                 <IssueDetail
+                  openRequestKey={
+                    issueOpenRequest?.issueId === selectedIssue.id
+                      ? String(issueOpenRequest.sequence)
+                      : undefined
+                  }
                   commentBoard={
                     issueBoard?.issueId === selectedIssue.id && issueBoard.projectId === project.id
                       ? issueBoard.board
