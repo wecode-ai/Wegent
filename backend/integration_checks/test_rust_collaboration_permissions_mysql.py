@@ -17,10 +17,11 @@ from integration_checks import test_collaboration_permission_mysql as mysql_cont
 
 mysql_url = mysql_contract.mysql_url
 
-SQL = (
-    Path(__file__).parents[2]
-    / "backend-rs/project-coordination/src/cloud_projects/collaboration_access.sql"
-).read_text()
+SQL_DIRECTORY = (
+    Path(__file__).parents[2] / "backend-rs/project-coordination/src/cloud_projects"
+)
+SQL = (SQL_DIRECTORY / "collaboration_access.sql").read_text()
+POINT_SQL = (SQL_DIRECTORY / "point_access.sql").read_text()
 
 
 def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
@@ -126,6 +127,16 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
                     assert [
                         dict(row._mapping) for row in point_rows
                     ] == expected_point_rows
+                    permission_query = POINT_SQL.format(
+                        projection="access.workspace_id, access.priority",
+                        columns="loop_items.id AS loop_items_id",
+                        user_id=int(user_id),
+                        project_id=int(project_id),
+                    )
+                    assert db.execute(sa.text(permission_query)).all() == [
+                        (row["workspace_id"], row["anon_1_priority"])
+                        for row in expected_point_rows
+                    ]
                     bounded_query = SQL.format(
                         columns="loop_items.id AS project_id",
                         project_columns="access.project_id",

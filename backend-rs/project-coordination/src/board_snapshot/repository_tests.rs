@@ -11,14 +11,9 @@ fn normalize(sql: &str) -> String {
     sql.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// `require_cloud_project_role` issues the source's single
-/// `project_access_query` statement with every value inlined, so it binds
-/// no parameters. The source renders the unified permission union: the
-/// direct, workspace-inherited, and public branches with the project id
-/// pushed into each one, the parent workspace id column property, and the
-/// caller-activity `EXISTS` guard. Creators are not implicit administrators.
+/// Board access uses the shared point authorization query in one round trip.
 #[tokio::test]
-async fn require_cloud_project_role_runs_the_source_access_query() {
+async fn require_cloud_project_role_runs_the_point_access_query() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
     let repository = BoardSnapshotRepository::new(&mysql);
     let access = repository
@@ -29,33 +24,10 @@ async fn require_cloud_project_role_runs_the_source_access_query() {
 
     let queries = mysql.queries();
     assert_eq!(queries.len(), 1);
-    let sql = normalize(&queries[0].sql);
-    assert!(sql.contains("resource_members.entity_id = '3060'"));
-    assert!(sql.contains("AND resource_members.resource_id = 1712605396200092385"));
-    assert!(sql.contains("AND loop_items.id = '1712605396200092385'"));
-    assert!(sql.contains("UNION ALL SELECT CAST(loop_items.id AS BINARY) AS project_id"));
     assert_eq!(
-        sql.matches("CAST(resource_members.resource_id AS BINARY) AS project_id")
-            .count(),
-        2
+        normalize(&queries[0].sql),
+        normalize(&project_access_point_statement(3060, 1712605396200092385))
     );
-    assert!(!sql.contains("loop_items.created_by_user_id = 3060"));
-    assert!(sql.contains("kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true"));
-    assert!(sql.contains(
-        "resource_members.entity_type = 'authenticated_users' \
-         AND resource_members.entity_id = '*'"
-    ));
-    assert!(sql.contains("anon_3.priority AS anon_3_priority"));
-    assert!(sql.contains("GROUP BY anon_4.project_id"));
-    assert!(sql.contains("EXISTS (SELECT users.id"));
-    assert!(
-        sql.contains(
-            "WHERE loop_items.id = '1712605396200092385' AND loop_items.status = 'active' AND kinds.kind = 'CollaborationWorkspace'"
-        )
-    );
-    assert!(sql.ends_with("LIMIT 1"));
-    // The point read is the inline-literal union, not the later CTE form.
-    assert!(!sql.contains("WITH parents"));
     assert_eq!(queries[0].args, 0);
 }
 

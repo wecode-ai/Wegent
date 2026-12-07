@@ -1,5 +1,7 @@
 //! The approved CP contract for migrated project reads.
 
+use std::sync::OnceLock;
+
 use brz_mysql::{FromMysqlRow, Mysql, MysqlRow};
 use serde_json::{Value, json};
 
@@ -21,17 +23,20 @@ pub struct CollaborativeProject {
     permission_sources: Vec<Value>,
 }
 
-fn access_projection() -> String {
-    LOOP_ITEMS_COLUMNS
-        .split(", ")
-        .map(|column| {
-            let (_, label) = column
-                .split_once(" AS ")
-                .expect("labeled loop_items column");
-            format!("access.{label}")
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+pub(super) fn access_projection() -> &'static str {
+    static COLUMNS: OnceLock<String> = OnceLock::new();
+    COLUMNS.get_or_init(|| {
+        LOOP_ITEMS_COLUMNS
+            .split(", ")
+            .map(|column| {
+                let (_, label) = column
+                    .split_once(" AS ")
+                    .expect("labeled loop_items column");
+                format!("access.{label}")
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
 }
 
 pub fn access_sql(user_id: i32, project_id: Option<i64>, workspace_id: Option<i64>) -> String {
@@ -53,7 +58,7 @@ pub fn access_sql(user_id: i32, project_id: Option<i64>, workspace_id: Option<i6
         .replace("{parent_filter}", &parent_filter)
         .replace("{candidate_filter}", &project_filter)
         .replace("{columns}", LOOP_ITEMS_COLUMNS)
-        .replace("{project_columns}", &access_projection())
+        .replace("{project_columns}", access_projection())
         .replace("{user_id}", &user_id.to_string())
         .replace(
             "{workspace_filter}",
@@ -79,7 +84,7 @@ pub fn access_sql_for_project_ids(user_id: i32, project_ids: &[i64]) -> String {
         .join(",");
     include_str!("collaboration_access.sql")
         .replace("{columns}", LOOP_ITEMS_COLUMNS)
-        .replace("{project_columns}", &access_projection())
+        .replace("{project_columns}", access_projection())
         .replace("{user_id}", &user_id.to_string())
         .replace("{direct_index}", "")
         .replace("{parent_filter}", &format!(" AND resource_id IN ({ids})"))
