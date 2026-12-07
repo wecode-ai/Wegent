@@ -17,7 +17,7 @@ export function observedRetainedPluginSync(observation, current, baseline, devic
   const request = observation.capabilities.find(
     value =>
       value.deviceId === deviceId &&
-      value.scope === 'plugins' &&
+      (value.scope === 'plugins' || (value.scope === 'all' && value.mode === 'replace')) &&
       value.pluginSync?.version === 2 &&
       value.pluginSync.complete === true &&
       value.pluginSync.generation === generation &&
@@ -56,9 +56,13 @@ export async function waitForRetainedPluginUnchanged(
   deviceId,
   timeoutMs = 10_000
 ) {
+  let observedGeneration = null
   return until(
     async () => {
       const current = await readCurrent()
+      observedGeneration = Number.isSafeInteger(current?.plugin_sync_generation)
+        ? current.plugin_sync_generation
+        : null
       const sync = observedRetainedPluginSync(observation, current, baseline, deviceId)
       if (current?.plugin_sync_generation > baseline.plugin_sync_generation) {
         assert.deepEqual(
@@ -74,7 +78,18 @@ export async function waitForRetainedPluginUnchanged(
     Boolean,
     'The retained plugin generation advanced without its exact successful complete-sync ACK',
     timeoutMs
-  )
+  ).catch(error => {
+    console.error('[plugin-sync] Retained generation evidence:', {
+      installedId: Number.isSafeInteger(Number(baseline.installed_plugin_id))
+        ? Number(baseline.installed_plugin_id)
+        : null,
+      baselineGeneration: Number.isSafeInteger(baseline.plugin_sync_generation)
+        ? baseline.plugin_sync_generation
+        : null,
+      observedGeneration,
+    })
+    throw error
+  })
 }
 
 function socketPacket(text, type) {

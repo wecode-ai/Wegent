@@ -30,13 +30,14 @@ const retainedBaseline = () => ({
   runtime: { codex_link: '/unchanged', claude_link: '/unchanged-claude' },
   previous: null,
 })
-const retainedSync = () => {
+const retainedSync = (scope = 'plugins') => {
   const complete = {
     at: 100,
     id: '5',
     namespace: '/local-executor,',
     deviceId: 'cloud-device',
-    scope: 'plugins',
+    scope,
+    mode: scope === 'all' ? 'replace' : 'merge',
     pluginIds: ['74', '75'],
     removedIds: [],
     pluginSync: { version: 2, generation: 32, complete: true },
@@ -44,23 +45,26 @@ const retainedSync = () => {
   return { capabilities: [complete], acknowledgements: [{ ...complete, at: 110, success: true }] }
 }
 
-test('requires the matching successful ACK after manifest publication', () => {
-  const baseline = retainedBaseline()
-  const current = { ...baseline, plugin_sync_generation: 32 }
-  const observation = retainedSync()
-  const acknowledgement = observation.acknowledgements.pop()
-  expect(observedRetainedPluginSync(observation, current, baseline, 'cloud-device')).toEqual({
-    request: observation.capabilities[0],
-    acknowledgement: undefined,
-  })
-  expect(() =>
-    assertRetainedPluginUnchanged(current, baseline, observation, 'cloud-device')
-  ).toThrow(/unrelated plugin runtime/)
-  observation.acknowledgements.push(acknowledgement)
-  expect(() =>
-    assertRetainedPluginUnchanged(current, baseline, observation, 'cloud-device')
-  ).not.toThrow()
-})
+test.each(['plugins', 'all'])(
+  'requires the matching successful %s ACK after manifest publication',
+  scope => {
+    const baseline = retainedBaseline()
+    const current = { ...baseline, plugin_sync_generation: 32 }
+    const observation = retainedSync(scope)
+    const acknowledgement = observation.acknowledgements.pop()
+    expect(observedRetainedPluginSync(observation, current, baseline, 'cloud-device')).toEqual({
+      request: observation.capabilities[0],
+      acknowledgement: undefined,
+    })
+    expect(() =>
+      assertRetainedPluginUnchanged(current, baseline, observation, 'cloud-device')
+    ).toThrow(/unrelated plugin runtime/)
+    observation.acknowledgements.push(acknowledgement)
+    expect(() =>
+      assertRetainedPluginUnchanged(current, baseline, observation, 'cloud-device')
+    ).not.toThrow()
+  }
+)
 
 test.each(['changed', 'new-generation'])(
   're-reads the current retained entry after a pending ACK: %s',
@@ -268,6 +272,7 @@ test.each([
   'failed-ack',
   'wrong-device',
   'wrong-scope',
+  'invalid-full-mode',
   'wrong-plugin',
   'removed-plugin',
   'wrong-id',
@@ -290,6 +295,11 @@ test.each([
   if (fault === 'failed-ack') acknowledgement.success = false
   if (fault === 'wrong-device') complete.deviceId = 'other-device'
   if (fault === 'wrong-scope') complete.scope = 'plugin_delta'
+  if (fault === 'invalid-full-mode') {
+    complete.scope = 'all'
+    complete.mode = 'merge'
+    acknowledgement.scope = 'all'
+  }
   if (fault === 'wrong-plugin') complete.pluginIds = ['74']
   if (fault === 'removed-plugin') complete.removedIds = ['75']
   if (fault === 'wrong-id') acknowledgement.id = 'other'
