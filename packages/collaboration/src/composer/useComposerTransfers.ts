@@ -42,7 +42,7 @@ export function useComposerTransfers({
   commitEditorValue: (value: string, cursor: number) => void
   disabled?: boolean
   onPasteFiles?: (files: File[]) => void | Promise<void>
-  onPendingPathTransfer?: (transfer: Promise<ComposerPathTransfer>) => void
+  onPendingPathTransfer?: (transfer: Promise<ComposerPathTransfer>, selectionOffset: number) => void
   onTransferReadyChange?: (ready: boolean) => void
   services?: ComposerTransferServices
 }) {
@@ -119,11 +119,11 @@ export function useComposerTransfers({
         const transfer = services.resolveTransfer(data, source)
         if (!(transfer instanceof Promise)) return accept(transfer)
         if (!onPendingPathTransfer) return transfer.then(accept)
-        onPendingPathTransfer(transfer)
+        onPendingPathTransfer(transfer, editorRef.current?.getSnapshot().selectionOffset ?? 0)
         return transfer.then(() => undefined, () => undefined)
       })
     },
-    [insertPathReferences, onPasteFiles, onPendingPathTransfer, runTransfer, services]
+    [editorRef, insertPathReferences, onPasteFiles, onPendingPathTransfer, runTransfer, services]
   )
 
   const handlePaste = useCallback(

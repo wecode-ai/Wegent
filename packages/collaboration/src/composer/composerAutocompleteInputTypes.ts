@@ -50,7 +50,7 @@ export interface ComposerAutocompleteInputProps<
   slashMenuClassName?: string
   disableAutocomplete?: boolean
   hidden?: boolean
-  onPendingPathTransfer?: (transfer: Promise<ComposerPathTransfer>) => void
+  onPendingPathTransfer?: (transfer: Promise<ComposerPathTransfer>, selectionOffset: number) => void
   onOpenSkillFile?: (path: string) => void
   workspaceTarget?: WorkspaceMentionTarget | null
   workspaceFileApi?: WorkspaceMentionSearchApi

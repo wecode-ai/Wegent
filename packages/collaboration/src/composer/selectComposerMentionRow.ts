@@ -145,7 +145,7 @@ export function selectComposerMentionRow<Project, Conversation>(
     setActionError(null)
     const transfer = onPickWorkspacePaths(workspaceTarget?.path)
     if (onPendingPathTransfer) {
-      onPendingPathTransfer(transfer)
+      onPendingPathTransfer(transfer, trigger.start)
       editor.focus()
       return true
     }

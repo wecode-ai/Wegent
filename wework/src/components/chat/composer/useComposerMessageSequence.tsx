@@ -33,7 +33,8 @@ import {
   type ComposerMessageStep,
   type SequenceEditorContext,
 } from './ComposerMessageSequenceEditor'
-import { resolveSequenceStepTransfers } from './composerMessageSequenceStep'
+import { resolveSequenceStepTransfers, SequenceTransferError } from './composerMessageSequenceStep'
+import { pickComposerWorkspacePaths } from './desktopComposerServices'
 
 export interface ComposerMessageSequenceTarget {
   scope: string
@@ -238,6 +239,8 @@ export function useComposerMessageSequence({
         attachments: stepAttachments,
       })),
     }
+    let acceptedSteps = next.steps
+    let failedTransfer: SequenceTransferError | undefined
     let prepared: RuntimeMessageSequenceBatch | undefined
     let boundDeviceId: string | undefined
     const prepare = async (deviceId?: string) => {
@@ -247,7 +250,33 @@ export function useComposerMessageSequence({
       boundDeviceId = deviceId
       if (prepared) return prepared
       if (!target.prepare) return batch
-      const drafts = await resolveDraftSteps(next.steps)
+      if (failedTransfer) {
+        const { stepId, transfer } = failedTransfer
+        const replacement = await pickComposerWorkspacePaths(editorContext.workspaceTarget?.path)
+        if (!replacement.attachmentFiles.length && !replacement.referenceEntries.length) {
+          throw new Error(t('workbench.message_sequence_attachment_reselect'))
+        }
+        acceptedSteps = acceptedSteps.map(step =>
+          step.id === stepId
+            ? {
+                ...step,
+                pendingTransfers: step.pendingTransfers?.map(pending =>
+                  pending === transfer
+                    ? { ...pending, result: Promise.resolve(replacement) }
+                    : pending
+                ),
+              }
+            : step
+        )
+        failedTransfer = undefined
+      }
+      const drafts = await Promise.all(acceptedSteps.map(resolveSequenceStepTransfers)).catch(
+        error => {
+          if (!(error instanceof SequenceTransferError)) throw error
+          failedTransfer = error
+          throw new Error(t('workbench.message_sequence_attachment_reselect'))
+        }
+      )
       if (!drafts.every(hasMessage)) {
         throw new Error(t('workbench.message_sequence_attachment_unavailable'))
       }

@@ -20,7 +20,11 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { ComposerTextarea, type ComposerTextareaHandle } from './ComposerTextarea'
 import type { ComposerTextareaProps } from './composerTextareaTypes'
 import { QuickPhraseMenu } from './QuickPhraseMenu'
-import { appendStepTransfer, type ComposerMessageStep } from './composerMessageSequenceStep'
+import {
+  applyStepTransfer,
+  updateStepContent,
+  type ComposerMessageStep,
+} from './composerMessageSequenceStep'
 
 export type SequenceEditorContext = Pick<
   ComposerTextareaProps,
@@ -218,22 +222,23 @@ const SequenceStep = memo(function SequenceStep({
   const addFiles = (files: File[]) =>
     update(current => ({ files: [...(current.files ?? []), ...files], pathTransferFailed: false }))
 
-  const trackPathTransfer = (transfer: Promise<ComposerPathTransfer>) => {
+  const trackPathTransfer = (result: Promise<ComposerPathTransfer>, selectionOffset: number) => {
+    const transfer = { result, selectionOffset }
     update(current => ({
       pendingTransfers: [...(current.pendingTransfers ?? []), transfer],
       pathTransferFailed: false,
     }))
-    void transfer.then(
-      result =>
-        update(current => ({
-          ...appendStepTransfer(current, result),
-          pendingTransfers: current.pendingTransfers?.filter(pending => pending !== transfer),
-        })),
+    void result.then(
+      resolved =>
+        update(current => {
+          const pending = current.pendingTransfers?.find(item => item.result === result)
+          return pending ? applyStepTransfer(current, pending, resolved) : {}
+        }),
       // An admitted snapshot still owns the rejected promise.
       () =>
         update(current => ({
           pathTransferFailed: true,
-          pendingTransfers: current.pendingTransfers?.filter(pending => pending !== transfer),
+          pendingTransfers: current.pendingTransfers?.filter(pending => pending.result !== result),
         }))
     )
   }
@@ -334,7 +339,7 @@ const SequenceStep = memo(function SequenceStep({
           textareaRef={textarea}
           bindDesktopComposer={false}
           value={step.content}
-          onChange={content => update(() => ({ content }))}
+          onChange={content => update(current => updateStepContent(current, content))}
           onPasteFiles={allowFiles ? addFiles : undefined}
           onPendingPathTransfer={allowFiles ? trackPathTransfer : undefined}
           onSetPlanMode={() => update(() => ({ mode: 'plan' }))}

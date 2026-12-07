@@ -1,6 +1,12 @@
 import { readSequenceAdmissionMessages } from '@/features/workbench/runtimeMessageSequenceAdmission'
 import type { ComposerMessageSequenceTarget } from './composer/useComposerMessageSequence'
-import { desktopComposerTransferServices } from './composer/desktopComposerServices'
+import * as desktopComposer from './composer/desktopComposerServices'
+import {
+  resolveSequenceStepTransfers,
+  updateStepContent,
+  type ComposerMessageStep,
+} from './composer/composerMessageSequenceStep'
+import { workspacePathReferenceText } from '@wegent/collaboration/composer'
 import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import * as desktopHost from '@/api/dsh/desktopHost'
 import { createModelCatalog } from '@/api/hybrid/modelCatalog'
@@ -229,62 +235,118 @@ describe('ChatInput', () => {
     delete window.__WEWORK_RUNTIME_CONFIG__
   })
 
-  test('admits a message group immediately and keeps a drop that resolves after admission', async () => {
-    let finish!: (value: { referenceEntries: []; attachmentFiles: File[] }) => void
-    const resolveTransfer = vi.spyOn(desktopComposerTransferServices, 'resolveTransfer')
-    resolveTransfer.mockImplementationOnce(
-      () =>
-        new Promise<{ referenceEntries: []; attachmentFiles: File[] }>(resolve => {
-          finish = resolve
-        })
+  test('materializes multiple pending transfers at their original caret positions', async () => {
+    const paths = [
+      { path: '/workspace/first', isDirectory: true },
+      { path: '/workspace/second', isDirectory: true },
+    ]
+    const files = [new File(['one'], 'one.txt'), new File(['two'], 'two.txt')]
+    const draft: ComposerMessageStep = {
+      id: 'multi-transfer',
+      mode: 'normal',
+      content: 'Read more details',
+      pendingTransfers: paths.map((entry, index) => ({
+        selectionOffset: index === 0 ? 4 : 9,
+        result: Promise.resolve({ referenceEntries: [entry], attachmentFiles: [files[index]] }),
+      })),
+    }
+    const edited = updateStepContent(draft, 'Please ' + draft.content)
+    const step = await resolveSequenceStepTransfers({ ...draft, ...edited })
+
+    expect(step.content).toBe(
+      'Please Read ' +
+        workspacePathReferenceText([paths[0]]) +
+        '  more ' +
+        workspacePathReferenceText([paths[1]]) +
+        '  details'
     )
-    const draftOwner = createScopedDraftStore()
-    const scope = 'dropped-file-group'
-    const file = new File(['details'], 'details.pdf', { type: 'application/pdf' })
-    const prepare = vi
-      .fn<NonNullable<ComposerMessageSequenceTarget['prepare']>>()
-      .mockImplementation(async batch => batch)
-    const submit = vi
-      .fn<ComposerMessageSequenceTarget['submit']>()
-      .mockImplementation(async (_batch, prepareBatch) => {
-        await prepareBatch()
-        return { deviceId: 'device-1', taskId: 'task-1' }
-      })
-
-    render(
-      <ChatInput
-        value="Read the attached details"
-        onChange={vi.fn()}
-        onSubmit={vi.fn()}
-        disabled={false}
-        variant="desktop"
-        messageSequenceTarget={{ scope, draftOwner, prepare, submit }}
-      />
-    )
-    fireEvent.click(screen.getByTestId('composer-message-sequence'))
-    fireEvent.drop(screen.getByTestId('sequence-content-1'), {
-      dataTransfer: { files: [file], types: ['Files'], getData: () => '' },
-    })
-    fireEvent.click(screen.getByTestId('sequence-submit'))
-
-    expect(resolveTransfer).toHaveBeenCalled()
-    expect(readSequenceAdmissionMessages(draftOwner, scope)).toEqual([
-      expect.objectContaining({ content: 'Read the attached details', status: 'sending' }),
-    ])
-    expect(prepare).not.toHaveBeenCalled()
-    expect(screen.queryByTestId('sequence-content-1')).toBeNull()
-
-    await act(async () => finish({ referenceEntries: [], attachmentFiles: [file] }))
-
-    expect(prepare).toHaveBeenCalledWith(
-      expect.objectContaining({
-        steps: [expect.objectContaining({ content: 'Read the attached details' })],
-      }),
-      [expect.objectContaining({ files: [file] })],
-      undefined
-    )
-    resolveTransfer.mockRestore()
+    expect(step.files).toEqual(files)
   })
+
+  test.each(['resolves', 'requires reselection'] as const)(
+    'preserves an admitted message group when a dropped file %s',
+    async outcome => {
+      let rejectTransfer!: (reason: Error) => void
+      let finish!: (value: { referenceEntries: []; attachmentFiles: File[] }) => void
+      const resolveTransfer = vi.spyOn(
+        desktopComposer.desktopComposerTransferServices,
+        'resolveTransfer'
+      )
+      resolveTransfer.mockImplementationOnce(
+        () =>
+          new Promise<{ referenceEntries: []; attachmentFiles: File[] }>((resolve, reject) => {
+            finish = resolve
+            rejectTransfer = reject
+          })
+      )
+      const draftOwner = createScopedDraftStore()
+      const scope = 'dropped-file-group'
+      const file = new File(['details'], 'details.pdf', { type: 'application/pdf' })
+      const existingFile = new File(['existing'], 'existing.txt')
+      const prepare = vi
+        .fn<NonNullable<ComposerMessageSequenceTarget['prepare']>>()
+        .mockImplementation(async batch => batch)
+      const submit = vi
+        .fn<ComposerMessageSequenceTarget['submit']>()
+        .mockImplementation(async (_batch, prepareBatch) => {
+          await prepareBatch()
+          return { deviceId: 'device-1', taskId: 'task-1' }
+        })
+
+      render(
+        <ChatInput
+          value="Read the attached details"
+          onChange={vi.fn()}
+          onSubmit={vi.fn()}
+          disabled={false}
+          variant="desktop"
+          messageSequenceTarget={{ scope, draftOwner, prepare, submit }}
+        />
+      )
+      fireEvent.click(screen.getByTestId('composer-message-sequence'))
+      fireEvent.change(screen.getByTestId('sequence-files-1'), {
+        target: { files: [existingFile] },
+      })
+      fireEvent.drop(screen.getByTestId('sequence-content-1'), {
+        dataTransfer: { files: [file], types: ['Files'], getData: () => '' },
+      })
+      fireEvent.click(screen.getByTestId('sequence-submit'))
+
+      expect(resolveTransfer).toHaveBeenCalled()
+      expect(readSequenceAdmissionMessages(draftOwner, scope)).toEqual([
+        expect.objectContaining({ content: 'Read the attached details', status: 'sending' }),
+      ])
+      expect(prepare).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('sequence-content-1')).toBeNull()
+
+      if (outcome === 'requires reselection') {
+        const pickPaths = vi
+          .spyOn(desktopComposer, 'pickComposerWorkspacePaths')
+          .mockResolvedValueOnce({ referenceEntries: [], attachmentFiles: [] })
+          .mockResolvedValueOnce({ referenceEntries: [], attachmentFiles: [file] })
+        await act(async () => rejectTransfer(new Error('File is no longer readable')))
+        fireEvent.click(await screen.findByTestId('resume-queue-button'))
+        await waitFor(() =>
+          expect(readSequenceAdmissionMessages(draftOwner, scope)[0]?.status).toBe('failed')
+        )
+        expect(prepare).not.toHaveBeenCalled()
+        fireEvent.click(await screen.findByTestId('resume-queue-button'))
+        await waitFor(() => expect(prepare).toHaveBeenCalledOnce())
+        pickPaths.mockRestore()
+      } else {
+        await act(async () => finish({ referenceEntries: [], attachmentFiles: [file] }))
+      }
+
+      expect(prepare).toHaveBeenCalledWith(
+        expect.objectContaining({
+          steps: [expect.objectContaining({ content: 'Read the attached details' })],
+        }),
+        [expect.objectContaining({ files: [existingFile, file] })],
+        undefined
+      )
+      resolveTransfer.mockRestore()
+    }
+  )
 
   test('integrates work-item context and goal into the composer without a separate card', () => {
     const goal: RuntimeGoal = {
