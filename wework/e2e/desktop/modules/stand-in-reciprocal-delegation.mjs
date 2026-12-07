@@ -297,7 +297,7 @@ export function createReciprocalDelegation(workerResult, parentResult, root = nu
       argumentsValue: { roleId, title, message, requestId: id, ...(dependsOn && { dependsOn }) },
       toolCallId: id,
       searchCallId: id + '-search',
-    }).events
+    })
 
   return {
     isInitialRequest: body =>
@@ -417,7 +417,7 @@ export function createReciprocalDelegation(workerResult, parentResult, root = nu
             { roleId, title, message: `${message}\n[${roleId}]` },
             id,
             index === 1 ? [branches[0]] : null
-          )
+          ).events
         }
         const receipt = JSON.parse(readMcpToolOutput(body, id))
         assert.equal(receipt.accepted, true)
@@ -440,9 +440,27 @@ export function createReciprocalDelegation(workerResult, parentResult, root = nu
     async handleModel(body, latest) {
       if (root && latest.includes(root.message)) {
         const id = `${callPrefix}-worker`
-        if (!requestContainsToolOutput(body, id)) return dispatch(body, root.worker, id)
-        const receipt = JSON.parse(readMcpToolOutput(body, id))
-        assert.equal(receipt.accepted, true)
+        if (!requestContainsToolOutput(body, id)) {
+          const call = dispatch(body, root.worker, id)
+          if (call.mode === 'direct' && (await root.beforeWorkerDispatch?.()) === false) {
+            return [assistantMessage('跨设备核验已中止。')]
+          }
+          return call.events
+        }
+        const output = readMcpToolOutput(body, id)
+        let receipt
+        try {
+          receipt = JSON.parse(output)
+        } catch (error) {
+          throw new Error(`The reciprocal worker dispatch returned a non-JSON receipt: ${output}`, {
+            cause: error,
+          })
+        }
+        assert.equal(
+          receipt.accepted,
+          true,
+          `The reciprocal worker dispatch was rejected: ${output}`
+        )
         assert.equal(receipt.deviceId, workerDevice.identity.backendDeviceId)
         assert.ok(receipt.taskId)
         workerTaskId = receipt.taskId
@@ -507,13 +525,17 @@ export function createReciprocalDelegation(workerResult, parentResult, root = nu
       accountGrant,
       parent,
       intermediate = workerTaskId,
+      intermediateRoot,
       workerRoleId = root?.worker.roleId,
       userId,
       localLogPath,
       remoteLogPath,
       timeoutMs,
     }) {
-      if (root) assert.equal(ownerDeliveries, 1)
+      if (root) {
+        assert.equal(ownerDeliveries, 1)
+        assert.equal(workerTaskId, intermediate, 'The owner receipt must identify the original worker')
+      }
       assert.equal(
         workspaceWriteVerified,
         true,
@@ -550,6 +572,9 @@ export function createReciprocalDelegation(workerResult, parentResult, root = nu
       assert.equal(worker.origin.sourceDeviceId, ownerDevice.identity.deviceId)
       assert.equal(worker.origin.standInId, workerRoleId)
       assert.equal(worker.origin.sourceTaskId, parent)
+      if (intermediateRoot) {
+        assert.equal(worker.origin.roleDelegation.root, intermediateRoot)
+      }
       const directGrant = await accountGrant(workerRoleId)
       assert.equal(directGrant.roleId, workerRoleId)
       assert.ok(directGrant.taskPermissions, 'The owner must have saved a direct specialist grant')

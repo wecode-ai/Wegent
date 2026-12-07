@@ -4,7 +4,7 @@ import {
 } from '../modules/overload-retry-timing.mjs'
 import assert from 'node:assert/strict'
 import { fetchLocalRuntime } from '../modules/runtime-request.mjs'
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createDesktopScenario as createOverloadRecovery } from './model-overload-recovery.scenario.mjs'
 import {
@@ -122,6 +122,10 @@ export function createDesktopScenario(options) {
         },
       })
       await admission.verify(control)
+      await writeFile(
+        join(options.resultDir, 'core-goal-admission-recovery.json'),
+        JSON.stringify(admission.diagnostics(), null, 2)
+      )
     },
     async verifyGoalOverload(
       control,
