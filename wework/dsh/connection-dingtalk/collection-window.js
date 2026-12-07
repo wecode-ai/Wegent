@@ -12,12 +12,6 @@ function parseTimestamp(value) {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
-function mergeMax(left, right) {
-  if (left === undefined) return right
-  if (right === undefined) return left
-  return Math.max(left, right)
-}
-
 export function readSeenIds(raw) {
   const seen = new Map()
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return seen
@@ -87,10 +81,6 @@ export function resolveCollectionWindow(source, checkpoint, now, required) {
     paginated: checkpoint?.until !== undefined && (checkpoint?.cursor ?? '0') !== '0',
     seen: readSeenIds(checkpoint?.seen),
     hadSeen: checkpoint?.seen !== undefined,
-    droppedThrough:
-      typeof checkpoint?.droppedThrough === 'number' && Number.isFinite(checkpoint.droppedThrough)
-        ? checkpoint.droppedThrough
-        : undefined,
   }
 }
 
@@ -110,23 +100,18 @@ function pruneSeen(seen, minTimestampMs) {
     }
   }
   if (kept.length <= MAX_SEEN_IDS && totalBytes <= MAX_SEEN_BYTES) {
-    return { entries: kept.map(([id, at]) => [id, at]), maxDroppedAt: undefined }
+    return kept.map(([id, at]) => [id, at])
   }
   kept.sort((a, b) => a[1] - b[1])
   let dropIndex = 0
-  let maxDroppedAt
   while (
     dropIndex < kept.length &&
     (kept.length - dropIndex > MAX_SEEN_IDS || totalBytes > MAX_SEEN_BYTES)
   ) {
-    maxDroppedAt = kept[dropIndex][1]
     totalBytes -= kept[dropIndex][2]
     dropIndex++
   }
-  return {
-    entries: kept.slice(dropIndex).map(([id, at]) => [id, at]),
-    maxDroppedAt,
-  }
+  return kept.slice(dropIndex).map(([id, at]) => [id, at])
 }
 
 export function buildNextCheckpoint(windowState, { events, hasMore, nextCursor }, now) {
@@ -141,7 +126,6 @@ export function buildNextCheckpoint(windowState, { events, hasMore, nextCursor }
     paginated,
     seen,
     hadSeen,
-    droppedThrough,
   } = windowState
 
   for (const event of events) {
@@ -160,13 +144,10 @@ export function buildNextCheckpoint(windowState, { events, hasMore, nextCursor }
   if (hasMore) {
     const nextCheckpoint = { after: start, until, cursor: nextCursor }
     if (windowMinutes !== undefined) nextCheckpoint.windowMinutes = windowMinutes
-    let nextDroppedThrough = droppedThrough
     if ((isHot || hadSeen) && seen.size > 0) {
-      const { entries, maxDroppedAt } = pruneSeen(seen, -Infinity)
+      const entries = pruneSeen(seen, -Infinity)
       if (entries.length > 0) nextCheckpoint.seen = Object.fromEntries(entries)
-      nextDroppedThrough = mergeMax(nextDroppedThrough, maxDroppedAt)
     }
-    if (nextDroppedThrough !== undefined) nextCheckpoint.droppedThrough = nextDroppedThrough
     return nextCheckpoint
   }
 
@@ -174,13 +155,11 @@ export function buildNextCheckpoint(windowState, { events, hasMore, nextCursor }
   if (windowMinutes !== undefined && catchingUp) nextCheckpoint.windowMinutes = windowMinutes
   if (!isHot) return nextCheckpoint
 
-  let overlapAfterMs = Math.max(floorMs, untilMs - nextOverlapMs)
-  const { entries, maxDroppedAt } = pruneSeen(seen, overlapAfterMs - SEEN_CLOCK_SKEW_MS)
-  const effectiveDroppedThrough = mergeMax(droppedThrough, maxDroppedAt)
-  if (effectiveDroppedThrough !== undefined) {
-    overlapAfterMs = Math.min(untilMs, Math.max(overlapAfterMs, effectiveDroppedThrough + 1))
-  }
-  if (overlapAfterMs < untilMs || effectiveDroppedThrough !== undefined) {
+  // Preserve the full overlap window even when seen is capped so late-indexed messages sharing
+  // a pruned timestamp are still queried; downstream stores deduplicate persisted message IDs.
+  const overlapAfterMs = Math.max(floorMs, untilMs - nextOverlapMs)
+  const entries = pruneSeen(seen, overlapAfterMs - SEEN_CLOCK_SKEW_MS)
+  if (overlapAfterMs < untilMs) {
     nextCheckpoint.overlapAfter = new Date(overlapAfterMs).toISOString()
   }
   if (entries.length > 0) {

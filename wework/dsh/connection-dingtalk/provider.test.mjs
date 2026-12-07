@@ -1428,10 +1428,8 @@ test('hot pagination preserves window bounds and caps checkpoint seen entries by
   assert.equal(page2.events.length, MAX_SEEN_IDS + 5)
   assert.equal(Object.keys(page2.nextCheckpoint.seen).length, MAX_SEEN_IDS)
   assert.ok(Buffer.byteLength(JSON.stringify(page2.nextCheckpoint.seen), 'utf8') <= MAX_SEEN_BYTES)
-  // Dropped oldest IDs force overlapAfter past their timestamps so they are never re-emitted.
-  assert.ok(
-    Date.parse(page2.nextCheckpoint.overlapAfter) > Date.parse(overflowMessages[4].createTime)
-  )
+  // Capping seen preserves the full paginated lookback window so late-indexed messages are not skipped.
+  assert.equal(page2.nextCheckpoint.overlapAfter, '2026-12-07T07:09:00.000Z')
 
   // Broad wildcard direct scope uses a narrower 60s overlap and honors MAX_SEEN_BYTES for long IDs.
   const longMessages = Array.from({ length: 80 }, (_, index) => ({
@@ -1485,8 +1483,8 @@ test('hot pagination preserves window bounds and caps checkpoint seen entries by
   )
 })
 
-test('multi-page drain across 30s preserves seen and reverse-chronological mid-page drops advance overlapAfter', async t => {
-  const { MAX_SEEN_IDS } = await import('./collection-window.js')
+test('multi-page drain across 30s preserves seen and seen-cap overflow still catches late same-timestamp messages', async t => {
+  const { MAX_SEEN_BYTES, MAX_SEEN_IDS } = await import('./collection-window.js')
   const t0 = Date.parse('2026-12-07T07:05:00.000Z')
   t.mock.timers.enable({ apis: ['Date'], now: t0 })
   t.mock.method(console, 'info', () => {})
@@ -1500,7 +1498,7 @@ test('multi-page drain across 30s preserves seen and reverse-chronological mid-p
     enabledAfter: '2026-12-07T07:00:00.000Z',
   }
 
-  // Case 1 (P1 #1): 3-page broad drain taking 30s (== PAGINATED_OVERLAP_MS, < BROAD_SOURCE_OVERLAP_MS).
+  // Case 1: 3-page broad drain taking 30s (== PAGINATED_OVERLAP_MS, < BROAD_SOURCE_OVERLAP_MS).
   const p1Msg = {
     openMessageId: 'broad-1',
     senderOpenDingTalkId: 'peer',
@@ -1555,7 +1553,8 @@ test('multi-page drain across 30s preserves seen and reverse-chronological mid-p
   )
   assert.deepEqual(b4.events, [])
 
-  // Case 2 (P1 #2): Reverse-chronological multi-page burst overflowing MAX_SEEN_IDS on page 2.
+  // Case 2: 4 pages totaling 301 same-timestamp messages overflow MAX_SEEN_IDS; overlapAfter must
+  // stay before that timestamp so a late-indexed 302nd message with the same timestamp is caught.
   const burstNow = Date.parse('2026-12-07T07:10:00.000Z')
   t.mock.timers.setTime(burstNow)
   const exactSource = {
@@ -1564,47 +1563,58 @@ test('multi-page drain across 30s preserves seen and reverse-chronological mid-p
     id: 'peer',
     enabledAfter: '2026-12-07T07:00:00.000Z',
   }
-  const newest = Array.from({ length: MAX_SEEN_IDS }, (_, index) => ({
-    openMessageId: `new-${index}`,
+  const sharedTimestamp = '2026-12-07T07:09:50.000Z'
+  const sameTsBatch = Array.from({ length: MAX_SEEN_IDS + 1 }, (_, index) => ({
+    openMessageId: `same-ts-${index}`,
     senderOpenDingTalkId: 'peer',
     sendType: 'user',
-    content: 'new',
-    createTime: new Date(burstNow - 10_000 + index * 20).toISOString(),
+    content: `msg ${index}`,
+    createTime: sharedTimestamp,
   }))
-  const middle = Array.from({ length: 50 }, (_, index) => ({
-    openMessageId: `mid-${index}`,
-    senderOpenDingTalkId: 'peer',
-    sendType: 'user',
-    content: 'mid',
-    createTime: new Date(burstNow - 50_000 + index * 200).toISOString(),
-  }))
-  const oldest = [
-    {
-      openMessageId: 'old-0',
-      senderOpenDingTalkId: 'peer',
-      sendType: 'user',
-      content: 'old',
-      createTime: new Date(burstNow - 55_000).toISOString(),
-    },
+  const pages = [
+    sameTsBatch.slice(0, 100),
+    sameTsBatch.slice(100, 200),
+    sameTsBatch.slice(200, 300),
+    sameTsBatch.slice(300),
   ]
 
-  state.scopedSearch = wrap(newest, true, 'p2')
-  const r1 = await provider.collect(ctx, {
+  let burstCheckpoint = { after: '2026-12-07T07:09:45.000Z', cursor: '0' }
+  for (let index = 0; index < pages.length; index++) {
+    const hasMore = index < pages.length - 1
+    state.scopedSearch = wrap(pages[index], hasMore, hasMore ? `page-${index + 2}` : '0')
+    const pageResult = await provider.collect(ctx, {
+      source: exactSource,
+      checkpoint: burstCheckpoint,
+    })
+    burstCheckpoint = pageResult.nextCheckpoint
+    if (hasMore) t.mock.timers.tick(1_000)
+  }
+
+  assert.equal(Object.keys(burstCheckpoint.seen).length, MAX_SEEN_IDS)
+  assert.ok(Buffer.byteLength(JSON.stringify(burstCheckpoint.seen), 'utf8') <= MAX_SEEN_BYTES)
+  assert.equal(burstCheckpoint.overlapAfter, '2026-12-07T07:09:00.000Z')
+  assert.ok(Date.parse(burstCheckpoint.overlapAfter) <= Date.parse(sharedTimestamp))
+
+  // Next poll: a late-indexed message sharing the exact same timestamp arrives and must be collected.
+  t.mock.timers.tick(15_000)
+  const lateMessage = {
+    openMessageId: 'same-ts-late-301',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'delayed index message at shared timestamp',
+    createTime: sharedTimestamp,
+  }
+  state.scopedSearch = wrap([lateMessage], false, '0')
+  const followUp = await provider.collect(ctx, {
     source: exactSource,
-    checkpoint: { after: '2026-12-07T07:09:45.000Z', cursor: '0' },
+    checkpoint: burstCheckpoint,
   })
-  t.mock.timers.tick(5_000)
-  state.scopedSearch = wrap(middle, true, 'p3')
-  const r2 = await provider.collect(ctx, { source: exactSource, checkpoint: r1.nextCheckpoint })
-  assert.ok(Number.isFinite(r2.nextCheckpoint.droppedThrough))
-  t.mock.timers.tick(5_000)
-  state.scopedSearch = wrap(oldest, false, '0')
-  const r3 = await provider.collect(ctx, { source: exactSource, checkpoint: r2.nextCheckpoint })
-  assert.equal(r3.nextCheckpoint.droppedThrough, undefined)
-  // overlapAfter must advance past EVERY mid-page dropped message, not just old-0.
-  const latestMiddleMs = Date.parse(middle.at(-1).createTime)
-  assert.ok(
-    Date.parse(r3.nextCheckpoint.overlapAfter) > latestMiddleMs,
-    `Expected overlapAfter (${r3.nextCheckpoint.overlapAfter}) > latest middle dropped (${middle.at(-1).createTime})`
+  assert.equal(
+    calls.filter(call => call.tool === 'searchMessages').at(-1).arguments.start,
+    '2026-12-07T07:09:00.000Z'
+  )
+  assert.deepEqual(
+    followUp.events.map(event => event.id),
+    ['same-ts-late-301']
   )
 })
