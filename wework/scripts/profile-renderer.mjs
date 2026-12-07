@@ -1028,6 +1028,8 @@ async function measureConcurrentTasks({
   )
   const databaseIssueCount = await seedIssueHistory(rpc, executorHome)
   await rpc('runtime.settings.update', { maxConcurrentTasks: concurrentTaskCount })
+  // Trace setup cannot consume any of the concurrent model requests' time budget.
+  await pendingTrace?.start()
   const taskIds = []
   let deviceId
   for (let i = 1; i <= concurrentTaskCount; i++) {
@@ -1137,7 +1139,6 @@ async function measureConcurrentTasks({
     '[data-testid="workspace-tab-select-pending-interactions"]'
   )
   await control.command('waitFor', pendingIssueSelector, { timeoutMs: uiTimeoutMs })
-  await pendingTrace?.start()
   const pendingStartMetrics = await readRendererMetrics?.()
   assert.ok(
     [...concurrentResponses.values()].every(response => !response.writableEnded),
