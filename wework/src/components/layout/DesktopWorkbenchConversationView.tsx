@@ -780,6 +780,7 @@ function DesktopWorkbenchConversationSurface({
                                   <ScopedDraftChatInput
                                     alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                                     autoFocus
+                                    nativeEmptyCaret
                                     insertion={conversationSelectionInsertion}
                                     draftStore={paneSession.draftStore}
                                     draftScope={paneSession.scopeKey}
@@ -1051,6 +1052,7 @@ function DesktopWorkbenchConversationSurface({
                       alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                       showProjectWorkBar={presentation !== 'popout'}
                       autoFocus
+                      nativeEmptyCaret
                       draftStore={paneSession.draftStore}
                       draftScope={paneSession.scopeKey}
                       writeDraft={paneSession.setInputForScope}

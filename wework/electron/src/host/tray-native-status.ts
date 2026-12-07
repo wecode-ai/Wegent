@@ -37,6 +37,8 @@ interface BackendQuotaResponse {
   quota_source?: unknown
 }
 
+type RefreshScope = 'running' | 'all'
+
 export interface TrayNativeStatusDependencies {
   preferences: PreferencesStore
   requestExecutor: <Result>(method: string, params?: Record<string, unknown>) => Promise<Result>
@@ -55,7 +57,9 @@ export interface TrayNativeStatusDependencies {
 export class TrayNativeStatusController {
   private interval: NodeJS.Timeout | null = null
   private refreshPromise: Promise<void> | null = null
-  private refreshRequested = false
+  private pendingRefresh: RefreshScope | null = null
+  private codexQuota: CodexRateLimitsResponse | null = null
+  private wegentQuota: BackendQuotaResponse | null = null
 
   constructor(private readonly dependencies: TrayNativeStatusDependencies) {}
 
@@ -72,14 +76,7 @@ export class TrayNativeStatusController {
   }
 
   refresh(): Promise<void> {
-    if (this.refreshPromise) {
-      this.refreshRequested = true
-      return this.refreshPromise
-    }
-    this.refreshPromise = this.runRefreshes().finally(() => {
-      this.refreshPromise = null
-    })
-    return this.refreshPromise
+    return this.requestRefresh('all')
   }
 
   handleExecutorEvent(event: string): void {
@@ -89,18 +86,29 @@ export class TrayNativeStatusController {
       event === 'response.failed' ||
       event === 'response.incomplete'
     ) {
-      void this.refresh()
+      void this.requestRefresh('running')
     }
   }
 
-  private async runRefreshes(): Promise<void> {
-    do {
-      this.refreshRequested = false
-      await this.refreshNow()
-    } while (this.refreshRequested)
+  private requestRefresh(scope: RefreshScope): Promise<void> {
+    if (this.pendingRefresh !== 'all') this.pendingRefresh = scope
+    this.refreshPromise ??= this.runRefreshes()
+    return this.refreshPromise
   }
 
-  private async refreshNow(): Promise<void> {
+  private async runRefreshes(): Promise<void> {
+    try {
+      while (this.pendingRefresh) {
+        const scope = this.pendingRefresh
+        this.pendingRefresh = null
+        await this.refreshNow(scope)
+      }
+    } finally {
+      this.refreshPromise = null
+    }
+  }
+
+  private async refreshNow(scope: RefreshScope): Promise<void> {
     const preferences = await this.dependencies.preferences.read()
     const language = normalizedLanguage(preferences.language)
     const showRunningStatus = preferences.trayRunningEnabled !== false
@@ -112,27 +120,32 @@ export class TrayNativeStatusController {
     )
       ? preferences.localCodexSubscriptionEnabled === true
       : true
+    const showCodexQuota =
+      preferences.trayUsageEnabled !== false &&
+      codexSubscriptionEnabled &&
+      this.dependencies.codexSubscriptionActiveAtStartup
+    const showWegentQuota = preferences.trayWegentUsageEnabled !== false
     const [running, codex, wegent] = await Promise.all([
       showRunningStatus
         ? this.read<RuntimeRunningCountResponse>('runtime.tasks.running_count')
-        : Promise.resolve(null),
-      this.readCodexRateLimits(
-        preferences.trayUsageEnabled !== false &&
-          codexSubscriptionEnabled &&
-          this.dependencies.codexSubscriptionActiveAtStartup
-      ),
-      preferences.trayWegentUsageEnabled !== false
+        : null,
+      scope === 'all' ? this.readCodexRateLimits(showCodexQuota) : null,
+      scope === 'all' && showWegentQuota
         ? this.read<BackendQuotaResponse>('executor.backend.quota')
-        : Promise.resolve(null),
+        : null,
     ])
+    if (scope === 'all') {
+      this.codexQuota = codex
+      this.wegentQuota = wegent
+    }
     const runningCount =
       typeof running?.runningCount === 'number' &&
       Number.isInteger(running.runningCount) &&
       running.runningCount > 0
         ? running.runningCount
         : 0
-    const codexDisplay = formatCodexUsage(codex, language)
-    const wegentDisplay = formatBackendQuota(wegent, language)
+    const codexDisplay = showCodexQuota ? formatCodexUsage(this.codexQuota, language) : null
+    const wegentDisplay = showWegentQuota ? formatBackendQuota(this.wegentQuota, language) : null
     const tooltip = [
       runningCount > 0
         ? language === 'en'
