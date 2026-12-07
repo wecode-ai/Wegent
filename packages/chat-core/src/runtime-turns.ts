@@ -55,24 +55,46 @@ export function hydrateRuntimeConversationTurns(
   const superseded = new Set(supersededTurnIds);
   local = local.filter((turn) => !turn.id || !superseded.has(turn.id));
   const localIds = new Set(local.map((turn) => turn.id));
-  const localUserIds = new Set(
-    local.flatMap(runtimeConversationTurnClientUserMessageIds),
-  );
+  const localUserIds = new Set<string>();
+  const boundUserIds = new Set<string>();
+  for (const turn of local) {
+    for (const id of runtimeConversationTurnClientUserMessageIds(turn)) {
+      localUserIds.add(id);
+      if (turn.id !== null) boundUserIds.add(id);
+    }
+  }
   // A viewer can attach after turn/start. Native history supplies that turn's prerequisites.
-  let observed = mergeRuntimeConversationTurns(
-    local,
-    snapshot.filter(
-      (turn) =>
-        !localIds.has(turn.id) &&
-        !runtimeConversationTurnClientUserMessageIds(turn).some((id) =>
-          localUserIds.has(id),
-        ),
-    ),
-  );
+  const recoveredStreamingTurnIds = new Set<string>();
+  const newSnapshotTurns = snapshot.filter((turn) => {
+    if (localIds.has(turn.id)) return false;
+    const userIds = runtimeConversationTurnClientUserMessageIds(turn);
+    if (
+      actionsAlreadyApplied &&
+      actions.length > 0 &&
+      turn.id &&
+      !superseded.has(turn.id) &&
+      isUnsettledTurnStatus(turn.status) &&
+      !userIds.some((id) => boundUserIds.has(id))
+    ) {
+      recoveredStreamingTurnIds.add(turn.id);
+      // A matching optimistic user has no native turn ID yet. Join it
+      // before applying events addressed to the newly recovered turn.
+      return true;
+    }
+    return !userIds.some((id) => localUserIds.has(id));
+  });
+  let observed = mergeRuntimeConversationTurns(local, newSnapshotTurns);
   const updatedTextIds = new Set<string>();
   const recoveringTurnIds = new Set<string>();
   for (const action of actions) {
-    if (!actionsAlreadyApplied)
+    // A block delivered before a missing start is restored could not attach
+    // to the local turn. Reapply it only to an active turn supplied by history.
+    if (
+      !actionsAlreadyApplied ||
+      ((action.type === "block_created" || action.type === "block_updated") &&
+        action.subtaskId &&
+        recoveredStreamingTurnIds.has(action.subtaskId))
+    )
       observed = reduceRuntimeConversationTurns(observed, action);
     if (
       (action.type === "assistant_chunk" || action.type === "assistant_done") &&
