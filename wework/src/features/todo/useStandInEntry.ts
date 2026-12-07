@@ -1,4 +1,5 @@
 import type { StandInBindingTarget, StandInExecutorApi } from '@/api/standIn'
+import type { PersonalStandInSettings } from '@/api/personalStandIn'
 import {
   createAsyncResource,
   getIdleResourceSnapshot,
@@ -16,7 +17,8 @@ export function useStandInEntry(
   active: boolean,
   entryRequestKey?: number,
   verifyIndependentDevice?: (deviceId: string, profileId: string) => Promise<boolean>,
-  independentScope?: string
+  independentScope?: string,
+  stoppedProfile?: PersonalStandInSettings
 ) {
   const entry = useMemo(() => parseStandInEntry(route), [route])
   const userId = binding?.userId
@@ -35,11 +37,20 @@ export function useStandInEntry(
               entry,
               { userId, deviceId },
               new Set<string>(JSON.parse(deviceScope)),
-              { verifyIndependentDevice }
+              { verifyIndependentDevice, stoppedProfile }
             )
           )
         : null,
-    [api, userId, deviceId, resourceKey, entry, deviceScope, verifyIndependentDevice]
+    [
+      api,
+      userId,
+      deviceId,
+      resourceKey,
+      entry,
+      deviceScope,
+      verifyIndependentDevice,
+      stoppedProfile,
+    ]
   )
   const subscribe = useCallback(
     (listener: () => void) => resource?.subscribe(listener, entryRequestKey) ?? (() => {}),

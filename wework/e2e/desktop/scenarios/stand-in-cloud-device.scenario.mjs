@@ -190,7 +190,11 @@ export function createDesktopScenario({
     assert.equal(text.includes(otherReply), false, 'The role rendered the other device’s reply')
   }
 
-  async function verifyStoppedTurn(control, request, taskId, threadId, holdPrompt) {
+  async function verifyStoppedTurn(
+    control,
+    request,
+    { taskId, threadId, roleId, holdPrompt, completedReply }
+  ) {
     await until(
       () => heldTurns.has(holdPrompt),
       Boolean,
@@ -198,6 +202,56 @@ export function createDesktopScenario({
       modelResponseTimeoutMs
     )
     await stop(control)
+    await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+    await openStandInSettings(control)
+    const panel = testId('stand-in-profile-panel')
+    const deviceSelect = `${panel} ${testId('personal-assistant-execution-device')}`
+    const executionSettings = `${panel} ${testId('stand-in-primary-execution-toggle')}`
+    await control.command('waitFor', `${deviceSelect}, ${executionSettings}`, {
+      timeoutMs: uiTimeoutMs,
+    })
+    if (Number(await control.command('getElementCount', executionSettings))) {
+      await control.command('clickWhenEnabled', executionSettings)
+      await control.command('waitFor', executionSettings, {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+    }
+    assert.equal(
+      await control.command('getElementCount', `${deviceSelect}:enabled`),
+      '0',
+      'The stopped primary assistant must use the confirmed recovery flow to change devices'
+    )
+    await control.command('clickWhenEnabled', testId('stand-in-primary-profile-close'))
+    // Reopen the role whose completed history is under test.
+    const roleButton = testId(`stand-in-overview-role-${roleId}`)
+    await control.command('clickWhenEnabled', roleButton, { timeoutMs: uiTimeoutMs })
+    await control.command('waitFor', `${roleButton}[aria-current="page"]`, {
+      timeoutMs: uiTimeoutMs,
+    })
+    const stoppedConversation = testId('stand-in-conversation')
+    await control.command('waitFor', stoppedConversation, {
+      text: completedReply,
+      timeoutMs: uiTimeoutMs,
+    })
+    assert.equal(
+      await control.command(
+        'getElementCount',
+        `${stoppedConversation} ${testId('chat-message-input')}`
+      ),
+      '0',
+      'The stopped conversation must remain readable with its composer unavailable'
+    )
+    const picker = testId('stand-in-instance-recovery-device')
+    assert.equal(await control.command('getElementCount', picker), '0')
+    await control.command('clickWhenEnabled', testId('stand-in-instance-resume'), {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('waitFor', picker, { timeoutMs: uiTimeoutMs })
+    await control.command('clickWhenEnabled', testId('stand-in-instance-recovery-cancel'), {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('waitFor', picker, { visible: false, timeoutMs: uiTimeoutMs })
     await until(
       () => heldTurns.get(holdPrompt)?.closed,
       Boolean,
@@ -713,13 +767,13 @@ export function createDesktopScenario({
       await observeDevice(control, CLOUD_DEVICE_ID, '在线')
       await control.command('waitFor', testId('stand-in-overview'))
       await chat(control, historyRole.id, LOCAL_HOLD)
-      const localCancelled = await verifyStoppedTurn(
-        control,
-        localRpc,
-        localTaskId,
-        localFirstTurn.threadId,
-        LOCAL_HOLD
-      )
+      const localCancelled = await verifyStoppedTurn(control, localRpc, {
+        taskId: localTaskId,
+        threadId: localFirstTurn.threadId,
+        roleId: historyRole.id,
+        holdPrompt: LOCAL_HOLD,
+        completedReply: LOCAL_COMPLETE,
+      })
       const stoppedAccount = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
       assert.equal(stoppedAccount.lifecycle.status, 'stopped')
       assert.ok(stoppedAccount.roles.every(row => !row.enabled))
@@ -866,13 +920,13 @@ export function createDesktopScenario({
       })
       await control.command('waitFor', remoteChat, { text: COMPLETE, timeoutMs: uiTimeoutMs })
       await sendChat(control, remoteChat, CLOUD_HOLD)
-      const cloudCancelled = await verifyStoppedTurn(
-        control,
-        remoteRpc,
+      const cloudCancelled = await verifyStoppedTurn(control, remoteRpc, {
         taskId,
         threadId,
-        CLOUD_HOLD
-      )
+        roleId: role.id,
+        holdPrompt: CLOUD_HOLD,
+        completedReply: COMPLETE,
+      })
       assert.equal(readProfile(remoteHome, USER).lifecycle.status, 'stopped')
       assert.ok(readProfile(remoteHome, USER).roles.every(row => !row.enabled))
       assert.deepEqual(

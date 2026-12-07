@@ -202,7 +202,7 @@ export async function verifyIssueCommentWorkflow(
     await control.command('openWeworkScheme', 'body', {
       value: `wework://boards/${project.id}/issues/${issue.id}`,
     })
-    await control.command('waitFor', sendMenu)
+    await control.command('waitFor', sendMenu, { visible: true, timeoutMs: 20_000 })
     await verifyComposerLayout(control, form, send, sendMenu)
     await control.command('fill', `${form} [data-testid="cloud-task-activity-composer"]`, {
       value: '确认修复，交接验收并移动泳道',

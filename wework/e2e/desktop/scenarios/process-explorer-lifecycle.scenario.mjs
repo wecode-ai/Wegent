@@ -94,8 +94,16 @@ export async function createDesktopScenario({ uiTimeoutMs }) {
         await control.command('setProcessExplorerWindowHidden', 'body', { value: 'false' })
         await waitForSnapshot(
           control,
-          snapshot =>
-            snapshot.visibility === 'visible' && fixtureRow(snapshot, pid)?.uptime !== frozen,
+          snapshot => {
+            const row = fixtureRow(snapshot, pid)
+            return (
+              snapshot.visibility === 'visible' &&
+              !snapshot.testIds.includes('process-explorer-collecting') &&
+              row !== null &&
+              !row.exited &&
+              row.uptime !== frozen
+            )
+          },
           'Showing the explorer window did not resume sampling',
           uiTimeoutMs
         )
