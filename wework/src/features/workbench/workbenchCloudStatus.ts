@@ -228,11 +228,12 @@ export function updateCloudRuntimeDevices(
   revision: number,
   devices: DeviceInfo[]
 ): CloudRuntimeState {
-  if (state.inFlightRevision !== revision) return state
+  if (state.inFlightRevision !== revision || !state.current) return state
+  const lastGood = state.lastGood ?? createBaseCloudSnapshot(revision)
   return {
     ...state,
-    current: state.current ? { ...state.current, devices } : null,
-    lastGood: state.lastGood ? { ...state.lastGood, devices } : null,
+    current: { ...state.current, devices },
+    lastGood: { ...lastGood, devices },
   }
 }
 

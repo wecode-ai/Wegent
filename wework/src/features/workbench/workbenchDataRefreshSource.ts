@@ -278,8 +278,13 @@ export function createWorkbenchDataRefreshSource(
           : undefined
       )
       const listCloudDevices = options.refreshDevices !== false && backgroundApi?.listDevices
-      const inventoryRevision = listCloudDevices ? ++cloudDeviceRevision : cloudDeviceRevision
-      if (listCloudDevices) setDeviceInventory('syncing')
+      if (listCloudDevices) {
+        cloudDeviceRefresh?.abort()
+        cloudDeviceRefresh = null
+        cloudDeviceRevision++
+        setDeviceInventory('syncing')
+      }
+      const inventoryRevision = cloudDeviceRevision
       const devicesRequest = listCloudDevices
         ? readCloudDevices(listCloudDevices, controller.signal)
         : Promise.resolve(undefined)
