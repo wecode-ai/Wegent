@@ -1019,6 +1019,22 @@ impl RuntimeWorkRpcHandler {
                     let fallback = link.clone();
                     let associated = link.associated_worktree_paths();
                     let _worktree_guards = handler.lock_worktree_lifecycle_paths(&associated).await;
+                    if handler
+                        .store
+                        .read_task(&link.local_task_id, |task| task.status != "archived")
+                        == Some(true)
+                    {
+                        return json!({
+                            "taskId": link.local_task_id,
+                            "workspacePath": link.workspace_path,
+                            "targetCount": 0,
+                            "cleanableCount": 0,
+                            "skippedCount": 0,
+                            "errorCount": 0,
+                            "bytes": 0,
+                            "items": [],
+                        });
+                    }
                     let actions =
                         handler.archived_cleanup_worktree_actions(&link, &cleaning_task_ids);
                     let worktrees = handler.worktrees.clone();

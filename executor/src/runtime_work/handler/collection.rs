@@ -273,11 +273,33 @@ impl RuntimeWorkRpcHandler {
         gates.insert(canonical_task_id, Arc::downgrade(&gate));
         gate
     }
+}
 
+pub(super) struct WorktreeLifecycleGuard {
+    key: String,
+    gates: Arc<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>>,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Drop for WorktreeLifecycleGuard {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        if let Ok(mut map) = self.gates.lock() {
+            if map
+                .get(&self.key)
+                .is_some_and(|gate| gate.strong_count() == 0)
+            {
+                map.remove(&self.key);
+            }
+        }
+    }
+}
+
+impl RuntimeWorkRpcHandler {
     pub(super) async fn lock_worktree_lifecycle_paths(
         &self,
         paths: &[String],
-    ) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+    ) -> Vec<WorktreeLifecycleGuard> {
         let mut keys: Vec<String> = paths
             .iter()
             .map(|path| {
@@ -292,27 +314,32 @@ impl RuntimeWorkRpcHandler {
             .collect();
         keys.sort();
         keys.dedup();
-        let gates: Vec<Arc<AsyncMutex<()>>> = {
+        let gates: Vec<(String, Arc<AsyncMutex<()>>)> = {
             let mut map = self
                 .worktree_lifecycle_gates
                 .lock()
                 .expect("worktree lifecycle gate map lock should not be poisoned");
-            map.retain(|_, gate| gate.strong_count() > 0);
             keys.into_iter()
                 .map(|key| {
-                    if let Some(gate) = map.get(&key).and_then(Weak::upgrade) {
+                    let gate = if let Some(gate) = map.get(&key).and_then(Weak::upgrade) {
                         gate
                     } else {
                         let gate = Arc::new(AsyncMutex::new(()));
-                        map.insert(key, Arc::downgrade(&gate));
+                        map.insert(key.clone(), Arc::downgrade(&gate));
                         gate
-                    }
+                    };
+                    (key, gate)
                 })
                 .collect()
         };
         let mut guards = Vec::with_capacity(gates.len());
-        for gate in gates {
-            guards.push(gate.lock_owned().await);
+        for (key, gate) in gates {
+            let guard = gate.lock_owned().await;
+            guards.push(WorktreeLifecycleGuard {
+                key,
+                gates: self.worktree_lifecycle_gates.clone(),
+                guard: Some(guard),
+            });
         }
         guards
     }
