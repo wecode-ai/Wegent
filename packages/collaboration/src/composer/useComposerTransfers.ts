@@ -1,3 +1,4 @@
+import type { ComposerPosition } from './composerInputTypes'
 import { useCallback, useRef, useState, type RefObject } from 'react'
 import { SELECTED_TEXT_DRAG_TYPE } from '@wegent/chat-core/selected-text-drag'
 import type { ComposerEditorHandle } from './ComposerProseMirrorEditor'
@@ -42,7 +43,7 @@ export function useComposerTransfers({
   commitEditorValue: (value: string, cursor: number) => void
   disabled?: boolean
   onPasteFiles?: (files: File[]) => void | Promise<void>
-  onPendingPathTransfer?: (transfer: Promise<ComposerPathTransfer>, selectionOffset: number) => void
+  onPendingPathTransfer?: (transfer: Promise<ComposerPathTransfer>, position: ComposerPosition) => void
   onTransferReadyChange?: (ready: boolean) => void
   services?: ComposerTransferServices
 }) {
@@ -119,7 +120,7 @@ export function useComposerTransfers({
         const transfer = services.resolveTransfer(data, source)
         if (!(transfer instanceof Promise)) return accept(transfer)
         if (!onPendingPathTransfer) return transfer.then(accept)
-        onPendingPathTransfer(transfer, editorRef.current?.getSnapshot().selectionOffset ?? 0)
+        onPendingPathTransfer(transfer, editorRef.current?.getPosition() ?? { offset: 0 })
         return transfer.then(() => undefined, () => undefined)
       })
     },

@@ -246,11 +246,13 @@ describe('ChatInput', () => {
       mode: 'normal',
       content: 'Read more details',
       pendingTransfers: paths.map((entry, index) => ({
-        selectionOffset: index === 0 ? 4 : 9,
+        position: { offset: index === 0 ? 4 : 9 },
         result: Promise.resolve({ referenceEntries: [entry], attachmentFiles: [files[index]] }),
       })),
     }
-    const edited = updateStepContent(draft, 'Please ' + draft.content)
+    const edited = updateStepContent(draft, 'Please ' + draft.content, position => ({
+      offset: position.offset + 7,
+    }))
     const step = await resolveSequenceStepTransfers({ ...draft, ...edited })
 
     expect(step.content).toBe(

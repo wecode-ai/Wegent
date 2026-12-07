@@ -43,7 +43,8 @@ function renderEditor(
   onBeforeInput: (event: InputEvent) => boolean = () => false,
   onOpenMentionPlugin: (reference: PluginReference) => void = vi.fn(),
   onOpenMentionFile: (path: string) => void = vi.fn(),
-  ariaLabel?: string
+  ariaLabel?: string,
+  trackPositions = false
 ) {
   const editorRef = createRef<ComposerEditorHandle>()
   const textareaRef = createRef<HTMLElement>()
@@ -54,6 +55,7 @@ function renderEditor(
       ref={editorRef}
       value={value}
       onChange={onChange}
+      trackPositions={trackPositions}
       onSnapshotChange={vi.fn()}
       onKeyDown={() => false}
       onBeforeInput={onBeforeInput}
@@ -79,6 +81,64 @@ function renderEditor(
 }
 
 describe('ComposerProseMirrorEditor', () => {
+  test('maps a tracked position through an identical-prefix edit and preserves a live selection on insertion', () => {
+    const { editorRef, onChange } = renderEditor(
+      'aaaa tail',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true
+    )
+    const editor = screen.getByTestId('composer-editor')
+    const handle = editorRef.current!
+    act(() => {
+      editor.focus()
+      handle.setValue('aaaa tail', 2)
+    })
+    const anchor = handle.getPosition()!
+    act(() => handle.setValue('aaaa tail', 0))
+    pasteMarkdown(editor, 'a')
+    const [edited, mapPosition] = onChange.mock.lastCall!
+    expect(edited).toBe('aaaaa tail')
+    const tracked = mapPosition(anchor)
+    expect(tracked.offset).toBe(3)
+
+    const paragraph = editor.querySelector('p')!
+    act(() => {
+      window.getSelection()!.setBaseAndExtent(paragraph.firstChild!, 8, paragraph.firstChild!, 6)
+      fireEvent(document, new Event('selectionchange'))
+    })
+    const reference = ' ' + GMAIL_REFERENCE + ' '
+    const withReference = edited.slice(0, tracked.offset) + reference + edited.slice(tracked.offset)
+    act(() => handle.applyExternalInsertion(edited, withReference))
+    expect(handle.getSnapshot()).toMatchObject({
+      value: withReference,
+      selectionOffset: 6 + reference.length,
+      selectionStart: 6 + reference.length,
+      selectionEnd: 8 + reference.length,
+    })
+    expect(editor.querySelector('[data-composer-skill-reference]')).toBeInTheDocument()
+  })
+
+  test('returns canonical Markdown from an asynchronous insertion in a heading', () => {
+    const before = '# Heading'
+    const { editorRef } = renderEditor(before)
+    const editor = screen.getByTestId('composer-editor')
+    const handle = editorRef.current!
+    act(() => {
+      editor.focus()
+      handle.setValue(before, 4)
+    })
+    const reference = before + ' ' + GMAIL_REFERENCE
+    let applied
+    act(() => {
+      applied = handle.applyExternalInsertion(before, reference + ' ')
+    })
+    expect(applied).toMatchObject({ value: reference })
+    expect(handle.getSnapshot()).toMatchObject({ value: reference, selectionOffset: 4 })
+  })
+
   test('releases the editor value accessor when a retained DOM node is unmounted', async () => {
     const { unmount } = renderEditor('draft')
     const editor = screen.getByRole('textbox')

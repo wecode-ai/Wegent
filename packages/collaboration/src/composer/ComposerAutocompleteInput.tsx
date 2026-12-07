@@ -80,6 +80,7 @@ const defaultAppIcon = (command: SlashCommand) => (
 export function ComposerAutocompleteInput<Project = unknown, Conversation = unknown>({
   value,
   onChange,
+  trackPositions,
   onBlur,
   onCompositionStart,
   onCompositionEnd,
@@ -449,6 +450,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
         editorRef.current?.focus()
       },
       getValue: () => editorRef.current?.getSnapshot().value ?? valueRef.current,
+      applyExternalInsertion: (before, after) => editorRef.current?.applyExternalInsertion(before, after),
       captureInsertion: () => editorRef.current?.captureInsertion() ?? null,
       insertReference: reference => {
         const editor = editorRef.current
@@ -878,9 +880,11 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
         key="composer-editor-multiline-paste-v3"
         ref={editorRef}
         value={value}
-        onChange={nextValue => {
+        trackPositions={trackPositions}
+        onChange={(nextValue, mapPosition) => {
           autocompleteState.setEditorValue(nextValue)
-          onChange(nextValue)
+          if (mapPosition) onChange(nextValue, mapPosition)
+          else onChange(nextValue)
         }}
         onSnapshotChange={handleEditorSnapshot}
         onKeyDown={handleEditorKeyDown}

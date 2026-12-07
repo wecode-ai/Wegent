@@ -11,6 +11,7 @@ import {
   PROJECT_CHAT_EDITOR_CLASS,
   PROJECT_CHAT_SCROLL_CONTAINER_CLASS,
   type ComposerPathTransfer,
+  type ComposerPosition,
 } from '@wegent/collaboration/composer'
 import { useEditorFocusRequest } from '@wegent/collaboration/dom-events'
 import { applyQuickPhrase } from '@wegent/collaboration/composer/applyQuickPhrase'
@@ -222,8 +223,8 @@ const SequenceStep = memo(function SequenceStep({
   const addFiles = (files: File[]) =>
     update(current => ({ files: [...(current.files ?? []), ...files], pathTransferFailed: false }))
 
-  const trackPathTransfer = (result: Promise<ComposerPathTransfer>, selectionOffset: number) => {
-    const transfer = { result, selectionOffset }
+  const trackPathTransfer = (result: Promise<ComposerPathTransfer>, position: ComposerPosition) => {
+    const transfer = { result, position }
     update(current => ({
       pendingTransfers: [...(current.pendingTransfers ?? []), transfer],
       pathTransferFailed: false,
@@ -232,7 +233,9 @@ const SequenceStep = memo(function SequenceStep({
       resolved =>
         update(current => {
           const pending = current.pendingTransfers?.find(item => item.result === result)
-          return pending ? applyStepTransfer(current, pending, resolved) : {}
+          return pending
+            ? applyStepTransfer(current, pending, resolved, editor.current?.applyExternalInsertion)
+            : {}
         }),
       // An admitted snapshot still owns the rejected promise.
       () =>
@@ -339,7 +342,10 @@ const SequenceStep = memo(function SequenceStep({
           textareaRef={textarea}
           bindDesktopComposer={false}
           value={step.content}
-          onChange={content => update(current => updateStepContent(current, content))}
+          trackPositions={Boolean(step.pendingTransfers?.length)}
+          onChange={(content, mapPosition) =>
+            update(current => updateStepContent(current, content, mapPosition))
+          }
           onPasteFiles={allowFiles ? addFiles : undefined}
           onPendingPathTransfer={allowFiles ? trackPathTransfer : undefined}
           onSetPlanMode={() => update(() => ({ mode: 'plan' }))}

@@ -1,3 +1,4 @@
+import type { ComposerAppliedInsertion, ComposerPosition, MapComposerPosition } from './composerInputTypes'
 import {
   forwardRef,
   useCallback,
@@ -20,6 +21,8 @@ export interface ComposerEditorSnapshot {
 }
 
 export interface ComposerEditorHandle {
+  getPosition: () => ComposerPosition | undefined
+  applyExternalInsertion(before: string, after: string): ComposerAppliedInsertion | undefined
   captureInsertion: () => { insertText(text: string): boolean }
   element: HTMLElement | null
   focus: () => void
@@ -31,7 +34,8 @@ export interface ComposerEditorHandle {
 export interface ComposerProseMirrorEditorProps {
   services?: ComposerEditorServices
   value: string
-  onChange: (value: string) => void
+  onChange: (value: string, mapPosition?: MapComposerPosition) => void
+  trackPositions?: boolean
   onSnapshotChange: (snapshot: ComposerEditorSnapshot) => void
   onKeyDown: (event: KeyboardEvent, snapshot: ComposerEditorSnapshot) => boolean
   onBeforeInput: (event: InputEvent, snapshot: ComposerEditorSnapshot) => boolean

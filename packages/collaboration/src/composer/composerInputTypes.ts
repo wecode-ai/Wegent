@@ -5,7 +5,21 @@ export interface ComposerSubmitOptions {
 
 export type ComposerFollowUpBehavior = 'queue' | 'guide'
 
+export interface ComposerPosition {
+  offset: number
+  document?: object
+  position?: number
+}
+
+export type MapComposerPosition = (position: ComposerPosition, bias?: -1 | 1) => ComposerPosition
+
+export interface ComposerAppliedInsertion {
+  value: string
+  mapPosition: MapComposerPosition
+}
+
 export interface ComposerInputHandle {
+  applyExternalInsertion?(before: string, after: string): ComposerAppliedInsertion | undefined
   captureInsertion?(): { insertText(text: string): boolean } | null
   readonly element: HTMLElement | null
   focus(): void

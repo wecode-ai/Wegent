@@ -1,3 +1,5 @@
+import { positionFromSerializedOffset, serializedOffsetFromPosition } from './composerMarkdownSerializer'
+import type { ComposerPosition, MapComposerPosition } from './composerInputTypes'
 import {
   moveCaretAcrossComposerMention,
   moveComposerCaretToBoundary,
@@ -46,6 +48,7 @@ import type {
 } from './ComposerProseMirrorEditor'
 import {
   EXTERNAL_VALUE_META,
+  REPLACE_VALUE_META,
   editorAttributes,
   keepTrailingComposerCaretVisible,
   insertStructuredComposerText,
@@ -57,6 +60,7 @@ import {
 } from './composerEditorDocument'
 
 const SLOW_INPUT_FRAME_MS = 32
+const MAP_EXTERNAL_INSERTION = 'composer-map-external-insertion'
 
 interface EditorPresentation {
   value: string
@@ -97,6 +101,16 @@ function stopWatchingDetachedWidget(mount: HTMLElement) {
     retained.observer.disconnect()
     retainedDocuments.delete(document)
   }
+}
+
+function trackedPosition(document: EditorState['doc'], position: number): ComposerPosition {
+  return { document, position, offset: serializedOffsetFromPosition(document, position) }
+}
+
+function positionInDocument(document: EditorState['doc'], anchor: ComposerPosition) {
+  return anchor.document === document && anchor.position !== undefined
+    ? anchor.position
+    : positionFromSerializedOffset(document, anchor.offset)
 }
 
 /** Owns the actual ProseMirror view, committed native properties and widget lifetime. */
@@ -267,13 +281,44 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
         if (!isCurrent(view) || !transaction.before.eq(view.state.doc)) return
         const transactionVersion = ++transactionRevision
         const transactionStartedAt = performance.now()
-        const nextState = view.state.apply(transaction)
+        const previousDoc = view.state.doc
+        const external = Boolean(transaction.getMeta(EXTERNAL_VALUE_META))
+        const trackPositions = currentProps.trackPositions && transaction.docChanged && !external
+        const receiveInsertionMap = external
+          ? transaction.getMeta(MAP_EXTERNAL_INSERTION) as ((map: MapComposerPosition) => void) | undefined
+          : undefined
+        const applied =
+          trackPositions || receiveInsertionMap ? view.state.applyTransaction(transaction) : undefined
+        const nextState = applied?.state ?? view.state.apply(transaction)
         if (nextState.doc !== view.state.doc) documentRevision++
         view.updateState(nextState)
+
+        const mapPosition: MapComposerPosition | undefined = applied && ((anchor, bias = -1) => {
+          let position = positionInDocument(previousDoc, anchor)
+          for (const appliedTransaction of applied.transactions) {
+            position = appliedTransaction.mapping.map(position, bias)
+          }
+          return trackedPosition(nextState.doc, position)
+        })
+        if (receiveInsertionMap && mapPosition) receiveInsertionMap(mapPosition)
         const snapshot = readComposerSnapshot(nextState)
         publish({ value: snapshot.value })
-        if (transaction.docChanged && !transaction.getMeta(EXTERNAL_VALUE_META)) {
-          currentProps.onChange(snapshot.value)
+        if (transaction.docChanged && !external) {
+          if (!mapPosition) {
+            currentProps.onChange(snapshot.value)
+          } else if (!transaction.getMeta(REPLACE_VALUE_META)) {
+            currentProps.onChange(snapshot.value, mapPosition)
+          } else {
+            const start = previousDoc.content.findDiffStart(nextState.doc.content)
+            const end = start === null ? null : previousDoc.content.findDiffEnd(nextState.doc.content)
+            currentProps.onChange(snapshot.value, anchor => {
+              let position = positionInDocument(previousDoc, anchor)
+              if (start !== null && end && position > start) {
+                position = position < end.a ? end.b : position + end.b - end.a
+              }
+              return trackedPosition(nextState.doc, position)
+            })
+          }
         }
         if (isActive(view) && transactionVersion === transactionRevision)
           currentProps.onSnapshotChange(snapshot)
@@ -281,7 +326,7 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
           recordComposerDiagnostic('transaction', {
             composerId,
             docChanged: true,
-            external: Boolean(transaction.getMeta(EXTERNAL_VALUE_META)),
+            external,
             viewIsComposing: view.composing,
             valueLength: snapshot.value.length,
             selectionStart: snapshot.selectionStart,
@@ -659,6 +704,33 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
     },
     getSnapshot() {
       return currentView ? readComposerSnapshot(currentView.state) : emptySnapshot()
+    },
+    getPosition() {
+      const view = currentView
+      return view && isActive(view) ? trackedPosition(view.state.doc, view.state.selection.head) : undefined
+    },
+    applyExternalInsertion(before, after) {
+      const view = currentView
+      if (!view || !isActive(view) || serializeComposerDocument(view.state.doc) !== before) return
+      const doc = view.state.doc
+      const nextDoc = createComposerDocument(after)
+      const start = doc.content.findDiffStart(nextDoc.content)
+      const end = doc.content.findDiffEnd(nextDoc.content)
+      if (start === null || !end) return
+      const shared = Math.max(0, start - Math.min(end.a, end.b))
+      const transaction = view.state.tr.replace(
+        start,
+        end.a + shared,
+        nextDoc.slice(start, end.b + shared)
+      )
+      if (!transaction.docChanged) return
+      let mapPosition: MapComposerPosition | undefined
+      transaction.setMeta(EXTERNAL_VALUE_META, true)
+      transaction.setMeta(MAP_EXTERNAL_INSERTION, (map: MapComposerPosition) => {
+        mapPosition = map
+      })
+      view.dispatch(transaction)
+      return mapPosition && { value: serializeComposerDocument(view.state.doc), mapPosition }
     },
     captureInsertion() {
       const view = currentView,

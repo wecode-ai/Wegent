@@ -2,12 +2,15 @@ import type { QuickPhraseStep } from '@wegent/chat-core/composer-quick-phrases'
 import {
   workspacePathReferenceText,
   type ComposerPathTransfer,
+  type ComposerAppliedInsertion,
+  type ComposerPosition,
+  type MapComposerPosition,
 } from '@wegent/collaboration/composer'
 import type { Attachment } from '@/types/api'
 
 export interface PendingSequenceTransfer {
   result: Promise<ComposerPathTransfer>
-  selectionOffset: number
+  position: ComposerPosition
 }
 
 export type ComposerMessageStep = QuickPhraseStep & {
@@ -29,32 +32,19 @@ export class SequenceTransferError extends Error {
   }
 }
 
-export function updateStepContent(step: ComposerMessageStep, content: string) {
-  if (!step.pendingTransfers?.length || content === step.content) return { content }
-
-  const previous = step.content
-  let start = 0
-  let previousEnd = previous.length
-  let nextEnd = content.length
-  while (start < previousEnd && start < nextEnd && previous[start] === content[start]) start++
-  while (
-    previousEnd > start &&
-    nextEnd > start &&
-    previous[previousEnd - 1] === content[nextEnd - 1]
-  ) {
-    previousEnd--
-    nextEnd--
-  }
+export function updateStepContent(
+  step: ComposerMessageStep,
+  content: string,
+  mapPosition?: MapComposerPosition
+) {
   return {
     content,
-    pendingTransfers: step.pendingTransfers.map(transfer => {
-      const offset = transfer.selectionOffset
-      if (offset <= start) return transfer
-      return {
-        ...transfer,
-        selectionOffset: offset < previousEnd ? nextEnd : offset + nextEnd - previousEnd,
-      }
-    }),
+    pendingTransfers: mapPosition
+      ? step.pendingTransfers?.map(transfer => ({
+          ...transfer,
+          position: mapPosition(transfer.position),
+        }))
+      : step.pendingTransfers,
   }
 }
 
@@ -85,22 +75,30 @@ function mergeStepTransfers(
 export function applyStepTransfer(
   step: ComposerMessageStep,
   transfer: PendingSequenceTransfer,
-  result: ComposerPathTransfer
+  result: ComposerPathTransfer,
+  applyExternalInsertion?: (before: string, after: string) => ComposerAppliedInsertion | undefined
 ): ComposerMessageStep {
-  const merged = mergeStepTransfers(step, [{ selectionOffset: transfer.selectionOffset, result }])
+  const merged = mergeStepTransfers(step, [{ selectionOffset: transfer.position.offset, result }])
   const shift = merged.content.length - step.content.length
   const index = step.pendingTransfers?.indexOf(transfer) ?? -1
+  const insertion = shift ? applyExternalInsertion?.(step.content, merged.content) : undefined
   return {
     ...step,
     ...merged,
+    content: insertion?.value ?? merged.content,
     pendingTransfers: step.pendingTransfers?.flatMap((pending, pendingIndex) => {
       if (pending === transfer) return []
-      const offset = pending.selectionOffset
+      if (!shift) return [pending]
+      const offset = pending.position.offset
+      const shiftPending =
+        offset > transfer.position.offset ||
+        (offset === transfer.position.offset && pendingIndex > index)
+      const nextPosition = { offset: offset + (shiftPending ? shift : 0) }
       return [
-        offset > transfer.selectionOffset ||
-        (offset === transfer.selectionOffset && pendingIndex > index)
-          ? { ...pending, selectionOffset: offset + shift }
-          : pending,
+        {
+          ...pending,
+          position: insertion?.mapPosition(pending.position, shiftPending ? 1 : -1) ?? nextPosition,
+        },
       ]
     }),
   }
@@ -111,7 +109,7 @@ export async function resolveSequenceStepTransfers(step: ComposerMessageStep) {
   const transfers = await Promise.all(
     step.pendingTransfers.map(async transfer => {
       try {
-        return { selectionOffset: transfer.selectionOffset, result: await transfer.result }
+        return { selectionOffset: transfer.position.offset, result: await transfer.result }
       } catch {
         throw new SequenceTransferError(step.id, transfer)
       }
