@@ -467,18 +467,15 @@ export async function collectWindowsProcessIdentity(processId) {
       '-NoProfile',
       '-NonInteractive',
       '-Command',
+      // CIM returns a snapshot, including creation time, without opening a second process handle.
       `$ErrorActionPreference = 'Stop'
-      $p = Get-Process -Id ${processId} -ErrorAction SilentlyContinue
+      $p = Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId = ${processId}' -Property ProcessId, Name, CreationDate
       if ($null -eq $p) { return }
-      try {
-        if ($p.HasExited) { return }
-        $name = $p.ProcessName
-        $created = $p.StartTime.ToUniversalTime().ToString('o')
-      } catch {
-        if ($p.HasExited) { return }
-        throw
-      }
-      @{Id=$p.Id; ProcessName=$name; StartedAt=$created} | ConvertTo-Json -Compress`,
+      @{
+        Id = $p.ProcessId
+        ProcessName = [IO.Path]::GetFileNameWithoutExtension($p.Name)
+        StartedAt = $p.CreationDate.ToUniversalTime().ToString('o')
+      } | ConvertTo-Json -Compress`,
     ],
     {
       encoding: 'utf8',
@@ -503,7 +500,11 @@ export async function collectWindowsProcessIdentity(processId) {
     elapsedMs: Date.now() - startedAt,
   })
   const identity = stdout.trim() ? JSON.parse(stdout) : null
-  if (identity !== null) processInstanceMatches(identity, identity)
+  if (identity !== null) {
+    processInstanceMatches(identity, identity)
+    if (identity.Id !== processId)
+      throw new Error('Windows process identity returned the wrong PID')
+  }
   return identity
 }
 
