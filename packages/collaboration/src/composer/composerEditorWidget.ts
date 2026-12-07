@@ -212,6 +212,7 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
                     () => {
                       const caret = document.createElement('span')
                       caret.className = 'composer-empty-caret'
+                      caret.setAttribute('data-testid', 'composer-empty-caret')
                       caret.setAttribute('aria-hidden', 'true')
                       return caret
                     },
