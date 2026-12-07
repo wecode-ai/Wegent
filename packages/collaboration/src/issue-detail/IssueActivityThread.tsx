@@ -166,12 +166,18 @@ export function IssueActivityThread({
 }) {
   const replies = thread.displayReplies ?? thread.replies;
   const rootId = thread.root.messageId;
-  const revealRequest = replyDisclosure?.revealRevision ?? Boolean(replyDisclosure?.reveal);
-  const [previousReveal, setPreviousReveal] = useState(revealRequest);
-  const [repliesOpen, setRepliesOpen] = useState(Boolean(revealRequest));
-  if (previousReveal !== revealRequest) {
-    setPreviousReveal(revealRequest);
-    if (revealRequest) setRepliesOpen(true);
+  const reveal = Boolean(replyDisclosure?.reveal);
+  const revision = replyDisclosure?.revealRevision;
+  const [previousReveal, setPreviousReveal] = useState({ reveal, revision });
+  const [repliesOpen, setRepliesOpen] = useState(reveal || revision !== undefined);
+  if (previousReveal.reveal !== reveal || previousReveal.revision !== revision) {
+    setPreviousReveal({ reveal, revision });
+    if (
+      (reveal && !previousReveal.reveal) ||
+      (revision !== undefined && revision !== previousReveal.revision)
+    ) {
+      setRepliesOpen(true);
+    }
   }
   const replyRows =
     replies.length > 0 ? (
