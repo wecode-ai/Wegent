@@ -197,7 +197,7 @@ describe('localExecutor', () => {
   })
 
   test('refreshes a healthy cached IPC identity and revokes startup state on runtime replacement', async () => {
-    await ensureLocalExecutorStarted()
+    await ensureBundledPluginInstalled('smart-app-builder')
     describeDshExecutorMock.mockResolvedValue({
       protocol_version: 1,
       device_id: 'electron-device',
@@ -212,10 +212,16 @@ describe('localExecutor', () => {
       running: true,
       ready: true,
     })
-    await ensureLocalExecutorStarted()
+    expect(getBundledPluginUpdateState('smart-app-builder')).toBeUndefined()
+    await ensureBundledPluginInstalled('smart-app-builder')
     expect(
       requestDshExecutorMock.mock.calls.filter(
         ([method]) => method === 'runtime.codex.ensure_started'
+      )
+    ).toHaveLength(2)
+    expect(
+      requestDshExecutorMock.mock.calls.filter(
+        ([method]) => method === 'runtime.codex.plugin.sync_bundled'
       )
     ).toHaveLength(2)
   })
@@ -900,26 +906,82 @@ describe('localExecutor', () => {
     }
   })
 
-  test('a failed plugin does not block other default plugins', async () => {
+  test('startup submits one default plugin at a time and continues after failure', async () => {
+    let failFirst!: (error: Error) => void
+    const firstSync = new Promise<never>((_, reject) => {
+      failFirst = reject
+    })
     const original = requestDshExecutorMock.getMockImplementation()!
     requestDshExecutorMock.mockImplementation((method, params) => {
       if (method === 'executor.plugins.initialize_bundled_marketplace')
         return Promise.resolve({
           ...marketplace,
-          defaultPluginNames: ['smart-app-builder', 'wework-space'],
+          defaultPluginNames: ['wework-space', 'smart-app-builder'],
         })
       if (
         method === 'runtime.codex.plugin.sync_bundled' &&
         (params as { pluginName: string }).pluginName === 'wework-space'
       )
-        return Promise.reject(
-          new DshExecutorTransportError('bundled_plugin_update_failed', 'cache locked')
-        )
+        return firstSync
       return original(method, params)
     })
-    await ensureBundledPluginInstalled('smart-app-builder')
-    expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('ready')
+    await ensureLocalExecutorStarted()
+    await vi.waitFor(() =>
+      expect(getBundledPluginUpdateState('wework-space')?.status).toBe('updating')
+    )
+    expect(getBundledPluginUpdateState('smart-app-builder')).toBeUndefined()
+    failFirst(new DshExecutorTransportError('bundled_plugin_update_failed', 'cache locked'))
+
+    await vi.waitFor(() =>
+      expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('ready')
+    )
     expect(getBundledPluginUpdateState('wework-space')?.status).toBe('failed')
+  })
+
+  test('requeues an unstarted default when its uninstall fails', async () => {
+    vi.useFakeTimers()
+    try {
+      let finishFirst!: (result: { status: 'ready'; updated: boolean }) => void
+      const firstSync = new Promise<{ status: 'ready'; updated: boolean }>(resolve => {
+        finishFirst = resolve
+      })
+      let failUninstall!: (error: Error) => void
+      const uninstall = new Promise<never>((_, reject) => {
+        failUninstall = reject
+      })
+      const original = requestDshExecutorMock.getMockImplementation()!
+      requestDshExecutorMock.mockImplementation((method, params) => {
+        if (method === 'executor.plugins.initialize_bundled_marketplace')
+          return Promise.resolve({
+            ...marketplace,
+            defaultPluginNames: ['smart-app-builder', 'wework-space', 'other-default'],
+          })
+        if (
+          method === 'runtime.codex.plugin.sync_bundled' &&
+          (params as { pluginName: string }).pluginName === 'smart-app-builder'
+        )
+          return firstSync
+        return original(method, params)
+      })
+      await ensureLocalExecutorStarted()
+      await vi.waitFor(() =>
+        expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('updating')
+      )
+      const paused = withBundledPluginUpdatesPaused('wework-space', () => uninstall)
+      const rejected = expect(paused).rejects.toThrow('uninstall failed')
+      finishFirst({ status: 'ready', updated: false })
+      await vi.waitFor(() =>
+        expect(getBundledPluginUpdateState('other-default')?.status).toBe('ready')
+      )
+      expect(getBundledPluginUpdateState('wework-space')).toBeUndefined()
+
+      failUninstall(new Error('uninstall failed'))
+      await rejected
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(getBundledPluginUpdateState('wework-space')?.status).toBe('ready')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   test('a previous runtime update cannot overwrite a new runtime state', async () => {
@@ -932,6 +994,9 @@ describe('localExecutor', () => {
       method === 'runtime.codex.plugin.sync_bundled' ? pending : original(method, params)
     )
     const oldUse = ensureBundledPluginInstalled('smart-app-builder')
+    const oldUseRejected = expect(oldUse).rejects.toMatchObject({
+      code: 'bundled_plugin_runtime_changed',
+    })
     await vi.waitFor(() =>
       expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('updating')
     )
@@ -939,7 +1004,7 @@ describe('localExecutor', () => {
     mockStartup()
     await ensureBundledPluginInstalled('smart-app-builder')
     finish({ status: 'deferred', updated: false })
-    await oldUse
+    await oldUseRejected
     expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('ready')
   })
 
