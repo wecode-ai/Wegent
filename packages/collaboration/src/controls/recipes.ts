@@ -57,7 +57,8 @@ export function selectionTriggerClasses(
   if (appearance === 'composer') {
     return composerContextAction + ' justify-start disabled:cursor-not-allowed disabled:opacity-40'
   }
-  if (appearance === 'chip') return 'desktop-issue-property-trigger'
+  if (appearance === 'chip')
+    return 'desktop-issue-property-trigger disabled:cursor-not-allowed disabled:opacity-40'
   if (appearance === 'property') {
     return [
       controlTrigger,

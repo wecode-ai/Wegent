@@ -73,6 +73,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     assignedAgent,
     beginReply,
     canApproveCurrentRun,
+    checkVisibleRead,
     cancellation,
     cancellingMessageId,
     cardReplyLabel,
@@ -91,6 +92,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     executionDetail,
     flashedCommentId,
     revealedCommentId,
+    revealedUnreadId,
     humanDispatchForCard,
     issueTimeline,
     latestAssignment,
@@ -325,16 +327,22 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         discussionTotal={discussion.total}
         discussionUnread={discussion.unread}
         discussion={separateHistory}
+        showWhenEmpty={Boolean(
+          task.execution_state || task.ai_state?.status || task.status === 'in_review'
+        )}
         history={
-          separateHistory ? (
-            <IssueHistorySection
-              entries={issueHistory}
-              creator={creator}
-              memberName={userId => memberNameById(projectMembers, userId)}
-              renderAssignmentDetails={renderAssignmentDetails}
-              translate={activityTranslate}
-            />
-          ) : null
+          separateHistory
+            ? readRef => (
+                <IssueHistorySection
+                  entries={issueHistory}
+                  readRef={readRef}
+                  creator={creator}
+                  memberName={userId => memberNameById(projectMembers, userId)}
+                  renderAssignmentDetails={renderAssignmentDetails}
+                  translate={activityTranslate}
+                />
+              )
+            : undefined
         }
         loading={loading}
         error={cancellation.error ?? readError}
@@ -620,7 +628,9 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                           label: activityTranslate('activity.issue_discussion_replies', undefined, {
                             count: (card.displayReplies ?? card.replies).length,
                           }),
+                          onOpen: checkVisibleRead,
                           reveal:
+                            revealedUnreadId === rootId ||
                             replyTarget?.root.messageId === rootId ||
                             (Boolean(revealedCommentId) &&
                               card.replies.some(reply => reply.messageId === revealedCommentId)),

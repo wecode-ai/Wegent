@@ -61,6 +61,8 @@ export interface InteractionReplyDraft {
 }
 
 export const RuntimeInteractionsContext = createContext<RuntimeInteractionsValue | null>(null)
+export const PendingCommandApprovalContext =
+  createContext<RuntimeInteractionsValue['pendingCommandApproval']>(undefined)
 
 export function useRuntimeInteractions() {
   return useContext(RuntimeInteractionsContext)

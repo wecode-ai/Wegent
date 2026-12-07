@@ -79,7 +79,8 @@ export function TagEditor({
       (!normalizedDraft || suggestion.toLowerCase().includes(normalizedDraft)),
   )
   const showSuggestions = open && candidates.length > 0
-  const hiddenTagCount = propertyChip ? Math.max(0, tags.length - 2) : 0
+  const hideOverflow = propertyChip && !disabled
+  const hiddenTagCount = hideOverflow ? Math.max(0, tags.length - 2) : 0
 
   function add(tag: string) {
     if (isTagNameTooLong(tag) || exceedsLimit(tag)) return
@@ -156,7 +157,7 @@ export function TagEditor({
           <span
             key={tag}
             data-testid={`${testIdPrefix}-tag-${tag}`}
-            data-tag-edit-item={propertyChip ? (index < 2 ? 'visible' : 'overflow') : undefined}
+            data-tag-edit-item={propertyChip ? (hideOverflow && index >= 2 ? 'overflow' : 'visible') : undefined}
             className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs text-text-secondary"
           >
             <span className="min-w-0 break-words whitespace-normal">{tag}</span>

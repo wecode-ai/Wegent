@@ -158,7 +158,7 @@ export function IssueActivityThread({
   eventLabel?: string;
   eventTestId?: string;
   repliesTestId?: string;
-  replyDisclosure?: { label: string; reveal?: boolean };
+  replyDisclosure?: { label: string; reveal?: boolean; onOpen?: () => void };
   cardAttributes?: HTMLAttributes<HTMLElement> & { "data-testid"?: string };
 }) {
   const replies = thread.displayReplies ?? thread.replies;
@@ -193,10 +193,22 @@ export function IssueActivityThread({
       >
         {renderMessage(thread.root, true)}
         {replyDisclosure && replies.length > 0 ? (
-          <CollapsibleRoot open={repliesOpen} onOpenChange={setRepliesOpen}>
+          <CollapsibleRoot
+            open={repliesOpen}
+            onOpenChange={(open) => {
+              setRepliesOpen(open);
+              if (open) replyDisclosure.onOpen?.();
+            }}
+          >
             <CollapsibleTrigger
               className="desktop-issue-reply-trigger [&>.collapsible-chevron]:hidden"
               data-testid={`issue-thread-show-replies-${rootId}`}
+              data-activity-collapsed-first-sequence={
+                repliesOpen ? undefined : replies[0].sequenceNumber
+              }
+              data-activity-collapsed-last-sequence={
+                repliesOpen ? undefined : replies[replies.length - 1].sequenceNumber
+              }
             >
               <span className="desktop-issue-reply-avatars" aria-hidden="true">
                 {[

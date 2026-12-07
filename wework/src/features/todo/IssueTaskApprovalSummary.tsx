@@ -110,20 +110,18 @@ export function IssueTaskApprovalAction({
             const fallback = t('interactions.failed')
             let error = fallback
             try {
+              // Command approvals settle the owning runtime request with its structured response.
               const accepted = await pane.sendRuntimePaneMessage(
                 {
                   address: live.task.address,
                   message: requestUserInputResponseText(response),
                   requestUserInputResponse: response,
                 },
-                {
-                  onError: text => {
-                    error = text
-                  },
-                }
+                { onError: text => (error = text) }
               )
               setState({ id: live.id, accepted, error: accepted ? undefined : error })
-              if (accepted) setOpenApprovalId(null)
+              if (accepted)
+                setOpenApprovalId(currentId => (currentId === live.id ? null : currentId))
               return accepted
             } catch {
               setState({ id: live.id, error: fallback })

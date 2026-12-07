@@ -827,12 +827,13 @@ export function createRuntimeInteractionsSource(
       project?.projectId,
       project?.issueId,
     ])
-  const pendingCommandApproval: RuntimeInteractionsValue['pendingCommandApproval'] = (
+  const findCommandApproval: NonNullable<RuntimeInteractionsValue['pendingCommandApproval']> = (
     address,
     project
   ) =>
     pendingCommandApprovals.get(commandApprovalKey(address, project)) ??
     pendingCommandApprovals.get(commandApprovalKey(address))
+  let pendingCommandApproval = findCommandApproval
   let pendingInputs: unknown[] = []
   let persistedPending: RuntimeInteraction[] | undefined
   let nativeItems: RuntimeInteraction[] = []
@@ -873,7 +874,7 @@ export function createRuntimeInteractionsSource(
       const next = computePending()
       if (changed(pending, next)) {
         pending = next
-        pendingCommandApprovals = new Map()
+        const approvals = new Map<string, RuntimeInteraction>()
         for (const item of next) {
           if (
             item.answered ||
@@ -886,7 +887,14 @@ export function createRuntimeInteractionsSource(
           )
             continue
           const key = commandApprovalKey(item.task.address, item.project)
-          if (!pendingCommandApprovals.has(key)) pendingCommandApprovals.set(key, item)
+          if (!approvals.has(key)) approvals.set(key, item)
+        }
+        if (
+          approvals.size !== pendingCommandApprovals.size ||
+          [...approvals].some(([key, item]) => pendingCommandApprovals.get(key) !== item)
+        ) {
+          pendingCommandApprovals = approvals
+          pendingCommandApproval = (address, project) => findCommandApproval(address, project)
         }
       }
     }

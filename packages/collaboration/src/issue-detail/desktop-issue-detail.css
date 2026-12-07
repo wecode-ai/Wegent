@@ -4,10 +4,6 @@
   --issue-line: rgb(var(--color-text-primary) / 10%);
   --issue-subtle: rgb(var(--color-text-primary) / 3%);
   --issue-hover: rgb(var(--color-text-primary) / 6%);
-  --color-bg-base: 255 255 255;
-  --color-text-primary: 24 24 27;
-  --color-text-secondary: 110 110 118;
-  --color-border: 228 228 231;
   background: rgb(var(--color-bg-base));
   font-size: var(--text-base);
 }
@@ -448,10 +444,6 @@
 }
 
 [data-theme='dark'] .desktop-issue-detail {
-  --color-bg-base: 25 25 28;
-  --color-text-primary: 236 236 238;
-  --color-text-secondary: 154 154 162;
-  --color-border: 43 43 48;
   --issue-status-review: #f0a43a;
   --issue-status-completed: #3fbf6a;
 }

@@ -570,7 +570,7 @@ export function AITableTaskFields({
       />
     </ControlButton>
   )
-  if (error) {
+  if (error && !record) {
     return (
       <div className="mt-5 flex items-center justify-between gap-2 text-sm">
         <p role="alert" className="text-destructive">
@@ -616,6 +616,11 @@ export function AITableTaskFields({
           )}
         </span>
       </header>
+      {error ? (
+        <p role="alert" className="pb-2 text-sm text-destructive">
+          {error}
+        </p>
+      ) : null}
       {layout.content.length > 0 ? (
         <div data-testid="aitable-detail-content-blocks">
           {layout.content.map(field => (

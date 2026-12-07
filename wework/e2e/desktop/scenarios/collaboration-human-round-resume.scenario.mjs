@@ -4,6 +4,7 @@ import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import assert from 'node:assert/strict'
 
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { assertManagerContinuedOnOriginalTask } from '../modules/collaboration-cloud-story-checks.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
@@ -715,6 +716,7 @@ export function createDesktopScenario({
       assert.equal(String(assignedIssue.assignee_user_id), String(owner.id))
       assert.equal(assignedIssue.assignee_group_id, null)
       assert.ok(!assignedIssue.assignee_agent_id)
+      await openIssueLinkedTasks(control, scoped)
       await control.command(
         'scrollIntoViewAsUser',
         scoped('[data-testid="cloud-todo-create-task"]')
@@ -736,14 +738,14 @@ export function createDesktopScenario({
         scoped('[data-testid="cloud-todo-detail-scroll"]'),
         { value: '1' }
       )
-      await control.command('waitFor', scoped('[data-testid="cloud-todo-personal-task-action"]'), {
-        text: '创建任务',
-        timeoutMs: uiTimeoutMs,
-      })
       await control.command(
         'scrollIntoViewAsUser',
         scoped('[data-testid="cloud-todo-create-task"]')
       )
+      await control.command('waitFor', scoped('[data-testid="cloud-todo-create-task"]'), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
       const loopItems = await request(`/api/v1/cloud-projects/${project.id}/loop-items`)
       assert.equal(
         loopItems.items.some(
@@ -893,6 +895,7 @@ export function createDesktopScenario({
         visible: false,
         timeoutMs: uiTimeoutMs,
       })
+      await openIssueLinkedTasks(control, scoped)
       await control.command('click', scoped('[data-testid="cloud-todo-create-task"]'))
       const taskPanel = scoped('[data-testid="work-item-new-task-chat-panel"]')
       const taskComposer = `${taskPanel} [data-testid="chat-message-input"]`

@@ -354,7 +354,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
           <div className="desktop-issue-section-heading">
             <h2>{t('todo.issue_description_heading', '描述')}</h2>
             <div className="flex items-center gap-0.5">
-              {editable && readFirst && !editingContent ? (
+              {editable && readFirst && !editingContent && !loadNotice?.bodyMissing ? (
                 <ControlButton
                   variant="unstyled"
                   type="button"
@@ -620,6 +620,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
         {workspacePanel && item ? (
           <>
             {visibleAttachments.length > 0 ||
+            (desktopIssueLayout && attachmentError) ||
             (editingContent && editorPort.attachments.canUpload !== false) ? (
               <section
                 className="task-detail-context-attachments"

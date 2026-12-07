@@ -86,6 +86,10 @@
   color: rgb(var(--color-text-secondary));
 }
 
+.desktop-issue-primary-chips .desktop-issue-property-chip[data-empty] > dd {
+  flex: 1 1 auto;
+}
+
 .desktop-issue-primary-chips
   .desktop-issue-property-chip[data-empty]
   .desktop-issue-property-trigger {

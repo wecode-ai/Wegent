@@ -1,3 +1,4 @@
+import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { verifyLocalProjectMigration } from '../modules/local-project-migration.mjs'
 import {
   verifyIndependentIssueDraft,
@@ -244,6 +245,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       })
       const linkedTasks = '[data-testid="cloud-todo-tasks"]'
       const expectTaskActions = async () => {
+        await openIssueLinkedTasks(control, selector => `${activeHome} ${selector}`)
         for (const action of ['issue-link-existing-task', 'cloud-todo-create-task']) {
           await wait(control, `${linkedTasks} [data-testid="${action}"]`, { visible: true })
         }

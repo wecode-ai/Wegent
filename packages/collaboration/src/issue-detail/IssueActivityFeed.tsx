@@ -55,6 +55,7 @@ export function IssueActivityFeed({
   discussion = false,
   discussionTotal = count,
   discussionUnread = 0,
+  showWhenEmpty = false,
   beforeComposer,
   composer,
   children,
@@ -69,10 +70,11 @@ export function IssueActivityFeed({
   emptyDescription: string;
   error?: string | null;
   tools?: ReactNode;
-  history?: ReactNode;
+  history?(readRef?: Ref<HTMLDivElement>): ReactNode;
   discussion?: boolean;
   discussionTotal?: number;
   discussionUnread?: number;
+  showWhenEmpty?: boolean;
   beforeComposer?: ReactNode;
   composer: ReactNode;
   children: ReactNode;
@@ -80,6 +82,8 @@ export function IssueActivityFeed({
   const rail = mode === "rail";
   const linear = mode === "linear";
   const compact = rail || linear;
+  const hideDiscussion =
+    discussion && discussionTotal === 0 && !showWhenEmpty && !loading && !error;
   const composerRef = useIssueComposerViewport(linear);
   const composerFooter = (
     <footer
@@ -97,7 +101,7 @@ export function IssueActivityFeed({
   return (
     <>
       <section
-        hidden={discussion && discussionTotal === 0 && !loading && !error}
+        hidden={hideDiscussion}
         data-testid={testId}
         className={cn(
           rail && "flex h-full min-h-0 flex-col max-md:block",
@@ -150,7 +154,7 @@ export function IssueActivityFeed({
           <div className="task-detail-activity-tools">{tools}</div>
         </header>
         <div
-          ref={listRef}
+          ref={hideDiscussion ? undefined : listRef}
           data-testid={listTestId}
           className={cn(
             rail && "min-h-0 flex-1 overflow-y-auto px-[18px] pb-4 pt-0.5",
@@ -198,7 +202,7 @@ export function IssueActivityFeed({
         </div>
         {!linear ? composerFooter : null}
       </section>
-      {history}
+      {history?.(hideDiscussion ? listRef : undefined)}
       {linear ? composerFooter : null}
     </>
   );

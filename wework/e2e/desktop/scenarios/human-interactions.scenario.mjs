@@ -794,6 +794,8 @@ export function createDesktopScenario({
           text: QUESTION,
         })
         await control.command('click', '[data-testid="wework-notifications-pending"]')
+        await control.command('waitFor', `${submit}:not(:disabled)`)
+        await control.command('scrollIntoView', submit)
         await control.command('waitFor', `${submit}:not(:disabled)`, { visible: true })
         assert.equal(await control.command('getValue', input), ANSWER)
         await captureScreenshot(control, '06b-return-to-container-with-draft.png')

@@ -454,7 +454,8 @@ export function useTaskActivityController({
   const [openedReadSequence] = useState(
     () => task.activity_read_sequence ?? (task.is_unread ? 0 : Infinity)
   )
-  const { listRef, followCard, scrollTaskCommentsToBottom, revealCardBottom } =
+  const [revealedUnreadId, setRevealedUnreadId] = useState<string | null>(null)
+  const { listRef, followCard, scrollTaskCommentsToBottom, revealCardBottom, checkVisibleRead } =
     useIssueActivityScroll({
       messages: threadMessages,
       loading: loading || !activityLoaded,
@@ -465,7 +466,7 @@ export function useTaskActivityController({
       // A visible visit must still acknowledge them through the shared read API.
       unreadRevision: visibleContentRevision,
       readRequestKey: focusedCommentRequestKey,
-      visibilityRevision: expandedActivityScope,
+      visibilityRevision: `${expandedActivityScope ?? ''}:${revealedUnreadId ?? ''}`,
       onReadSequence:
         issueTimeline && projectDeliveryApi && discussionFilter === 'all' && !discussionAuthor
           ? markActivityRead
@@ -583,7 +584,6 @@ export function useTaskActivityController({
   }
   const issueHistory = discussionIndex?.history ?? EMPTY_ACTIVITY_ENTRIES
   const latestAssignment = activityEntries.findLast(activity => activity.kind === 'assignment')
-  const [revealedUnreadId, setRevealedUnreadId] = useState<string | null>(null)
   const collapsedActivity = useMemo(
     () =>
       collapsedIssueActivity(
@@ -1028,6 +1028,7 @@ export function useTaskActivityController({
     assignedAgent,
     beginReply,
     canApproveCurrentRun,
+    checkVisibleRead,
     cancellation,
     cancellingMessageId,
     cardReplyLabel,
@@ -1046,6 +1047,7 @@ export function useTaskActivityController({
     executionDetail,
     flashedCommentId,
     revealedCommentId: notificationCommentId ?? focusedCommentId,
+    revealedUnreadId,
     humanDispatchForCard,
     issueTimeline,
     latestAssignment,

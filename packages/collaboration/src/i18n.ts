@@ -1433,7 +1433,9 @@ const sharedMessages: Record<
     "todo.issue_created_at": "Created at",
     "todo.issue_readonly": "This issue is read-only",
     "todo.participant_team_count": "{{count}} teams",
+    "todo.participant_team_count_one": "{{count}} team",
     "todo.participant_count": "{{count}} participants",
+    "todo.participant_count_one": "{{count}} participant",
     "todo.no_one_working": "No one is working on this yet",
     "todo.my_tasks": "My tasks",
     "todo.issue_view_round": "View round",
@@ -1679,6 +1681,7 @@ export function createCollaborationTranslator(
       runtimeProfileMessages[locale][key] ??
       executionEnvironmentMessages[locale][key] ??
       settingsMessages[locale][key] ??
+      messages[conversationKey] ??
       messages[key] ??
       fallback ??
       key;

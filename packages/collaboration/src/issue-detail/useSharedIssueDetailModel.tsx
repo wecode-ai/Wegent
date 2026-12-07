@@ -1,6 +1,7 @@
 import { inactiveRecipientError, useIssueAssigneeController } from './useIssueAssigneeController'
 import { useIssueDetailAttachmentActions } from './useIssueDetailAttachmentActions'
 import { useIssueDescriptionOverflow } from './useIssueDescriptionOverflow'
+import { IssueDescriptionLoadContext } from './IssueDescriptionLoad'
 import { useIssuePendingFiles } from './issuePendingFiles'
 import { useElementGeometry, useEditorFocusRequest } from '../dom-events'
 import { useIssueDetailCollections } from './useIssueDetailCollections'
@@ -14,6 +15,7 @@ import { runnerEnvironmentError } from '../execution-environment/runnerEnvironme
 import { collectProjectTags } from '../project-board/projectTags'
 import {
   useCallback,
+  useContext,
   useId,
   useMemo,
   useRef,
@@ -319,6 +321,8 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     description !==
       (extensions?.normalizeDescription ?? ((value: string) => value))(item.description ?? '')
   )
+  const descriptionLoad = useContext(IssueDescriptionLoadContext)
+  const descriptionBodyMissing = descriptionLoad?.issueId === item?.id && descriptionLoad?.bodyMissing
   const savingDescription = fieldSaves.pendingFields.has('description')
   const titleScope = `${isCreate ? 'create' : 'edit'}:${project?.id ?? ''}:${item?.id ?? ''}`
   const [invalidTitleScope, setInvalidTitleScope] = useState<string | null>(null)
@@ -401,12 +405,12 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
 
   const beginContentEditing = useCallback(
     (target: 'title' | 'description') => {
-      if (!readFirst || !editable || editingContent) return
+      if (!readFirst || !editable || editingContent || descriptionBodyMissing) return
       setContentFocusRequest({ target })
       setDescriptionExpanded(true)
       setEditingContent(true)
     },
-    [editable, editingContent, readFirst, setDescriptionExpanded, setEditingContent]
+    [descriptionBodyMissing, editable, editingContent, readFirst]
   )
 
   const contentFocusTarget = useMemo(
@@ -711,7 +715,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   }
 
   async function saveDetails() {
-    if (!item || !editable || !descriptionDirty || savingDescription) return
+    if (!item || !editable || descriptionBodyMissing || !descriptionDirty || savingDescription) return
     const updated = await fieldSaves.save('description', source =>
       persistIssueDetailFields(source, { description }, editorPort.issues)
     )
@@ -785,7 +789,8 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
       event.stopPropagation()
       if (props.desktopIssueLayout && editingContent && !savingDescription) {
         event.preventDefault()
-        cancelContentEditing()
+        setEditingContent(false)
+        setDescriptionExpanded(false)
         return
       }
       ;(props.onEscape ?? onClose)()

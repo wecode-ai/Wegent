@@ -1,5 +1,5 @@
 import { History } from 'lucide-react'
-import { useId, useState, type ComponentProps } from 'react'
+import { useId, useState, type ComponentProps, type Ref } from 'react'
 import { IssueActivityTimelineRows, type IssueActivity } from '@wegent/collaboration'
 import { Button } from '@wegent/collaboration/markdown/Button'
 
@@ -7,10 +7,12 @@ type TimelineProps = ComponentProps<typeof IssueActivityTimelineRows>
 
 export function IssueHistorySection({
   entries,
+  readRef,
   translate: t,
   ...rowProps
 }: Pick<TimelineProps, 'creator' | 'memberName' | 'renderAssignmentDetails' | 'translate'> & {
   entries: readonly IssueActivity[]
+  readRef?: Ref<HTMLElement>
 }) {
   const rowsId = useId()
   const [onlyStatus, setOnlyStatus] = useState(false)
@@ -20,7 +22,7 @@ export function IssueHistorySection({
 
   return (
     <section className="desktop-issue-history" data-testid="issue-history">
-      <header className="desktop-issue-section-heading">
+      <header ref={readRef} className="desktop-issue-section-heading">
         <h2>
           {t('activity.issue_history')} · {history.length}
         </h2>

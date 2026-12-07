@@ -49,13 +49,15 @@ export function IssueDetailWorkSummary({
     [childItems, desktopIssueLayout]
   )
   const taskSummary = useMemo(() => {
-    if (!desktopIssueLayout || !props.taskExecutionStates) return
+    if (!desktopIssueLayout) return
     let approval: (typeof displayedTasks)[number] | undefined
     let approvalCount = 0
     let hasStarted = false
     let running: (typeof displayedTasks)[number] | undefined
     for (const task of displayedTasks) {
-      const status = props.taskExecutionStates[String(task.id)]?.status
+      const status = props.hasTaskApproval?.(task)
+        ? 'waiting_approval'
+        : props.taskExecutionStates?.[String(task.id)]?.status
       if (status && status !== 'unknown') hasStarted = true
       if (status === 'waiting_approval') {
         approval ??= task
@@ -66,7 +68,7 @@ export function IssueDetailWorkSummary({
     if (approval) return { task: approval, status: 'waiting_approval' as const, approvalCount }
     if (running) return { task: running, status: 'running' as const }
     if (hasStarted) return { task: null, status: null }
-  }, [desktopIssueLayout, displayedTasks, props.taskExecutionStates])
+  }, [desktopIssueLayout, displayedTasks, props.hasTaskApproval, props.taskExecutionStates])
   if (!item) return null
   function compactPanel(panel: Exclude<typeof opened, null>) {
     return desktopIssueLayout
@@ -133,7 +135,10 @@ export function IssueDetailWorkSummary({
             {coordination}
           </div>
         </>
-      ) : item.execution_state === 'waiting_runtime' ? null : activeTask ? (
+      ) : null}
+      {activeTask &&
+      (activeTask.status === 'waiting_approval' ||
+        (!coordination && item.execution_state !== 'waiting_runtime')) ? (
         <div className="desktop-issue-work-action" data-status={activeTask.status}>
           <span>
             {activeTask.status === 'waiting_approval' ? (
@@ -169,7 +174,7 @@ export function IssueDetailWorkSummary({
               )}
           </div>
         </div>
-      ) : showIdle ? (
+      ) : !coordination && item.execution_state !== 'waiting_runtime' && showIdle ? (
         <>
           {!taskSummary ? (
             <div className="desktop-issue-work-idle">
@@ -237,8 +242,7 @@ export function IssueDetailWorkSummary({
             selectedTaskId={props.selectedTaskId}
             showCurrentTaskOnly={props.showCurrentTaskOnly}
             onCreateTask={
-              (!startAction || activeTask) &&
-              (canStartWork || personalTaskAction || executionTaskCount > 0)
+              canStartWork || personalTaskAction || executionTaskCount > 0
                 ? props.onCreateTask
                 : undefined
             }

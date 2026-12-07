@@ -1,4 +1,5 @@
 import { useTranslation } from '@/hooks/useTranslation'
+import { Field, FieldLabel } from '@wegent/collaboration/controls/Field'
 import { TextField } from '@wegent/collaboration/controls/TextField'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { Plus, X } from 'lucide-react'
@@ -94,24 +95,26 @@ export function AITableMemberEditor({
         {t('todo.aitable_member_identity_hint')}
       </p>
       <div className="grid min-w-0 gap-2 sm:grid-cols-2">
-        <TextField
-          value={userId}
-          onChange={event => setUserId(event.target.value)}
-          disabled={saving}
-          data-testid="aitable-member-user-id"
-          aria-label={t('todo.aitable_member_user_id')}
-          aria-describedby={id}
-          placeholder={t('todo.aitable_member_user_id')}
-          autoFocus
-        />
-        <TextField
-          value={corpId}
-          onChange={event => setCorpId(event.target.value)}
-          disabled={saving}
-          data-testid="aitable-member-corp-id"
-          aria-label={t('todo.aitable_member_corp_id')}
-          placeholder={t('todo.aitable_member_corp_id')}
-        />
+        <Field>
+          <FieldLabel className="text-xs">{t('todo.aitable_member_user_id')}</FieldLabel>
+          <TextField
+            value={userId}
+            onChange={event => setUserId(event.target.value)}
+            disabled={saving}
+            data-testid="aitable-member-user-id"
+            aria-describedby={id}
+            autoFocus
+          />
+        </Field>
+        <Field>
+          <FieldLabel className="text-xs">{t('todo.aitable_member_corp_id')}</FieldLabel>
+          <TextField
+            value={corpId}
+            onChange={event => setCorpId(event.target.value)}
+            disabled={saving}
+            data-testid="aitable-member-corp-id"
+          />
+        </Field>
       </div>
       {saveFailed && (
         <p role="alert" className="text-xs text-destructive">
