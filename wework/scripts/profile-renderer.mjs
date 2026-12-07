@@ -1053,6 +1053,8 @@ async function measureConcurrentTasks({
   )
   const databaseIssueCount = await seedIssueHistory(rpc, executorHome)
   await rpc('runtime.settings.update', { maxConcurrentTasks: concurrentTaskCount })
+  // Trace setup cannot consume any of the concurrent model requests' time budget.
+  await concurrentTrace?.start()
   const taskIds = []
   let deviceId
   for (let i = 1; i <= concurrentTaskCount; i++) {
@@ -1128,7 +1130,6 @@ async function measureConcurrentTasks({
   assert.ok([...concurrentResponses.values()].every(response => !response.destroyed))
   const foregroundBefore = await windowState()
   const foregroundStartMetrics = await readRendererMetrics?.()
-  await concurrentTrace?.start()
   await mark('concurrent-conversation-start')
   const foregroundSamples = [await sampleCpu()]
   startConcurrent.resolve()
@@ -1724,40 +1725,21 @@ export function createDesktopScenario({
       const readRendererMetrics = enforceBudgets
         ? () => readRendererCpuDiagnostics(command)
         : undefined
-      const idleGcTrace = enforceBudgets
-        ? createRendererPhaseTrace({
-            client,
-            command,
-            target,
-            pids,
-            formatTrace: formatRendererThreadTiming,
-            phase: 'idle',
-            rendererOrigin,
-          })
-        : undefined
-      const singleTaskTrace = enforceBudgets
-        ? createRendererPhaseTrace({
-            client,
-            command,
-            target,
-            pids,
-            formatTrace: formatRendererThreadTiming,
-            phase: 'single-task',
-            rendererOrigin,
-          })
-        : undefined
-      const concurrentTrace =
-        enforceBudgets && !capture
+      const createPhaseTrace = phase =>
+        enforceBudgets
           ? createRendererPhaseTrace({
               client,
               command,
               target,
               pids,
               formatTrace: formatRendererThreadTiming,
-              phase: 'concurrent',
+              phase,
               rendererOrigin,
             })
           : undefined
+      const idleGcTrace = createPhaseTrace('idle')
+      const singleTaskTrace = createPhaseTrace('single-task')
+      const concurrentTrace = !capture ? createPhaseTrace('concurrent') : undefined
       const concurrentClock = concurrentTrace ? createConcurrentMarkerClock(mark) : undefined
       const markConcurrent = concurrentClock?.mark ?? mark
       const allocationSampling =
@@ -2193,6 +2175,20 @@ export function createDesktopScenario({
             : undefined,
           foregroundRendererMetrics,
           pendingRendererMetrics,
+          pendingRendererTrace: concurrentTrace?.result && {
+            concurrentPendingWindowUs:
+              concurrentTrace.result.phases?.['concurrent-pending']?.window,
+            threadCpu: concurrentTrace.result.phases?.['concurrent-pending']?.threadCpu,
+            complete: concurrentTrace.result.complete,
+            unavailable: concurrentTrace.result.unavailable,
+            stage: concurrentTrace.result.stage,
+            reason: concurrentTrace.result.reason,
+            traceDataLoss: concurrentTrace.result.traceDataLoss,
+            lostEvents: concurrentTrace.result.lostEvents,
+            retention: concurrentTrace.result.retention,
+            metadataSource: 'concurrentTrace',
+            eventsSource: 'concurrentTrace.traceEvents',
+          },
           turnUpdates,
           heapSamples: samples,
           processSamples,
