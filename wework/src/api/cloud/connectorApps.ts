@@ -1,7 +1,7 @@
 import { beginOperation } from '@/telemetry/operationBus'
 import { pluginTelemetryIdentityFromParts } from '@/telemetry/pluginIdentity'
 import { observeOperation } from '@/telemetry/observeOperation'
-import { createHttpClient } from '@/api/http'
+import { ApiError, createHttpClient } from '@/api/http'
 
 export interface WegentConnectorToken {
   access_token: string
@@ -71,6 +71,7 @@ export type ConnectorAuthorizationErrorCode =
   | 'failed'
   | 'timeout'
   | 'connection_missing'
+  | 'invalid_url'
 
 export class ConnectorAuthorizationError extends Error {
   readonly code: ConnectorAuthorizationErrorCode
@@ -87,6 +88,7 @@ const CONNECTOR_AUTHORIZATION_ERROR_KEYS: Record<ConnectorAuthorizationErrorCode
   failed: 'workbench.plugins_connector_auth_failed',
   timeout: 'workbench.plugins_connector_auth_timeout',
   connection_missing: 'workbench.plugins_connector_auth_connection_missing',
+  invalid_url: 'workbench.plugins_connector_auth_invalid_url',
 }
 
 /** Localize an authorization failure without embedding a provider name. */
@@ -259,9 +261,13 @@ export async function authorizeWegentConnector(
     while (Date.now() < expiresAtMs) {
       await delay(Math.min(intervalMs, expiresAtMs - Date.now()))
       assertCurrent()
-      if (Date.now() >= expiresAtMs) break
-      const result = await pollConnectorOAuthSession(apiBaseUrl, token, session)
+      const result = await pollConnectorOAuthSession(apiBaseUrl, token, session).catch(error => {
+        if (error instanceof ApiError && error.status === 404 && Date.now() >= expiresAtMs)
+          return null
+        throw error
+      })
       assertCurrent()
+      if (!result) break
       if (result.status === 'pending') continue
       if (result.status === 'declined') {
         attempt.cancel()

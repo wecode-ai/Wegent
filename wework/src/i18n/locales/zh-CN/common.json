@@ -2907,6 +2907,7 @@
     "plugins_connector_auth_browser": "已在系统浏览器打开 {{name}} 的授权入口。请完成该应用的登录和授权，再返回验证。打开浏览器不代表授权成功。",
     "plugins_connector_auth_verify": "已完成授权，验证连接",
     "plugins_connector_auth_timeout": "查询应用授权入口超时，请重试。未确认授权成功。",
+    "plugins_connector_auth_invalid_url": "无法打开 {{name}} 的授权页面，请使用 HTTPS 或本机回环地址。",
     "plugins_connector_auth_blocked": "查询应用授权状态的请求被拒绝（403 或安全验证）。请检查网络、代理或账户权限后重试；未确认授权成功。",
     "plugins_connector_auth_account_required": "查询应用授权状态需要有效的 OpenAI 账户登录。请重新登录 OpenAI 账户后重试；未确认应用授权成功。",
     "plugins_connector_auth_failed": "查询应用授权状态失败。请检查网络或代理后重试；未确认授权成功。",

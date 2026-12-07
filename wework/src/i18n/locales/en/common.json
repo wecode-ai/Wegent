@@ -2916,6 +2916,7 @@
     "plugins_connector_auth_browser": "The authorization entry for {{name}} is open in your system browser. Complete sign-in and authorization, then return to verify. Opening the browser does not confirm authorization.",
     "plugins_connector_auth_verify": "Authorization complete, verify connection",
     "plugins_connector_auth_timeout": "The app authorization lookup timed out. Please retry. Authorization has not been confirmed.",
+    "plugins_connector_auth_invalid_url": "Cannot open the authorization page for {{name}}. Use an HTTPS or local loopback URL.",
     "plugins_connector_auth_blocked": "The app authorization lookup was rejected (403 or a security check). Check your network, proxy, or account permissions and retry. Authorization has not been confirmed.",
     "plugins_connector_auth_account_required": "The app authorization lookup requires a valid OpenAI account session. Sign in to your OpenAI account again and retry. App authorization has not been confirmed.",
     "plugins_connector_auth_failed": "Could not check app authorization. Check your network or proxy and retry. Authorization has not been confirmed.",

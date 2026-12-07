@@ -1,8 +1,12 @@
 import { afterEach, expect, test, vi } from 'vitest'
+import { ApiError } from '@/api/http'
 import { authorizeWegentConnector } from './connectorApps'
 
 const http = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn() }))
-vi.mock('@/api/http', () => ({ createHttpClient: () => http }))
+vi.mock('@/api/http', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/api/http')>()),
+  createHttpClient: () => http,
+}))
 
 afterEach(() => {
   vi.useRealTimers()
@@ -28,7 +32,7 @@ function openAuthorization(isCurrent?: () => boolean) {
   )
 }
 
-test('an external authorization that receives no response expires without polling past the deadline', async () => {
+test('a pending authorization stops after the final poll', async () => {
   http.get.mockResolvedValue({ status: 'pending' })
 
   const authorization = openAuthorization()
@@ -36,7 +40,33 @@ test('an external authorization that receives no response expires without pollin
   await vi.advanceTimersByTimeAsync(3_000)
 
   await result
-  expect(http.get).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(http.get).toHaveBeenCalledTimes(2)
+})
+
+test('the final poll can retrieve consent completed in the last interval', async () => {
+  const connection = { status: 'connected' }
+  http.get
+    .mockResolvedValueOnce({ status: 'pending' })
+    .mockResolvedValueOnce({ status: 'success', connection })
+
+  const authorization = openAuthorization()
+  const result = expect(authorization).resolves.toEqual(connection)
+  await vi.advanceTimersByTimeAsync(3_000)
+
+  await result
+})
+
+test('a session that expires at the final poll reports an authorization timeout', async () => {
+  http.get
+    .mockResolvedValueOnce({ status: 'pending' })
+    .mockRejectedValueOnce(new ApiError('Connector authorization session expired', 404))
+
+  const authorization = openAuthorization()
+  const result = expect(authorization).rejects.toMatchObject({ code: 'timeout' })
+  await vi.advanceTimersByTimeAsync(3_000)
+
+  await result
 })
 
 test('cancelling while waiting ignores a late authorization result', async () => {

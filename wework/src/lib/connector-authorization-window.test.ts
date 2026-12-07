@@ -18,7 +18,9 @@ test.each(['http://provider.example/authorize', 'file:///tmp/authorize'])(
   'rejects an unsafe desktop authorization URL: %s',
   async url => {
     vi.mocked(openExternalUrl).mockClear()
-    await expect(openConnectorAuthorizationWindow(url)).rejects.toThrow('authorization')
+    await expect(openConnectorAuthorizationWindow(url)).rejects.toMatchObject({
+      code: 'invalid_url',
+    })
     expect(openExternalUrl).not.toHaveBeenCalled()
   }
 )

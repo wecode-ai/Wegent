@@ -70,13 +70,14 @@ function ConnectorConnectionsSession({ apiBaseUrl, token }: ConnectorConnections
           {apps.map(app => {
             const expired = app.connection.status === 'expired'
             const busy = pending?.slug === app.slug
+            const authorizing = busy && pending.action === 'authorize'
             return (
               <div
                 key={app.slug}
-                className="flex items-center justify-between gap-4 py-3"
+                className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3"
                 data-testid={`connector-connection-${app.slug}`}
               >
-                <div className="min-w-0">
+                <div className="min-w-0 grow basis-40">
                   <p className="truncate text-sm font-medium text-text-primary">
                     {app.runtime_name ?? app.name}
                   </p>
@@ -89,8 +90,13 @@ function ConnectorConnectionsSession({ apiBaseUrl, token }: ConnectorConnections
                           : 'workbench.connector_connection_not_authorized'
                     )}
                   </p>
+                  {authorizing ? (
+                    <p className="mt-1 break-words text-xs text-text-secondary" role="status">
+                      {t('workbench.plugins_finish_connecting_in_browser', { name: app.name })}
+                    </p>
+                  ) : null}
                 </div>
-                <div className="flex shrink-0 gap-2">
+                <div className="flex max-w-full flex-wrap gap-2">
                   {expired ? (
                     <Button
                       variant="outline"
@@ -111,12 +117,10 @@ function ConnectorConnectionsSession({ apiBaseUrl, token }: ConnectorConnections
                       aria-busy={busy}
                       onClick={() => void updateConnection(app, 'authorize')}
                     >
-                      {busy && pending.action === 'authorize'
-                        ? t('workbench.plugins_finish_connecting_in_browser', { name: app.name })
-                        : t('workbench.plugins_connector_auth_action')}
+                      {t('workbench.plugins_connector_auth_action')}
                     </Button>
                   ) : null}
-                  {busy && pending.action === 'authorize' ? (
+                  {authorizing ? (
                     <Button
                       variant="outline"
                       size="sm"
