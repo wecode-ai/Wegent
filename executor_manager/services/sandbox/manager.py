@@ -85,6 +85,7 @@ SANDBOX_TASK_LOCK_RETRY_INTERVAL = float(
     os.getenv("SANDBOX_TASK_LOCK_RETRY_INTERVAL", "0.2")
 )
 EXECUTION_ADMISSION_TIMEOUT_SECONDS = 60
+WORKSPACE_RESTORE_PENDING = "workspace_restore_pending"
 
 
 @dataclass
@@ -404,6 +405,7 @@ class SandboxManager(metaclass=SingletonMeta):
     ) -> Tuple[Sandbox, Optional[str]]:
         """Create a sandbox while holding the task-specific create lock."""
         sandbox_metadata = metadata
+        sandbox_metadata.pop(WORKSPACE_RESTORE_PENDING, None)
         task_id = sandbox_metadata.get("task_id")
         existing_sandbox = None
 
@@ -418,6 +420,10 @@ class SandboxManager(metaclass=SingletonMeta):
                 return None, SandboxLifecycleUnavailable(
                     "Sandbox storage is unavailable"
                 )
+            if existing_sandbox and existing_sandbox.metadata.get(
+                WORKSPACE_RESTORE_PENDING
+            ):
+                sandbox_metadata[WORKSPACE_RESTORE_PENDING] = True
             if (
                 existing_sandbox
                 and existing_sandbox.status is SandboxStatus.TERMINATING
@@ -499,12 +505,13 @@ class SandboxManager(metaclass=SingletonMeta):
                 sandbox.base_url = None
             elif not lease.lost.is_set():
                 restored = await self._restore_sandbox_after_create(sandbox)
-                if error and not restored:
-                    # This activation must retry restore before the Sandbox can be reused.
+                if restored:
+                    sandbox.metadata.pop(WORKSPACE_RESTORE_PENDING, None)
+                elif error or sandbox.metadata.get(WORKSPACE_RESTORE_PENDING):
+                    error = error or "Workspace archive could not be restored"
                     sandbox.set_failed(error)
                     sandbox.base_url = None
-                    # Cleanup must preserve the prior archive over any partial restore.
-                    sandbox.cleanup_archive = _SandboxArchiveOutcome.EMPTY.name
+                    sandbox.metadata[WORKSPACE_RESTORE_PENDING] = True
 
         if lease.lost.is_set() or not self._repository.save_sandbox(
             sandbox, lease_owner=owner, previous_runtime=reservation
@@ -1557,6 +1564,9 @@ class SandboxManager(metaclass=SingletonMeta):
         self, sandbox: Sandbox
     ) -> _SandboxArchiveOutcome:
         """Request a backup and distinguish an empty sandbox from a failure."""
+        if sandbox.metadata.get(WORKSPACE_RESTORE_PENDING):
+            # Cleanup must preserve the prior archive over any partial restore.
+            return _SandboxArchiveOutcome.EMPTY
         if sandbox.cleanup_archive == _SandboxArchiveOutcome.ARCHIVED.name:
             return _SandboxArchiveOutcome.ARCHIVED
         if sandbox.cleanup_archive == _SandboxArchiveOutcome.EMPTY.name:

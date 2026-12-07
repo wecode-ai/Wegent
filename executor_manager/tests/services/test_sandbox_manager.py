@@ -769,6 +769,50 @@ class TestSandboxManager:
         restore.assert_awaited_once_with(sandbox)
 
     @pytest.mark.asyncio
+    async def test_create_sandbox_retries_restore_until_acknowledged(
+        self, sandbox_manager_with_mock_redis, mocker
+    ):
+        from executor_manager.models.sandbox import SandboxStatus
+
+        manager = sandbox_manager_with_mock_redis
+        load = mocker.patch.object(
+            manager._repository, "load_sandbox", return_value=None
+        )
+        errors = iter(["Skill sync failed", None, None])
+
+        async def start_container(sandbox, *, lease=None):
+            sandbox.set_running("http://sandbox.example:8080")
+            return next(errors)
+
+        mocker.patch.object(
+            manager, "_start_sandbox_container", side_effect=start_container
+        )
+        mocker.patch.object(manager, "_ensure_sandbox_workspace", return_value=None)
+        mocker.patch.object(
+            manager, "_restore_sandbox_after_create", side_effect=[False, False, True]
+        )
+
+        for expected_error in (
+            "Skill sync failed",
+            "Workspace archive could not be restored",
+            None,
+        ):
+            sandbox, error = await manager.create_sandbox(
+                shell_type="ClaudeCode",
+                user_id=100,
+                user_name="testuser",
+                metadata={"task_id": 99999},
+            )
+            assert error == expected_error
+            assert sandbox.status is (
+                SandboxStatus.FAILED if error else SandboxStatus.RUNNING
+            )
+            assert bool(sandbox.metadata.get("workspace_restore_pending")) is bool(
+                error
+            )
+            load.return_value = sandbox
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("receipt", "accepted"),
         [
