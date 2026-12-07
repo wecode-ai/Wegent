@@ -159,12 +159,19 @@ def test_conversation_paging_always_exposes_latest_turn(api):
     api.messages["task-1"] = [
         {"id": "first", "role": "user", "content": "first request"},
         {"id": "reply", "role": "assistant", "content": "first reply"},
-        {"id": "second", "role": "user", "content": "second request"},
+        {
+            "id": "native-second",
+            "clientUserMessageId": "second",
+            "role": "user",
+            "content": "second request",
+        },
     ]
     conversation = conversation_id("device-1", "task-1")
     detail = api.client.get(f"{PREFIX}/conversations/{conversation}?limit=1&before=2")
 
     assert detail.status_code == 200
+    assert detail.json()["before"] == "1"
+    assert detail.json()["messages"][0]["id"] == "reply"
     assert (
         detail.json()["latest_response"]["id"]
         == ResponseIdentity("device-1", "task-1", "second").id

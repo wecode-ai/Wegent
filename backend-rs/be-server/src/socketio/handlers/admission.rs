@@ -77,7 +77,9 @@ async fn authorize_device(
     #[context] context: &ConnectionContext,
 ) -> Result<AuthenticatedUser, ClientError> {
     ensure_running(app)?;
-    // `on_connect` rate-limits the connection before verifying the token.
+    // Python's on_connect limits the Uvicorn-resolved REMOTE_ADDR before verifying
+    // the token. Use the client as observed by the gateway for the same per-IP
+    // budget, including when devices connect through the private listener.
     let peer = client_ip(context.peer_addr(), context.headers()).map(|address| address.to_string());
     if !runtime.allow_connection(peer.as_deref()) {
         return Err(ClientError::new(
