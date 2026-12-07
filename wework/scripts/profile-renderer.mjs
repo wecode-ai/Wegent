@@ -1857,7 +1857,8 @@ export function createDesktopScenario({
           idleCpuWindow = { start: idleStart, end: idleEnd }
           await mark('idle-end')
           idleEndMetrics = await readRendererMetrics?.()
-          if (capture && threadTiming) {
+          if ((capture && threadTiming) || enforceBudgets) {
+            idleAnimations ??= { before: null, after: null }
             idleAnimations.after = await readAnimations()
           }
         } finally {
@@ -2063,6 +2064,7 @@ export function createDesktopScenario({
             start: { ...idleStart, ...idleStartMetrics },
             end: { ...idleEnd, ...idleEndMetrics },
             gcTrace: idleGcTrace?.result,
+            animations: idleAnimations,
           },
           singleTaskWindow: {
             start: { ...start, ...singleTaskStartMetrics },

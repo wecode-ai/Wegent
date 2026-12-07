@@ -139,12 +139,15 @@ test('animation snapshots are self-contained, bounded and never inspect animatio
   unknown.effect.target = { localName: 'private-canary', getAttribute: () => 'private-canary' }
   const invalid = animation('--right-panel-p', NaN)
   invalid.playState = 'private-canary'
+  const caret = animation('opacity', 1000)
+  caret.effect.target = { localName: 'span', getAttribute: () => 'composer-empty-caret' }
   const animations = [
     animation('--right-panel-w'),
     unknown,
     animation('opacity', 'auto'),
     invalid,
-    ...Array.from({ length: 61 }, () => animation('transform')),
+    caret,
+    ...Array.from({ length: 60 }, () => animation('transform')),
   ]
   Object.defineProperty(animations[64], 'effect', { get: forbidden })
   const result = runInNewContext(`(${readRendererAnimations.toString()})()`, {
@@ -173,6 +176,7 @@ test('animation snapshots are self-contained, bounded and never inspect animatio
   })
   expect(result.entries[2].duration).toBe('auto')
   expect(result.entries[3]).toMatchObject({ duration: 'unknown', playState: 'unknown' })
+  expect(result.entries[4]).toMatchObject({ tag: 'span', testId: 'composer-empty-caret' })
   expect(Number.isFinite(result.atUnixMs)).toBe(true)
   expect(JSON.stringify(result)).not.toContain('private-canary')
   for (const document of [{}, { getAnimations: forbidden }]) {

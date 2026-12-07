@@ -446,6 +446,7 @@ export function readRendererAnimations() {
       'desktop-workbench-conversation-layout',
       'chat-loading-state',
       'message-turn-navigation-loading',
+      'composer-empty-caret',
     ])
     const properties = new Set([
       'opacity',
