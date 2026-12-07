@@ -2,12 +2,21 @@ import type { ModelOptions, UnifiedModel } from "@wegent/chat-core/models";
 
 export type ModelSelectorCloseReason = "dismiss" | "selection";
 
+export interface ParallelModelSelection {
+  maxModels: number;
+  eligibleKeys: ReadonlySet<string>;
+  selectedKeys: ReadonlySet<string>;
+  unavailableModels: readonly UnifiedModel[];
+  onToggle(model: UnifiedModel, checked: boolean): void;
+}
+
 export interface ModelSelectorProps {
   models: UnifiedModel[];
   /** Stable option identifiers are separate from catalog names and labels. */
   getModelOptionId?: (model: UnifiedModel) => string;
   selectedModel: UnifiedModel | null;
   selectedModelOptions: ModelOptions;
+  parallelSelection?: ParallelModelSelection;
   nextTurn?: boolean;
   disabled: boolean;
   onSelectModel: (model: UnifiedModel | null) => boolean | void;

@@ -45,6 +45,10 @@ export function bundledComponentDirectory(
   )
 }
 
+export function bundledPluginsCacheDirectory(userDataDirectory: string): string {
+  return join(userDataDirectory, 'managed-components', 'packaged', 'bundledPlugins')
+}
+
 export async function prepareDesktopComponents(
   options: PrepareDesktopComponentsOptions
 ): Promise<PreparedDesktopComponents> {

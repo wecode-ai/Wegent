@@ -60,6 +60,7 @@ import {
   scheduleStreamingConversationNotification,
   projectedMessagesByConversation,
   queuedMessagesByConversation,
+  queuesWithSequenceFollowers,
   queuedMessagesPausedByConversation,
   runtimeConversationKey,
   turnsByConversation,
@@ -431,7 +432,8 @@ export function applyRuntimeConversationAction(
   }
   const superseded = supersededTurnIdsByConversation.get(key)
   const measureStart =
-    import.meta.env.VITE_WEWORK_E2E === 'true' && action.type === 'assistant_started'
+    import.meta.env.VITE_WEWORK_E2E === 'true' &&
+    (action.type === 'assistant_started' || action.type === 'assistant_bound')
   const reduceStartedAt = measureStart ? performance.now() : 0
   const reduced = reduceRuntimeConversationTurns(currentTurns, action)
   const nextTurns = superseded?.size
@@ -458,6 +460,7 @@ export function applyRuntimeConversationAction(
     const finishedAt = performance.now()
     if (finishedAt - reduceStartedAt >= 16) {
       logRuntimeTaskCreateStage('slow-assistant-start-projection', {
+        action: action.type,
         reduceStartedAt,
         reduceMs: cacheStartedAt - reduceStartedAt,
         cacheMs: publishStartedAt - cacheStartedAt,
@@ -554,6 +557,16 @@ export function getRuntimeConversationQueuedMessages(
   address: RuntimeTaskAddress
 ): RuntimePaneQueuedMessage[] {
   return getRuntimeConversationQueuedMessagesByKey(runtimeConversationKey(address))
+}
+
+export function hasWaitingSequenceFollowers(address: RuntimeTaskAddress): boolean {
+  const key = runtimeConversationKey(address)
+  const messages = queuedMessagesByConversation.get(key)
+  return Boolean(
+    messages &&
+    !queuedMessagesPausedByConversation.get(key) &&
+    queuesWithSequenceFollowers.has(messages)
+  )
 }
 
 export function getRuntimeConversationQueuedMessagesByKey(key: string): RuntimePaneQueuedMessage[] {
@@ -1066,7 +1079,7 @@ function isStreamingConversationAction(
 ): boolean {
   if (action.type === 'assistant_chunk') return action.blocks?.every(isStreamingTextBlock) ?? true
   if (action.type === 'block_created') return isStreamingTextBlock(action.block)
-  if (action.type !== 'block_updated') return false
+  if (action.type !== 'block_updated' || action.snapshotBlock) return false
 
   const { toolOutputDelta, status, ...metadata } = action.updates
   if (

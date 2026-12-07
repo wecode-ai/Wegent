@@ -82,6 +82,7 @@ async fn read_issue(
         project_id,
         grant: context.grant.as_ref(),
         collaboration_dispatcher: None,
+        comment_origin: None,
     };
     let item = call_backend_tool(
         &backend,

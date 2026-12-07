@@ -11,6 +11,7 @@ export interface DesktopControlCommand {
   visible?: boolean
   stableMs?: number
   key?: string
+  clickModifier?: 'Meta' | 'Control'
   by?: 'label' | 'value'
   includeOptionsOnError?: boolean
   filename?: string

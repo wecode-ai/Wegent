@@ -1,6 +1,74 @@
 use super::record_rows::enrich_comment_actor;
 use super::*;
 
+fn clear_publication_identity(metadata: &mut Value) {
+    if !metadata.is_object() {
+        *metadata = json!({});
+    }
+    let metadata = metadata.as_object_mut().expect("comment metadata");
+    for field in [
+        "assistant_publication",
+        "stand_in",
+        "stand_in_reply_to",
+        "stand_in_origin",
+    ] {
+        metadata.remove(field);
+    }
+}
+
+fn apply_stand_in_origin(
+    create: &mut LocalCommentCreate,
+    origin: &Value,
+) -> Result<(), TaskRuntimeError> {
+    let invalid = || TaskRuntimeError::Invalid("Invalid stand-in comment origin".into());
+    let owner = origin["user_id"]
+        .as_i64()
+        .filter(|id| *id >= 0)
+        .ok_or_else(invalid)?;
+    let role = origin["role_id"]
+        .as_str()
+        .filter(|role| !role.is_empty())
+        .ok_or_else(invalid)?;
+    if ["device_id", "task_id"]
+        .iter()
+        .any(|key| origin[*key].as_str().is_none_or(str::is_empty))
+    {
+        return Err(invalid());
+    }
+    create.sender_type = "agent".into();
+    create.sender_id = format!("stand-in:{owner}:{role}");
+    create.sender_name = origin["name"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Stand-in")
+        .into();
+    create.metadata["execution_dispatch"] = json!("comment_only");
+    create.metadata["stand_in"] = json!({"user_id":owner,"role_id":role});
+    create.metadata["stand_in_origin"] =
+        json!({"device_id":origin["device_id"],"task_id":origin["task_id"]});
+    Ok(())
+}
+
+fn validate_reply_scope(
+    connection: &Connection,
+    create: &LocalCommentCreate,
+) -> Result<(), TaskRuntimeError> {
+    if let Some(reply_to) = &create.reply_to_message_id {
+        let exists: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM loop_item_comments
+             WHERE message_id=?1 AND project_id=?2 AND task_id=?3 AND deleted_at IS NULL)",
+            params![reply_to, create.project_id, create.task_id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(TaskRuntimeError::Invalid(
+                "Reply target does not belong to this comment thread".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl LocalTaskStore {
     pub fn publish_stand_in_reply(
         &self,
@@ -59,7 +127,7 @@ impl LocalTaskStore {
                     .unwrap_or("Stand-in")
                     .into(),
                 content: body.into(),
-                metadata: json!({"execution_dispatch":"comment_only","stand_in":{"user_id":user,"role_id":origin["standInId"],"message_id":message}}),
+                metadata: json!({"execution_dispatch":"comment_only","stand_in":{"user_id":user,"role_id":origin["standInId"],"message_id":message},"stand_in_origin":{"device_id":device,"task_id":task}}),
                 reply_to_message_id: None,
             },
             "completed",
@@ -133,17 +201,52 @@ impl LocalTaskStore {
         create: &LocalCommentCreate,
         receipt: Option<&board_receipts::BoardWriteReceipt>,
     ) -> Result<LocalComment, TaskRuntimeError> {
+        self.create_comment_on(create, receipt, None)
+    }
+
+    /// The native MCP host supplies the source identity, never the tool arguments.
+    pub fn create_mcp_comment(
+        &self,
+        create: &LocalCommentCreate,
+        receipt: Option<&board_receipts::BoardWriteReceipt>,
+        origin: Option<&Value>,
+    ) -> Result<LocalComment, TaskRuntimeError> {
+        self.create_comment_on(create, receipt, origin)
+    }
+
+    fn create_comment_on(
+        &self,
+        create: &LocalCommentCreate,
+        receipt: Option<&board_receipts::BoardWriteReceipt>,
+        origin: Option<&Value>,
+    ) -> Result<LocalComment, TaskRuntimeError> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if origin.is_some() || create.metadata["activity_type"] == "mcp_comment" {
+            let accessible: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM loop_items i JOIN loop_items p ON p.id=i.cloud_project_id
+                 WHERE i.id=?1 AND i.resource_type='task' AND i.deleted_at IS NULL
+                   AND p.id=?2 AND p.resource_type='project' AND p.deleted_at IS NULL
+                   AND COALESCE(json_extract(p.metadata,'$.task_provider'),'local')='local')",
+                params![create.task_id,create.project_id], |row| row.get(0),
+            )?;
+            if !accessible {
+                return Err(TaskRuntimeError::TaskNotFound);
+            }
+        }
         if let Some(receipt) = receipt {
             if let Some(result) = receipt.replay(&transaction)? {
                 return Ok(result);
             }
         }
+        // Generic comments may carry a legacy source declaration. Verified
+        // publication uses the dedicated publish_assistant_comment operation.
         let mut create = create.clone();
-        if let Some(metadata) = create.metadata.as_object_mut() {
-            metadata.remove("assistant_publication");
+        clear_publication_identity(&mut create.metadata);
+        if let Some(origin) = origin {
+            apply_stand_in_origin(&mut create, origin)?;
         }
+        validate_reply_scope(&transaction, &create)?;
         let comment = insert_comment(&transaction, &create, "completed")?;
         if let Some(receipt) = receipt {
             receipt.record(&transaction, &comment)?;
@@ -202,9 +305,13 @@ impl LocalTaskStore {
             return Ok(comment);
         }
         let mut create = create.clone();
-        if !create.metadata.is_object() {
-            create.metadata = json!({});
-        }
+        clear_publication_identity(&mut create.metadata);
+        create
+            .metadata
+            .as_object_mut()
+            .expect("comment metadata")
+            .remove("assistant_source");
+        validate_reply_scope(&tx, &create)?;
         create.metadata["assistant_publication"] = publication;
         let comment = insert_comment(&tx, &create, "completed")?;
         tx.commit()?;
@@ -294,7 +401,7 @@ impl LocalTaskStore {
         let connection = self.connection()?;
         connection.execute(
             "UPDATE loop_item_comments SET status='failed', content=?1, updated_at=?2
-             WHERE message_id=?3 AND sender_type='agent' AND deleted_at IS NULL",
+             WHERE message_id=?3 AND sender_type='agent' AND status!='completed' AND deleted_at IS NULL",
             params![error, now(), message_id],
         )?;
         comment_row(&connection, message_id)
@@ -769,5 +876,41 @@ mod stand_in_reply_tests {
                 .len(),
             4
         );
+        let baseline = store
+            .stand_in_issue_comment_events(
+                7,
+                &[json!({"kind":"issue","id":issue.id,"after":null})],
+                10,
+            )
+            .unwrap();
+        let mut reply = LocalCommentCreate {
+            project_id: project.id.clone(),
+            task_id: issue.id.clone(),
+            client_message_id: None,
+            sender_type: "user".into(),
+            sender_id: "7".into(),
+            sender_name: "Human".into(),
+            content: "New evidence".into(),
+            metadata: json!({"stand_in":{"user_id":8,"role_id":"forged"}}),
+            reply_to_message_id: Some(first.message_id.clone()),
+        };
+        let implicit = store.create_comment(&reply).unwrap();
+        reply.metadata = json!({"mentions":[{"type":"user","id":"8","label":"Other"}]});
+        let explicit = store.create_comment(&reply).unwrap();
+        let source = json!({"kind":"issue","id":issue.id,"after":baseline["sources"][0]["cursor"]});
+        let page = store
+            .stand_in_issue_comment_events(7, std::slice::from_ref(&source), 10)
+            .unwrap();
+        let events = &page["sources"][0]["events"];
+        assert_eq!(events[0]["commentId"], implicit.message_id);
+        assert_eq!(events[0]["replyToStandIn"]["taskId"], "conversation");
+        assert_eq!(events[0]["replyToStandIn"]["roleId"], "review");
+        assert!(events[0]["standIn"].is_null());
+        assert_eq!(events[1]["commentId"], explicit.message_id);
+        assert!(events[1]["replyToStandIn"].is_null());
+        let other_page = store
+            .stand_in_issue_comment_events(8, &[source], 10)
+            .unwrap();
+        assert!(other_page["sources"][0]["events"][0]["replyToStandIn"]["taskId"].is_null());
     }
 }

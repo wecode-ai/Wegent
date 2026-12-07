@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { access, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { waitForSnapshot } from '../modules/conversation-layout.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import {
   assistantMessage,
@@ -12,6 +13,7 @@ import {
   selectTool,
   toolOutputText,
 } from '../modules/response-protocol.mjs'
+import { selectRiskyCommandApproval } from '../modules/risky-command-approval-flow.mjs'
 import { shellCommandResponse } from '../modules/shell-command-response.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
@@ -121,6 +123,37 @@ export function createDesktopScenario({
       assert.ok(childFinished, 'The original subagent must receive the command result')
       await control.command('waitFor', CARD, { visible: false, timeoutMs: 3_000 })
       await assert.rejects(access(fixture), { code: 'ENOENT' })
+
+      await verifyAutomaticChildApproval(control)
     },
+  }
+
+  async function verifyAutomaticChildApproval(control) {
+    waits = 0
+    childFinished = false
+    await writeFile(fixture, 'Isolated automatic child approval fixture')
+    await control.command('clickWhenEnabled', newChatSelector)
+    await selectE2EModel(control)
+    await selectRiskyCommandApproval(control, 'automatic')
+    await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: PROMPT })
+    await control.command(
+      'clickWhenEnabled',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
+    )
+    await waitForSnapshot(
+      control,
+      snapshot => {
+        assert.ok(
+          !snapshot.testIds.includes('request-user-input-card'),
+          'The active parent showed a confirmation for its child command in automatic mode'
+        )
+        return snapshot.text.includes(DONE)
+      },
+      'The active parent did not receive the automatic child command result',
+      10_000,
+      ACTIVE_WORKBENCH_SELECTOR
+    )
+    assert.ok(childFinished, 'The child must receive the automatically approved command result')
+    await assert.rejects(access(fixture), { code: 'ENOENT' })
   }
 }

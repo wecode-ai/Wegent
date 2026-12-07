@@ -15,6 +15,7 @@ import { useIssueCommentDraft } from './useIssueCommentDraft'
 import {
   dispatchTaskCardReply,
   commentAgentMentions,
+  cardSessionAddress,
   cardSessionActive as sharedCardSessionActive,
   type TaskReplyCard,
   type TaskCardDispatchResult,
@@ -38,7 +39,7 @@ import { issueExecutionApprovalCreator } from './issueExecutionApproval'
 import { LOCAL_USER } from '@/api/local/localSession'
 
 import { createTaskCommentPreparer } from './prepareTaskComment'
-import { useCallback, useContext, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
 import type { ProjectChatMention, ProjectChatMessage } from '@/api/backend/projectChatSocket'
 import { projectChatAgentWorkspaceBinding } from '@/api/projectChatAgents'
@@ -59,7 +60,7 @@ import { useWorkbenchModels } from '@/features/workbench/useWorkbenchModels'
 import { useScopedComposerAttachments } from '@/features/workbench/useScopedComposerAttachments'
 import {
   getRuntimeTaskLifecycleKey,
-  useRuntimeTaskLifecycleStoreSnapshot,
+  useRuntimeTaskLifecycleStore,
 } from '@/features/workbench/runtimeTaskLifecycle'
 
 import {
@@ -119,7 +120,7 @@ export function useTaskActivityController({
     i18n.language.startsWith('zh') ? 'zh-CN' : 'en'
   )
   const mentionCandidates = useIssueMentionCandidates(members, agents, activityTranslate)
-  const lifecycleSnapshot = useRuntimeTaskLifecycleStoreSnapshot()
+  const lifecycleStore = useRuntimeTaskLifecycleStore()
   const {
     services,
     state,
@@ -553,12 +554,54 @@ export function useTaskActivityController({
   )
     ? assignmentReceipts
     : null
+  const replySessionAddresses = useMemo(() => {
+    const addresses = new Map<string, RuntimeTaskAddress>()
+    for (const card of commentCards) {
+      const address = cardSessionAddress(card)
+      if (address) addresses.set(getRuntimeTaskLifecycleKey(address), address)
+    }
+    return addresses
+  }, [commentCards])
+  const readReplySessionBusy = useCallback(
+    (key: string) => {
+      const runtime = lifecycleStore.getSnapshot().tasks.get(key)
+      return runtime?.execution.known ? runtime.derived.isBusy : undefined
+    },
+    [lifecycleStore]
+  )
+  const subscribeReplySessions = useCallback(
+    (notify: () => void) => {
+      let notifiedSnapshot: ReturnType<typeof lifecycleStore.getSnapshot> | undefined
+      const releases = Array.from(replySessionAddresses, ([key, address]) => {
+        let busy = readReplySessionBusy(key)
+        return lifecycleStore.subscribeTask(address, () => {
+          const next = readReplySessionBusy(key)
+          if (busy === next) return
+          busy = next
+          const snapshot = lifecycleStore.getSnapshot()
+          if (notifiedSnapshot === snapshot) return
+          notifiedSnapshot = snapshot
+          notify()
+        })
+      })
+      return () => releases.forEach(release => release())
+    },
+    [lifecycleStore, readReplySessionBusy, replySessionAddresses]
+  )
+  const getReplySessionsSnapshot = useCallback(
+    () =>
+      Array.from(replySessionAddresses.keys(), key => {
+        const busy = readReplySessionBusy(key)
+        return busy === undefined ? '?' : busy ? '1' : '0'
+      }).join(''),
+    [readReplySessionBusy, replySessionAddresses]
+  )
+  useSyncExternalStore(subscribeReplySessions, getReplySessionsSnapshot, getReplySessionsSnapshot)
   function cardSessionActive(card: TaskReplyCard) {
     if (onStartHumanTaskFromReply && humanDispatchForCard(card)) return false
-    return sharedCardSessionActive(card, address => {
-      const runtime = lifecycleSnapshot.tasks.get(getRuntimeTaskLifecycleKey(address))
-      return runtime?.execution.known ? runtime.derived.isBusy : undefined
-    })
+    return sharedCardSessionActive(card, address =>
+      readReplySessionBusy(getRuntimeTaskLifecycleKey(address))
+    )
   }
   const replyQueue = useTaskReplyQueue({
     store: taskReplyQueueStore,

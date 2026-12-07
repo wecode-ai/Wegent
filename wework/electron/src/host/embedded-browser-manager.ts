@@ -9,6 +9,11 @@ import {
   type BrowserViewportResizeRequest,
   type BrowserViewportSize,
 } from '../shared/browser-viewport.js'
+import {
+  keybindingFromKeyboardEvent,
+  normalizeKeybinding,
+  rightWorkspaceBrowserToggleKey,
+} from '../shared/workbench-shortcut-keys.js'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -17,7 +22,11 @@ import {
   type BrowserHistorySearch,
 } from './browser-history-store.js'
 import { BrowserDownloads } from './browser-downloads.js'
-import { BrowserAgentApprovals, type BrowserApprovalDecision } from './browser-agent-approvals.js'
+import {
+  BrowserAgentApprovals,
+  type BrowserAgentApprovalPageContext,
+  type BrowserApprovalDecision,
+} from './browser-agent-approvals.js'
 import type { DownloadTargetPolicy } from './download-target-policy.js'
 import { createNativeContextMenuActions, installContextMenu } from './image-context-actions.js'
 import { isGeneratedLocalFilePreview, prepareLocalFileNavigation } from './local-file-preview.js'
@@ -82,6 +91,7 @@ interface BrowserEntry {
   contents: WebContents
   bounds: BrowserBounds
   visible: boolean
+  rightWorkspacePanel: boolean
   requestedUrl: string | null
   requestedUrlOwner?: symbol
   previewDisplayUrl: string | null
@@ -105,6 +115,7 @@ interface BrowserOpenInput {
   bounds: BrowserBounds
   visible: boolean
   navigateExisting: boolean
+  rightWorkspacePanel?: boolean
   viewportObserver?: { id: string; windowLabel: string }
 }
 
@@ -121,6 +132,7 @@ export interface BrowserHostEvent {
     | 'page-state'
     | 'popup'
     | 'annotation-request'
+    | 'toggle-panel-request'
   payload: Record<string, unknown>
 }
 
@@ -191,6 +203,10 @@ export class EmbeddedBrowserManager {
   readonly downloads: BrowserDownloads
   private readonly agentControlPaused = new Set<string>()
   private readonly agentActive = new Set<string>()
+  private readonly expiredAgentOperations = new Map<
+    string,
+    { action: string; target: string | null; message: string | null; createdAtUnixMs: number }
+  >()
   private readonly agentApprovals = new BrowserAgentApprovals(label =>
     this.emitAgentState(label, 'idle')
   )
@@ -216,6 +232,7 @@ export class EmbeddedBrowserManager {
   private agentCursorSequence = 0
   private eventSequence = 0
   private historyGeneration = 0
+  private readonly rightPanelShortcuts = new Map<string, string>()
 
   constructor(
     dataDirectory: string,
@@ -226,7 +243,8 @@ export class EmbeddedBrowserManager {
     private readonly downloadPolicy?: Pick<
       DownloadTargetPolicy,
       'apply' | 'downloadUrlAs' | 'downloadsFolder'
-    >
+    >,
+    private readonly windowLabelForContentsId: (id: number) => string | null = () => null
   ) {
     this.downloads = new BrowserDownloads(dataDirectory, event =>
       this.emit('download', { ...event })
@@ -515,6 +533,7 @@ export class EmbeddedBrowserManager {
       contents,
       bounds: validBounds(input.bounds),
       visible: input.visible,
+      rightWorkspacePanel: input.rightWorkspacePanel ?? false,
       requestedUrl: validBrowserUrl(input.url),
       previewDisplayUrl: null,
       previewSourceUrl: null,
@@ -530,6 +549,41 @@ export class EmbeddedBrowserManager {
       scripts: new BrowserScriptEvaluator(contents),
     }
     contents.on('before-input-event', (event, input) => {
+      // Keep ordinary typing and Option-only text input in the guest.
+      if (
+        entry.rightWorkspacePanel &&
+        input.type === 'keyDown' &&
+        !input.isComposing &&
+        (input.meta || input.control)
+      ) {
+        const key = keybindingFromKeyboardEvent({
+          key: input.key,
+          code: input.code,
+          metaKey: input.meta,
+          ctrlKey: input.control,
+          altKey: input.alt,
+          shiftKey: input.shift,
+        })
+        const windowLabel = this.windowLabelForContentsId(contents.hostWebContents?.id ?? -1)
+        const configuredShortcut = windowLabel
+          ? this.rightPanelShortcuts.get(windowLabel)
+          : undefined
+        if (
+          (key === rightWorkspaceBrowserToggleKey(process.platform === 'darwin') ||
+            key === configuredShortcut) &&
+          contents.isFocused()
+        ) {
+          event.preventDefault()
+          if (!input.isAutoRepeat) {
+            this.emit('toggle-panel-request', {
+              label: entry.label,
+              nativeLabel: entry.nativeLabel,
+            })
+            contents.hostWebContents?.focus()
+          }
+          return
+        }
+      }
       const isBareF12 =
         input.type === 'keyDown' &&
         (input.key === 'F12' || input.code === 'F12') &&
@@ -652,12 +706,22 @@ export class EmbeddedBrowserManager {
     return this.state(label)
   }
 
+  setRightPanelShortcut(windowLabel: string, key: string | null): void {
+    if (key) this.rightPanelShortcuts.set(windowLabel, normalizeKeybinding(key))
+    else this.rightPanelShortcuts.delete(windowLabel)
+  }
+
+  clearRightPanelShortcutForWindow(windowLabel: string): void {
+    this.rightPanelShortcuts.delete(windowLabel)
+  }
+
   private async openExisting(
     entry: BrowserEntry,
     input: BrowserOpenInput
   ): Promise<BrowserPageState> {
     entry.bounds = validBounds(input.bounds)
     entry.visible = input.visible
+    entry.rightWorkspacePanel = input.rightWorkspacePanel ?? entry.rightWorkspacePanel
     if (input.navigateExisting && entry.contents.getURL() !== input.url) {
       const url = validBrowserUrl(input.url)
       entry.requestedUrl = url
@@ -1197,6 +1261,7 @@ export class EmbeddedBrowserManager {
     this.entries.delete(entry.label)
     entry.label = target
     this.entries.set(target, entry)
+    this.emitAgentApprovalClosed(fromLabel)
     const cursorState = this.agentCursorStates.get(fromLabel)
     if (cursorState) {
       this.agentCursorStates.delete(fromLabel)
@@ -1211,6 +1276,7 @@ export class EmbeddedBrowserManager {
     this.clearAgentCursorHide(fromLabel)
     if (cursorState && !this.agentActive.has(fromLabel)) this.scheduleAgentCursorHide(target)
     if (this.agentActive.delete(fromLabel)) this.agentActive.add(target)
+    if (this.agentControlPaused.has(target)) this.emitAgentState(target, 'paused')
     if (attached && !attached.isDestroyed()) this.resolveAttachmentWaiters(target, attached)
   }
 
@@ -1250,8 +1316,31 @@ export class EmbeddedBrowserManager {
     this.emitAgentState(normalizedLabel, paused ? 'paused' : 'idle')
   }
 
-  registerAgentApproval(label: string, action: string, result: Record<string, unknown>) {
-    return this.agentApprovals.register(requiredLabel(label), action, result)
+  approvalPage(label: string): (BrowserTargetPage & { title: string | null }) | null {
+    const entry = this.entries.get(requiredLabel(label))
+    if (!entry || entry.contents.isDestroyed()) return null
+    return { ...targetPage(entry), title: entry.contents.getTitle() || null }
+  }
+
+  registerAgentApproval(
+    label: string,
+    action: string,
+    result: Record<string, unknown>,
+    pageContext?: BrowserAgentApprovalPageContext,
+    operationDeadline?: number
+  ) {
+    const normalizedLabel = requiredLabel(label)
+    const page = pageContext ? null : this.approvalPage(normalizedLabel)
+    return this.agentApprovals.register(
+      normalizedLabel,
+      action,
+      result,
+      pageContext ?? {
+        pageUrl: page?.url,
+        pageTitle: page?.title,
+      },
+      operationDeadline
+    )
   }
 
   waitForAgentApproval(
@@ -1266,6 +1355,53 @@ export class EmbeddedBrowserManager {
     this.agentApprovals.resolve(requiredLabel(label), approvalId, approved)
   }
 
+  agentApprovalStates() {
+    const approvals = this.agentApprovals.activeByLabel()
+    const labels = new Set([
+      ...approvals.keys(),
+      ...this.agentControlPaused,
+      ...this.expiredAgentOperations.keys(),
+    ])
+    return [...labels].map(label => {
+      const paused = this.agentControlPaused.has(label)
+      const pending = paused ? undefined : approvals.get(label)
+      const approval = pending?.approval ?? null
+      const expired = !paused && !approval ? this.expiredAgentOperations.get(label) : undefined
+      if (expired) {
+        return {
+          label,
+          status: 'needs_user' as const,
+          action: expired.action,
+          target: expired.target,
+          message: expired.message,
+          errorCode: 'approval_expired',
+          approval: null,
+          createdAtUnixMs: expired.createdAtUnixMs,
+        }
+      }
+      return {
+        label,
+        status: paused ? ('paused' as const) : ('needs_user' as const),
+        action: approval?.actionKind ?? null,
+        target: null,
+        message: approval?.reason ?? null,
+        errorCode: approval ? 'approval_required' : null,
+        approval,
+        createdAtUnixMs: pending?.createdAtUnixMs ?? Date.now(),
+      }
+    })
+  }
+
+  emitAgentStepStarted(label: string, operation: { action: string; target: string | null }): void {
+    const expired = this.expiredAgentOperations.get(label)
+    if (expired?.action !== operation.action || expired.target !== operation.target) return
+    // Only an actual retry needs another notification during a batch.
+    this.emitAgentState(label, this.agentActive.has(label) ? 'running' : 'idle', {
+      ...operation,
+      startedOperation: operation,
+    })
+  }
+
   emitAgentState(
     label: string,
     status: 'idle' | 'running' | 'paused' | 'needs_user' | 'error',
@@ -1274,10 +1410,29 @@ export class EmbeddedBrowserManager {
       target?: string | null
       message?: string | null
       errorCode?: string | null
+      startedOperation?: { action: string; target: string | null }
     } = {}
   ): void {
     const normalizedLabel = requiredLabel(label)
     if (this.agentControlPaused.has(normalizedLabel)) status = 'paused'
+    const expired = this.expiredAgentOperations.get(normalizedLabel)
+    if (
+      status === 'paused' ||
+      (expired &&
+        detail.startedOperation?.action === expired.action &&
+        detail.startedOperation.target === expired.target)
+    ) {
+      this.expiredAgentOperations.delete(normalizedLabel)
+    }
+    const createdAtUnixMs = Date.now()
+    if (status === 'needs_user' && detail.errorCode === 'approval_expired' && detail.action) {
+      this.expiredAgentOperations.set(normalizedLabel, {
+        action: detail.action,
+        target: detail.target ?? null,
+        message: detail.message ?? null,
+        createdAtUnixMs,
+      })
+    }
     const approval = status === 'paused' ? null : this.agentApprovals.latest(normalizedLabel)
     const awaitingApproval =
       approval &&
@@ -1298,6 +1453,21 @@ export class EmbeddedBrowserManager {
       message: awaitingApproval ? approval.reason : (detail.message ?? null),
       errorCode: awaitingApproval ? 'approval_required' : (detail.errorCode ?? null),
       approval: approval ?? null,
+      createdAtUnixMs,
+      ...(detail.startedOperation ? { startedOperation: detail.startedOperation } : {}),
+    })
+  }
+
+  private emitAgentApprovalClosed(label: string): void {
+    this.expiredAgentOperations.delete(label)
+    this.emit('agent-state', {
+      label,
+      status: 'closed',
+      action: null,
+      target: null,
+      message: null,
+      errorCode: null,
+      approval: null,
       createdAtUnixMs: Date.now(),
     })
   }
@@ -1456,6 +1626,7 @@ export class EmbeddedBrowserManager {
     this.agentCursorArrivals.delete(label)
     this.cancelAgentCursorArrivalWaiters(label)
     this.agentApprovals.cancelLabel(label)
+    this.emitAgentApprovalClosed(label)
     this.attachedContents.delete(label)
     this.rejectAttachmentWaiters(
       label,
@@ -1651,6 +1822,7 @@ export class EmbeddedBrowserManager {
     this.requestHeaderRules.clear()
     this.closeMany([...this.entries.keys()])
     this.viewportObservers.clear()
+    this.rightPanelShortcuts.clear()
     for (const [label, waiters] of this.attachmentWaiters) {
       for (const waiter of waiters) {
         clearTimeout(waiter.timeout)

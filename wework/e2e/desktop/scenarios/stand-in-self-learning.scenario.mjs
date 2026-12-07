@@ -458,6 +458,7 @@ export function createDesktopScenario(options) {
         await control.command('waitFor', testId('stand-in-learning-report'), {
           text: '已撤回本轮改进',
         })
+        await control.command('waitFor', testId('stand-in-learning-current_score'), { text: '0' })
         assert.equal(
           await control.command('getText', testId('stand-in-learning-current_score')),
           '0'

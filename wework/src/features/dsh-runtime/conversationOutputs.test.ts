@@ -1,7 +1,27 @@
 import { describe, expect, test } from 'vitest'
 import { buildConversationOutputs } from './conversationOutputs'
 
-describe('conversation image output projection', () => {
+describe('conversation output projection', () => {
+  test('keeps the empty snapshot stable across text updates and source removal', () => {
+    const empty = buildConversationOutputs([])
+    const answer = {
+      id: 'answer',
+      createdAt: '',
+      status: 'streaming',
+      role: 'assistant',
+      content: 'Plain streaming text',
+    } as const
+
+    expect(buildConversationOutputs([answer])).toBe(empty)
+    expect(buildConversationOutputs([{ ...answer, content: 'More plain text' }])).toBe(empty)
+    const withSource = buildConversationOutputs([
+      { ...answer, content: '[Source](https://example.test/source)' },
+    ])
+    expect(withSource).not.toBe(empty)
+    expect(withSource.sources).toHaveLength(1)
+    expect(buildConversationOutputs([{ ...answer, content: 'The source was removed' }])).toBe(empty)
+  })
+
   test.each([
     ['/workspace', 'file:///workspace/outputs/generated-images/image.png'],
     ['C:/workspace', 'file:///C:/workspace/outputs/generated-images/image.png'],

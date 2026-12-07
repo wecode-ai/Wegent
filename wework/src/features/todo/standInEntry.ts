@@ -19,7 +19,7 @@ type StandInIdentityEntry = {
 }
 
 export type StandInEntry =
-  | { kind: 'home'; scheduled: boolean }
+  | { kind: 'home'; scheduled: boolean; create?: boolean }
   | { kind: 'conversation'; deviceId: string; taskId: string; userId?: string }
   | StandInIdentityEntry
   | { kind: 'error'; error: StandInEntryError }
@@ -72,6 +72,8 @@ export function parseStandInEntry(route: string): StandInEntry {
   const view = read('view')
   if (view === 'messages' && !identityKeys.some(read) && !conversationKeys.some(read))
     return { kind: 'home', scheduled: false }
+  if (view === 'create' && !identityKeys.some(read) && !conversationKeys.some(read))
+    return { kind: 'home', scheduled: false, create: true }
   if (view && view !== 'scheduled') return { kind: 'error', error: 'unsupported' }
   const scheduled = view === 'scheduled'
   if (conversationDeviceId || taskId) {

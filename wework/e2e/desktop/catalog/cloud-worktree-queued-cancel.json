@@ -17,6 +17,13 @@
   },
   "order": 143000,
   "cloudOnly": true,
+  "paths": [
+    "wework/e2e/desktop/modules/board-refresh-isolation.mjs",
+    "wework/e2e/desktop/modules/runtime-concurrency-execution.mjs",
+    "wework/e2e/desktop/modules/runtime-queue-controls.mjs",
+    "wework/e2e/desktop/modules/runtime-concurrency-settings.mjs",
+    "wework/e2e/desktop/modules/cloud-worktree-flows.mjs"
+  ],
   "ci": {
     "cloud": {
       "order": 9000,

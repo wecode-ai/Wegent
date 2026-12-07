@@ -70,7 +70,7 @@ export function createMeetingUserStory(options) {
         message: `${WORK}\n读取原材料会话 ${sourceTaskId}，整理背景、时间冲突与待确认事项，并把具体简报返回原会话。`,
       })
     const created = output(body, 'meeting-story-delegate')
-    assert.equal(created.success, true)
+    assert.equal(created.accepted, true)
     workerTaskId = created.taskId
     return [assistantMessage('正在核对会议原始材料，简报完成后会直接在这里告诉你。')]
   }

@@ -621,3 +621,51 @@ fn local_cancellation_uses_runtime_summary_status_vocabulary() {
     assert_eq!(link.thread_status, "idle");
     assert_eq!(link.turn_status.as_deref(), Some("interrupted"));
 }
+
+#[test]
+fn task_list_overlay_uses_the_same_compact_subscriptions_as_the_task_response() {
+    let armed = json!({"status":"armed","resource_events":[{"id":"active"}]});
+    let source = json!({
+        "providerId":"@wegent/dsh-connection-git/github",
+        "profile":"[\"https://github.com\",\"1\"]",
+        "kind":"repository",
+        "name":"owner/repo",
+        "monitoredObjects":[{"entityKind":"change_request","number":1}],
+    });
+    let failure = json!({
+        "topicId":"https://github.com/owner/repo/pull/1",
+        "external":{"objectKind":"check_run","headSha":"failed-head","conclusion":"failure"}
+    });
+    let link = RuntimeTaskLink {
+        runtime_handle: json!({"connectionEventSubscriptions":[
+            armed,
+            {"subscription_key":"done","status":"delivered","source":source,
+             "handled_events":[failure],"resource_events":[{"id":"historical-only"}]},
+            {"subscription_key":"unused","status":"delivered"}
+        ]}),
+        ..Default::default()
+    };
+    let expected = json!([armed, {
+        "subscription_key":"done","status":"delivered","source":source,
+        "handled_events":[failure]
+    }]);
+    let direct = local_task_json(link.clone());
+    let ordinary = local_task_json(link.list_summary());
+    let mut ipc = link.task_list_summary();
+    assert_eq!(
+        direct["runtimeHandle"][CONNECTION_EVENT_SUBSCRIPTIONS],
+        expected
+    );
+    assert_eq!(
+        ordinary["runtimeHandle"][CONNECTION_EVENT_SUBSCRIPTIONS],
+        expected
+    );
+    assert!(ipc
+        .runtime_handle
+        .get(CONNECTION_EVENT_SUBSCRIPTIONS)
+        .is_none());
+    assert_eq!(
+        ipc.task_list_connection_events.take_projection().as_deref(),
+        Some(&expected)
+    );
+}

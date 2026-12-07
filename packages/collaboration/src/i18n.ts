@@ -436,7 +436,7 @@ const sharedMessages: Record<
     "todo.open_task_attachment": "打开 {{name}}",
     "todo.open_task_attachment_failed": "打开任务附件失败",
     "todo.close_preview": "关闭预览",
-    "todo.files_load_failed": "加载文件失败",
+    "todo.files_load_failed": "无法加载文件，请检查连接后重试。",
     "todo.file_preview_failed": "预览失败",
     "todo.file_upload_failed": "上传失败，请重试",
     "todo.folder_create_failed": "创建文件夹失败",
@@ -461,6 +461,8 @@ const sharedMessages: Record<
       "第 {{step}} 个初始化步骤超时。请检查命令后重新准备项目目录。",
     "todo.execution_environment_setup_failed":
       "第 {{step}} 个初始化步骤失败。请检查命令和工作目录后重新准备。",
+    "todo.execution_environment_prepare_failed":
+      "无法准备执行环境，请检查设备连接、仓库访问权限和初始化配置后重试。",
     "todo.event_sources_empty":
       "当前项目尚未接入事件来源。请由项目管理员完成来源接入，再刷新列表。",
     "todo.event_sources_setup_help": "查看接入说明",
@@ -840,9 +842,8 @@ const sharedMessages: Record<
     "todo.archive_issue_restore_hint": "归档后可从当前项目的归档箱恢复。",
     "todo.archive_issue_failed_count": "{{count}} 个任务归档失败，请重试。",
     "todo.archive_completed_tasks": "归档已完成任务",
-    "todo.archive_completed_tasks_title": "归档已完成任务？",
-    "todo.archive_completed_tasks_description":
-      "将从看板中归档 {{count}} 个已完成任务。",
+    "todo.archive_selected_issues_title": "归档所选任务？",
+    "todo.archive_selected_issues_description": "将归档 {{count}} 个任务及其子任务。",
     "todo.archiving": "归档中…",
     "todo.confirm_archive": "确认归档",
     "todo.archive_box": "已归档",
@@ -1094,7 +1095,7 @@ const sharedMessages: Record<
     "todo.open_task_attachment": "Open {{name}}",
     "todo.open_task_attachment_failed": "Could not open task attachment",
     "todo.close_preview": "Close preview",
-    "todo.files_load_failed": "Failed to load files",
+    "todo.files_load_failed": "Files could not be loaded. Check your connection and try again.",
     "todo.file_preview_failed": "Failed to preview file",
     "todo.file_upload_failed": "Upload failed. Try again.",
     "todo.folder_create_failed": "Failed to create folder",
@@ -1124,6 +1125,8 @@ const sharedMessages: Record<
       "Setup step {{step}} timed out. Check the command, then prepare the project directory again.",
     "todo.execution_environment_setup_failed":
       "Setup step {{step}} failed. Check its command and working directory, then prepare again.",
+    "todo.execution_environment_prepare_failed":
+      "The execution environment could not be prepared. Check the device connection, repository access, and setup configuration before trying again.",
     "todo.event_sources_empty":
       "No event sources are connected to this project. Ask a project administrator to connect a source, then refresh the list.",
     "todo.event_sources_setup_help": "Setup instructions",
@@ -1530,9 +1533,9 @@ const sharedMessages: Record<
     "todo.archive_issue_failed_count":
       "{{count}} issues could not be archived. Try again.",
     "todo.archive_completed_tasks": "Archive completed issues",
-    "todo.archive_completed_tasks_title": "Archive completed issues?",
-    "todo.archive_completed_tasks_description":
-      "Archive {{count}} completed issues from the board.",
+    "todo.archive_selected_issues_title": "Archive selected issues?",
+    "todo.archive_selected_issues_description":
+      "Archive {{count}} issues and their child issues.",
     "todo.archiving": "Archiving…",
     "todo.confirm_archive": "Archive",
     "todo.archive_box": "Archived",

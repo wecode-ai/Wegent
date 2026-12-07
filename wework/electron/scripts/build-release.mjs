@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { wrapWindowsScriptCommand } from '../../scripts/child-process-command.mjs'
 import diagnostics from './release-build-diagnostics.cjs'
+import migrationLock from './verify-windows-migration-lock.cjs'
 
 const { recordReleaseBuildStage } = diagnostics
 
@@ -34,6 +35,16 @@ export async function buildRelease(environment = process.env, runBuild = run) {
     throw new Error(`Unsupported Wework release architecture: ${arch}`)
   }
 
+  if (process.platform === 'win32' && platformFlag === '--win') {
+    await recordReleaseBuildStage(
+      'verify-windows-migration-lock',
+      () =>
+        migrationLock.verifyWindowsMigrationLock(
+          resolve(electronRoot, 'resources', 'bin', 'wegent-executor.exe')
+        ),
+      environment
+    )
+  }
   const builderArgs = [
     'exec',
     'electron-builder',

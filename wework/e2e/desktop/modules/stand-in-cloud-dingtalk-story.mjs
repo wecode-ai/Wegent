@@ -1,7 +1,6 @@
-import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { createDesktopScenario as createWelcomeStory } from '../scenarios/stand-in-welcome.scenario.mjs'
-import { CLOUD_DEVICE_ID } from './shared.mjs'
+import { CLOUD_DEVICE_ID, CLOUD_MULTIMODAL_VISION_CASE } from './shared.mjs'
 import {
   assertStandInAccountDevice,
   chooseStandInExecutionDevice,
@@ -25,10 +24,10 @@ export function createCloudDingTalkStory(options, remoteRpc, userId) {
         )
       if (firstUseDevice !== CLOUD_DEVICE_ID) await select(CLOUD_DEVICE_ID)
       await support.installDingTalk(control, { desktop: false })
-      const catalog = await remoteRpc('runtime.runner.catalog', {})
-      const model = catalog.models.find(row => row.runtime === 'codex' && row.is_default)
-      assert.ok(model, 'The cloud executor must provide a default model')
-      await support.verifyDingTalk(control, model)
+      await support.verifyDingTalk(control, {
+        name: CLOUD_MULTIMODAL_VISION_CASE.mainOptionId,
+        modelId: CLOUD_MULTIMODAL_VISION_CASE.mainModelId,
+      })
       if (firstUseDevice !== CLOUD_DEVICE_ID) await select(firstUseDevice)
     },
   }

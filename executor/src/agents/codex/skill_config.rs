@@ -51,6 +51,7 @@ impl CodexAppServerClient {
             request_id,
             handle,
             response_rx,
+            None,
         )
         .await?;
         Ok(())
@@ -59,6 +60,7 @@ impl CodexAppServerClient {
 
 pub(super) fn registered_clients() -> Vec<CodexAppServerClient> {
     let states = shared_codex_app_server_states()
+        .states
         .lock()
         .expect("Codex app-server shared state registry should not be poisoned");
     states

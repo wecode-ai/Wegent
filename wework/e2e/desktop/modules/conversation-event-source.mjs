@@ -13,6 +13,8 @@ export function createConversationEventSource(options) {
   const recordsPath = join(resultDir, 'records.json')
   let codexHome
 
+  let recovery = { events: [] }
+
   async function publishEvents(events, preexistingChecks = []) {
     // A collection must read either the previous complete snapshot or the new one.
     const pendingPath = `${recordsPath}.pending`
@@ -24,6 +26,7 @@ export function createConversationEventSource(options) {
           value: JSON.stringify(events),
         })),
         { id: 'preexisting-checks-record', value: JSON.stringify(preexistingChecks) },
+        { id: 'recovery-record', value: JSON.stringify(recovery) },
       ])
     )
     await rename(pendingPath, recordsPath)
@@ -67,5 +70,9 @@ export function createConversationEventSource(options) {
       )
     },
     publishEvents,
+    async publishRecovery(state, preexistingChecks) {
+      recovery = state
+      await publishEvents([], preexistingChecks)
+    },
   }
 }

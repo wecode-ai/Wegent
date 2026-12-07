@@ -27,7 +27,11 @@ import {
   type FileWorkspacePanelHandle,
   type FileWorkspacePanelSelection,
 } from './FileWorkspacePanel'
-import { type WorkspaceFileTabId, type WorkspaceFileTabs } from './workspaceFileTabs'
+import {
+  type OpenWorkspaceFileTab,
+  type WorkspaceFileTabId,
+  type WorkspaceFileTabs,
+} from './workspaceFileTabs'
 import { type WorkspaceAddMenuItem } from './WorkspaceAddMenu'
 
 import type { BackgroundTerminal } from '../backgroundTerminals'
@@ -122,7 +126,8 @@ export interface RightWorkspacePanelProps {
   openFileRequest?: WorkspaceFileOpenRequest | null
   initialFileSelection?: FileWorkspacePanelSelection | null
   fileTabs?: WorkspaceFileTabs
-  onOpenFileTab?: (target: WorkspaceTarget, path: string) => void
+  onOpenFileTab?: OpenWorkspaceFileTab
+  onRetargetFileTab?: (tab: WorkspaceFileTabId, path: string) => void
   workspaceTargetError?: string | null
   review: RightWorkspaceReviewState
   planContent?: string | null

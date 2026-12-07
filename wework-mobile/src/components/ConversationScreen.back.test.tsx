@@ -151,7 +151,7 @@ describe('conversation keyboard layout and model navigation', () => {
     currentTitle: '',
     devices: [],
     entryRevision: 0,
-    hasMoreMessagesBefore: false,
+    beforeCursor: null,
     historyLoaded: false,
     isNew: true,
     loading: false,

@@ -10,9 +10,12 @@ mod cloud;
 mod conditions;
 mod goal_reconciliation;
 mod guidance;
+mod inquiries;
+pub(in crate::runtime_work::handler) use inquiries::InquiryIntake;
 mod observations;
 mod observers;
 mod poll_schedule;
+pub(in crate::runtime_work::handler) use poll_schedule::INTERVAL_MS as CONNECTION_POLL_INTERVAL_MS;
 mod refresh;
 mod resource_delivery;
 mod session;
@@ -126,7 +129,7 @@ fn public_subscription(record: &Value) -> Value {
         "status":record["status"],"wait_for_event":record["wait_for_event"],"waiting_goal":!record["waiting_goal"].is_null(),
         "error_code":record["error_code"],"operation_id":record["operation_id"],
         "observed_events":record["observed_events"],"last_collected_at":record["last_collected_at"],
-        "observation_id":record["observation_id"],"refresh_pending":record["refresh_pending"]==true,"handled_events":record["handled_events"],"resource_events":record["resource_events"],"resource_states":record["resource_states"]})
+        "observation_id":record["observation_id"],"retry_pending":record["retry_pending"]==true,"refresh_pending":record["refresh_pending"]==true,"handled_events":record["handled_events"],"resource_events":record["resource_events"],"resource_states":record["resource_states"]})
 }
 
 fn mark_cloud_cancellation(record: &mut Value) {
@@ -352,7 +355,9 @@ impl RuntimeWorkRpcHandler {
         let Value::Object(operations) = projected["operations"].take() else {
             unreachable!("event subscription projection always contains operations");
         };
-        let subscriptions = Value::Array(operations.into_values().collect());
+        let subscriptions = Value::Array(
+            crate::runtime_work::response::task_connection_subscriptions(operations.values()),
+        );
         if let Some(task) = record["task_id"].as_str() {
             let mut changed = false;
             self.store.update_task_without_snapshot(task, |link| {
@@ -381,8 +386,15 @@ impl RuntimeWorkRpcHandler {
         }
         let scope = task_scope(&context.task_id);
         if operation == "list_connection_event_providers" {
-            let catalog = call_scoped("catalog", None, json!({}), Some(&scope)).await?;
-            return connection_event_provider_catalog(catalog, args["provider_id"].as_str());
+            let provider = args["provider_id"].as_str();
+            let catalog = call_scoped(
+                "catalog",
+                None,
+                json!({"providerId":provider}),
+                Some(&scope),
+            )
+            .await?;
+            return connection_event_provider_catalog(catalog, provider);
         }
         if operation == "list_connection_event_resources" {
             let input = json!({"kind":args["kind"],"query":args["query"],"cursor":args["cursor"]});
@@ -541,60 +553,71 @@ impl RuntimeWorkRpcHandler {
         maintenance: bool,
         collect: bool,
     ) -> Result<(), AppIpcError> {
-        let records = event_store::read(
-            &self.event_subscription_path(),
-            event_store::Scope::Active,
-            |state| {
-                Ok(state["operations"]
-                    .as_object()
-                    .unwrap()
-                    .iter()
-                    .filter(|(_, record)| {
-                        if maintenance || local_timeout_due(record, now_ms()) {
-                            return true;
-                        }
-                        if record["status"] == "pending"
-                            && record["pending_wakeup"] == true
-                            && record["cloud_subscription"].is_null()
-                        {
-                            return true;
-                        }
-                        if !collect
-                            || record["status"] != "armed"
-                            || record["cloud_subscription"].is_object()
-                        {
-                            return false;
-                        }
-                        let source = record["observation_id"]
-                            .as_str()
-                            .and_then(|id| state["observations"].get(id));
-                        source.is_some_and(|source| {
-                            source["last_collected_at"] != record["last_collected_at"]
-                                || source["error_code"] != record["error_code"]
+        // Run durable inquiry polling concurrently with ordinary subscription
+        // dispatch so a slow DingTalk status check never delays regular events.
+        let inquiries = self.poll_dingtalk_inquiries(maintenance);
+        let subscriptions = async {
+            let records = event_store::read(
+                &self.event_subscription_path(),
+                event_store::Scope::ActiveOperations,
+                |state| {
+                    Ok(state["operations"]
+                        .as_object()
+                        .unwrap()
+                        .iter()
+                        .filter(|(_, record)| {
+                            if maintenance || local_timeout_due(record, now_ms()) {
+                                return true;
+                            }
+                            if record["status"] == "pending"
+                                && record["pending_wakeup"] == true
+                                && record["cloud_subscription"].is_null()
+                            {
+                                return true;
+                            }
+                            if !collect
+                                || record["status"] != "armed"
+                                || record["cloud_subscription"].is_object()
+                            {
+                                return false;
+                            }
+                            let source = record["observation_id"]
+                                .as_str()
+                                .and_then(|id| state["observations"].get(id));
+                            source.is_some_and(|source| {
+                                source["last_collected_at"] != record["last_collected_at"]
+                                    || source["error_code"] != record["error_code"]
+                                    || source["retry_pending"] != record["retry_pending"]
+                            })
                         })
-                    })
-                    .map(|(id, record)| (id.clone(), record.clone()))
-                    .collect::<serde_json::Map<String, Value>>())
-            },
-        )?;
-        let mut by_task = std::collections::BTreeMap::<String, Vec<_>>::new();
-        for (id, snapshot) in records {
-            let task = snapshot["task_id"].as_str().unwrap_or_default().to_owned();
-            by_task.entry(task).or_default().push((id, snapshot));
-        }
-        let mut workers = stream::iter(by_task.into_values())
-            .map(|records| async move {
-                for (id, snapshot) in records {
-                    if let Err(error) = self.poll_conversation_subscription(&id, snapshot).await {
-                        log_executor_event(
-                            "Conversation event processing deferred",
-                            &[("code", error.code)],
-                        );
+                        .map(|(id, record)| (id.clone(), record.clone()))
+                        .collect::<serde_json::Map<String, Value>>())
+                },
+            )?;
+            let mut by_task = std::collections::BTreeMap::<String, Vec<_>>::new();
+            for (id, snapshot) in records {
+                let task = snapshot["task_id"].as_str().unwrap_or_default().to_owned();
+                by_task.entry(task).or_default().push((id, snapshot));
+            }
+            let mut workers = stream::iter(by_task.into_values())
+                .map(|records| async move {
+                    for (id, snapshot) in records {
+                        if let Err(error) = self.poll_conversation_subscription(&id, snapshot).await
+                        {
+                            log_executor_event(
+                                "Conversation event processing deferred",
+                                &[("code", error.code)],
+                            );
+                        }
                     }
-                }
-            })
-            .buffer_unordered(4);
-        while workers.next().await.is_some() {}
+                })
+                .buffer_unordered(4);
+            while workers.next().await.is_some() {}
+            Ok::<(), AppIpcError>(())
+        };
+        let (inquiry_result, subscription_result) = tokio::join!(inquiries, subscriptions);
+        inquiry_result?;
+        subscription_result?;
         Ok(())
     }
 
@@ -783,6 +806,7 @@ impl RuntimeWorkRpcHandler {
                 .saturating_sub(record["initial_sequence"].as_u64().unwrap_or_default()));
             if record["error_code"] != "observation_history_gap" {
                 record["error_code"] = observation["error_code"].clone();
+                record["retry_pending"] = observation["retry_pending"].clone();
             }
             if !record["error_code"].is_null() && record["status"] == "armed" {
                 return self.save_event_subscription(id, &record);
@@ -903,7 +927,9 @@ impl RuntimeWorkRpcHandler {
                 )
                 .await?;
             if result["accepted"] != true {
-                return Err(invalid("Cannot suspend Goal continuation; wait preparation will be retried by the host"));
+                return Err(invalid(
+                    "Cannot suspend Goal continuation; wait preparation will be retried by the host",
+                ));
             }
         }
         record["status"] = json!("armed");
@@ -950,6 +976,12 @@ impl RuntimeWorkRpcHandler {
         status: Option<&str>,
         goal: Option<&Value>,
     ) {
+        if let Some(goal) = goal.filter(|goal| goal["status"] == "complete") {
+            if let Err(error) = self.close_completed_goal_inquiries(task, goal) {
+                log_executor_event("Goal inquiry closure failed", &[("code", error.code)]);
+                self.schedule_connection_goal_reconciliation(task);
+            }
+        }
         let identity = goal.map(goal_identity);
         if status == Some("blocked") && identity.is_none() {
             return;

@@ -1,3 +1,4 @@
+import { runtimeRequestParams } from '@/api/runtimeRequest'
 import i18n from '@/i18n'
 import { requestLocalExecutor } from '@/desktop/localExecutor'
 import type { NormalizedRuntimeMessage, RuntimeTranscriptResponse } from '@/types/api'
@@ -101,11 +102,7 @@ export async function getRuntimeTaskNotificationText(
   try {
     const transcript = await requestLocalExecutor<RuntimeTranscriptResponse>(
       'runtime.tasks.transcript',
-      {
-        ...item.address,
-        limit: 20,
-        refresh: true,
-      }
+      runtimeRequestParams({ ...item.address, limit: 20, refresh: true })
     )
     const text = notificationTextFromMessages(transcript.messages)
     const fallback = fallbackNotificationText(item)

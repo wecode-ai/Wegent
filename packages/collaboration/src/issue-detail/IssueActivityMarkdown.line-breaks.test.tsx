@@ -20,6 +20,19 @@ vi.mock('../markdown/remarkMathDelimiters', async importOriginal => {
   }
 })
 
+vi.mock('../markdown/remarkPlainProse', async importOriginal => {
+  const actual = await importOriginal<typeof import('../markdown/remarkPlainProse')>()
+  return {
+    ...actual,
+    remarkPlainProse: function (this: Processor) {
+      actual.remarkPlainProse.call(this)
+      return (_tree: unknown, file: { value: unknown }) => {
+        parses.push(String(file.value))
+      }
+    },
+  }
+})
+
 let root: Root
 let container: HTMLDivElement
 beforeEach(() => {
@@ -77,6 +90,28 @@ it.each([
   expect(element).not.toBeNull()
   expect(element.querySelectorAll('br')).toHaveLength(breaks)
   if (content.includes('\n\n')) expect(container.querySelectorAll('p')).toHaveLength(2)
+})
+
+it('keeps streamed list rows mounted when inline Markdown arrives', async () => {
+  const render = (content: string, sourceLineAnchors = false) =>
+    act(async () =>
+      root.render(
+        <AssistantMarkdown content={content} isStreaming sourceLineAnchors={sourceLineAnchors} />
+      )
+    )
+
+  await render('- First item\n\n- Second item')
+  const [first, second] = container.querySelectorAll('li')
+  expect(first.querySelector('p')?.textContent).toBe('First item')
+  expect(second.querySelector('p')?.textContent).toBe('Second item')
+
+  await render('- First item\n\n- Second item **continued**')
+  expect(container.querySelectorAll('li')[0]).toBe(first)
+  expect(container.querySelectorAll('li')[1]).toBe(second)
+  expect(second.querySelector('strong')?.textContent).toBe('continued')
+
+  await render('- First item\n\n- Second item', true)
+  expect(container.querySelector('li')?.getAttribute('data-source-line')).toBe('1')
 })
 
 it('preserves code lines without adding HTML breaks inside code blocks', async () => {

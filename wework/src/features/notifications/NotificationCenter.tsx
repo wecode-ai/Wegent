@@ -273,7 +273,8 @@ function ConnectedNotificationCenter({
     subscribeFeed,
     feed.getSnapshot
   )
-  const { setPreferences, setInboxes, setError, setBusy, refresh, refreshPreferences } = feed
+  const { setPreferences, setInboxes, setError, setBusy, refresh, reload, refreshPreferences } =
+    feed
   const openSettings = useCallback(() => {
     if (!buttonRef.current) return
     setAnchor(buttonRef.current)
@@ -285,7 +286,7 @@ function ConnectedNotificationCenter({
     if (!anchor) void refresh()
   })
   useDOMEvent('window', 'wework-notifications-changed', () => {
-    void refresh()
+    void reload()
   })
   useDOMEvent('window', OPEN_NOTIFICATION_SETTINGS_EVENT, openSettings)
 
@@ -432,7 +433,7 @@ function ConnectedNotificationCenter({
         }))
       }
       for (const item of unreadTasks) taskSource?.markRuntimeTaskRead(item.address)
-      await refresh()
+      await reload()
     })
 
   const loadMore = (cloudCategory: WeworkNotificationCategory) =>
@@ -501,7 +502,7 @@ function ConnectedNotificationCenter({
       }
       setPreferences(next)
       feed.cachePreferences(next)
-      await refresh()
+      await reload()
     })
 
   const selectedCloudCategory =
@@ -654,7 +655,7 @@ function ConnectedNotificationCenter({
                   aria-label={t('notifications.refresh')}
                   className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus disabled:opacity-50 md:h-7 md:w-7"
                   disabled={busy || !api}
-                  onClick={() => void refresh()}
+                  onClick={() => void reload()}
                 >
                   <RefreshCw className="h-4 w-4" aria-hidden="true" />
                 </ControlButton>
@@ -843,7 +844,7 @@ function ConnectedNotificationCenter({
                     onChanged={async () => {
                       if (selectedCloudCategory)
                         await markNotificationRead(notification, selectedCloudCategory)
-                      await refresh()
+                      await reload()
                     }}
                   />
                 ) : (

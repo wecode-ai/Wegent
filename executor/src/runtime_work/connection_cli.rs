@@ -1,35 +1,19 @@
 //! Host-declared CLI reads reuse exact installed plugin tools, never arbitrary executables.
-use super::connection_dependencies::installed_dependency;
-use crate::{agents::CodexAppServerClient, local::app_ipc::AppIpcError};
+use super::connection_dependencies::local_installed_dependency;
+use crate::local::app_ipc::AppIpcError;
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
-pub(super) async fn request(
-    client: &CodexAppServerClient,
-    payload: Value,
-    declaration: Value,
-) -> Result<Value, AppIpcError> {
+pub(super) async fn request(payload: Value, declaration: Value) -> Result<Value, AppIpcError> {
     if payload["operation"] != "callTool" && payload["operation"] != "describe" {
         return Err(denied());
     }
-    let installed = client
-        .request("plugin/installed", serde_json::json!({"cwds":[]}))
-        .await
-        .map_err(|_| {
-            AppIpcError::new(
-                "dependency_unavailable",
-                "Cannot read Codex dependency inventory",
-            )
-        })?;
-    let plugin = installed_dependency(&installed, &payload)?;
-    let root = dependency_root(
-        &plugin,
-        &payload["source"],
-        &crate::agents::wework_codex_home(),
-    )?;
-    let key = plugin["name"].as_str().ok_or_else(denied)?;
-    let target = super::local_connector_auth::connection_auth_target(&root, key, &declaration)?;
+    let plugin = local_installed_dependency(&payload).await?;
+    let root = plugin.root;
+    let key = plugin.manifest["name"].as_str().ok_or_else(denied)?;
+    let mut target = super::local_connector_auth::connection_auth_target(&root, key, &declaration)?;
     if payload["operation"] == "describe" {
+        target["marketplaceId"] = payload["source"]["marketplaceId"].clone();
         return Ok(target);
     }
     let mut args = read_arguments(&declaration, &payload)?;

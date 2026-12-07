@@ -451,7 +451,7 @@ impl SocketRuntime {
                 );
                 let ordered = in_flight
                     .as_ref()
-                    .filter(|_| call.event != RuntimeCallEvent::SyncCapabilities);
+                    .filter(|_| call.requires_ordered_callback());
                 if let Some(registry) = ordered {
                     registry.register(
                         &identity.0,

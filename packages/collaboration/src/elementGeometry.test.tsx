@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import {
   createBodyFlagRef,
+  readElementSizeRect,
   useElementGeometry,
   useElementTypography,
   useElementWidth,
@@ -18,9 +19,9 @@ let observers: {
   observe: ReturnType<typeof vi.fn>
   disconnect: ReturnType<typeof vi.fn>
 }[]
-function Probe({ enabled = true, replace = false, label = '' }) {
+function Probe({ enabled = true, replace = false, label = '', sizeOnly = false }) {
   const ref = useRef<HTMLDivElement>(null)
-  const geometry = useElementGeometry([ref], enabled)
+  const geometry = useElementGeometry([ref], enabled, sizeOnly ? readElementSizeRect : undefined)
   return (
     <>
       <div key={String(replace)} ref={ref} data-anchor={replace ? 'next' : 'first'}>
@@ -104,6 +105,24 @@ test('updates from observed geometry changes and captured descendant scrolls', (
     container.querySelector('[data-anchor]')!.dispatchEvent(new Event('scroll', { bubbles: false }))
   )
   expect(snapshot()?.elements[0]?.left).toBe(50)
+})
+
+test('size-only geometry ignores visual translation and still publishes size changes', () => {
+  act(() => root.render(<Probe sizeOnly />))
+  const initial = snapshot()
+  left = 150
+  notify()
+  expect(snapshot()).toEqual(initial)
+  vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue(
+    new DOMRect(150, 20, 120, 40)
+  )
+  notify()
+  expect(snapshot()?.elements[0]).toMatchObject({
+    left: 0,
+    top: 0,
+    width: 120,
+    height: 40,
+  })
 })
 
 test('width-only consumers measure the border box and ignore descendant scrolling', () => {

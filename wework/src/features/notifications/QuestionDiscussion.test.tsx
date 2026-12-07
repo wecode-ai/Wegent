@@ -16,6 +16,7 @@ import type { QuestionDiscussionPanel } from './questionDiscussionPanels'
 import { RequestUserInputCard } from '@/components/chat/RequestUserInputCard'
 import { WorkbenchPaneContext } from '@/features/workbench/workbenchContexts'
 import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
+import { RightWorkspacePanelOpenContext } from '@/components/layout/workspace-panels/rightWorkspacePanelContext'
 import { pendingRequestUserInputPayload } from '@/components/layout/requestUserInputOverlay'
 import type { RequestUserInputPayload } from '@wegent/chat-core/runtime'
 import type { WorkbenchMessage } from '@/types/workbench'
@@ -511,3 +512,44 @@ test.each([true, false])(
     expect(submit).not.toHaveBeenCalled()
   }
 )
+
+test('defers discussion focus while the revealing panel is inert, closes on Escape, and restores opener focus', () => {
+  function Harness({ slideOpen }: { slideOpen: boolean }) {
+    return (
+      <QuestionDiscussionProvider>
+        <WorkbenchPaneContext.Provider
+          value={
+            {
+              createTemporaryRuntimeTask: mock.create,
+              loadRuntimeTranscriptForPane: mock.load,
+              openRuntimeTask: vi.fn(),
+            } as unknown as WorkbenchPaneContextValue
+          }
+        >
+          <QuestionDiscussionScope>
+            <RightWorkspacePanelOpenContext.Provider value={{ open: true, slideOpen }}>
+              <DiscussionTabs />
+            </RightWorkspacePanelOpenContext.Provider>
+            <RequestUserInputCard payload={payload} source={source} onSubmit={submit} />
+          </QuestionDiscussionScope>
+        </WorkbenchPaneContext.Provider>
+      </QuestionDiscussionProvider>
+    )
+  }
+  const { rerender } = render(<Harness slideOpen={false} />)
+  const opener = screen.getByTestId('request-user-input-discuss')
+  opener.focus()
+  fireEvent.click(opener)
+
+  // Commit 1 (slideOpen=false): shell is still inert, so focus must not be requested prematurely.
+  expect(document.activeElement).toBe(opener)
+
+  // Commit 2 (slideOpen=true): panel becomes interactive and receives focus automatically.
+  rerender(<Harness slideOpen />)
+  expect(document.activeElement).toBe(dialog())
+
+  // Pressing Escape directly on the focused discussion dialog closes it and restores opener focus.
+  fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
+  expect(screen.queryByTestId('question-discussion-dialog')).not.toBeInTheDocument()
+  expect(document.activeElement).toBe(opener)
+})

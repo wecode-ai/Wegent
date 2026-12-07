@@ -20,6 +20,136 @@ function createRuntimeActions(overrides: Partial<TaskStateMachineDeps> = {}): Ta
 }
 
 describe('TaskStateMachine', () => {
+  it('makes older history loadable after reconnecting from an empty snapshot', async () => {
+    const recent = Array.from({ length: 100 }, (_, index) => ({
+      id: index + 51,
+      message_id: index + 51,
+      role: 'USER',
+      status: 'COMPLETED',
+      created_at: '2026-01-01T00:00:00',
+    }))
+    const joinTask = vi
+      .fn()
+      .mockResolvedValueOnce({ subtasks: [] })
+      .mockResolvedValueOnce({ subtasks: recent })
+    const machine = new TaskStateMachine(42, createRuntimeActions({ joinTask }))
+
+    await machine.recover({ force: true })
+    await machine.recover({ force: true, reason: 'websocket-reconnect' })
+
+    expect(machine.getState().historyBefore).toEqual({
+      id: 51,
+      message_id: 51,
+      created_at: '2026-01-01T00:00:00',
+    })
+  })
+
+  it.each([false, true])('backfills a reconnect gap with a failed first attempt=%s', async failed => {
+    const subtask = (id: number, value = 'History') => ({
+      id,
+      message_id: id,
+      role: 'ASSISTANT',
+      status: 'COMPLETED',
+      created_at: '2026-01-01T00:00:00',
+      result: { value },
+    })
+    const initial = Array.from({ length: 100 }, (_, index) => subtask(index + 3))
+    const latest = Array.from({ length: 100 }, (_, index) => subtask(index + 205, 'Full snapshot'))
+    const catchUp = Array.from({ length: 203 }, (_, index) => subtask(index + 103))
+    const joinTask = vi
+      .fn()
+      .mockResolvedValueOnce({ subtasks: initial })
+      .mockResolvedValueOnce({ subtasks: latest })
+    if (failed) {
+      joinTask
+        .mockResolvedValueOnce({ error: 'Socket disconnected' })
+        .mockResolvedValueOnce({ subtasks: latest })
+    }
+    joinTask.mockResolvedValueOnce({ subtasks: catchUp })
+    const machine = new TaskStateMachine(42, createRuntimeActions({ joinTask }))
+    await machine.recover({ force: true })
+    const before = machine.getState().historyBefore
+
+    await machine.recover({ force: true, reason: 'websocket-reconnect' })
+    if (failed) {
+      expect(machine.getState().error).toBe('Socket disconnected')
+      machine.addUserMessage({
+        id: 'live-user',
+        subtaskId: 306,
+        messageId: 306,
+        timestamp: Date.now(),
+        type: 'user',
+        status: 'completed',
+        content: 'A newer message arrived before retrying',
+      })
+      await machine.recover({ force: true })
+    }
+
+    expect(joinTask).toHaveBeenLastCalledWith(42, { forceRefresh: true, afterMessageId: 102 })
+    const snapshot = machine.getState()
+    expect(new Set(Array.from(snapshot.messages.values(), message => message.subtaskId))).toEqual(
+      new Set(Array.from({ length: failed ? 304 : 303 }, (_, index) => index + 3))
+    )
+    expect(snapshot.messages.get('ai-205')?.content).toBe('Full snapshot')
+    expect(snapshot.historyBefore).toBe(before)
+  })
+
+  it('retains older messages through reconnect and ignores retired history cursors', async () => {
+    const subtask = (id: number) => ({
+      id,
+      message_id: id,
+      role: id % 2 ? 'USER' : 'ASSISTANT',
+      status: 'COMPLETED',
+      created_at: '2026-01-01T00:00:00',
+    })
+    const recent = Array.from({ length: 100 }, (_, index) => subtask(index + 3))
+    const joinTask = vi
+      .fn()
+      .mockResolvedValueOnce({ subtasks: recent })
+      .mockResolvedValue({ subtasks: [...recent.slice(1), subtask(103)] })
+    const machine = new TaskStateMachine(42, createRuntimeActions({ joinTask }))
+    await machine.recover({ force: true })
+    const before = machine.getState().historyBefore!
+    expect(before.message_id).toBe(3)
+    machine.handleChatBlockUpdated(2, {
+      id: 'history-card',
+      type: 'card',
+      card_id: 'history-card',
+      card_status: 'populated',
+      status: 'done',
+    })
+
+    machine.prependHistory(
+      before,
+      [
+        { ...subtask(1), inherited: true },
+        {
+          ...subtask(2),
+          result: {
+            value: 'Historical answer',
+            blocks: [{ id: 'history-card', type: 'card', card_status: 'pending' }],
+          },
+        },
+        subtask(3),
+      ],
+      false
+    )
+    machine.prependHistory(before, [subtask(105)], false)
+    await machine.recover({ force: true, reason: 'websocket-reconnect' })
+
+    const snapshot = machine.getState()
+    expect(Array.from(snapshot.messages.values(), message => message.subtaskId)).toEqual(
+      Array.from({ length: 103 }, (_, index) => index + 1)
+    )
+    expect(snapshot.historyBefore).toBeNull()
+    expect(snapshot.messages.get('user-backend-1')?.inherited).toBe(true)
+    expect(snapshot.messages.get('ai-2')).toMatchObject({
+      messageId: 2,
+      content: 'Historical answer',
+      result: { blocks: [{ id: 'history-card', card_status: 'populated', status: 'done' }] },
+    })
+  })
+
   it('applies card progress updates after the text stream is done', () => {
     const machine = new TaskStateMachine(42, createRuntimeActions())
     machine.handleChatStart(7, 'Chat', 1)

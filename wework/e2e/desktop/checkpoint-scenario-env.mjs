@@ -20,6 +20,12 @@ export function checkpointScenarioEnv(env, checkpoint) {
   if (['stand-in', 'stand-in-cloud', 'stand-in-assignment-notifications'].includes(checkpoint)) {
     nextEnv.WEWORK_E2E_STAND_IN_POLL_INTERVAL_MS ??= '500'
   }
+  if (['stand-in-cloud', 'stand-in-role-delegation-cross-device'].includes(checkpoint)) {
+    nextEnv.WEWORK_E2E_ROLE_RESULT_HINT_DIAGNOSTICS = '1'
+  }
+  if (checkpoint === 'stand-in-assignment-notifications') {
+    nextEnv.WEWORK_E2E_ISSUE_FEEDBACK_AGGREGATION_MS ??= '5000'
+  }
   if (
     ['workspace-attachments', 'clipboard-history-image', 'browser-toolbar-actions'].includes(
       checkpoint

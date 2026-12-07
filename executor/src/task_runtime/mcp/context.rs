@@ -26,11 +26,10 @@ pub(super) fn space_context_grant(
         .and_then(id_value)
         .is_some();
     // Match the canonical identity fields validated by the conversation handler.
-    let stand_in_conversation = origin
+    let stand_in_issue = origin
         .and_then(|value| value.get("initiatedBy"))
         .and_then(Value::as_str)
         == Some("stand_in")
-        && origin.and_then(|value| value.get("publicConversation")) == Some(&Value::Bool(true))
         && origin
             .and_then(|value| value.get("standInId"))
             .and_then(id_value)
@@ -42,6 +41,8 @@ pub(super) fn space_context_grant(
         && origin.is_some_and(|value| {
             value.get("type").and_then(Value::as_str) == Some("issue_dispatch")
         });
+    let stand_in_conversation = stand_in_issue
+        && origin.and_then(|value| value.get("publicConversation")) == Some(&Value::Bool(true));
     let dispatched = has_role
         || (!human_assignment
             && !stand_in_conversation
@@ -64,18 +65,37 @@ pub(super) fn space_context_grant(
         .get("origin")
         .is_some_and(is_independent_issue_origin)
     {
-        // RuntimeWork checks the current assignee and the owning conversation separately.
-        // Independent Issue execution never carries a project capability.
-        if !stand_in_conversation
+        // RuntimeWork revalidates the owned conversation and its current assignment or
+        // comment scope. Independent Issue execution never carries a project capability.
+        let assignment = origin_value("assignmentId", "assignment_id");
+        let bound_assignment = stand_in_conversation
+            && assignment.and_then(id_value)
+                == origin_value("humanAssignmentId", "human_assignment_id").and_then(id_value);
+        let bound_comment = stand_in_issue
+            && origin.and_then(|value| value.get("publicConversation"))
+                == Some(&Value::Bool(false))
+            && origin.is_some_and(|value| {
+                matches!(
+                    value.get("trigger").and_then(Value::as_str),
+                    Some("comment" | "mention")
+                ) && value.get("triggerCommentId").and_then(id_value).is_some()
+                    && matches!(
+                        value.get("feedbackScope").and_then(Value::as_str),
+                        Some("independent_all" | "independent_mention" | "independent_following")
+                    )
+            })
+            && assignment.is_none_or(Value::is_null);
+        if !(bound_assignment || bound_comment)
             || dispatched
             || dispatch_id.is_some()
             || space_id.is_some()
             || item_id.is_none()
             || !human_assignment
-            || origin_value("assignmentId", "assignment_id").and_then(id_value)
-                != origin_value("humanAssignmentId", "human_assignment_id").and_then(id_value)
         {
-            return Err("Independent Issue dispatch requires its own bound assignment".to_owned());
+            return Err(
+                "Independent Issue dispatch requires its own bound assignment or comment"
+                    .to_owned(),
+            );
         }
         return Ok(None);
     }
@@ -160,6 +180,39 @@ mod tests {
         for (field, value) in [
             ("initiatedBy", json!("user")),
             ("assignmentId", json!("other-assignment")),
+            ("cloudProjectId", json!("another-project")),
+            ("dispatchRole", json!("executor")),
+            ("dispatchId", json!("project-dispatch")),
+        ] {
+            request.extra.insert("origin".into(), origin.clone());
+            request.extra.get_mut("origin").unwrap()[field] = value;
+            assert!(space_context_grant(&request).is_err(), "{field}");
+        }
+    }
+
+    #[test]
+    fn independent_issue_comment_dispatch_keeps_private_scope_without_assignment() {
+        let origin = json!({
+            "type":"issue_dispatch", "projectStore":"independent", "initiatedBy":"stand_in",
+            "publicConversation":false, "standInId":"review", "userId":7,
+            "loopItemId":"issue-1", "assignmentId":null, "humanAssignmentId":"feedback-id",
+            "trigger":"comment", "triggerCommentId":"comment-1", "feedbackScope":"independent_all"
+        });
+        let mut request = ExecutionRequest::default();
+        request.extra.insert("origin".into(), origin.clone());
+        assert!(space_context_grant(&request).unwrap().is_none());
+        assert!(crate::workbench_control::restricted_origin(Some(&origin)));
+        for (field, value) in [
+            ("initiatedBy", json!("user")),
+            ("standInId", Value::Null),
+            ("userId", Value::Null),
+            ("publicConversation", json!(true)),
+            ("assignmentId", json!("feedback-id")),
+            ("humanAssignmentId", Value::Null),
+            ("trigger", json!("assignment")),
+            ("triggerCommentId", Value::Null),
+            ("feedbackScope", json!("project_all")),
+            ("loopItemId", Value::Null),
             ("cloudProjectId", json!("another-project")),
             ("dispatchRole", json!("executor")),
             ("dispatchId", json!("project-dispatch")),

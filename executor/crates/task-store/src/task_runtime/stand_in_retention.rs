@@ -54,6 +54,9 @@ impl LocalTaskStore {
         budget: Duration,
         changed: &mut usize,
     ) -> Result<(), TaskRuntimeError> {
+        if started.elapsed() < budget {
+            *changed += issue_comment_feed::prune_expired_prefix(connection, at)?;
+        }
         let mut kinds = ["stand_in_action", "stand_in_route", "stand_in_event"]
             .into_iter().map(|kind| {
                 let cursor = connection.query_row(

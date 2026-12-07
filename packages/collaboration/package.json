@@ -593,6 +593,10 @@
       "types": "./src/clock.ts",
       "import": "./src/clock.ts"
     },
+    "./useCopyFeedback": {
+      "types": "./src/useCopyFeedback.ts",
+      "import": "./src/useCopyFeedback.ts"
+    },
     "./dom-events": {
       "types": "./src/dom-events.ts",
       "import": "./src/dom-events.ts"

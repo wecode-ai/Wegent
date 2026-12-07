@@ -86,6 +86,33 @@ describe("positioned process text", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [{ tool_name: "shell" }, true],
+    [{ tool_name: "shell", toolName: "CONTEXT-Compaction" }, false],
+  ] as const)("preserves special handling while combining native tool updates %j", (tool, combined) => {
+    const onBlockCreated = vi.fn();
+    const onBlockUpdated = vi.fn();
+    const block = { id: "tool-1", type: "tool", ...tool };
+    emitResponseApiEvent(
+      { acceptsToolSnapshotUpdates: true, onBlockCreated, onBlockUpdated },
+      "response.block.updated",
+      {
+        task_id: "1",
+        subtask_id: "2",
+        data: { block_id: block.id, block, updates: { status: "done" } },
+      },
+      createResponseApiStreamState(),
+    );
+    const update = expect.objectContaining({ blockId: block.id, status: "done" });
+    if (combined) {
+      expect(onBlockCreated).not.toHaveBeenCalled();
+      expect(onBlockUpdated).toHaveBeenCalledWith(update, block);
+    } else {
+      expect(onBlockCreated).toHaveBeenCalledWith(expect.objectContaining({ block }));
+      expect(onBlockUpdated).toHaveBeenCalledWith(update);
+    }
+  });
+
   it("preserves code-point positions from the native block protocol", () => {
     const onBlockUpdated = vi.fn();
     emitResponseApiEvent(

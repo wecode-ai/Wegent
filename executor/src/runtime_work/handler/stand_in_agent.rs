@@ -8,37 +8,8 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
         config: &Value,
     ) -> Result<Value, AppIpcError> {
-        let catalog = if config["model"].is_null() {
-            self.runner_catalog().await?
-        } else {
-            Value::Null
-        };
-        let mut config = config.clone();
-        config["model"] = match background_stand_in_model(&config, &catalog) {
-            Ok(model) if !config["model"].is_null() || native_codex_default_is_usable(&model) => {
-                model
-            }
-            Ok(unauthenticated_openai_model) => {
-                if self.active_backend_connection().is_some() {
-                    self.default_cloud_codex_model().await.ok_or_else(|| {
-                        AppIpcError::new(
-                            "model_unavailable",
-                            "Configure an available Codex model for the primary stand-in",
-                        )
-                    })?
-                } else {
-                    unauthenticated_openai_model
-                }
-            }
-            Err(error) if config["model"].is_null() && error.code == "model_unavailable" => {
-                match self.default_cloud_codex_model().await {
-                    Some(cloud_model) => cloud_model,
-                    None => return Err(error),
-                }
-            }
-            Err(error) => return Err(error),
-        };
-        self.prepare_stand_in_execution(payload, &config).await
+        self.prepare_stand_in_execution_mode(payload, config, true)
+            .await
     }
 
     pub(super) async fn prepare_stand_in_review_execution(

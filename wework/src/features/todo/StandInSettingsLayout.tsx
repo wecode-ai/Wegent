@@ -11,8 +11,8 @@ export function StandInSettingsPanel({
   onClose,
   active,
   suspended,
-  embedded = false,
   calendarOpen,
+  actions,
   children,
 }: {
   testId: string
@@ -20,8 +20,8 @@ export function StandInSettingsPanel({
   onClose(): void
   active?: boolean
   suspended?: boolean
-  embedded?: boolean
   calendarOpen: boolean
+  actions: ReactNode
   children: ReactNode
 }) {
   return (
@@ -31,16 +31,18 @@ export function StandInSettingsPanel({
       suspended={suspended}
       render={
         <section
-          className={`min-h-0 px-5 text-base text-text-primary ${embedded ? '' : 'h-full'} ${calendarOpen ? 'overflow-hidden' : 'overflow-y-auto'}`}
+          className="h-full min-h-0 overflow-clip px-5 text-base text-text-primary"
           data-testid={testId}
         />
       }
     >
-      <div
-        className={`flex w-full flex-col ${calendarOpen ? 'h-full min-h-0' : 'min-h-full'}`}
-        data-testid={contentTestId}
-      >
-        {children}
+      <div className="flex h-full min-h-0 w-full flex-col" data-testid={contentTestId}>
+        <div
+          className={`flex min-h-0 flex-1 flex-col ${calendarOpen ? 'overflow-hidden' : 'overflow-y-auto overscroll-y-contain'}`}
+        >
+          {children}
+        </div>
+        {actions}
       </div>
     </DialogSurface>
   )
@@ -218,7 +220,7 @@ export function StandInSettingsActions({
 }) {
   const { t } = useTranslation('common')
   return (
-    <footer className="sticky bottom-0 z-10 mt-auto flex flex-wrap items-center justify-end gap-2 border-t border-border bg-background py-4">
+    <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border bg-background py-4">
       {children}
       {leading && (
         <div

@@ -11,13 +11,16 @@ from __future__ import annotations
 import json
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, ClassVar, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-from llama_index.core.schema import BaseNode
+from llama_index.core import VectorStoreIndex
+from llama_index.core.schema import BaseNode, MetadataMode
 
 from knowledge_engine.storage.index_strategy import validate_index_strategy
+from knowledge_engine.storage.index_writes import check_index_write
 from shared.knowledge_contracts import RetrievalScope
 
 if TYPE_CHECKING:
@@ -156,6 +159,31 @@ class BaseStorageBackend(ABC):
                 continue
             prepared_nodes.append(node.model_copy(update={"text": embedding_text}))
         return prepared_nodes
+
+    def prepare_index_vectors(
+        self,
+        nodes: List[BaseNode],
+        embed_model: Any,
+        check_running: Callable[[], None],
+        chunk_metadata: ChunkMetadata,
+        **kwargs: Any,
+    ) -> List[BaseNode]:
+        """Finish embedding before any existing index data is removed."""
+        prepared = self.prepare_nodes_for_embedding(nodes)
+        batch_size = embed_model.embed_batch_size
+        for start in range(0, len(prepared), batch_size):
+            check_running()
+            batch = prepared[start : start + batch_size]
+            vectors = embed_model.get_text_embedding_batch(
+                [node.get_content(metadata_mode=MetadataMode.EMBED) for node in batch]
+            )
+            if len(vectors) != len(batch) or not all(vectors):
+                raise ValueError(
+                    "Embedding response does not contain a vector for every chunk"
+                )
+            for node, vector in zip(batch, vectors):
+                node.embedding = vector
+        return prepared
 
     def _validate_knowledge_id(self, knowledge_id: str, mode: str) -> None:
         """
@@ -510,3 +538,12 @@ class BaseStorageBackend(ABC):
         """Load hierarchical parent nodes by id."""
         del knowledge_id, parent_node_ids, kwargs
         return {}
+
+
+class CheckedVectorStoreIndex(VectorStoreIndex):
+    """Place the check between embedding and each vector store add call."""
+
+    def _get_node_with_embedding(self, nodes, show_progress=False):
+        batch = super()._get_node_with_embedding(nodes, show_progress)
+        check_index_write()
+        return batch

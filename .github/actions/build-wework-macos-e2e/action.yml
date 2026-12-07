@@ -13,6 +13,9 @@ inputs:
   include-backend:
     description: Build the native backend for complete artifact publication.
     default: "true"
+  optimized-executor:
+    description: Require an optimized Executor even when the compiler cache is cold.
+    default: "false"
 outputs:
   cache-hit:
     description: Shared macOS build result.
@@ -133,6 +136,7 @@ runs:
       if: steps.macos-build.outputs.cache-hit != 'true'
       env:
         INCLUDE_BACKEND: ${{ inputs.include-backend }}
+        OPTIMIZED_EXECUTOR: ${{ inputs.optimized-executor }}
         CACHE_PR_NUMBER: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.number || '' }}
         EXECUTOR_SOURCE_REF: ghcr.io/${{ github.repository_owner }}/wegent-wework-macos-e2e-runtime:executor-v1-${{ steps.macos-source.outputs.executor }}
         EXECUTOR_HEAD_REF: ghcr.io/${{ github.repository_owner }}/wegent-wework-macos-e2e-runtime:executor-head-${{ github.event.pull_request.head.sha || github.sha }}
@@ -143,7 +147,7 @@ runs:
         executor_references=("$EXECUTOR_SOURCE_REF" "$EXECUTOR_HEAD_REF")
         if [[ -n "$CACHE_PR_NUMBER" ]]; then
           executor_references+=("$EXECUTOR_SOURCE_REF-pr-$CACHE_PR_NUMBER")
-          if [[ "$INCLUDE_BACKEND" != "true" ]]; then
+          if [[ "$INCLUDE_BACKEND" != "true" && "$OPTIMIZED_EXECUTOR" != "true" ]]; then
             executor_references+=("$EXECUTOR_SOURCE_REF-opt0-pr-$CACHE_PR_NUMBER")
           fi
         fi
@@ -230,9 +234,8 @@ runs:
       env:
         WEWORK_ELECTRON_DEPENDENCIES_READY: "true"
         WEWORK_EXECUTOR_PROFILE: release
-        # Complete builds and exact warmed targets use the release cache. An
-        # ordinary PR with a cold compiler cache must avoid the 15-minute build.
-        CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ (inputs.include-backend == 'true' || steps.macos-executor-target-cache.outputs.cache-hit == 'true') && '3' || '0' }}
+        # Performance checks must use the same optimization level on a cache miss.
+        CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ (inputs.optimized-executor == 'true' || inputs.include-backend == 'true' || steps.macos-executor-target-cache.outputs.cache-hit == 'true') && '3' || '0' }}
         WEWORK_EXECUTOR_TARGET_DIR: ${{ github.workspace }}/executor/target
       run: |
         runtime_root="$HOME/.cache/wegent/wework-macos-e2e-runtimes"

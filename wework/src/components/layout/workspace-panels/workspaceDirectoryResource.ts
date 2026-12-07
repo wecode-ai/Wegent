@@ -1,3 +1,5 @@
+import i18n from '@/i18n'
+import { formatOperationError } from '@/lib/operation-error'
 import type { WorkspaceFileApi, WorkspaceFileEntry } from '@/types/workspace-files'
 
 interface DirectorySnapshot {
@@ -40,7 +42,7 @@ export function createWorkspaceDirectoryResource(
       publish({
         errors: {
           ...snapshot.errors,
-          [path]: error instanceof Error ? error.message : String(error),
+          [path]: formatOperationError(error, i18n.t('workbench.project_directory_load_failed')),
         },
       })
     }

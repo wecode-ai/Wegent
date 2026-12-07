@@ -1,162 +1,169 @@
 import { StandInCloudConnectionPrompt } from './StandInCloudConnectionPrompt'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
-import { roleIncludesProject } from '@/api/personalStandIn'
 import { BetaBadge } from '@/components/common/BetaBadge'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo } from '@/lib/navigation'
+import { getStandInErrorMessage, reportStandInError } from '@/lib/stand-in-error-message'
 import type { DeviceInfo } from '@/types/api'
-import type {
-  CollaborationProject,
-  SharedWorkspaceApi,
-  WorkspaceStandInSettings,
-} from '@wegent/collaboration'
+import type { CollaborationProject } from '@wegent/collaboration'
 import { StandInIcon } from '@wegent/collaboration'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import {
-  createAsyncResource,
-  getIdleResourceSnapshot,
-  subscribeIdleResource,
-} from '@wegent/chat-core/async-resource'
-import { createStandInPopoverSettingsResource } from './standInPopoverSettingsResource'
+import { getIdleResourceSnapshot, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { createPortal } from 'react-dom'
-import { StandInSettingsPage, type StandInSettingsHandle } from './StandInSettingsPage'
+import {
+  applyProjectToggleToSettings,
+  canonicalizeProjectStandInDevice,
+  createStandInPopoverSettingsResource,
+  type ProjectStandInAssistant,
+} from './standInPopoverSettingsResource'
+import { StandInProjectSetup } from './StandInProjectSetup'
 
-/** Project entries select or create a personally owned stand-in for this project. */
+/** Project header entry to view and toggle personally owned assistants for this project. */
 export function StandInPopover({
-  api,
   project,
   devices = [],
   services,
   initialDeviceId,
-  initialProfileId,
-  onSaved,
-  onSavingChange,
-  onCancel,
-  embedded = false,
   userId,
-  projects = [],
   onOpenPersonalSettings,
+  onCreateAssistant,
 }: {
-  api: SharedWorkspaceApi
   project: CollaborationProject
   devices?: DeviceInfo[]
   services?: WorkbenchServices
-  readLocalIdentity?: WorkbenchServices['getLocalRuntimeSidebarIdentity']
   initialDeviceId?: string
-  initialProfileId?: string
-  onSaved?(settings: WorkspaceStandInSettings, action?: 'settings' | 'automatic'): void
-  onSavingChange?(saving: boolean): void
-  onCancel?(): void
-  embedded?: boolean
   userId?: number
-  projects?: CollaborationProject[]
   onOpenPersonalSettings?(roleId: string, deviceId: string): void
+  onCreateAssistant?(): void
 }) {
   const { t } = useTranslation('common')
   const cloud = useOptionalCloudConnection()
   const connected = cloud.isConnected && !!cloud.user
-  const [open, setOpen] = useState(embedded)
-  const [savedDeviceId, setSavedDeviceId] = useState<string>()
-  const editorDeviceId = initialDeviceId || savedDeviceId
-  const [saving, setSaving] = useState(false)
-  const editorRef = useRef<StandInSettingsHandle>(null)
-  const requestClose = () => {
-    if (!connected) {
-      setOpen(false)
-      onCancel?.()
-    } else if (!saving) editorRef.current?.requestClose()
-  }
+  const [open, setOpen] = useState(false)
+  const [pendingToggle, setPendingToggle] = useState<{ key: string; enabled: boolean } | null>(null)
+  const [saveError, setSaveError] = useState<string | null>(null)
   const dialogRef = useRef<HTMLElement>(null)
+
+  const projectRef = useMemo(
+    () => ({
+      id: project.id,
+      store: project.project_store === 'local' ? ('local' as const) : ('cloud' as const),
+    }),
+    [project.id, project.project_store]
+  )
+
   const settingsResource = useMemo(
     () =>
       services?.standInApi && userId != null
         ? createStandInPopoverSettingsResource({
-            api: services.standInApi,
-            identify: services.getLocalRuntimeSidebarIdentity,
+            services,
             userId,
-            deviceId: editorDeviceId,
+            projectRef,
+            devices,
+            deviceId: initialDeviceId,
           })
         : null,
-    [services, userId, editorDeviceId]
+    [services, userId, projectRef, devices, initialDeviceId]
   )
+
   const settingsSnapshot = useSyncExternalStore(
     connected && settingsResource ? settingsResource.subscribe : subscribeIdleResource,
     settingsResource?.getSnapshot ?? getIdleResourceSnapshot,
     getIdleResourceSnapshot
   )
-  const settings = settingsSnapshot.data
-  const projectResource = useMemo(
-    () =>
-      createAsyncResource(
-        JSON.stringify(['stand-in-project-catalog', userId]),
-        () => api.projects.list(),
-        { refreshOnSubscribe: true }
-      ),
-    [api, userId]
-  )
-  const projectSnapshot = useSyncExternalStore(
-    connected && open && services?.standInApi && userId != null
-      ? projectResource.subscribe
-      : subscribeIdleResource,
-    projectResource.getSnapshot,
-    getIdleResourceSnapshot
-  )
-  const availableProjects = projectSnapshot.data ?? []
+
   if (!services?.standInApi || userId == null) return null
-  const projectRef = {
-    id: project.id,
-    store: project.project_store === 'local' ? ('local' as const) : ('cloud' as const),
+
+  const snapshot = settingsSnapshot.data
+  const savingId = pendingToggle?.key ?? null
+  const assistants = (snapshot?.assistants ?? []).map(item =>
+    pendingToggle && `${item.deviceId}:${item.id}` === pendingToggle.key
+      ? { ...item, enabledForProject: pendingToggle.enabled }
+      : item
+  )
+  const enabled = assistants.some(item => item.enabledForProject)
+  const loading = settingsSnapshot.status === 'idle' || settingsSnapshot.status === 'loading'
+  const rawLoadError =
+    settingsSnapshot.status === 'error' ? settingsSnapshot.error : snapshot?.loadError
+  const loadError = rawLoadError
+    ? getStandInErrorMessage(rawLoadError, 'load_settings_failed')
+    : null
+
+  const requestClose = () => {
+    if (savingId !== null) return
+    setSaveError(null)
+    setOpen(false)
   }
-  const enabled =
-    settings?.roles.some(role => role.enabled && roleIncludesProject(role, projectRef)) ?? false
-  const allProjects = [
-    ...new Map(
-      [...availableProjects, ...projects, project].map(row => [
-        `${row.project_store}:${row.id}`,
-        row,
-      ])
-    ).values(),
-  ]
+
+  const handleToggle = async (assistant: ProjectStandInAssistant, nextEnabled: boolean) => {
+    if (!services.standInApi || savingId !== null) return
+    const key = `${assistant.deviceId}:${assistant.id}`
+    setPendingToggle({ key, enabled: nextEnabled })
+    setSaveError(null)
+    try {
+      const latest = await services.standInApi.personalGet(userId, assistant.deviceId, {
+        deviceSettingsOnly: true,
+      })
+      const reportedDevice =
+        canonicalizeProjectStandInDevice(
+          latest.executionDeviceId,
+          snapshot?.localDeviceId ?? '',
+          devices
+        ) ?? latest.executionDeviceId
+      if (latest.userId !== userId || reportedDevice !== assistant.deviceId) {
+        throw Object.assign(new Error('Assistant device mismatch'), { code: 'permission_denied' })
+      }
+      const nextSettings = applyProjectToggleToSettings(latest, assistant, projectRef, nextEnabled)
+      await services.standInApi.personalSave(userId, nextSettings, assistant.deviceId)
+    } catch (cause) {
+      reportStandInError('save_settings', cause, assistant.deviceId)
+      setSaveError(getStandInErrorMessage(cause, 'save_settings_failed'))
+    } finally {
+      setPendingToggle(null)
+    }
+  }
+
+  const handleCreate = () => {
+    setSaveError(null)
+    setOpen(false)
+    if (onCreateAssistant) onCreateAssistant()
+    else navigateTo('/stand-in?view=create')
+  }
+
   const editor = !connected ? (
     <StandInCloudConnectionPrompt onConnect={() => navigateTo('/settings/connections')} />
   ) : (
-    <StandInSettingsPage
-      ref={editorRef}
-      api={api}
-      projects={allProjects}
-      services={services}
+    <StandInProjectSetup
+      assistants={assistants}
       devices={devices}
-      userId={userId}
-      initialProject={project}
-      initialDeviceId={editorDeviceId}
-      initialProfileId={initialProfileId}
-      onOpenPersonalSettings={
+      localDeviceId={snapshot?.localDeviceId ?? ''}
+      loading={loading}
+      savingId={savingId}
+      error={saveError ?? loadError}
+      onReload={() => {
+        setSaveError(null)
+        void settingsResource?.reload()
+      }}
+      onToggle={(assistant, checked) => {
+        void handleToggle(assistant, checked)
+      }}
+      onOpenSettings={
         onOpenPersonalSettings
-          ? (roleId, deviceId) => {
+          ? assistant => {
+              setSaveError(null)
               setOpen(false)
-              onOpenPersonalSettings(roleId, deviceId)
+              onOpenPersonalSettings(assistant.id, assistant.deviceId)
             }
           : undefined
       }
-      onCancel={() => {
-        setOpen(false)
-        onCancel?.()
-      }}
-      onSavingChange={value => {
-        setSaving(value)
-        onSavingChange?.(value)
-      }}
-      onSaved={value => {
-        setSavedDeviceId(value.executionDeviceId)
-        onSaved?.(value, 'settings')
-        setOpen(false)
-      }}
+      onCreate={handleCreate}
+      onClose={requestClose}
     />
   )
-  if (embedded) return editor
+
   return (
     <>
       <ControlButton
@@ -166,7 +173,11 @@ export function StandInPopover({
         aria-label={t('standIn.title')}
         aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setSaveError(null)
+          setOpen(true)
+          void settingsResource?.reload()
+        }}
         title={t(enabled ? 'standIn.enabled' : 'standIn.title')}
         className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 text-sm text-text-secondary hover:bg-muted"
       >
@@ -190,14 +201,14 @@ export function StandInPopover({
           >
             <DialogSurface
               onClose={requestClose}
-              active={open && !embedded}
+              active={open}
               render={
                 <section
                   ref={dialogRef}
                   tabIndex={-1}
                   aria-label={t('standIn.title')}
                   data-testid="stand-in-dialog"
-                  className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-border bg-background shadow-lg"
+                  className="max-h-[90dvh] w-full max-w-sm overflow-hidden rounded-2xl border border-border bg-background shadow-lg"
                 />
               }
             >

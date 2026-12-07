@@ -19,6 +19,7 @@ from app.models.delivery import (
     project_parent_relationships,
 )
 from app.models.kind import Kind
+from app.models.resource_member import ResourceMember
 from app.models.user import User
 from app.schemas.base_role import BaseRole, has_permission
 from app.services.cloud_projects.access import (
@@ -154,7 +155,11 @@ def require_item_access(
             raise
     if access is not None and has_permission(access.role, BaseRole.Developer):
         return access
-    parents = project_parent_relationships().subquery()
+    parents = (
+        project_parent_relationships()
+        .where(ResourceMember.resource_id == cast(item.cloud_project_id, Integer))
+        .subquery()
+    )
     project = (
         db.query(CloudProject)
         .join(parents, parents.c.project_id == cast(CloudProject.id, Integer))

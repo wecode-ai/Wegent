@@ -1,4 +1,4 @@
-import { ConnectionError, dependencyPlan } from './connections.js'
+import { ConnectionError, dependencyPlan, dependencySources } from './connections.js'
 
 // Dependency identity comes from the registered provider, never from call arguments.
 export function connectionTools(identity, dependencies, request, satisfies) {
@@ -10,7 +10,7 @@ export function connectionTools(identity, dependencies, request, satisfies) {
       throw new ConnectionError('connection_dependency_denied', 'Undeclared connection dependency')
     const plan = dependencyPlan(
       { dependencies: { [alias]: declared } },
-      await dependencies.inventory(),
+      await dependencies.inventory({ localOnly: true, sources: dependencySources(declared) }),
       satisfies
     )
     const dependency = plan[0]

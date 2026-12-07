@@ -29,7 +29,10 @@ import { waitForUpdatePreparation } from '../modules/update-preparation-progress
 import { createUpgradeUpdateServer } from '../modules/upgrade-update-server.mjs'
 import { startRefreshedAppUpdate } from '../modules/app-update-refresh.mjs'
 import { finishFailedUpgradeRetry } from '../modules/failed-upgrade-retry.mjs'
-import { prepareReleaseProcess } from '../../../electron/src/runtime/release-preparation-progress.mjs'
+import {
+  prepareReleaseProcess,
+  preparationPhaseProgress,
+} from '../../../electron/src/runtime/release-preparation-progress.mjs'
 import {
   stopProcessGroup,
   stopRecoveryProcess,
@@ -351,11 +354,20 @@ export async function createDesktopScenario(options) {
             version: pair.from.version,
             releaseId: 'source-preparation',
             stop: stopProcessGroup,
+            onProgress: ({ phase }) => {
+              console.log(preparationPhaseProgress('source preparation', phase))
+            },
           }
         )
         try {
-          await preparation
+          await Promise.race([
+            preparation,
+            control.fatalErrorPromise.then(() => {
+              throw new Error('Source preparation interrupted before completion')
+            }),
+          ])
         } catch (error) {
+          if (preparation.child?.pid) await stopProcessGroup(preparation.child).catch(() => {})
           await writeFile(
             join(resultDir, 'source-preparation.log'),
             `${error.stdout ?? ''}\n${error.stderr ?? ''}`
@@ -533,6 +545,7 @@ export async function createDesktopScenario(options) {
           )
           preparationPhase = progress.phase
           phaseStarted = now
+          console.log(preparationPhaseProgress('target preparation', preparationPhase))
         }
         return progress
       })

@@ -72,8 +72,11 @@ import {
 } from './desktop-control-diagnostics'
 import {
   getConversationDiagnosticsSnapshot,
+  setComponentRenderDiagnosticPhase,
   setConversationFrameProbeEnabled,
+  startComponentRenderDiagnosticCapture,
   startConversationDiagnosticCapture,
+  stopComponentRenderDiagnosticCapture,
 } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { getComposerDiagnosticsSnapshot } from '@/components/chat/composer/composerDiagnostics'
 import { readConversationSearchContent } from '@wegent/collaboration/conversation'
@@ -3122,6 +3125,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'pressWindowKey':
       await invokeDesktopHost('e2e.pressKey', {
         windowLabel: getDesktopWindowLabel(),
+        browserLabel: command.value,
         key: command.key,
         phase: 'press',
       })
@@ -3694,7 +3698,15 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         { commandId: command.id, selector: command.selector },
         'debug'
       )
-      element.click()
+      if (command.clickModifier) {
+        element.dispatchEvent(
+          new MouseEvent('click', {
+            ...desktopControlEventOptions(element),
+            metaKey: command.clickModifier === 'Meta',
+            ctrlKey: command.clickModifier === 'Control',
+          })
+        )
+      } else element.click()
       logRuntimeTaskCreateStage(
         'desktop-control-click-dispatched',
         { commandId: command.id, elapsedMs: Date.now() - startedAt },
@@ -3955,6 +3967,22 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       return JSON.stringify(await collectLocalHarnessDiagnostics())
     case 'getConversationDiagnosticsSnapshot':
       return JSON.stringify(getConversationDiagnosticsSnapshot())
+    case 'startComponentRenderDiagnosticCapture': {
+      startComponentRenderDiagnosticCapture()
+      const key = Symbol.for('wework:component-render-diagnostics')
+      Object.defineProperty(globalThis, key, {
+        configurable: true,
+        value: {
+          phase: setComponentRenderDiagnosticPhase,
+          stop() {
+            const snapshot = stopComponentRenderDiagnosticCapture()
+            Reflect.deleteProperty(globalThis, key)
+            return snapshot
+          },
+        },
+      })
+      return JSON.stringify({ started: true })
+    }
     case 'setConversationFrameProbeEnabled': {
       if (command.value !== 'true' && command.value !== 'false') {
         throw new Error('Conversation frame probe value must be true or false')
@@ -3972,6 +4000,9 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
             throw new Error('Image diagnostics require an image selector')
           }
           return {
+            ...(command.value === 'includeSource'
+              ? { src: element.getAttribute('src') ?? '' }
+              : {}),
             complete: element.complete,
             naturalWidth: element.naturalWidth,
             naturalHeight: element.naturalHeight,
@@ -4013,10 +4044,13 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'getComposerPluginInventoryDiagnostics': {
       const { getPluginInventoryDiagnostics } =
         await import('@/features/plugins/pluginMarketplaceCache')
+      const { getPluginCatalogRevalidationDiagnostics } =
+        await import('@/features/plugins/pluginRefreshDiagnostics')
       const { peekLocalInstalledPluginInventory } = await import('@/api/local/codexPlugins')
       const installed = peekLocalInstalledPluginInventory()
       return JSON.stringify({
         sharedInventory: getPluginInventoryDiagnostics(),
+        catalogRevalidation: getPluginCatalogRevalidationDiagnostics(),
         installedSourceReads: pluginSourceReadDiagnostics(installed?.sourceReads),
         composerApps: getComposerApps().map(app => ({
           id: app.id,

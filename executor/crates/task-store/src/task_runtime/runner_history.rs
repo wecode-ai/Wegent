@@ -42,10 +42,11 @@ pub(super) fn enrich_tasks<'a>(
     Ok(())
 }
 
-fn apply_devices(metadata: &mut Value, devices: Vec<String>) {
+pub(super) fn apply_devices(metadata: &mut Value, mut devices: Vec<String>) {
     if devices.len() == 1 {
         metadata["runner_binding"] = json!({"environment_id": devices[0]});
     } else if devices.len() > 1 {
+        devices.sort_unstable();
         metadata["runner_binding_conflict"] = json!(devices);
     }
 }

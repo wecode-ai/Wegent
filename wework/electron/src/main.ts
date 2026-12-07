@@ -201,6 +201,7 @@ import { SystemResumeBridge } from './host/system-resume-bridge.js'
 import {
   prepareDesktopComponents,
   bundledComponentDirectory,
+  bundledPluginsCacheDirectory,
   type DesktopComponentUpdateController,
   type PreparedDesktopComponents,
 } from './runtime/desktop-components.js'
@@ -682,9 +683,17 @@ app.on('web-contents-created', (_event, contents) => {
       process.env.VITE_WEWORK_E2E === 'true' &&
       (message.startsWith('[interaction-focus-state]') ||
         message.startsWith('[wework-scheme]') ||
-        message.startsWith('[desktop-e2e-drag-start] '))
+        message.startsWith('[desktop-e2e-drag-start] ') ||
+        message.startsWith('[wework-board-refresh] ') ||
+        message.startsWith('[wework-board-read] '))
     )
       console.info(redactLog(message).slice(0, 4096))
+    if (process.env.VITE_WEWORK_E2E === 'true' && message.startsWith('[wework-e2e-tray] ')) {
+      console.info('[wework-e2e-tray-renderer]', {
+        webContentsId: contents.id,
+        message: redactLog(message).slice(0, 1024),
+      })
+    }
     const diagnostic = rendererConsoleDiagnostic({
       e2e: process.env.VITE_WEWORK_E2E === 'true',
       level,
@@ -1036,13 +1045,16 @@ function embeddedBrowserRoutePartition(partition: string | null): string | null 
 
 function registerDshWindowLabel(contents: WebContents, label: string): void {
   dshWindowLabels.set(contents.id, label)
-  const clearViewportObservers = () => embeddedBrowser?.clearViewportObserversForWindow(label)
+  const clearWindowBrowserState = () => {
+    embeddedBrowser?.clearViewportObserversForWindow(label)
+    embeddedBrowser?.clearRightPanelShortcutForWindow(label)
+  }
   contents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) clearViewportObservers()
+    if (isMainFrame && !isInPlace) clearWindowBrowserState()
   })
-  contents.on('render-process-gone', clearViewportObservers)
+  contents.on('render-process-gone', clearWindowBrowserState)
   contents.once('destroyed', () => {
-    clearViewportObservers()
+    clearWindowBrowserState()
     dshWindowLabels.delete(contents.id)
   })
 }
@@ -2807,7 +2819,8 @@ async function configureDesktopRuntime(): Promise<void> {
       desktopHostEvents.publish('browser.event', { ...event })
     },
     openSchemeInMainWindow,
-    desktopDownloadPolicy
+    desktopDownloadPolicy,
+    contentsId => dshWindowLabels.get(contentsId) ?? null
   )
   browserAnnotations = new BrowserAnnotationController({
     browser: embeddedBrowser,
@@ -3029,6 +3042,11 @@ async function configureDesktopRuntime(): Promise<void> {
     onExecutorEvent: (event, payload) => {
       systemSleep.handleExecutorEvent(event, payload)
       trayNativeStatus?.handleExecutorEvent(event)
+    },
+    onExecutorRestarted: () => {
+      desktopHostEvents.publish('executor.restarted', {
+        pid: desktopRuntime?.diagnostics().executorPid ?? null,
+      })
     },
     hostPipe: new HostPipeServer(
       createElectronCapabilityRouter(
@@ -3823,6 +3841,7 @@ function runningDesktopComponents(): Promise<PreparedDesktopComponents> {
     managerOptions: {
       bundledComponentDirectory: bundledComponentDirectory(process.env, app.getPath('userData')),
       deferBundledExecutorValidation: true,
+      bundledPluginsCache: bundledPluginsCacheDirectory(app.getPath('userData')),
       validateExecutor: path =>
         assertExecutorWorkbenchCompatibility({ ...process.env, WEWORK_EXECUTOR_PATH: path }),
       log: event => appUpdateLogger.info(event),

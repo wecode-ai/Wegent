@@ -446,15 +446,21 @@ async fn dispatch_inner(
             let http = brz_http::Client::builder()
                 .read_timeout(std::time::Duration::from_secs(300))
                 .build()?;
+            let target_url = target
+                .url
+                .as_deref()
+                .context("Executor target is unavailable")?;
+            if request.is_subscription {
+                let dispatch = crate::executor_binding::dispatch_request(state, request)
+                    .map_err(anyhow::Error::msg)?;
+                let url = create::executor_client::executor_responses_url(target_url);
+                return crate::responses::dispatch::send_executor(&http, &url, &dispatch)
+                    .await
+                    .map_err(anyhow::Error::msg);
+            }
             let payload = create::dispatch::assemble(request, false, true);
             create::executor_client::ExecutorClient::new(http)
-                .dispatch(
-                    target
-                        .url
-                        .as_deref()
-                        .context("Executor target is unavailable")?,
-                    &payload,
-                )
+                .dispatch(target_url, &payload)
                 .await?;
         }
         CommunicationMode::Polling => {

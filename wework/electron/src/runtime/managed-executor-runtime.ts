@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
+import type { ChildProcess } from 'node:child_process'
 import { homedir } from 'node:os'
 import { rm } from 'node:fs/promises'
 import { createConnection } from 'node:net'
@@ -16,6 +17,7 @@ export interface ManagedExecutorRuntimeOptions {
   deviceId: string
   deviceName: string
   onEvent?: (event: string, payload: Record<string, unknown>) => void
+  onRestarted?: () => void
 }
 
 export class ManagedExecutorRuntime {
@@ -24,6 +26,9 @@ export class ManagedExecutorRuntime {
   private readonly ownerToken = randomBytes(32).toString('base64url')
   private readonly process: RuntimeSupervisor
   private ownerSocket: Socket | null = null
+  private unconfirmedOwnedExit: Error | null = null
+  private stopPromise: Promise<void> | null = null
+  private gracefulShutdownChild: ChildProcess | null = null
 
   constructor(private readonly options: ManagedExecutorRuntimeOptions) {
     this.endpoint = localExecutorEndpoint()
@@ -45,24 +50,41 @@ export class ManagedExecutorRuntime {
       extraPipeCount: process.platform === 'win32' ? 0 : 1,
       name: 'wegent-executor',
       log: { path: managedExecutorLogPath(options) },
-      probe: async (_child, signal) => {
+      probe: async (child, signal) => {
         recordReleaseDiagnostic('executor-probe', { phase: 'authentication-start' }, true)
         await waitForEndpointAuthentication(this.endpoint, this.token, signal)
         recordReleaseDiagnostic('executor-probe', { phase: 'authentication-finish' }, true)
-        this.ownerSocket?.destroy()
         recordReleaseDiagnostic('executor-probe', { phase: 'owner-start' }, true)
-        this.ownerSocket = await connectExecutorSocket(
+        const owner = await connectExecutorSocket(
           this.endpoint,
           this.ownerToken,
           this.options.onEvent ?? (() => undefined),
           signal
         )
+        if (signal.aborted || this.process.current() !== child) {
+          owner.destroy()
+          throw new Error('Executor exited before the owner connection was ready')
+        }
+        this.ownerSocket?.destroy()
+        this.ownerSocket = owner
         recordReleaseDiagnostic('executor-probe', { phase: 'owner-finish' }, true)
       },
     })
-    this.process.on('exit', () => {
+    let unexpectedExit = false
+    this.process.on('exit', (code, signal, expected) => {
+      if (!expected) unexpectedExit = true
+      if (process.platform === 'win32' && (code !== 0 || signal !== null)) {
+        this.unconfirmedOwnedExit ??= new Error(
+          `Managed executor shutdown was not confirmed (exit: ${code ?? signal})`
+        )
+      }
       this.ownerSocket?.destroy()
       this.ownerSocket = null
+    })
+    this.process.on('state', state => {
+      if (state !== 'ready' || !unexpectedExit) return
+      unexpectedExit = false
+      this.options.onRestarted?.()
     })
   }
 
@@ -89,13 +111,35 @@ export class ManagedExecutorRuntime {
     return requestExecutor<Result>(this.endpoint, this.token, method, params, signal)
   }
 
-  async stop(): Promise<void> {
-    this.ownerSocket?.destroy()
-    this.ownerSocket = null
-    await this.process.stop()
-    if (process.platform !== 'win32') {
-      await rm(this.endpoint, { force: true })
+  stop(): Promise<void> {
+    if (!this.stopPromise) {
+      this.stopPromise = this.stopOwnedProcess()
+      return this.stopPromise
     }
+    // Recover from a timed-out wait only if that exact executor confirmed shutdown.
+    return !this.unconfirmedOwnedExit && this.gracefulShutdownChild?.exitCode === 0
+      ? this.stopPromise.catch(() => {})
+      : this.stopPromise
+  }
+
+  private async stopOwnedProcess(): Promise<void> {
+    const owner = this.ownerSocket
+    this.ownerSocket = null
+    if (process.platform === 'win32' && owner) {
+      this.gracefulShutdownChild = this.process.current()
+      await this.process.stop({
+        request: () => owner.destroy(),
+        // Bound owner shutdown; any remaining native cleanup stays unconfirmed.
+        timeoutMs: 10_000,
+      })
+    } else {
+      owner?.destroy()
+      await this.process.stop()
+      if (process.platform !== 'win32') {
+        await rm(this.endpoint, { force: true })
+      }
+    }
+    if (process.platform === 'win32' && this.unconfirmedOwnedExit) throw this.unconfirmedOwnedExit
   }
 }
 

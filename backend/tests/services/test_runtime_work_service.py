@@ -3,7 +3,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
-import time
 import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
@@ -1486,25 +1485,29 @@ async def test_list_runtime_work_queries_online_devices_concurrently(
         ),
     )
 
-    async def rpc_side_effect(**_kwargs):
-        await asyncio.sleep(0.2)
+    started_devices = set()
+    both_started = asyncio.Event()
+
+    async def rpc_side_effect(*, device_id, **_kwargs):
+        started_devices.add(device_id)
+        if started_devices == {"device-1", "device-2"}:
+            both_started.set()
+        await both_started.wait()
         return {"workspaces": []}
 
     rpc = AsyncMock(side_effect=rpc_side_effect)
     monkeypatch.setattr(runtime_work_service.runtime_rpc_service, "call", rpc)
 
-    started_at = time.perf_counter()
-    response = await runtime_work_service.list_runtime_work(
-        db=test_db,
-        user_id=test_user.id,
+    response = await asyncio.wait_for(
+        runtime_work_service.list_runtime_work(db=test_db, user_id=test_user.id),
+        timeout=5,
     )
-    elapsed = time.perf_counter() - started_at
 
     assert response.projects == []
     assert response.chats == []
     assert response.total_tasks == 0
     assert rpc.await_count == 2
-    assert elapsed < 0.35
+    assert started_devices == {"device-1", "device-2"}
 
 
 @pytest.mark.asyncio
@@ -1964,6 +1967,8 @@ async def test_list_archived_conversations_dispatches_to_online_device(
                     "taskId": "codex-1",
                     "threadId": "thread-1",
                     "title": "Archived thread",
+                    "modelName": "gpt-6.1-sol",
+                    "modelProvider": "custom-provider",
                     "workspacePath": "/repo/Wegent",
                     "runtime": "codex",
                     "runtimeHandle": {
@@ -1989,6 +1994,9 @@ async def test_list_archived_conversations_dispatches_to_online_device(
     assert response.items[0].id == "device-1:codex-1"
     assert response.items[0].task_id == "codex-1"
     assert response.items[0].thread_id == "thread-1"
+    archived_item = response.model_dump(by_alias=True)["items"][0]
+    assert archived_item["modelName"] == "gpt-6.1-sol"
+    assert archived_item["modelProvider"] == "custom-provider"
     assert response.items[0].project_id == project.id
     assert response.items[0].project_name == project.name
     assert response.items[0].source == "local"
@@ -2259,11 +2267,13 @@ async def test_delete_archived_conversations_bulk_groups_by_device(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("queue_if_busy", [False, True])
+@pytest.mark.parametrize("via_control_task", [False, True])
 async def test_send_runtime_message_preserves_executor_queue_status(
     test_db,
     test_user,
     monkeypatch,
     queue_if_busy,
+    via_control_task,
     runtime_send_history,
 ):
     from app.schemas.runtime_work import RuntimeSendRequest, RuntimeTaskAddress
@@ -2304,13 +2314,15 @@ async def test_send_runtime_message_preserves_executor_queue_status(
             message="continue",
             queueIfBusy=queue_if_busy,
         ),
+        via_control_task=via_control_task,
     )
 
     assert response.accepted is True
     assert response.status == "queued"
     assert response.queue_position == 2
-    payload = runtime_work_service.runtime_rpc_service.call.await_args.kwargs["payload"]
-    assert payload.get("queueIfBusy", False) is queue_if_busy
+    rpc = runtime_work_service.runtime_rpc_service.call.await_args.kwargs
+    assert rpc["payload"].get("queueIfBusy", False) is queue_if_busy
+    assert rpc["via_control_task"] is via_control_task
 
 
 @pytest.mark.parametrize("snake_case", [False, True])
@@ -2335,6 +2347,24 @@ def test_runtime_send_response_preserves_async_guidance_receipts(snake_case):
     ).model_dump(by_alias=True)
     assert rejected["accepted"] is False
     assert rejected["code"] == "stale_request_user_input"
+
+
+def test_runtime_send_response_distinguishes_persisted_message_sequences():
+    from app.services.runtime_work_service import _runtime_send_response
+
+    response = _runtime_send_response(
+        {
+            "accepted": True,
+            "status": "queued",
+            "sequenceQueued": True,
+            "sequenceRevision": 7,
+        },
+        "task-1",
+    ).model_dump(by_alias=True)
+
+    assert response["status"] == "queued"
+    assert response["sequenceQueued"] is True
+    assert response["sequenceRevision"] == 7
 
 
 @pytest.mark.asyncio
@@ -2435,6 +2465,8 @@ async def test_send_runtime_message_normalizes_runtime_rpc_failure_without_task_
         },
         timeout_seconds=600,
         allow_app_device_task_messaging=False,
+        via_control_task=False,
+        compiled_continuation=True,
     )
     assert test_db.query(TaskResource).count() == 0
 
@@ -3213,6 +3245,104 @@ def test_team_create_v3_keeps_executor_wire_protocol_at_v2(
 
     assert payload["schemaVersion"] == 2
     assert "wegentTeamId" not in payload
+
+
+def test_runtime_create_resolves_owned_attachments_for_all_sequence_steps(monkeypatch):
+    from app.schemas.runtime_work import RuntimeTaskCreateRequest
+    from app.services import runtime_work_service
+
+    resolve = Mock(return_value=[{"id": 17, "original_filename": "verification.txt"}])
+    monkeypatch.setattr(runtime_work_service, "_runtime_attachment_payloads", resolve)
+    request = RuntimeTaskCreateRequest(
+        runtime="codex",
+        message="Start",
+        initialMessageSequence={
+            "id": "batch",
+            "steps": [
+                {"id": "first", "mode": "normal", "content": "Start"},
+                {
+                    "id": "second",
+                    "mode": "normal",
+                    "content": "Review",
+                    "attachmentIds": [17],
+                },
+                {
+                    "id": "third",
+                    "mode": "normal",
+                    "content": "Summarize",
+                    "attachmentIds": [17],
+                },
+            ],
+        },
+    )
+    db = Mock()
+    payload = runtime_work_service._runtime_task_create_payload(
+        db=db,
+        user_id=9,
+        request=request,
+        target=runtime_work_service.RuntimeTaskTarget(
+            device_id="cloud-device", workspace_path=None
+        ),
+        execution_request=SimpleNamespace(attachments=[], to_dict=lambda: {}),
+    )
+
+    resolve.assert_called_once_with(db, 9, [17])
+    assert [
+        step.get("attachments", [])
+        for step in payload["initialMessageSequence"]["steps"]
+    ] == [
+        [],
+        resolve.return_value,
+        resolve.return_value,
+    ]
+
+
+def test_runtime_create_preserves_inline_attachments_from_both_sources(monkeypatch):
+    from app.schemas.runtime_work import RuntimeTaskCreateRequest
+    from app.services import runtime_work_service
+
+    top = {"id": 17, "original_filename": "summary.txt"}
+    first = {"id": 18, "original_filename": "evidence.txt"}
+    request = RuntimeTaskCreateRequest(
+        runtime="codex",
+        message="Review the attachments",
+        attachments=[top],
+        initialMessageSequence={
+            "id": "batch",
+            "steps": [
+                {
+                    "id": "first",
+                    "mode": "normal",
+                    "content": "Review the attachments",
+                    "attachments": [top, first],
+                }
+            ],
+        },
+    )
+
+    def build_execution_request(*, db, user_id, request, **_):
+        return SimpleNamespace(
+            attachments=runtime_work_service._runtime_create_attachment_payloads(
+                db, user_id, request
+            ),
+            to_dict=lambda: {},
+        )
+
+    monkeypatch.setattr(
+        runtime_work_service,
+        "_build_runtime_execution_request",
+        build_execution_request,
+    )
+    compiled = runtime_work_service._compile_runtime_task_create(
+        db=Mock(),
+        user_id=9,
+        request=request,
+        target=runtime_work_service.RuntimeTaskTarget(
+            device_id="cloud-device", workspace_path=None
+        ),
+    )
+
+    assert compiled.payload["attachments"] == [top, first]
 
 
 @pytest.mark.parametrize(

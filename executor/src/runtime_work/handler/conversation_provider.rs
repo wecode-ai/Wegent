@@ -19,7 +19,31 @@ impl RuntimeWorkRpcHandler {
                 self.reconcile_failed_archived_identity(&identity).await?;
             }
         }
-        let response = self.get_task(payload)?;
+        let mut response = self.get_task(payload)?;
+        if let Some(task_id) = response["task"]["taskId"].as_str().map(str::to_owned) {
+            if let Some(role) = self.bound_issue_account_role(&task_id) {
+                match self.read_issue_account_grant(role).await {
+                    Ok(grant) => {
+                        if let Some(permissions) = self
+                            .store
+                            .get_task_summary(&task_id)
+                            .and_then(|link| self.project_issue_account_permissions(&link, &grant))
+                        {
+                            response["task"]["runtimeHandle"]
+                                [super::stand_in_task_permissions::TASK_PERMISSIONS] =
+                                json!(permissions);
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(handle) = response["task"]["runtimeHandle"].as_object_mut() {
+                            handle.remove(super::stand_in_task_permissions::TASK_PERMISSIONS);
+                            handle
+                                .insert("taskPermissionsError".into(), json!({"code":error.code}));
+                        }
+                    }
+                }
+            }
+        }
         if payload["resolveActiveProvider"] != true
             || response["success"] != true
             || response["task"].is_null()

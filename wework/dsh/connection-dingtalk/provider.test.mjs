@@ -538,6 +538,68 @@ test('search and collection keep using the explicitly selected organization prof
   })
 })
 
+test('inquiry collection verifies the exact chat and receives group quotes without mentions', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-24T00:10:00Z') })
+  const { ctx, provider, calls, state, accounts } = readinessFixture()
+  const profile = accounts[0].profile
+  const { accountId } = activeAccountIdentity({ currentProfile: profile, profiles: accounts })
+  const direct = {
+    profile,
+    accountId,
+    kind: 'direct',
+    id: 'peer',
+    inquiryScope: true,
+    enabledAfter: '2026-11-24T00:00:00Z',
+  }
+  const response = conversation('direct', true, 'peer')
+  response.messages[0].quotedMessage = { openMessageId: 'outbound' }
+  state.scopedSearch = {
+    success: true,
+    result: { conversationMessagesList: [response], hasMore: false, nextCursor: '0' },
+  }
+  const page = await provider.collect(ctx, { source: direct })
+  assert.equal(page.events[0].quotedMessageId, 'outbound')
+  assert.equal(
+    calls.find(call => call.tool === 'searchMessages').arguments.conversationIds,
+    'direct'
+  )
+  response.openConversationId = 'foreign'
+  await assert.rejects(provider.collect(ctx, { source: direct }), /verify its exact conversation/)
+  const group = {
+    ...direct,
+    kind: 'group',
+    id: 'group',
+    collectionKey: 'all-messages',
+    inquiryRecipientId: 'peer',
+  }
+  const groupMessage = conversation('group', false, 'peer')
+  groupMessage.messages[0].quotedMessage = { openMessageId: 'group-outbound' }
+  state.scopedSearch = {
+    success: true,
+    result: {
+      conversationMessagesList: [groupMessage, conversation('group', false, 'other')],
+      hasMore: false,
+      nextCursor: '0',
+    },
+  }
+  const groupPage = await provider.collect(ctx, { source: group })
+  assert.deepEqual(
+    groupPage.events.map(event => event.quotedMessageId),
+    ['group-outbound']
+  )
+  assert.equal(
+    calls.filter(call => call.tool === 'searchMessages').at(-1).arguments.senderIds,
+    'peer'
+  )
+  assert.ok(!calls.some(call => call.tool === 'listMentions'))
+  state.afterMessageRead = () => {
+    state.tokenOrganization = 'org-b'
+  }
+  await assert.rejects(provider.collect(ctx, { source: group }), {
+    code: 'dingtalk_account_changed',
+  })
+})
+
 test('rejects a saved automatic delegation before calling the DingTalk connector', async () => {
   const { provider, ctx, calls } = readinessFixture()
   const source = { providerId: '@wegent/dsh-connection-dingtalk/dingtalk', delegated: true }

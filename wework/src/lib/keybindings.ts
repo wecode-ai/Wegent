@@ -2,6 +2,13 @@ import { isElectronRuntime } from './runtime-environment'
 import { navigateTo } from './navigation'
 import { getPlatform } from './platform'
 import { requestDesktopSidebarToggle } from '@/components/layout/useDesktopSidebarCollapsed'
+import {
+  keybindingFromKeyboardEvent,
+  keybindingKeyFromPhysicalCode,
+  normalizeKeybinding,
+} from '../../electron/src/shared/workbench-shortcut-keys'
+
+export { keybindingFromKeyboardEvent, normalizeKeybinding }
 
 export const OPEN_TERMINAL_COMMAND = 'openTerminal'
 export const OPEN_SETTINGS_COMMAND = 'openSettings'
@@ -16,13 +23,11 @@ export const COLLAPSE_READ_CONVERSATIONS_COMMAND = 'collapseReadConversations'
 export const INCREASE_FONT_SIZE_COMMAND = 'increaseFontSize'
 export const DECREASE_FONT_SIZE_COMMAND = 'decreaseFontSize'
 export const RESET_FONT_SIZE_COMMAND = 'resetFontSize'
-export const WEWORK_OPEN_TERMINAL_EVENT = 'wework:open-terminal'
+export const WEWORK_TOGGLE_WORKSPACE_PANEL_EVENT = 'wework:toggle-workspace-panel'
 export const WEWORK_STEP_FONT_SIZE_EVENT = 'wework:step-font-size'
 export const WEWORK_RESET_FONT_SIZE_EVENT = 'wework:reset-font-size'
 export const KEYBINDINGS_CHANGED_EVENT = 'wework:keybindings-changed'
 export const ACTIVE_KEYBINDINGS_CHANGED_EVENT = 'wework:active-keybindings-changed'
-export const TOGGLE_BOTTOM_WORKSPACE_PANEL_BUTTON_TEST_ID = 'toggle-bottom-workspace-panel-button'
-export const TOGGLE_RIGHT_WORKSPACE_PANEL_BUTTON_TEST_ID = 'toggle-right-workspace-panel-button'
 export const MODEL_SELECTOR_BUTTON_TEST_ID = 'model-selector-button'
 
 export interface KeybindingOverride {
@@ -123,20 +128,6 @@ export function mergeKeybindings(
   return Object.fromEntries(merged.entries())
 }
 
-export function normalizeKeybinding(value: string): string {
-  const parts = value
-    .split('+')
-    .map(part => normalizeKeyPart(part.trim()))
-    .filter(Boolean)
-  const key = parts.pop()
-  if (!key) return ''
-
-  const modifiers = ['Control', 'Alt', 'Shift', 'Command'].filter(modifier =>
-    parts.includes(modifier)
-  )
-  return [...modifiers, key].join('+')
-}
-
 export function navigationModifierHeld(event: KeyboardEvent): boolean {
   return getPlatform() === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
 }
@@ -145,30 +136,6 @@ export function navigationShortcutKey(event: KeyboardEvent): string {
   if (event.defaultPrevented || event.isComposing || event.altKey || !navigationModifierHeld(event))
     return ''
   return keybindingKeyFromPhysicalCode(event.code) || event.key
-}
-
-export function keybindingFromKeyboardEvent(
-  event: KeyboardEvent,
-  preferPhysicalKey = false
-): string {
-  const key = normalizeKeyPart(
-    event.altKey || preferPhysicalKey
-      ? keybindingKeyFromPhysicalCode(event.code) || event.key
-      : event.key
-  )
-  const mainKey = key && !['Command', 'Control', 'Alt', 'Shift'].includes(key) ? key : null
-  if (!mainKey) return ''
-
-  const includeShift = event.shiftKey && key !== 'Plus' && key !== 'Minus'
-  return [
-    event.ctrlKey ? 'Control' : null,
-    event.altKey ? 'Alt' : null,
-    includeShift ? 'Shift' : null,
-    event.metaKey ? 'Command' : null,
-    mainKey,
-  ]
-    .filter(Boolean)
-    .join('+')
 }
 
 export function setActiveKeybindings(
@@ -184,6 +151,45 @@ export function getActiveKeybinding(command: string): string | null {
   return activeKeybindings[command] ?? null
 }
 
+/** Serialize native shortcut updates and coalesce changes while a write is in flight. */
+export function createNativePanelShortcutSync(
+  write: (key: string | null) => Promise<unknown>,
+  onError: (error: unknown) => void
+) {
+  let desired: { key: string | null } | undefined
+  let applied: string | null | undefined
+  let syncing = false
+  const drain = async () => {
+    if (syncing) return
+    syncing = true
+    try {
+      while (desired && desired.key !== applied) {
+        const request = desired
+        try {
+          await write(request.key)
+          applied = request.key
+        } catch (error) {
+          applied = undefined
+          onError(error)
+          if (desired === request) return
+        }
+      }
+    } finally {
+      syncing = false
+    }
+  }
+  return {
+    update(key: string | null) {
+      if (desired?.key !== key) desired = { key }
+      return drain()
+    },
+    reset() {
+      desired = undefined
+      applied = undefined
+    },
+  }
+}
+
 export function isEditableShortcutTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
   if (target.closest('.xterm')) return false
@@ -196,28 +202,40 @@ export function isEditableShortcutTarget(target: EventTarget | null): boolean {
   )
 }
 
-export function shouldIgnoreWorkbenchShortcut(event: KeyboardEvent): boolean {
+const PANEL_TOGGLE_COMMANDS = new Set([
+  OPEN_TERMINAL_COMMAND,
+  TOGGLE_SIDEBAR_COMMAND,
+  TOGGLE_SIDE_PANEL_COMMAND,
+])
+
+export function isWorkbenchToggleCommand(command: string): boolean {
+  return PANEL_TOGGLE_COMMANDS.has(command) || command === TOGGLE_MODEL_SELECTOR_COMMAND
+}
+
+export function shouldIgnoreWorkbenchShortcut(event: KeyboardEvent, command?: string): boolean {
   if (event.isComposing) return true
   if (!isEditableShortcutTarget(event.target)) return false
   // Conversation autofocus must not disable workbench commands. Keep typing
   // and Option-only text input in the editor, including custom bare-key bindings.
-  return (
-    (!event.metaKey && !event.ctrlKey) ||
-    !(event.target instanceof HTMLElement) ||
-    !event.target.closest('[data-testid="chat-message-input"]')
+  const target = event.target
+  if ((!event.metaKey && !event.ctrlKey) || !(target instanceof HTMLElement)) return true
+  if (target.closest('[data-testid="chat-message-input"]')) return false
+  if (
+    command &&
+    PANEL_TOGGLE_COMMANDS.has(command) &&
+    target.closest('[data-testid="workspace-browser-panel"]')
   )
+    return false
+  if (
+    command === TOGGLE_MODEL_SELECTOR_COMMAND &&
+    target.closest('[data-model-selector-layer="true"]')
+  )
+    return false
+  return true
 }
 
 export function dispatchOpenTerminalShortcut() {
-  const toggleButton = document.querySelector<HTMLButtonElement>(
-    `[data-testid="${TOGGLE_BOTTOM_WORKSPACE_PANEL_BUTTON_TEST_ID}"]`
-  )
-  if (toggleButton && !toggleButton.disabled) {
-    toggleButton.click()
-    return
-  }
-
-  window.dispatchEvent(new CustomEvent(WEWORK_OPEN_TERMINAL_EVENT))
+  window.dispatchEvent(new CustomEvent(WEWORK_TOGGLE_WORKSPACE_PANEL_EVENT, { detail: 'bottom' }))
 }
 
 export function dispatchOpenSettingsShortcut() {
@@ -247,26 +265,28 @@ export function dispatchToggleSidebarShortcut() {
 }
 
 export function dispatchToggleSidePanelShortcut() {
-  const toggleButton = document.querySelector<HTMLButtonElement>(
-    `[data-testid="${TOGGLE_RIGHT_WORKSPACE_PANEL_BUTTON_TEST_ID}"]`
-  )
-  if (toggleButton && !toggleButton.disabled) {
-    toggleButton.click()
-  }
+  window.dispatchEvent(new CustomEvent(WEWORK_TOGGLE_WORKSPACE_PANEL_EVENT, { detail: 'right' }))
 }
 
 export function dispatchToggleModelSelectorShortcut() {
-  const activePaneButton = document.querySelector<HTMLButtonElement>(
-    `[data-active-workbench-pane="true"] [data-testid="${MODEL_SELECTOR_BUTTON_TEST_ID}"]`
-  )
-  const button =
-    activePaneButton ??
-    Array.from(
-      document.querySelectorAll<HTMLButtonElement>(
-        `[data-testid="${MODEL_SELECTOR_BUTTON_TEST_ID}"]`
-      )
-    ).find(candidate => !candidate.disabled && candidate.getAttribute('aria-hidden') !== 'true')
-  if (button && !button.disabled) button.click()
+  const selector = `[data-testid="${MODEL_SELECTOR_BUTTON_TEST_ID}"]:not([disabled])`
+  const focus = document.activeElement
+  const picker = focus?.closest<HTMLElement>('[data-model-selector-layer="true"]')
+  if (picker?.id) {
+    document
+      .querySelector<HTMLButtonElement>(`${selector}[aria-controls="${CSS.escape(picker.id)}"]`)
+      ?.click()
+    return
+  }
+  const owner =
+    focus?.closest('[data-testid="project-chat-composer"]') ??
+    document.querySelector('[data-active-workbench-pane="true"]') ??
+    document
+  owner
+    .querySelector<HTMLButtonElement>(
+      `${selector}:not([inert], [inert] *, [aria-hidden="true"], [aria-hidden="true"] *)`
+    )
+    ?.click()
 }
 
 export function dispatchStepFontSizeShortcut(delta: -1 | 1) {
@@ -303,40 +323,4 @@ export function dispatchBuiltinShortcutCommand(command: string): boolean {
 
 export function shortcutsAvailable(): boolean {
   return isElectronRuntime()
-}
-
-function normalizeKeyPart(value: string): string {
-  const lower = value.toLowerCase()
-  if (['cmd', 'command', 'meta', '⌘'].includes(lower)) return 'Command'
-  if (['ctrl', 'control', '⌃'].includes(lower)) return 'Control'
-  if (['alt', 'option', 'opt', '⌥'].includes(lower)) return 'Alt'
-  if (['shift', '⇧'].includes(lower)) return 'Shift'
-  if (lower === ' ') return 'Space'
-  if (lower === 'escape') return 'Esc'
-  if (lower === '+' || lower === '=' || lower === 'plus') return 'Plus'
-  if (lower === '-' || lower === '_' || lower === 'minus') return 'Minus'
-  if (value.length === 1) return value.toUpperCase()
-  return value
-}
-
-function keybindingKeyFromPhysicalCode(code: string): string {
-  if (/^Key[A-Z]$/.test(code)) return code.slice(3)
-  if (/^Digit[0-9]$/.test(code)) return code.slice(5)
-
-  return (
-    {
-      Space: 'Space',
-      Equal: 'Plus',
-      Minus: 'Minus',
-      Backquote: '`',
-      BracketLeft: '[',
-      BracketRight: ']',
-      Backslash: '\\',
-      Semicolon: ';',
-      Quote: "'",
-      Comma: ',',
-      Period: '.',
-      Slash: '/',
-    }[code] ?? ''
-  )
 }

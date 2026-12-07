@@ -1790,10 +1790,16 @@ export async function assertProjectRunningStatus(control, projectId, { expanded,
   const runningStatus = '[data-testid="project-running-status-' + projectId + '"]'
   await control.command('waitFor', runningStatus, { visible: !expanded, timeoutMs })
   if (!expanded) {
+    const spinner = runningStatus + ' [data-stepped-dot-spinner]'
     assert.equal(
-      await control.command('getElementCount', runningStatus + ' svg'),
+      await control.command('getElementCount', spinner),
       '1',
       'The collapsed project should show one running spinner'
+    )
+    assert.equal(
+      await control.command('getElementCount', spinner + ' [data-stepped-dot]'),
+      '4',
+      'The running spinner should contain four dots'
     )
     assert.equal(
       await control.command('getText', runningStatus),

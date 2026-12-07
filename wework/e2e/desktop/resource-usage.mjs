@@ -27,10 +27,17 @@ function increment(before, after, label) {
 
 function totalsByDigest(rows) {
   const totals = new Map()
-  for (const { digest, statementPattern, statements, rowsExamined } of rows) {
-    const total = totals.get(digest) ?? { digest, statementPattern, statements: 0, rowsExamined: 0 }
+  for (const { digest, statementPattern, statements, rowsExamined, firstTableFullScans } of rows) {
+    const total = totals.get(digest) ?? {
+      digest,
+      statementPattern,
+      statements: 0,
+      rowsExamined: 0,
+      firstTableFullScans: 0,
+    }
     total.statements += increment(0, statements, `COUNT_STAR ${digest}`)
     total.rowsExamined += increment(0, rowsExamined, `SUM_ROWS_EXAMINED ${digest}`)
+    total.firstTableFullScans += increment(0, firstTableFullScans, `SUM_SELECT_SCAN ${digest}`)
     totals.set(digest, total)
   }
   return totals
@@ -62,6 +69,11 @@ export function measureResourceUsage(before, after) {
         statementPattern: row.statementPattern,
         statements,
         rowsExamined,
+        firstTableFullScans: increment(
+          old?.firstTableFullScans ?? 0,
+          row.firstTableFullScans,
+          `SUM_SELECT_SCAN ${row.digest}`
+        ),
       })
     }
     previous.delete(row.digest)

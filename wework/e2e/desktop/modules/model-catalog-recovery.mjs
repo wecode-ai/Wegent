@@ -94,13 +94,14 @@ export async function verifyModelCatalogRecovery(control, { resultDir, uiTimeout
   }
 }
 
-export async function setNativeCatalogOverride(control, slug, fields, timeoutMs) {
-  const rpc = (method, params) => requestExecutor(control, method, params, timeoutMs)
+export async function setNativeCatalogOverride(control, slug, fields, timeoutMs, targetRpc) {
+  const rpc = targetRpc ?? ((method, params) => requestExecutor(control, method, params, timeoutMs))
   const catalog = await rpc('runtime.codex.catalog.overrides.read', { slugs: [slug] })
   const model = catalog.models.find(entry => entry.slug === slug)
   assert.ok(model, `Missing native catalog fixture: ${slug}`)
-  const loaded = loadedCatalogOverrides.get(control) ?? new Map()
-  loadedCatalogOverrides.set(control, loaded)
+  const scope = targetRpc ?? control
+  const loaded = loadedCatalogOverrides.get(scope) ?? new Map()
+  loadedCatalogOverrides.set(scope, loaded)
   const unchanged = Object.entries(fields).every(([key, value]) =>
     isDeepStrictEqual(model.effective[key], value)
   )

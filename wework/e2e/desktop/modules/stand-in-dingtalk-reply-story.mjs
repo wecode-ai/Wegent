@@ -476,6 +476,35 @@ export function createDingTalkReplyStory(options) {
           ROLE
         )
         await options.captureScreenshot(control, 'source-story-dingtalk-automatic-role-result.png')
+        const activityTimeout = { timeoutMs: Math.min(options.uiTimeoutMs, 5000) }
+        const recentActivity = `[data-testid="stand-in-details-task-${automaticWork.taskId}"]`
+        const allActivity = `[data-testid="stand-in-activity-task-${automaticWork.taskId}"]`
+        const closeActivity = '[data-testid="stand-in-work-dialog-close"]'
+        await openStandInDetails(control)
+        await control.command('waitFor', recentActivity, activityTimeout)
+        await openStandInActivity(control)
+        await control.command('waitFor', allActivity, activityTimeout)
+        await control.command('clickWhenEnabled', closeActivity, activityTimeout)
+        await openStoryPrimary(control, activityTimeout.timeoutMs)
+        await control.command(
+          'waitFor',
+          '[data-testid="stand-in-primary-open"][aria-current="page"]',
+          activityTimeout
+        )
+        await openStandInDetails(control)
+        assert.equal(
+          await control.command('getElementCount', recentActivity),
+          '0',
+          'The default assistant must exclude the DingTalk role work from recent activity'
+        )
+        await openStandInActivity(control)
+        await control.command('waitFor', '[data-testid="stand-in-activity"]', activityTimeout)
+        assert.equal(
+          await control.command('getElementCount', allActivity),
+          '0',
+          'The default assistant must exclude the DingTalk role work from all activity'
+        )
+        await control.command('clickWhenEnabled', closeActivity, activityTimeout)
         await writeFile(
           join(options.resultDir, 'dingtalk-reply-story-evidence.json'),
           JSON.stringify(

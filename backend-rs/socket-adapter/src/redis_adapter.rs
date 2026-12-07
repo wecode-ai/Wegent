@@ -47,6 +47,17 @@ pub struct RuntimeRpcCall {
 }
 
 impl RuntimeRpcCall {
+    pub fn requires_ordered_callback(&self) -> bool {
+        // Capability sync calls prepare independent packages on the same device.
+        match self.event {
+            RuntimeCallEvent::SyncCapabilities => false,
+            RuntimeCallEvent::RuntimeRpc => !callback_sequencer::is_role_verification_method(
+                self.arg["method"].as_str().unwrap_or_default(),
+            ),
+            _ => true,
+        }
+    }
+
     pub fn ack_timeout(&self, limits: DeviceCommandAckLimits) -> std::time::Duration {
         if self.event == RuntimeCallEvent::SyncCapabilities {
             return socketio_emit::CAPABILITY_SYNC_ACK_TIMEOUT;
@@ -137,6 +148,7 @@ async fn forward_runtime_rpc(
     limits: DeviceCommandAckLimits,
 ) {
     let timeout = call.ack_timeout(limits);
+    let ordered = call.requires_ordered_callback();
     let RuntimeRpcCall {
         event,
         room,
@@ -182,12 +194,10 @@ async fn forward_runtime_rpc(
         id,
         ack,
     };
-    // Capability sync calls prepare independent packages on the same device.
-    // Return each result when ready, even if an earlier download is held.
-    if event == RuntimeCallEvent::SyncCapabilities {
-        sequencer.publish_unordered(callback).await;
-    } else {
+    if ordered {
         sequencer.submit(callback);
+    } else {
+        sequencer.publish_unordered(callback).await;
     }
 }
 

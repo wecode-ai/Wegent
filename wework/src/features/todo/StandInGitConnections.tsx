@@ -393,7 +393,7 @@ function StandInGitConnectionsContent({
                   </p>
                 )}
                 {results.size > 0 && (
-                  <div className="max-h-40 overflow-y-auto">
+                  <div className="max-h-40 overflow-y-auto overscroll-y-contain">
                     {[...results].map(([key, item]) => (
                       <label
                         key={key}

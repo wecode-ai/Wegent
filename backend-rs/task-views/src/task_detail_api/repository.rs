@@ -304,7 +304,8 @@ where
              subtask_contexts.name AS subtask_contexts_name, \
              subtask_contexts.status AS subtask_contexts_status, \
              subtask_contexts.error_message AS subtask_contexts_error_message, \
-             subtask_contexts.binary_data AS subtask_contexts_binary_data, \
+             CASE WHEN subtask_contexts.context_type = 'remote_workspace_artifact' \
+                 THEN X'' ELSE subtask_contexts.binary_data END AS subtask_contexts_binary_data, \
              subtask_contexts.image_base64 AS subtask_contexts_image_base64, \
              subtask_contexts.extracted_text AS subtask_contexts_extracted_text, \
              subtask_contexts.text_length AS subtask_contexts_text_length, \

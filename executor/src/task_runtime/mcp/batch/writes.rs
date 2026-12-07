@@ -1,6 +1,6 @@
 use super::*;
 use crate::task_runtime::store::board_receipts::BoardWriteReceipt;
-use crate::task_runtime::{LocalCommentCreate, TaskCreate, TaskProviderKind};
+use crate::task_runtime::{TaskCreate, TaskProviderKind};
 
 fn action(name: &str) -> &str {
     match name {
@@ -59,14 +59,8 @@ async fn check(
             return Err("version_conflict: Issue changed".into());
         }
     }
-    if name == "batch_add_board_item_comments"
-        && entry["mentions"]
-            .as_array()
-            .is_some_and(|mentions| !mentions.is_empty())
-    {
-        return Err(
-            "unsupported_operation: structured mentions require a shared Backend project".into(),
-        );
+    if name == "batch_add_board_item_comments" {
+        super::super::comments::validated_mentions(entry).map_err(|error| error.to_string())?;
     }
     Ok(item)
 }
@@ -130,10 +124,15 @@ fn local(
     let target = target(entry);
     let space = target.get("space").unwrap_or(target);
     let project = space["space_id"].as_str().ok_or("Missing project")?;
+    let receipt_payload = if name == "batch_add_board_item_comments" {
+        json!([name, entry, context.local_comment_origin])
+    } else {
+        json!([name, entry])
+    };
     let receipt = BoardWriteReceipt {
         id: hash(&json!([operation, entry["request_id"]])),
         owner: owner(runtime, context),
-        payload: hash(&json!([name, entry])),
+        payload: hash(&receipt_payload),
     };
     let store = runtime.stand_in_store();
     let result = if name == "batch_create_board_items" {
@@ -152,23 +151,20 @@ fn local(
         )
         .map_err(|error| error.to_string())?
     } else if name == "batch_add_board_item_comments" {
-        let comment = store
-            .create_comment_with_receipt(
-                &LocalCommentCreate {
-                    project_id: project.into(),
-                    task_id: target["item_id"].as_str().ok_or("Missing Issue")?.into(),
-                    client_message_id: Some(receipt.id.clone()),
-                    sender_type: "system".into(),
-                    sender_id: "wework_space".into(),
-                    sender_name: "Wework".into(),
-                    content: entry["body"].as_str().ok_or("Missing comment")?.into(),
-                    metadata: json!({"activity_type":"mcp_comment"}),
-                    reply_to_message_id: None,
-                },
-                Some(&receipt),
-            )
-            .map_err(|error| error.to_string())?;
-        json!({"id":comment.message_id,"body":comment.content,"author":comment.sender_name,"created_at":comment.created_at,"updated_at":comment.updated_at})
+        let mut comment = super::super::comments::write_local(
+            runtime,
+            context,
+            project,
+            target["item_id"].as_str().ok_or("Missing Issue")?,
+            entry,
+            Some(&receipt),
+        )
+        .map_err(|error| error.to_string())?;
+        comment
+            .as_object_mut()
+            .expect("comment response")
+            .remove("web_url");
+        comment
     } else {
         let input = patch(entry, current)?;
         serde_json::to_value(

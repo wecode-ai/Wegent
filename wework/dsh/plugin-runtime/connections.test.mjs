@@ -515,7 +515,11 @@ test('registers providers by package, enforces dependencies on every invocation 
     let cleanup
     const calls = []
     const registry = new ConnectionRegistry({
-      inventory: async () => inventory,
+      inventory: async ({ localOnly, sources }) => {
+        assert.equal(localOnly, true)
+        assert.deepEqual(sources, [{ marketplaceId: 'company', pluginId: 'mail@company' }])
+        return inventory
+      },
       satisfies,
       context: identity => identity,
     })
@@ -545,7 +549,10 @@ test('registers providers by package, enforces dependencies on every invocation 
       pathToFileURL(path),
       { inbox: provider }
     )
-    assert.equal((await registry.catalog())[0].id, '@test/mail/inbox')
+    const providerId = '@test/mail/inbox'
+    const [descriptor] = await registry.catalog({ providerId, checkAccounts: false })
+    assert.equal(descriptor.id, providerId)
+    assert.equal(descriptor.availability.status, 'unchecked')
     await registry.call('@test/mail/inbox', 'collect', {
       source: { providerId: '@test/mail/inbox' },
       checkpoint: null,

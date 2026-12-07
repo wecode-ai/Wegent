@@ -20,7 +20,7 @@ from pydantic import (
     model_validator,
 )
 
-from app.models.knowledge import ContentOrigin
+from app.models.knowledge import INDEX_SUBMISSION_KEY, ContentOrigin
 from app.schemas.base_role import BaseRole
 
 # Import shared types from kind.py to avoid duplication
@@ -1301,6 +1301,7 @@ class KnowledgeDocumentResponse(BaseModel):
     def derive_processing_error(self):
         """Expose a validated error without leaking its storage location."""
         source_config = dict(self.source_config or {})
+        source_config.pop(INDEX_SUBMISSION_KEY, None)
         raw_error = source_config.pop("processing_error", None)
         self.source_config = source_config
         if self.index_status != DocumentIndexStatus.FAILED:

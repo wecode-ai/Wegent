@@ -66,8 +66,10 @@ export function getGeneratedImages(
   }>,
   fallbackAlt: string
 ): GeneratedImageArtifact[] {
-  return blocks.flatMap((block): GeneratedImageArtifact[] => {
-    if (block.type !== 'tool' || block.toolName !== 'image_generation') return []
+  const imageBlocks = blocks.filter(
+    block => block.type === 'tool' && block.toolName === 'image_generation'
+  )
+  return imageBlocks.flatMap((block): GeneratedImageArtifact[] => {
     const payload = block.renderPayload
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return []
     const source = Reflect.get(payload, 'source')

@@ -616,6 +616,19 @@ async function verifyHarnessWorkbenchChrome({
   }
   await captureWorkbench(control, screenshot)
 
+  if (shouldVerifyMacKeybindings) {
+    const key = process.platform === 'win32' ? 'Control+J' : 'Meta+J'
+    const terminalInput = `${bottomPanelSelector} [data-testid="embedded-local-terminal"] .xterm-helper-textarea`
+    await control.command('waitFor', terminalInput, { timeoutMs: 5_000 })
+    await control.command('nativePress', terminalInput, { key })
+    await control.command('waitFor', `${bottomPanelSelector}[aria-hidden="true"]`, {
+      timeoutMs: 5_000,
+    })
+    await control.command('nativePress', bottomPanelToggleSelector, { key })
+    await control.command('waitFor', `${bottomPanelSelector}[aria-hidden="false"]`, {
+      timeoutMs: 5_000,
+    })
+  }
   await control.command('click', bottomPanelToggleSelector)
   await control.command('click', rightPanelToggleSelector)
 }

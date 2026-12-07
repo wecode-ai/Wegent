@@ -42,7 +42,9 @@ function SelectionDialog({ pending, close }: { pending: Pending; close(): void }
     )
   }
   const cancel = () => {
-    pending.reject(new Error(t('workbench.runner_selection_cancelled')))
+    const error = new Error(t('workbench.runner_selection_cancelled'))
+    error.name = 'RunnerSelectionCancelled'
+    pending.reject(error)
     close()
   }
   const dialogRef = useRef<HTMLElement>(null)

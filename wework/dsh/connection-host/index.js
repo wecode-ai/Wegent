@@ -36,7 +36,10 @@ export async function apply(ctx) {
   const dependencies = new ConnectionDependencies(
     (method, params) =>
       method === 'plugin/installed'
-        ? client.request('runtime.connections.dependencies.inventory', {})
+        ? client.request('runtime.connections.dependencies.inventory', {
+            localOnly: params.localOnly,
+            sources: params.sources,
+          })
         : client.request('runtime.codex.app_server.request', { method, params }),
     satisfies
   )
@@ -199,9 +202,10 @@ export async function apply(ctx) {
       handler: (req, res) =>
         handleConnectionRpc(req, res, token, async (body, signal) => {
           const { scope, providerId } = body
+          const catalogSource = body.method === 'catalog' ? body.input?.catalogSource : undefined
           const scopedTemporary =
             typeof scope === 'string' &&
-            (body.method === 'catalog' ||
+            ((body.method === 'catalog' && (!catalogSource || catalogSource === 'temporary')) ||
               body.method === 'stageTemporary' ||
               isTemporaryProvider(providerId))
           let accountKey
@@ -299,23 +303,79 @@ export async function apply(ctx) {
             return { status: 'approved', providerIds: providers }
           }
           if (body.method === 'catalog') {
-            await publishHost()
-            void refreshAccount()
-            if (!scopeOperations.has(packageScope)) {
-              await restoreTemporary(temporary, scope, packageScope, accountKey).catch(() => {
+            const options = body.input ?? {}
+            const { providerId } = options
+            if (catalogSource === 'device') {
+              await publishHost(false, signal)
+              const active = await registry.catalog(options)
+              return {
+                items: await installedProviders(
+                  ctx.profileContext.dir,
+                  active,
+                  parseConnections,
+                  providerId
+                ),
+              }
+            }
+            if (catalogSource === 'account') {
+              if (!providerId || !account.has(providerId)) await refreshAccount(true)
+              return { items: await account.catalog(options, signal) }
+            }
+            if (catalogSource === 'temporary') {
+              if (!scopeOperations.has(packageScope)) {
+                await restoreTemporary(
+                  temporary,
+                  scope,
+                  packageScope,
+                  accountKey,
+                  undefined,
+                  providerId
+                )
+              }
+              return { items: (await temporary?.catalog(packageScope, options, signal)) ?? [] }
+            }
+            await publishHost(false, signal)
+            const activeItems = await registry.catalog(options)
+            if (providerId && activeItems.length) return { items: activeItems }
+            const includesTemporary = !providerId || isTemporaryProvider(providerId)
+            if (includesTemporary && !scopeOperations.has(packageScope)) {
+              await restoreTemporary(
+                temporary,
+                scope,
+                packageScope,
+                accountKey,
+                undefined,
+                providerId
+              ).catch(() => {
                 console.warn('[wework-connections] temporary approval inventory unavailable')
               })
             }
+            let accountItems = []
+            if (!providerId) {
+              void refreshAccount()
+              accountItems = await account.catalog(options, signal).catch(() => [])
+            } else if (!includesTemporary) {
+              if (!account.has(providerId)) await refreshAccount()
+              accountItems = await account.catalog(options, signal)
+            }
             const active = [
-              ...(await registry.catalog()),
-              ...(await account.catalog().catch(() => [])).filter(
-                item => !registry.entries.has(item.id)
+              ...activeItems,
+              ...accountItems.filter(
+                item => (!providerId || item.id === providerId) && !registry.entries.has(item.id)
               ),
             ]
+            const temporaryItems = includesTemporary
+              ? await temporary?.catalog(packageScope, options, signal)
+              : []
             return {
               items: [
-                ...(await installedProviders(ctx.profileContext.dir, active, parseConnections)),
-                ...((await temporary?.catalog(packageScope)) ?? []),
+                ...(await installedProviders(
+                  ctx.profileContext.dir,
+                  active,
+                  parseConnections,
+                  providerId
+                )),
+                ...(temporaryItems ?? []).filter(item => !providerId || item.id === providerId),
               ],
             }
           }
@@ -379,8 +439,12 @@ export async function apply(ctx) {
                   body.input.catalog
                 )
           }
-          if (body.method === 'initializeObservation')
-            return initializeObservation(registry, body.providerId, body.input)
+          if (body.method === 'initializeObservation') {
+            // Dependency inventory uses the last registration received by the Executor.
+            if (registry.entries.get(body.providerId)?.provider.uses.length)
+              await publishHost(false, signal)
+            return initializeObservation(registry, body.providerId, body.input, { signal })
+          }
           if (body.method === 'collectCloudObservation') {
             if (
               !Number.isSafeInteger(body.input?.expectedOwnerId) ||
