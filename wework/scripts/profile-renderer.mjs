@@ -1809,6 +1809,34 @@ export function createDesktopScenario({
           await idleGcTrace?.stop()
           await idleGcTrace?.cleanup()
         }
+        // Inspect compositor activity after the CPU samples and phase trace have ended.
+        const idlePresentation = enforceBudgets
+          ? await evaluate(`(() => {
+            const animations = document.getAnimations().filter(
+              animation => animation.pending || animation.playState === 'running'
+            );
+            const focused = document.activeElement;
+            return {
+              atUnixMs: Date.now(),
+              focusTag: focused?.localName ?? null,
+              editableFocused: focused?.isContentEditable ?? false,
+              activeAnimationCount: animations.length,
+              animations: animations.slice(0, 32).map(animation => {
+                const effect = animation.effect;
+                const target = effect?.target;
+                const timing = effect?.getComputedTiming();
+                return {
+                  name: animation.animationName ?? animation.transitionProperty ?? null,
+                  tag: target?.localName ?? null,
+                  pseudoElement: effect?.pseudoElement ?? null,
+                  hasVisibleBox: target?.checkVisibility() ?? false,
+                  durationMs: typeof timing?.duration === 'number' ? timing.duration : null,
+                  infinite: timing?.iterations === Infinity,
+                };
+              }),
+            };
+          })()`).catch(error => ({ unavailable: true, error: error.name }))
+          : undefined
         const idleMaintenanceEnd = await readStartupMaintenance(control, readCatalogActivity)
         if (measureProcesses) await sampleProcesses('idle')
         assert.ok(
@@ -2007,6 +2035,7 @@ export function createDesktopScenario({
             start: { ...idleStart, ...idleStartMetrics },
             end: { ...idleEnd, ...idleEndMetrics },
             gcTrace: idleGcTrace?.result,
+            presentation: idlePresentation,
           },
           singleTaskWindow: {
             start: { ...start, ...singleTaskStartMetrics },
