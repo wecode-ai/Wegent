@@ -152,3 +152,20 @@
 .local-skill-caret {
   animation: local-skill-caret-blink 1s step-end infinite;
 }
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .slash-command-text--scrolling {
+    text-overflow: clip;
+  }
+
+  .slash-command-text--scrolling > span {
+    display: inline-block;
+    animation: slash-command-text-scroll var(--slash-command-text-duration) linear 350ms forwards;
+  }
+}
+
+@keyframes slash-command-text-scroll {
+  to {
+    transform: translateX(var(--slash-command-text-offset));
+  }
+}
