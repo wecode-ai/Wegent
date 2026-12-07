@@ -49,6 +49,7 @@ interface RuntimeProjectionInput
     > {
   workbenchDevices: DeviceInfo[]
   selectedProject: LocatedCloudProject | null
+  selectedIssueId: string | undefined
   selectedProjectRef: RuntimeProjectSpaceRef | null
   cloudWorkspace: ReturnType<typeof useCollaborationWorkspaceController>
   taskOwnerUserId: string | number
@@ -62,6 +63,7 @@ export function useCloudTodoRuntimeProjection({
   services,
   workbenchDevices,
   selectedProject,
+  selectedIssueId,
   selectedProjectRef,
   localProjectFilter,
   cloudWorkspace,
@@ -252,16 +254,19 @@ export function useCloudTodoRuntimeProjection({
     selectedProjectKey,
     taskOwnerUserId,
   ])
+  const selectedIssueBindings = selectedIssueId
+    ? activeItemTaskBindings[selectedIssueId]
+    : undefined
   const taskExecutionStatesByBindingId = useMemo(() => {
     const states: Record<string, SharedIssueDetailTaskExecutionState> = {}
-    for (const binding of Object.values(activeItemTaskBindings).flat()) {
+    for (const binding of selectedIssueBindings ?? []) {
       const status = runtimeTaskExecutionStatusByAddress.get(
         runtimeConversationKey({ deviceId: binding.device_id, taskId: binding.task_id })
       )
       if (status) states[String(binding.id)] = { status }
     }
     return states
-  }, [activeItemTaskBindings, runtimeTaskExecutionStatusByAddress])
+  }, [selectedIssueBindings, runtimeTaskExecutionStatusByAddress])
   const boardTaskBindings = useMemo(
     () =>
       createBoardTaskBindings({

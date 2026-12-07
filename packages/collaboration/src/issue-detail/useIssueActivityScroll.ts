@@ -62,6 +62,7 @@ export function useIssueActivityScroll({
       followCard: owner.followCard,
       scrollTaskCommentsToBottom: owner.scrollTaskCommentsToBottom,
       revealCardBottom: owner.revealCardBottom,
+      checkVisibleRead: owner.checkVisibleRead,
     }),
     [listRef, owner]
   )

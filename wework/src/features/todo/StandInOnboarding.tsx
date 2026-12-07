@@ -45,6 +45,7 @@ type StandInOnboardingProps = {
   active?: boolean
   startOnDemand?: boolean
   bypass?: boolean
+  managedRecovery?: boolean
   guideOpen?: boolean
   onGuideClose?(): void
   onOpenConversation?(): void
@@ -78,7 +79,8 @@ function StandInOnboardingContent({
   deviceId,
   active = true,
   startOnDemand = false,
-  bypass = false,
+  bypass: skipOnboarding = false,
+  managedRecovery = false,
   guideOpen = false,
   onGuideClose,
   onOpenConversation,
@@ -87,6 +89,7 @@ function StandInOnboardingContent({
   children,
   configuration,
 }: StandInOnboardingProps) {
+  const bypass = skipOnboarding || managedRecovery
   const { t, i18n } = useTranslation('common')
   const scopeId = useId()
   const [setup, setSetup] = useState<'runtime' | 'advanced'>()
@@ -287,7 +290,7 @@ function StandInOnboardingContent({
         aria-hidden={open || undefined}
         data-testid="stand-in-onboarding-content"
       >
-        {active && lifecycle && (
+        {active && lifecycle && !managedRecovery && (
           <div className="flex flex-wrap items-center gap-2 px-5 py-2">
             <p>
               {t(

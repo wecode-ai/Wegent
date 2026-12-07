@@ -24,6 +24,10 @@ export interface RuntimeInteractionsValue {
   pendingProjectCount?: number | null
   projectIssues?: ReturnType<typeof usePendingProjectIssues>
   pending: RuntimeInteraction[]
+  pendingCommandApproval?: (
+    address: RuntimeInteraction['task']['address'],
+    project?: RuntimeInteraction['project']
+  ) => RuntimeInteraction | undefined
   history: InteractionHistory[]
   errors: Record<string, string>
   drafts: Record<string, string>
@@ -57,6 +61,8 @@ export interface InteractionReplyDraft {
 }
 
 export const RuntimeInteractionsContext = createContext<RuntimeInteractionsValue | null>(null)
+export const PendingCommandApprovalContext =
+  createContext<RuntimeInteractionsValue['pendingCommandApproval']>(undefined)
 
 export function useRuntimeInteractions() {
   return useContext(RuntimeInteractionsContext)
