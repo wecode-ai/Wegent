@@ -1,0 +1,500 @@
+import assert from 'node:assert/strict'
+import { cp, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import { stopProcessGroup } from '../process-lifecycle.mjs'
+import { pluginApi, until } from '../modules/plugin-regression-fixture.mjs'
+import { acknowledgedPluginGeneration } from '../modules/plugin-sync-observer.mjs'
+
+const STATES = {
+  auto: 'wework-docs',
+  disabled: 'wework-image-generation-builtin',
+  manual: 'wework-web-search-builtin',
+  uninstalled: 'wework-plugin-developer',
+}
+
+const installationId = plugin => Number(plugin.metadata.labels.id)
+
+export function cloudRegistrationReadiness(observation, baseline) {
+  if (
+    observation.registrations.length <= baseline.registrationCount ||
+    observation.heartbeats.length <= baseline.heartbeatCount
+  )
+    return null
+  const registration = observation.registrations.at(-1)
+  const heartbeat = observation.heartbeats.at(-1)
+  return registration.at >= baseline.spawnedAt &&
+    registration.deviceId === baseline.deviceId &&
+    registration.runtimeInstanceId === baseline.runtimeInstanceId &&
+    registration.deviceRecordId === baseline.deviceRecordId &&
+    registration.acknowledgedAt !== undefined &&
+    heartbeat.deviceId === baseline.deviceId &&
+    heartbeat.at >= registration.acknowledgedAt
+    ? { registration, heartbeat }
+    : null
+}
+
+export function builtinRegistrationSnapshot(plugins) {
+  return plugins.map(({ id, runtime, expectedChecksum, listing, persisted, acknowledgement }) => ({
+    id,
+    name: listing.name,
+    expected: {
+      version: listing.version,
+      checksum: expectedChecksum,
+      releaseId: listing.latestReleaseId,
+    },
+    runtime: runtime
+      ? {
+          installedId: runtime.installed_plugin_id,
+          version: runtime.version,
+          checksum: runtime.checksum,
+          managed: runtime.managed,
+          generation: runtime.plugin_sync_generation,
+        }
+      : null,
+    receipt: persisted ?? null,
+    acknowledgement: acknowledgement ?? null,
+    checks: {
+      managed: Boolean(runtime?.managed),
+      version: runtime?.version === listing.version,
+      expectedChecksum: Boolean(expectedChecksum),
+      checksum: runtime?.checksum === expectedChecksum,
+      acknowledged: acknowledgement?.success === true,
+      installed: persisted?.state === 'installed',
+      desiredRelease: persisted?.desired_release_id === listing.latestReleaseId,
+      actualRelease: persisted?.actual_release_id === listing.latestReleaseId,
+      noReceiptError: !persisted?.error_code,
+    },
+  }))
+}
+
+function accountState(plugin) {
+  return {
+    id: installationId(plugin),
+    name: plugin.spec.source.pluginKey,
+    kindName: plugin.metadata.name,
+    namespace: plugin.metadata.namespace,
+    pluginId: Number(plugin.spec.pluginId),
+    releaseId: plugin.spec.releaseId,
+    version: plugin.spec.version,
+    checksum: plugin.spec.packageRef?.checksum,
+    enabled: plugin.spec.enabled,
+    updatePolicy: plugin.spec.updatePolicy,
+  }
+}
+
+export function assertBuiltinLifecycleSnapshot(snapshot, expected) {
+  const active = expected.filter(plugin => !plugin.uninstalled)
+  const accountsById = Map.groupBy(snapshot.accounts, plugin => plugin.pluginId)
+  const runtimesById = Map.groupBy(snapshot.runtimes, plugin => plugin.pluginId)
+  const kindsByName = Map.groupBy(snapshot.kinds, kind => kind.name)
+  const receiptsById = new Map(
+    snapshot.receipts.map(receipt => [Number(receipt.installed_kind_id), receipt])
+  )
+  assert.equal(
+    snapshot.accounts.length,
+    active.length,
+    'Duplicate or missing builtin account installs'
+  )
+  assert.equal(
+    snapshot.runtimes.length,
+    active.length,
+    'Duplicate or missing active builtin disk keys'
+  )
+  assert.equal(
+    snapshot.kinds.length,
+    expected.length,
+    'Builtin account history lost an installation'
+  )
+  for (const plugin of expected) {
+    const accounts = accountsById.get(plugin.pluginId) ?? []
+    const runtimes = runtimesById.get(plugin.pluginId) ?? []
+    const kinds = kindsByName.get(plugin.kindName) ?? []
+    assert.equal(kinds.length, 1, `${plugin.name} has duplicate account history`)
+    assert.equal(
+      Number(kinds[0].id),
+      plugin.id,
+      `${plugin.name} changed account installation identity`
+    )
+    assert.equal(
+      Boolean(kinds[0].is_active),
+      !plugin.uninstalled,
+      `${plugin.name} changed opt-out state`
+    )
+    if (plugin.uninstalled) {
+      assert.equal(kinds[0].install_state, 'uninstalled', 'The uninstall tombstone was overwritten')
+      assert.equal(accounts.length, 0, 'An uninstalled builtin returned to the account inventory')
+      assert.equal(runtimes.length, 0, 'An uninstalled builtin returned to the active runtime')
+      continue
+    }
+    assert.equal(accounts.length, 1, `${plugin.name} has duplicate active account installs`)
+    assert.equal(runtimes.length, 1, `${plugin.name} has duplicate active runtime keys`)
+    for (const field of ['id', 'releaseId', 'version', 'enabled', 'updatePolicy', 'checksum'])
+      assert.equal(accounts[0][field], plugin[field], `${plugin.name} changed ${field}`)
+    const runtime = runtimes[0]
+    assert.equal(runtime.key, plugin.runtimeKey, `${plugin.name} changed its active disk key`)
+    assert.equal(runtime.installedId, plugin.id)
+    assert.equal(runtime.version, plugin.version)
+    assert.equal(runtime.checksum, plugin.checksum)
+    assert.equal(runtime.enabled, plugin.enabled)
+    assert.ok(
+      runtime.acknowledgement?.success,
+      `${plugin.name} has no matching successful real ACK`
+    )
+    const receipt = receiptsById.get(plugin.id)
+    assert.equal(receipt?.state, 'installed', `${plugin.name} did not persist its installation ACK`)
+    assert.equal(receipt.desired_release_id, plugin.releaseId)
+    assert.equal(receipt.actual_release_id, plugin.releaseId)
+    assert.ok(!receipt.error_code)
+  }
+}
+
+async function readSnapshot(cloud, target, expected, after) {
+  const ids = new Set(expected.map(plugin => plugin.pluginId))
+  const [inventory, text, kinds, receipts] = await Promise.all([
+    pluginApi(cloud, '/plugins/installed'),
+    readFile(join(target.home, 'capabilities/manifest-v2.json'), 'utf8'),
+    cloud.queryDatabase(
+      `SELECT id, name, is_active, JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.installState')) AS install_state FROM kinds WHERE user_id=%s AND namespace=%s AND kind=%s AND name IN (${expected.map(() => '%s').join(',')})`,
+      [1, 'default', 'InstalledPlugin', ...expected.map(plugin => plugin.kindName)]
+    ),
+    cloud.queryDatabase(
+      `SELECT installed_kind_id, state, desired_release_id, actual_release_id, error_code FROM plugin_device_installations WHERE user_id=%s AND device_id=%s AND installed_kind_id IN (${expected.map(() => '%s').join(',')})`,
+      [1, target.persistedDeviceId, ...expected.map(plugin => plugin.id)]
+    ),
+  ])
+  const manifest = JSON.parse(text)
+  const runtimes = Object.entries(manifest.plugins ?? {})
+    .filter(([, plugin]) => ids.has(Number(plugin.cloud_plugin_id)))
+    .map(([key, plugin]) => ({
+      key,
+      pluginId: Number(plugin.cloud_plugin_id),
+      installedId: Number(plugin.installed_plugin_id),
+      version: plugin.version,
+      checksum: plugin.checksum,
+      enabled: plugin.enabled,
+      acknowledgement: acknowledgedPluginGeneration(
+        target.observation,
+        plugin,
+        plugin.installed_plugin_id,
+        {
+          at: after,
+          pluginSync: { generation: 0 },
+        }
+      ),
+    }))
+  return {
+    accounts: inventory.items
+      .filter(plugin => ids.has(Number(plugin.spec.pluginId)))
+      .map(accountState),
+    runtimes,
+    kinds,
+    receipts,
+  }
+}
+
+async function waitForSnapshot(cloud, target, expected, after, label, timeoutMs) {
+  let lastError
+  let snapshot
+  try {
+    await until(
+      async () => {
+        snapshot = await readSnapshot(cloud, target, expected, after)
+        assert.equal(
+          new Set(snapshot.accounts.map(plugin => plugin.pluginId)).size,
+          snapshot.accounts.length,
+          'Observed duplicate builtin account identities'
+        )
+        assert.equal(
+          new Set(snapshot.runtimes.map(plugin => plugin.pluginId)).size,
+          snapshot.runtimes.length,
+          'Observed duplicate active builtin disk keys'
+        )
+        try {
+          assertBuiltinLifecycleSnapshot(snapshot, expected)
+          return true
+        } catch (error) {
+          lastError = error
+          return false
+        }
+      },
+      Boolean,
+      label,
+      timeoutMs
+    )
+  } catch (error) {
+    throw new Error(`${label}: ${lastError?.message ?? error.message}`, {
+      cause: lastError ?? error,
+    })
+  }
+  return snapshot
+}
+
+async function repeatedReconciliation(cloud, target, expected, evidence, label, timeoutMs) {
+  const registration = target.observation.registrations.at(-1)
+  assert.ok(
+    registration?.deviceRecordId > 0,
+    'No indexed Device record in the real registration ACK'
+  )
+  assert.equal(registration.deviceRecordId, Number(target.device.id))
+  for (let pass = 1; pass <= 2; pass += 1) {
+    const startedAt = Date.now()
+    const response = await fetch(
+      `${target.proxy.url}/api/plugins/builtin/reconcile?trigger=e2e-duplicate`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${cloud.authToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: target.deviceRouteId,
+          deviceRecordId: registration.deviceRecordId,
+        }),
+        signal: AbortSignal.timeout(30_000),
+      }
+    )
+    assert.equal(response.status, 200, 'An idempotent builtin coordination request failed')
+    const counts = await response.json()
+    assert.deepEqual(counts, { createdCount: 0, updatedCount: 0, skippedCount: expected.length })
+    await pluginApi(
+      cloud,
+      `/plugins/installed/sync-device?device_id=${encodeURIComponent(target.deviceRouteId)}&reconcile=true&trigger=e2e-duplicate`,
+      'POST'
+    )
+    const snapshot = await waitForSnapshot(
+      cloud,
+      target,
+      expected,
+      startedAt,
+      `${label} pass ${pass}`,
+      timeoutMs
+    )
+    evidence.push({
+      case: label,
+      pass,
+      deviceRecordId: registration.deviceRecordId,
+      counts,
+      snapshot,
+    })
+  }
+}
+
+async function nextReleaseSource(resources, resultDir, plugin) {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(plugin.version)
+  assert.ok(match, `The builtin fixture needs a plain SemVer version: ${plugin.name}`)
+  const version = `${match[1]}.${match[2]}.${Number(match[3]) + 1}`
+  const directory = join(resultDir, 'builtin-lifecycle-releases', `${plugin.name}-${version}`)
+  await cp(join(resources, 'wework-personal/plugins', plugin.name), directory, { recursive: true })
+  for (const format of ['.codex-plugin', '.claude-plugin']) {
+    const path = join(directory, format, 'plugin.json')
+    let manifest
+    try {
+      manifest = JSON.parse(await readFile(path, 'utf8'))
+    } catch (error) {
+      if (error.code === 'ENOENT') continue
+      throw error
+    }
+    await writeFile(path, `${JSON.stringify({ ...manifest, version }, null, 2)}\n`)
+  }
+  return { slug: plugin.name, version, packageRoot: directory, visibility: 'public' }
+}
+
+async function reconnectCloud(cloud, target, timeoutMs, registrationWindowMs) {
+  const previous = target.observation.registrations.at(-1)
+  const count = target.observation.registrations.length
+  await stopProcessGroup(cloud.remoteExecutor)
+  cloud.remoteExecutor = await cloud.spawnExecutor(
+    cloud.remoteExecutorEnv,
+    cloud.remoteExecutorLogPath
+  )
+  const registration = await until(
+    () => target.observation.registrations.slice(count).find(value => value.deviceRecordId > 0),
+    Boolean,
+    'The cloud reconnect did not return a real indexed registration ACK',
+    timeoutMs
+  )
+  assert.equal(registration.runtimeInstanceId, previous.runtimeInstanceId)
+  assert.equal(registration.deviceRecordId, Number(target.device.id))
+  assert.equal(registration.deviceRouteId, target.deviceRouteId)
+  const deadline = registration.acknowledgedAt + registrationWindowMs
+  const request = await until(
+    () =>
+      target.observation.reconciliations.find(
+        value =>
+          value.trigger === 'registration' &&
+          value.at >= registration.acknowledgedAt &&
+          value.completedAt
+      ),
+    Boolean,
+    'Automatic registration did not complete its ordinary plugin sync after reconnect',
+    Math.min(timeoutMs, Math.max(1, deadline - Date.now()))
+  )
+  assert.equal(request.statusCode, 200, 'The automatic registration package sync failed')
+  assert.ok(request.completedAt < deadline, 'Builtin upgrade waited for a later periodic timer')
+  const builtin = target.observation.writes.find(
+    value =>
+      value.path === '/api/plugins/builtin/reconcile' &&
+      value.trigger === 'registration' &&
+      value.at >= registration.acknowledgedAt
+  )
+  assert.equal(
+    builtin?.statusCode,
+    200,
+    'The automatic builtin request did not accept the registration Device key'
+  )
+  assert.ok(
+    builtin.completedAt <= request.at,
+    'Runtime synced packages before builtin coordination committed'
+  )
+  return { registration, builtin, request }
+}
+
+async function changeState(cloud, target, plugin, update) {
+  const response = await fetch(
+    `${cloud.backendUrl}/api/plugins/installed/${plugin.id}?device_id=${encodeURIComponent(target.deviceRouteId)}`,
+    {
+      method: update ? 'PUT' : 'DELETE',
+      headers: { Authorization: `Bearer ${cloud.authToken}`, 'Content-Type': 'application/json' },
+      ...(update ? { body: JSON.stringify(update) } : {}),
+      signal: AbortSignal.timeout(180_000),
+    }
+  )
+  assert.ok(response.ok, `Builtin state change failed: ${plugin.name} HTTP ${response.status}`)
+}
+
+export async function verifyBuiltinLifecycle({
+  cloud,
+  target,
+  resources,
+  listings,
+  desktopObservation,
+  resultDir,
+  evidence,
+  timeoutMs,
+  registrationWindowMs,
+}) {
+  const official = new Map(listings.map(plugin => [Number(plugin.id), plugin]))
+  const expected = (await pluginApi(cloud, '/plugins/installed')).items
+    .filter(plugin => official.has(Number(plugin.spec.pluginId)))
+    .map(accountState)
+  assert.equal(expected.length, listings.length, 'The lifecycle fixture lost a default builtin')
+  const byName = new Map(expected.map(plugin => [plugin.name, plugin]))
+  const baseline = await readSnapshot(cloud, target, expected, 0)
+  const baselineRuntimes = new Map(baseline.runtimes.map(plugin => [plugin.pluginId, plugin]))
+  for (const plugin of expected) {
+    const runtime = baselineRuntimes.get(plugin.pluginId)
+    assert.ok(runtime, `${plugin.name} has no initial builtin runtime key`)
+    plugin.runtimeKey = runtime.key
+  }
+  assertBuiltinLifecycleSnapshot(baseline, expected)
+  evidence.push({
+    case: 'builtin-lifecycle-initial-account-and-disk-identities',
+    snapshot: baseline,
+  })
+  for (const name of Object.values(STATES))
+    assert.ok(byName.has(name), `Missing builtin lifecycle fixture: ${name}`)
+  await changeState(cloud, target, byName.get(STATES.disabled), { enabled: false })
+  byName.get(STATES.disabled).enabled = false
+  await changeState(cloud, target, byName.get(STATES.manual), { updatePolicy: 'manual' })
+  byName.get(STATES.manual).updatePolicy = 'manual'
+  await changeState(cloud, target, byName.get(STATES.uninstalled))
+  byName.get(STATES.uninstalled).uninstalled = true
+  await repeatedReconciliation(
+    cloud,
+    target,
+    expected,
+    evidence,
+    'builtin-same-release-preserves-state-and-identities',
+    timeoutMs
+  )
+
+  const releases = []
+  for (const name of Object.values(STATES)) {
+    const source = await nextReleaseSource(resources, resultDir, byName.get(name))
+    const published = await cloud.publishPluginRelease(source)
+    assert.equal(
+      published.pluginId,
+      byName.get(name).pluginId,
+      'Official publication created another plugin identity'
+    )
+    assert.notEqual(published.releaseId, byName.get(name).releaseId)
+    releases.push({ source, published })
+    if (name === STATES.auto || name === STATES.disabled) {
+      Object.assign(byName.get(name), {
+        releaseId: published.releaseId,
+        version: published.version,
+        checksum: `sha256:${published.sha256}`,
+      })
+    }
+  }
+  const duplicate = await cloud.publishPluginRelease(releases[0].source)
+  assert.equal(
+    duplicate.sha256,
+    releases[0].published.sha256,
+    'Repeated publication changed immutable package bytes'
+  )
+  assert.equal(duplicate.releaseId, releases[0].published.releaseId)
+  assert.equal(duplicate.created, false, 'Same-byte publication created another official release')
+  evidence.push({
+    case: 'four-official-builtin-releases-published-with-idempotent-byte-identity',
+    releases: releases.map(({ published }) => published),
+    duplicate,
+  })
+  await until(
+    async () =>
+      new Map(
+        (await pluginApi(cloud, '/plugins/marketplace')).items.map(plugin => [
+          Number(plugin.id),
+          plugin,
+        ])
+      ),
+    catalog =>
+      releases.every(({ published }) => {
+        const plugin = catalog.get(published.pluginId)
+        return (
+          plugin?.ownerUserId === 0 &&
+          plugin.manifest?.weworkBuiltin === true &&
+          plugin.latestReleaseId === published.releaseId
+        )
+      }),
+    'The formal publisher did not expose all four ready official builtin updates',
+    timeoutMs
+  )
+
+  const automatic = await reconnectCloud(cloud, target, timeoutMs, registrationWindowMs)
+  const snapshot = await waitForSnapshot(
+    cloud,
+    target,
+    expected,
+    automatic.registration.acknowledgedAt,
+    'Automatic builtin update did not preserve disabled/manual/uninstalled choices',
+    timeoutMs
+  )
+  evidence.push({
+    case: 'automatic-builtin-registration-upgrade-preserves-user-choices',
+    ...automatic,
+    snapshot,
+  })
+  await repeatedReconciliation(
+    cloud,
+    target,
+    expected,
+    evidence,
+    'builtin-new-release-preserves-state-and-identities',
+    timeoutMs
+  )
+  const installedIds = new Set(expected.map(plugin => String(plugin.id)))
+  const desktopSyncRequests = desktopObservation.writes.filter(request => {
+    const match = /^\/api\/plugins\/installed\/(\d+)\/sync-device$/.exec(request.path)
+    return request.method === 'POST' && match && installedIds.has(match[1])
+  })
+  evidence.push({
+    case: 'cloud-builtins-do-not-trigger-desktop-individual-sync',
+    installedPluginIds: [...installedIds],
+    individualSyncRequestCount: desktopSyncRequests.length,
+    requests: desktopSyncRequests,
+  })
+  assert.equal(
+    desktopSyncRequests.length,
+    0,
+    'Cloud builtin installs triggered unnecessary individual sync requests from the desktop'
+  )
+}

@@ -246,6 +246,7 @@ test('rejects unobserved, older and unrelated generations even with successful A
 
 test('records a reconciliation as complete only after its HTTP response finishes', () => {
   const response = new EventEmitter()
+  response.statusCode = 200
   const proxy = {
     target: 'http://localhost',
     websockets: new Set(),
@@ -254,13 +255,59 @@ test('records a reconciliation as complete only after its HTTP response finishes
   }
   const observation = observePluginSyncTransport(proxy)
   proxy.forward(
-    { method: 'POST', url: '/api/plugins/installed/sync-device?reconcile=true' },
+    {
+      method: 'POST',
+      url: '/api/plugins/installed/sync-device?reconcile=true&trigger=registration',
+    },
     response
   )
   expect(observation.reconciliations).toHaveLength(1)
+  expect(observation.reconciliations[0].trigger).toBe('registration')
   expect(observation.reconciliations[0].completedAt).toBeUndefined()
   response.emit('finish')
   expect(observation.reconciliations[0].completedAt).toBeGreaterThanOrEqual(
     observation.reconciliations[0].at
   )
+  expect(observation.reconciliations[0].statusCode).toBe(200)
+  const builtinResponse = new EventEmitter()
+  builtinResponse.statusCode = 200
+  proxy.forward(
+    { method: 'POST', url: '/api/plugins/builtin/reconcile?trigger=registration' },
+    builtinResponse
+  )
+  const builtin = observation.writes.at(-1)
+  expect(builtin.completedAt).toBeUndefined()
+  builtinResponse.emit('finish')
+  expect(builtin.completedAt).toBeGreaterThanOrEqual(builtin.at)
+  expect(builtin.statusCode).toBe(200)
+})
+
+test('binds a real registration record key only to its matching Socket ACK', () => {
+  const proxy = {
+    target: 'http://localhost',
+    websockets: new Set(),
+    holdNextCapabilitySync: () => ({ receive() {}, observeAcknowledgement() {} }),
+    forward() {},
+  }
+  const observation = observePluginSyncTransport(proxy)
+  observation.gate.observeAcknowledgement(
+    '42/local-executor,7["device:register",{"device_id":"cloud-route","runtime_instance_id":"runtime-1","authToken":"private-fixture-value"}]'
+  )
+  observation.gate.receive(
+    '43/local-executor,8[{"success":true,"device_route_id":"other-route","device_record_id":88}]'
+  )
+  expect(observation.registrations[0].deviceRecordId).toBeUndefined()
+  observation.gate.receive(
+    '43/local-executor,7[{"success":true,"device_route_id":"cloud-route","device_record_id":99}]'
+  )
+  expect(observation.registrations[0]).toMatchObject({
+    namespace: '/local-executor,',
+    id: '7',
+    deviceRouteId: 'cloud-route',
+    deviceRecordId: 99,
+  })
+  expect(observation.registrations[0].acknowledgedAt).toBeGreaterThanOrEqual(
+    observation.registrations[0].at
+  )
+  expect(JSON.stringify(observation)).not.toContain('private-fixture-value')
 })

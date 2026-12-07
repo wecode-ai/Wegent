@@ -541,7 +541,14 @@ class PluginMarketplaceService:
         installed = existing
         payload = (
             self._installed_release_payload(installed, plugin=plugin, release=release)
-            if installed and installed.is_active
+            if installed
+            and (
+                installed.is_active
+                or (installed.json.get("spec", {}).get("sourcePayload") or {}).get(
+                    "builtinCloud"
+                )
+                is True
+            )
             else self._installed_payload(plugin, release)
         )
         if confirmation is not None:
@@ -655,6 +662,8 @@ class PluginMarketplaceService:
         payload["spec"]["enabled"] = enabled
         payload["spec"]["componentStates"] = component_states
         payload["spec"]["updatePolicy"] = update_policy
+        if (spec.get("sourcePayload") or {}).get("builtinCloud") is True:
+            payload["spec"]["sourcePayload"]["builtinCloud"] = True
         return payload
 
     def release_package_for_install(
@@ -2359,9 +2368,9 @@ class PluginMarketplaceService:
         installed = db.get(Kind, installed_kind_id)
         if installed is None:
             return None
-        return plugin_device_rows(db, installed.user_id, device_id).get(
-            installed_kind_id
-        )
+        return plugin_device_rows(
+            db, installed.user_id, device_id, installed_ids=[installed_kind_id]
+        ).get(installed_kind_id)
 
     def _installed_payload(self, plugin: Plugin, release: PluginRelease) -> dict:
         components = components_with_manifest_account_auth(
@@ -2408,6 +2417,13 @@ class PluginMarketplaceService:
                 },
                 "sourcePayload": {
                     "releaseId": release.id,
+                    **(
+                        {"builtinCloud": True}
+                        if plugin.owner_user_id == 0
+                        and plugin.catalog_namespace == OFFICIAL_CATALOG_NAMESPACE
+                        and (release.manifest_json or {}).get("weworkBuiltin") is True
+                        else {}
+                    ),
                     **(
                         {"connectionBundle": True}
                         if self._is_connection_release(release)

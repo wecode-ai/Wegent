@@ -184,9 +184,17 @@ pub(super) async fn build_local_plugins<Q: MysqlQuery>(
         "SELECT {KIND_COLUMNS} FROM kinds WHERE user_id = ? AND kind = 'InstalledPlugin' AND namespace = 'default' ORDER BY id ASC"
     ), (user_id,)).await?;
 
+    let marked = rows
+        .iter()
+        .filter_map(super::builtin_cloud::marked_row)
+        .collect();
+    let hidden = super::builtin_cloud::hidden_installations(query, false, marked).await?;
     let mut prepared = Vec::new();
     let mut revisions = Map::new();
-    for row in rows {
+    for row in &rows {
+        if hidden.contains(&row.id) {
+            continue;
+        }
         let json = row.json.0.to_value();
         if let Ok(revision) = super::write_coordination::business_revision(&json) {
             revisions.insert(row.id.to_string(), Value::from(revision));
@@ -242,7 +250,22 @@ pub(super) async fn restrict_local_plugin<Q: MysqlQuery>(
         return Err(brz_mysql::MysqlError::InvalidQuery{reason:"SNAPSHOT_NOT_OWNED".into()}.into());
     };
     let mut plugins = Vec::new();
-    if row.is_active && is_synced_install(&row.json.0.to_value()) {
+    let document = row.json.0.to_value();
+    let hidden = super::builtin_cloud::hidden_installations(
+        query,
+        false,
+        super::builtin_cloud::marked_value(row.id, &document)
+            .into_iter()
+            .collect(),
+    )
+    .await?;
+    if hidden.contains(&row.id) {
+        payload["scope"] = Value::String("plugin_delta".into());
+        payload["plugins"] = Value::Array(Vec::new());
+        payload["removed_plugins"] = Value::Array(Vec::new());
+        return Ok(serde_json::json!({}));
+    }
+    if row.is_active && is_synced_install(&document) && !hidden.contains(&row.id) {
         plugins.push(plugin_payload(query, &row, None, true).await?);
     }
     let mut removed = Vec::new();
@@ -509,9 +532,10 @@ async fn device_release_overrides<Q: MysqlQuery>(
     user_id: i64,
     device_id: &str,
     installed_rows: &[InstalledKindRow],
-) -> Result<HashMap<i64, i64>, BuildError> {
+    resolve_target: bool,
+) -> Result<(HashMap<i64, i64>, bool), BuildError> {
     if device_id.is_empty() || installed_rows.is_empty() {
-        return Ok(HashMap::new());
+        return Ok((HashMap::new(), false));
     }
     let ids: Vec<_> = installed_rows
         .iter()
@@ -523,7 +547,11 @@ async fn device_release_overrides<Q: MysqlQuery>(
         format!("SELECT {DEVICE_COLUMNS} FROM plugin_device_installations WHERE {filter} AND user_id=?"), arguments
     ).await?;
     if rows.is_empty() {
-        return Ok(HashMap::new());
+        let cloud = resolve_target
+            && super::builtin_cloud::indexed_cloud_target(query, user_id, device_id)
+                .await?
+                .unwrap_or(false);
+        return Ok((HashMap::new(), cloud));
     }
     let identities = rows
         .iter()
@@ -532,6 +560,7 @@ async fn device_release_overrides<Q: MysqlQuery>(
         .collect();
     let mut snapshot = DeviceIdentitySnapshot::load_on(query, identities).await?;
     let canonical_id = snapshot.resolve(user_id, device_id);
+    let target_is_cloud = snapshot.is_cloud(user_id, device_id);
     let selected =
         coalesce_plugin_device_rows_resolved(rows, |owner, id| snapshot.resolve(owner, id));
     let rows_by_installed: HashMap<i64, PluginDeviceInstallationRow> = selected
@@ -550,7 +579,7 @@ async fn device_release_overrides<Q: MysqlQuery>(
             overrides.insert(installed.id, preserved);
         }
     }
-    Ok(overrides)
+    Ok((overrides, target_is_cloud))
 }
 
 async fn resolve_plugin_payloads<Q: MysqlQuery>(
@@ -559,7 +588,17 @@ async fn resolve_plugin_payloads<Q: MysqlQuery>(
     device_id: &str,
     rows: Vec<InstalledKindRow>,
 ) -> Result<Vec<Value>, BuildError> {
-    let overrides = device_release_overrides(query, user_id, device_id, &rows).await?;
+    let marked: std::collections::BTreeMap<_, _> = rows
+        .iter()
+        .filter_map(super::builtin_cloud::marked_row)
+        .collect();
+    let (overrides, target_is_cloud) =
+        device_release_overrides(query, user_id, device_id, &rows, !marked.is_empty()).await?;
+    let hidden = super::builtin_cloud::hidden_installations(query, target_is_cloud, marked).await?;
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter(|row| !hidden.contains(&row.id))
+        .collect();
     let prepared = rows
         .iter()
         .filter_map(|row| {

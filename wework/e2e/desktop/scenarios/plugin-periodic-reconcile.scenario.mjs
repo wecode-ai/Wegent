@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
+import { stageCloudBuiltinPlugins } from '../../../../scripts/stage-cloud-builtin-plugins.mjs'
 import { stopProcessGroup } from '../process-lifecycle.mjs'
 import { CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID } from '../modules/shared.mjs'
 import {
@@ -19,6 +21,11 @@ import {
 } from '../modules/plugin-sync-observer.mjs'
 import { startRealObjectStorage } from '../modules/real-object-storage.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
+import {
+  builtinRegistrationSnapshot,
+  cloudRegistrationReadiness,
+  verifyBuiltinLifecycle,
+} from './plugin-periodic-reconcile-builtins.mjs'
 
 const RECONCILE_ENV = {
   LOCAL_PLUGIN_RECONCILE_INTERVAL: '90',
@@ -32,12 +39,18 @@ const REGISTRATION_ACK_TIMEOUT_MS = 10_000
 const SETUP_RECONCILE_MARGIN_MS = 30_000
 
 function latestReconcileAt(observation, beforeAt) {
-  return observation.reconciliations.filter(value => value.at < beforeAt).at(-1)?.at
+  return observation.reconciliations
+    .filter(value => value.trigger === 'periodic' && value.at < beforeAt)
+    .at(-1)?.at
 }
 
 export function assertReconcileSchedule(observation, registeredAt, request) {
   const ticks = observation.reconciliations.filter(
-    value => value.reconcile && value.at >= registeredAt && value.at <= request.at
+    value =>
+      value.trigger === 'periodic' &&
+      value.reconcile &&
+      value.at >= registeredAt &&
+      value.at <= request.at
   ).length
   assert.ok(ticks > 0, 'Recovery must have an observed periodic reconcile request')
   // Registration is observed before its ACK starts the timer. Successive HTTP
@@ -61,9 +74,13 @@ async function waitForSafeReconcileWindow(target) {
     if (scheduledAt + MIN_RECONCILE_DELAY_MS - Date.now() > SETUP_RECONCILE_MARGIN_MS) {
       return scheduledAt
     }
-    const reconciliationCount = observation.reconciliations.length
+    const reconciliationCount = observation.reconciliations.filter(
+      value => value.trigger === 'periodic'
+    ).length
     await until(
-      () => observation.reconciliations.length > reconciliationCount,
+      () =>
+        observation.reconciliations.filter(value => value.trigger === 'periodic').length >
+        reconciliationCount,
       Boolean,
       `${target.kind} did not reach the next production reconcile window`,
       MAX_RECONCILE_DELAY_MS + REGISTRATION_ACK_TIMEOUT_MS
@@ -175,6 +192,15 @@ export async function createDesktopScenario({
   resultDir,
   workbenchReadyTimeoutMs,
 }) {
+  const builtinResources = await stageCloudBuiltinPlugins(
+    fileURLToPath(new URL('../../../../', import.meta.url)),
+    join(resultDir, 'cloud-builtin-resources')
+  )
+  const builtinNames = new Set(
+    JSON.parse(await readFile(join(builtinResources, 'build.json'), 'utf8')).plugins.map(
+      plugin => plugin.name
+    )
+  )
   const objectStorage = await startRealObjectStorage(resultDir, workbenchReadyTimeoutMs)
   const appEnvironment = { ...RECONCILE_ENV }
   const evidence = []
@@ -184,6 +210,8 @@ export async function createDesktopScenario({
   let cloudProxy
   let cloudObservation
   let missedInstalledId
+  let builtinListings
+  let builtinTarget
   const diagnostics = () => ({
     objectStorage: 'MinIO',
     evidence,
@@ -324,7 +352,7 @@ export async function createDesktopScenario({
         'A reconnect replaced the periodic recovery path'
       )
       const requests = observation.reconciliations.filter(
-        value => value.at >= target.recoveryStartedAt
+        value => value.trigger === 'periodic' && value.at >= target.recoveryStartedAt
       )
       assert.ok(requests.length <= 1, 'Recovery issued duplicate reconcile requests')
       const current = await materializedPlugin(home, item.installedId)
@@ -335,6 +363,7 @@ export async function createDesktopScenario({
         assert.equal(requests.length, 1, 'Runtime recovered without its production reconcile timer')
         const request = requests[0]
         assert.equal(request.reconcile, true)
+        assert.equal(request.trigger, 'periodic')
         assert.equal(request.deviceId, deviceRouteId, 'Periodic pull used a stale device route')
         const schedule = assertReconcileSchedule(observation, baseline.registeredAt, request)
         return { current, request, ...schedule }
@@ -373,6 +402,12 @@ export async function createDesktopScenario({
   async function configOnlyCloudTarget() {
     const original = await cloud.device(CLOUD_DEVICE_ID)
     assert.ok(original, 'The real cloud Executor has no owned Device fixture')
+    const restart = {
+      case: 'cloudConfig-only-registration-readiness',
+      previousRegistration: cloudObservation.registrations.at(-1),
+      registrationCountBeforeStop: cloudObservation.registrations.length,
+    }
+    evidence.push(restart)
     await stopProcessGroup(cloud.remoteExecutor)
     await cloud.waitForDeviceStatus(CLOUD_DEVICE_ID, 'offline', cloud.remoteExecutorLogPath)
     const logicalId = 'plugin-periodic-cloud-logical'
@@ -399,6 +434,14 @@ export async function createDesktopScenario({
     cloud.remoteExecutorEnv.WEGENT_BACKEND_URL = cloudProxy.url
     cloud.remoteExecutorEnv.WEGENT_SOCKET_URL = cloudProxy.url
     Object.assign(cloud.remoteExecutorEnv, RECONCILE_ENV)
+    restart.baseline = {
+      registrationCount: cloudObservation.registrations.length,
+      heartbeatCount: cloudObservation.heartbeats.length,
+      spawnedAt: Date.now(),
+      deviceId: CLOUD_DEVICE_ID,
+      runtimeInstanceId: original.runtime_instance_id,
+      deviceRecordId: Number(original.id),
+    }
     cloud.remoteExecutor = await cloud.spawnExecutor(
       cloud.remoteExecutorEnv,
       cloud.remoteExecutorLogPath
@@ -408,18 +451,12 @@ export async function createDesktopScenario({
     // Executor emits its first liveness heartbeat only after a successful
     // registration ACK, so observing a request alone cannot satisfy readiness.
     const readiness = await until(
-      () => ({
-        registration: cloudObservation.registrations.at(-1),
-        heartbeat: cloudObservation.heartbeats.at(-1),
-      }),
-      value =>
-        value.registration?.deviceId === CLOUD_DEVICE_ID &&
-        value.registration.runtimeInstanceId === original.runtime_instance_id &&
-        value.heartbeat?.deviceId === CLOUD_DEVICE_ID &&
-        value.heartbeat.at >= value.registration.at,
+      () => cloudRegistrationReadiness(cloudObservation, restart.baseline),
+      Boolean,
       'The cloudConfig-only Runtime did not heartbeat after its real registration ACK',
       workbenchReadyTimeoutMs
     )
+    restart.readiness = readiness
     assert.ok(cloudProxy.websockets.size > 0, 'The registered cloud Runtime has no real socket')
     const rows = await cloud.queryDatabase(
       'SELECT id, name AS device_id, JSON_CONTAINS_PATH(`json`, %s, %s) AS has_device_id, JSON_UNQUOTE(JSON_EXTRACT(`json`, %s)) AS socket_id, JSON_UNQUOTE(JSON_EXTRACT(`json`, %s)) AS runtime_instance_id FROM kinds WHERE user_id = %s AND namespace = %s AND kind = %s AND is_active = TRUE AND id = %s',
@@ -457,8 +494,122 @@ export async function createDesktopScenario({
     }
   }
 
+  async function verifyBuiltinRegistration(target) {
+    const registration = target.observation.registrations.at(-1)
+    assert.ok(registration, 'Cloud builtin installation requires an observed real registration')
+    const deadline = registration.at + MIN_RECONCILE_DELAY_MS
+    const progress = {
+      case: 'builtin-registration-last-state',
+      target: target.kind,
+      deviceRouteId: target.deviceRouteId,
+      persistedDeviceId: target.persistedDeviceId,
+      registration,
+      expectedCount: builtinNames.size,
+    }
+    evidence.push(progress)
+    const settled = await until(
+      async () => {
+        progress.at = Date.now()
+        progress.stage = 'waiting-registration-sync'
+        const request = target.observation.reconciliations.find(
+          value => value.trigger === 'registration' && value.at >= registration.at
+        )
+        progress.request = request ?? null
+        if (!request?.completedAt) return null
+        progress.stage = 'waiting-account-installs'
+        const account = (await pluginApi(cloud, '/plugins/installed')).items.filter(item =>
+          builtinNames.has(item.spec.source.pluginKey)
+        )
+        progress.accountCount = account.length
+        if (account.length !== builtinNames.size) return null
+        progress.stage = 'reading-runtime-and-receipts'
+        const manifest = JSON.parse(
+          await readFile(join(target.home, 'capabilities/manifest-v2.json'), 'utf8')
+        )
+        const runtimes = new Map(
+          Object.values(manifest.plugins ?? {}).map(plugin => [plugin.installed_plugin_id, plugin])
+        )
+        progress.runtimeInstalledIds = [...runtimes.keys()]
+        const ids = account.map(item => Number(item.metadata.labels.id))
+        const rows = await cloud.queryDatabase(
+          `SELECT installed_kind_id, state, desired_release_id, actual_release_id, error_code FROM plugin_device_installations WHERE user_id = %s AND device_id = %s AND installed_kind_id IN (${ids.map(() => '%s').join(',')})`,
+          [1, target.persistedDeviceId, ...ids]
+        )
+        const byId = new Map(rows.map(row => [Number(row.installed_kind_id), row]))
+        const plugins = account.map(item => {
+          const id = Number(item.metadata.labels.id)
+          const runtime = runtimes.get(id)
+          const listing = builtinListings.find(value => value.name === item.spec.source.pluginKey)
+          const persisted = byId.get(id)
+          const acknowledgement = acknowledgedPluginGeneration(target.observation, runtime, id, {
+            at: registration.at,
+            pluginSync: { generation: 0 },
+          })
+          return {
+            id,
+            runtime,
+            expectedChecksum: item.spec.packageRef?.checksum,
+            listing,
+            persisted,
+            acknowledgement,
+          }
+        })
+        progress.stage = 'waiting-installed-and-acknowledged'
+        progress.plugins = builtinRegistrationSnapshot(plugins)
+        return {
+          request,
+          plugins,
+          ready: plugins.every(
+            ({ runtime, expectedChecksum, listing, persisted, acknowledgement }) =>
+              runtime?.managed &&
+              runtime.version === listing.version &&
+              Boolean(expectedChecksum) &&
+              runtime.checksum === expectedChecksum &&
+              acknowledgement?.success === true &&
+              persisted?.state === 'installed' &&
+              persisted.desired_release_id === listing.latestReleaseId &&
+              persisted.actual_release_id === listing.latestReleaseId &&
+              !persisted.error_code
+          ),
+        }
+      },
+      value => value?.ready,
+      `${target.kind} registration did not install and acknowledge every official builtin`,
+      Math.min(workbenchReadyTimeoutMs, Math.max(1, deadline - Date.now()))
+    )
+    const builtin = target.observation.writes.find(
+      value =>
+        value.path === '/api/plugins/builtin/reconcile' &&
+        value.trigger === 'registration' &&
+        value.at >= registration.at
+    )
+    assert.ok(builtin, 'No automatic builtin reconciliation followed real cloud registration')
+    assert.ok(builtin.at <= settled.request.at, 'Account sync preceded builtin desired state')
+    assert.equal(settled.request.deviceId, target.deviceRouteId)
+    assert.ok(
+      settled.request.completedAt < deadline,
+      'Initial builtin installation waited for the production periodic timer'
+    )
+    evidence.push({
+      case: 'registration-installs-official-builtins-before-first-periodic-tick',
+      target: target.kind,
+      builtin,
+      request: settled.request,
+      plugins: settled.plugins,
+    })
+  }
+
   async function verifyRecovery(control) {
+    await verifyBuiltinRegistration({
+      kind: 'cloud-initial',
+      deviceRouteId: CLOUD_DEVICE_ID,
+      persistedDeviceId: CLOUD_DEVICE_ID,
+      home: dirname(cloud.remoteCodexHome),
+      observation: cloudObservation,
+    })
     const cloudTarget = await configOnlyCloudTarget()
+    builtinTarget = cloudTarget
+    await verifyBuiltinRegistration(cloudTarget)
     const local = await cloud.waitForConnectedAppDevice()
     const deviceRouteId = local.socket_device_id || local.execution_target_id
     assert.match(deviceRouteId, /^app-record-\d+$/, 'The App has no exact Runtime record route')
@@ -723,9 +874,34 @@ export async function createDesktopScenario({
 
   return {
     requiresCloudEnvironment: true,
-    backendEnv: objectStorage.backendEnv,
+    backendEnv: {
+      ...objectStorage.backendEnv,
+      BUILTIN_CLOUD_PLUGINS_DIR: builtinResources,
+    },
     appEnvironment,
-    async prepareCloud({ backendUrl }) {
+    async prepareCloud({ backendUrl, authToken }) {
+      const source = { backendUrl, authToken }
+      builtinListings = await until(
+        async () =>
+          (await pluginApi(source, '/plugins/marketplace')).items.filter(
+            item =>
+              builtinNames.has(item.name) &&
+              item.ownerUserId === 0 &&
+              item.manifest?.weworkBuiltin === true &&
+              item.latestReleaseId > 0
+          ),
+        items => items.length === builtinNames.size,
+        'The real Backend publisher did not make every official builtin release ready',
+        workbenchReadyTimeoutMs
+      )
+      const installed = (await pluginApi(source, '/plugins/installed')).items.filter(item =>
+        builtinNames.has(item.spec.source.pluginKey)
+      )
+      assert.equal(installed.length, 0, 'Builtin account installs existed before the first Runtime')
+      evidence.push({
+        case: 'official-builtins-published-before-first-device',
+        plugins: builtinListings,
+      })
       proxy = await new TransportFaultProxy(backendUrl).start()
       observation = observePluginSyncTransport(proxy, {
         holdCapability: payload =>
@@ -750,12 +926,28 @@ export async function createDesktopScenario({
       appEnvironment.WEWORK_BACKEND_URL = proxy.url
       appEnvironment.WEWORK_SOCKET_URL = proxy.url
     },
+    prepareRemoteEnvironment({ appEnvironment: remoteEnvironment }) {
+      remoteEnvironment.WEGENT_BACKEND_URL = cloudProxy.url
+      remoteEnvironment.WEGENT_SOCKET_URL = cloudProxy.url
+      Object.assign(remoteEnvironment, RECONCILE_ENV)
+    },
     setCloudEnvironment(value) {
       cloud = value
     },
     async verify(control) {
       try {
         await verifyRecovery(control)
+        await verifyBuiltinLifecycle({
+          cloud,
+          target: builtinTarget,
+          resources: builtinResources,
+          listings: builtinListings,
+          desktopObservation: observation,
+          resultDir,
+          evidence,
+          timeoutMs: workbenchReadyTimeoutMs,
+          registrationWindowMs: MIN_RECONCILE_DELAY_MS,
+        })
       } finally {
         await writeFile(
           join(resultDir, 'plugin-periodic-reconcile-evidence.json'),

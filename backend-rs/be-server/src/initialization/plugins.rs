@@ -227,3 +227,148 @@ pub(super) async fn apply(mysql: &MysqlService) -> Result<()> {
     }
     Ok(())
 }
+
+/// Cloud defaults use modern PluginRelease rows, separately from legacy application connectors.
+#[tracing::instrument(skip(mysql))]
+pub(super) async fn publish_cloud_builtins(mysql: &MysqlService) -> Result<()> {
+    let root = crate::config::env_or_dotenv("BUILTIN_CLOUD_PLUGINS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::initialization::resource_directory().join("bundled-plugins"));
+    publish_cloud_builtins_at(mysql, &root).await.map(|_| ())
+}
+
+async fn publish_cloud_builtins_at(mysql: &MysqlService, root: &Path) -> Result<(usize, usize)> {
+    if !root.is_dir() {
+        tracing::info!(path = %root.display(), "cloud built-in plugin resources are not staged");
+        return Ok((0, 0));
+    }
+    let build: Value = serde_json::from_slice(&std::fs::read(root.join("build.json"))?)?;
+    let revision = build["sourceRevision"].as_str().unwrap_or_default();
+    let sources: std::collections::BTreeMap<_, _> = build["plugins"]
+        .as_array()
+        .context("cloud built-in build index is missing")?
+        .iter()
+        .filter_map(|entry| Some((entry["name"].as_str()?, entry["sourceHash"].as_str()?)))
+        .collect();
+    #[derive(FromMysqlRow)]
+    struct Published {
+        slug: String,
+        source_hash: Option<String>,
+    }
+    let names = wegent_plugin_runtime::builtin_plugin_names();
+    let placeholders = vec!["?"; names.len()].join(",");
+    let rows: Vec<Published> = mysql.fetch_all(format!(
+        "SELECT p.slug, CAST(JSON_UNQUOTE(JSON_EXTRACT(r.scan_report_json, '$.provenance.sourceHash')) AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_general_ci AS source_hash FROM plugins p JOIN plugin_releases r ON r.id=p.latest_release_id WHERE p.catalog_namespace='wework-official' AND p.owner_user_id=0 AND p.slug IN ({placeholders}) AND r.status='ready' AND r.scan_status='passed'"
+    ), names.iter().cloned().collect::<Vec<_>>()).await?;
+    let published: std::collections::BTreeMap<_, _> = rows
+        .into_iter()
+        .map(|row| (row.slug, row.source_hash))
+        .collect();
+    let mut prepared_count = 0;
+    let mut skipped_count = 0;
+    for name in wegent_plugin_runtime::builtin_plugin_names() {
+        let Some(source_hash) = sources
+            .get(name.as_str())
+            .filter(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        else {
+            tracing::error!(plugin = %name, "cloud built-in source hash is missing or invalid");
+            continue;
+        };
+        if published.get(name).and_then(Option::as_deref) == Some(*source_hash) {
+            skipped_count += 1;
+            continue;
+        }
+        prepared_count += 1;
+        let directory = root.join("wework-personal/plugins").join(name);
+        let package_name = name.clone();
+        let result = async {
+            let prepared = tokio::task::spawn_blocking(move || {
+                let parsed = load(&directory, &package_name)?;
+                wegent_plugin_catalog::prepare_bundled_official(parsed.bytes)
+                    .map_err(|error| anyhow::anyhow!("{error:?}"))
+            })
+            .await??;
+            wegent_plugin_catalog::publish_bundled_official(
+                mysql,
+                name,
+                prepared,
+                revision,
+                source_hash,
+            )
+            .await
+            .map_err(|error| anyhow::anyhow!("{error:?}"))
+        }
+        .await;
+        if let Err(error) = result {
+            tracing::error!(plugin = %name, %error, "cloud built-in publication failed; retaining the published release");
+        }
+    }
+    tracing::info!(
+        prepared_count,
+        skipped_count,
+        "cloud built-in publication pass completed"
+    );
+    Ok((prepared_count, skipped_count))
+}
+
+#[cfg(test)]
+mod cloud_tests {
+    use super::*;
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+
+    #[tokio::test]
+    async fn warm_cloud_publication_skips_package_io_and_uses_one_catalog_read() {
+        let names = wegent_plugin_runtime::builtin_plugin_names();
+        let hash = "a".repeat(64);
+        let fixture = MysqlRows::start_results(move |sql| {
+            assert!(sql.contains("p.slug IN ("));
+            let rows = names
+                .iter()
+                .map(|name| {
+                    vec![
+                        ("slug", Cell::Text(name.clone())),
+                        ("source_hash", Cell::Text("a".repeat(64))),
+                    ]
+                })
+                .collect();
+            (
+                vec![
+                    ("slug", Cell::Text(String::new())),
+                    ("source_hash", Cell::Text(String::new())),
+                ],
+                rows,
+            )
+        })
+        .await;
+        let root = std::env::temp_dir().join(format!(
+            "wegent-cloud-publication-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut index = json!({"sourceRevision":"fixture", "plugins":names.iter().map(|name| json!({"name":name,"sourceHash":hash})).collect::<Vec<_>>()});
+        std::fs::write(root.join("build.json"), serde_json::to_vec(&index).unwrap()).unwrap();
+        // No plugin directory exists: a warm pass must not attempt package preparation.
+        assert_eq!(
+            publish_cloud_builtins_at(&fixture.mysql, &root)
+                .await
+                .unwrap(),
+            (0, names.len())
+        );
+        assert_eq!(fixture.queries().len(), 1);
+        index["plugins"][0]["sourceHash"] = json!("b".repeat(64));
+        std::fs::write(root.join("build.json"), serde_json::to_vec(&index).unwrap()).unwrap();
+        // A damaged changed package is isolated while unchanged packages still skip preparation.
+        assert_eq!(
+            publish_cloud_builtins_at(&fixture.mysql, &root)
+                .await
+                .unwrap(),
+            (1, names.len() - 1)
+        );
+        assert_eq!(fixture.queries().len(), 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

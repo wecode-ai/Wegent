@@ -14,8 +14,13 @@ from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
 from app.models.user import User
-from app.schemas.device import DeviceCapabilitySyncResponse, DeviceCapabilitySyncResult
+from app.schemas.device import (
+    DeviceCapabilitySyncResponse,
+    DeviceCapabilitySyncResult,
+    DeviceType,
+)
 from app.services.device.plugin_sync_protocol import load_versioned_plugin_payload
+from app.services.device.plugin_targets import project_plugin_installs
 from shared.telemetry.decorators import trace_async
 
 if TYPE_CHECKING:
@@ -34,13 +39,18 @@ def build_plugin_delta(
     user_id: int,
     device_id: str,
     installed_plugin_ids: list[int],
+    device_type: DeviceType | None = None,
 ) -> dict[str, Any]:
     plugins = service._load_installed_plugins(
-        db, user_id=user_id, device_id=device_id, only_ids=installed_plugin_ids
+        db,
+        user_id=user_id,
+        device_id=device_id,
+        only_ids=installed_plugin_ids,
+        device_type=device_type,
     )
     present = {item["installed_plugin_id"] for item in plugins}
     removed = []
-    for installed in (
+    installed_rows = (
         db.query(Kind)
         .filter(
             Kind.user_id == user_id,
@@ -49,6 +59,13 @@ def build_plugin_delta(
             Kind.id.in_(installed_plugin_ids),
         )
         .all()
+    )
+    for installed in project_plugin_installs(
+        db,
+        user_id=user_id,
+        device_id=device_id,
+        installed_rows=installed_rows,
+        device_type=device_type,
     ):
         if installed.id in present:
             continue
@@ -77,9 +94,13 @@ async def sync_plugin_change(
     device_id: str,
     installed_plugin_ids: list[int],
     versioned: bool | None = None,
+    device_type: DeviceType | None = None,
 ) -> DeviceCapabilitySyncResult:
+    device_types = {device_id: device_type} if device_type is not None else {}
     if versioned is None:
-        versioned = await service.supports_plugin_delta(user_id, device_id)
+        versioned = await service.supports_plugin_delta(
+            user_id, device_id, device_types=device_types
+        )
     if not versioned:
         return await service.sync_current_device_capabilities(
             user_id=user_id, device_id=device_id
@@ -96,6 +117,7 @@ async def sync_plugin_change(
                 user_id=user_id,
                 device_id=device_id,
                 installed_plugin_ids=installed_plugin_ids,
+                device_type=device_types.get(device_id),
             ),
         )
 
@@ -117,6 +139,7 @@ async def sync_selected_capabilities(
     installed_plugin_ids: list[int],
     installed_mcp_ids: list[int],
     mode: str,
+    device_type: DeviceType | None = None,
 ) -> DeviceCapabilitySyncResponse:
     """Keep the selected-capability API from bypassing plugin ordering fences."""
     if mode == "replace":
@@ -135,6 +158,7 @@ async def sync_selected_capabilities(
                 user_id=user_id,
                 device_id=device_id,
                 only_ids=installed_plugin_ids,
+                device_type=device_type,
             )
             return selected
 
@@ -153,6 +177,11 @@ async def sync_selected_capabilities(
             user_id=user_id,
             device_id=device_id,
             installed_plugin_ids=installed_plugin_ids,
+            **(
+                {"versioned": True, "device_type": device_type}
+                if device_type is not None
+                else {}
+            ),
         )
         if payload.get("skills") or payload.get("mcps"):
             independent = await service.sync_device_payload(

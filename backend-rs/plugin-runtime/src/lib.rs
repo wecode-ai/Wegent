@@ -31,8 +31,9 @@ pub mod test_support;
 
 pub use plugins_installed::removal_sync::has_pending_removals;
 pub use plugins_installed::{
-    CapabilityDispatch, DispatchOutcome, PluginPreparation, prepare_plugins_for_registered_device,
-    record_registration_sync_result, sync_registration_capabilities,
+    CapabilityDispatch, DispatchOutcome, PluginPreparation, builtin_plugin_names,
+    prepare_plugins_for_registered_device, record_registration_sync_result,
+    sync_registration_capabilities,
 };
 
 #[derive(Clone)]

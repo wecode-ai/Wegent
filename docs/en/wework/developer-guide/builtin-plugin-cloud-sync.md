@@ -1,0 +1,43 @@
+---
+sidebar_position: 31
+---
+
+# Delivering built-in plugins to cloud devices
+
+The bundled marketplace declaration is the single source of default plugin names. Desktop uses bundled resources; cloud devices use platform-owned `wework-official` releases built from the same sources. Publication, account installation intent, and device installation receipts remain separate.
+
+## Publication and deployment
+
+Backend and standalone images run `scripts/stage-cloud-builtin-plugins.mjs`. It reuses resource materialization to include documentation references, nested plugins, and shared settings in `init_data/bundled-plugins`. Packages contain public defaults, without user configuration, credentials, or desktop native binaries.
+
+For local development, run `node scripts/stage-cloud-builtin-plugins.mjs`. `BUILTIN_CLOUD_PLUGINS_DIR` selects an isolated staged directory. The build index records the source revision and each plugin's content fingerprint. After startup, a background pass checks the official catalog. Unchanged packages skip file loading and scanning. Changed packages are prepared and scanned on blocking workers, then published through the existing immutable release transaction. Individual failures retain published versions and do not block backend availability.
+
+Change the plugin manifest version whenever package content changes. The publisher rejects different content under an existing version. Publication logs expose `prepared_count` and `skipped_count` for cold and warm verification. Image builds can supply `WEWORK_SOURCE_SHA` for exact source provenance.
+
+## Automatic installation and updates
+
+After successful registration and on the existing approximately 10–12 minute reconciliation cycle, cloud and remote Runtimes call `POST /api/plugins/builtin/reconcile`, then reuse device synchronization. Requests carry the registration ACK's `device_record_id` and route identity. The backend verifies the account, Device primary key, kind, namespace, route, and persisted device type. Existing Runtime authentication validates the credential; client-declared device types are not trusted.
+
+Only exact official built-ins qualify: platform ownership, official namespace, and a name from the default marketplace declaration. Missing historical account installations are created. Inactive or uninstalled records preserve the user's opt-out. Only active installations with `updatePolicy=auto` advance versions, preserving `enabled`, component state, and other settings. Manual update choices remain unchanged. Existing write leases and revision fences coordinate concurrent devices.
+
+The server records `spec.sourcePayload.builtinCloud=true`. These installations are projected only to cloud/remote devices, including complete snapshots, deltas, registration preparation, local pull, and removal queues. Desktop bundled resources and cloud releases are associated by official identity to avoid duplicate loading and cards. User-created plugins with the same name remain independent.
+
+## Capabilities, configuration, and verification
+
+Download, verification, preparation, activation, and ACK reuse the general plugin installer. Actual versions advance only after device confirmation; running work uses existing safe activation boundaries. Built-in coordination failures do not block registration, heartbeats, or ordinary account synchronization.
+
+Package delivery does not copy desktop credentials or supply desktop host capabilities. Image and search configuration is authorized and materialized on the target device; existing task identity injection remains in use. Documentation and project-space skills use the current task's resources and permissions. Runtime, app-builder, and plugin-developer operations that depend on the desktop browser, Host, or Core DSH still require those capabilities.
+
+Protocol and transaction coverage includes idempotency, concurrency, uninstall, disable, manual updates, and device projections.
+
+## CI acceptance coverage
+
+The existing `plugin-periodic-reconcile` checkpoint reuses its CI shard. After retaining the missed-notification recovery and reconciliation-interval assertions, it checks these built-in plugin behaviors:
+
+- First installation: wait for all seven official releases to become ready and confirm that the account has no matching installations, then verify that the Runtime's first registration automatically installs all seven plugins.
+- Official upgrades: clone plugin sources only into the test output directory, increase manifest versions, and publish them through the official CLI. The cloud Runtime's `registration` flow after reconnect triggers the upgrade automatically, before the first test reconciliation deadline.
+- Idempotency and deduplication: publishing identical bytes reuses the same release. Repeated coordination before and after the upgrade preserves account installation IDs and active disk keys, with one active installation per official plugin. Retained historical version caches are not duplicate active installations.
+- User choices: a disabled plugin remains disabled after an automatic version upgrade; a `manual` installation retains its original release; an uninstalled plugin retains its inactive/uninstalled record across new releases, reconnect, and subsequent repeated coordination.
+- Real receipts: correlate the Device primary key and route from the registration ACK, then match successful Socket ACKs, on-disk versions and checksums, and persisted desired and actual releases. Explicit repeated coordination requests check idempotency; they do not replace the automatic upgrade entry point.
+
+In local E2E, the cloud/remote roles are real Runtime processes on the test machine, using the real backend, object storage, and database. This scope does not constitute validation on production cloud VMs. The scenario is `wework/e2e/desktop/scenarios/plugin-periodic-reconcile.scenario.mjs`; lifecycle checks share that checkpoint without a separate CI suite. Ordinary local E2E and `ai:verify` execution follows the repository's explicit-request policy.

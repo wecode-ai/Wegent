@@ -154,7 +154,20 @@ where
     let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")
         .expect("set WEGENT_TEST_MYSQL_ADDRESS to the disposable fixture");
     assert!(address.starts_with("127.0.0.1:"), "use a loopback fixture");
-    let url = |name: &str| format!("mysql://root@{address}/{name}?ssl-mode=disabled");
+    let admin_url = std::env::var("WEGENT_TEST_MYSQL_ADMIN_URL")
+        .unwrap_or_else(|_| format!("mysql://root@{address}/mysql?ssl-mode=disabled"));
+    assert!(
+        admin_url
+            .rsplit('@')
+            .next()
+            .is_some_and(|target| target.starts_with(&format!("{address}/"))),
+        "admin credentials must use the same isolated loopback fixture"
+    );
+    let base = admin_url
+        .rsplit_once('/')
+        .expect("MySQL fixture URL has a database")
+        .0;
+    let url = |name: &str| format!("{base}/{name}?ssl-mode=disabled");
     let admin = MysqlService::connect(&url("mysql")).await.unwrap();
     let name = unique_database_name("installed_list");
     admin

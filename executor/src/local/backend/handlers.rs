@@ -28,6 +28,7 @@ where
         let connection_status = Arc::clone(&self.connection_status);
         let connection_epoch = Arc::clone(&self.connection_epoch);
         let device_route_id = Arc::clone(&self.device_route_id);
+        let device_record_id = Arc::clone(&self.device_record_id);
         Arc::new(move || {
             {
                 let mut epoch = connection_epoch.lock().expect("connection epoch lock");
@@ -35,6 +36,9 @@ where
                 connection_status.store(false, Ordering::Release);
                 if let Ok(mut route_id) = device_route_id.lock() {
                     *route_id = None;
+                }
+                if let Ok(mut record_id) = device_record_id.lock() {
+                    *record_id = None;
                 }
             }
             write_executor_log_line("local backend connection closed; reconnect requested");

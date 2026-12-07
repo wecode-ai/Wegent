@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, test } from 'vitest'
 
 import { materializeBundledPluginResources } from './lib/bundled-plugin-resources.mjs'
+import { stageCloudBuiltinPlugins } from '../../scripts/stage-cloud-builtin-plugins.mjs'
 
 let fixtureRoot
 
@@ -16,6 +17,38 @@ afterEach(async () => {
 })
 
 describe('bundled plugin resources', () => {
+  test('stages complete portable cloud releases from the default marketplace', async () => {
+    fixtureRoot = await mkdtemp(join(tmpdir(), 'wework-cloud-builtin-resources-'))
+    const workspaceRoot = fileURLToPath(new URL('../../', import.meta.url))
+    await stageCloudBuiltinPlugins(workspaceRoot, fixtureRoot)
+    const root = join(fixtureRoot, 'wework-personal')
+    const catalog = JSON.parse(
+      await readFile(join(root, '.agents/plugins/marketplace.json'), 'utf8')
+    )
+    for (const entry of catalog.plugins) {
+      if (entry.policy?.installation !== 'INSTALLED_BY_DEFAULT') continue
+      const manifest = JSON.parse(
+        await readFile(join(root, 'plugins', entry.name, '.codex-plugin/plugin.json'), 'utf8')
+      )
+      expect(manifest).toMatchObject({ name: entry.name, weworkBuiltin: true })
+    }
+    await expect(
+      readFile(
+        join(root, 'plugins/wework-docs/skills/wework-docs/references/zh/plugins-and-skills.md'),
+        'utf8'
+      )
+    ).resolves.toContain('插件')
+    await expect(
+      readFile(
+        join(root, 'plugins/wework-plugin-developer/skills/develop-wework-plugin/SKILL.md'),
+        'utf8'
+      )
+    ).resolves.toContain('Wework')
+    await expect(
+      readFile(join(root, 'plugins/wework-image-generation-builtin/.mcp.json'), 'utf8')
+    ).resolves.toContain('node')
+    expect(await readdir(fixtureRoot)).not.toContain('bin')
+  })
   test('keeps the Wework Space release identity consistent across harnesses', async () => {
     const marketplaceRoot = fileURLToPath(
       new URL('../resources/bundled-plugins/wework-personal/', import.meta.url)

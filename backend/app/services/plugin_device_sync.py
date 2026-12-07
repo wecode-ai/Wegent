@@ -332,7 +332,9 @@ async def sync_plugin_to_other_devices_after_change(
 def _needs_device_install(
     db: Session, *, user_id: int, device_id: str, installed_id: int, manual_retry: bool
 ) -> bool:
-    device_row = plugin_device_rows(db, user_id, device_id).get(installed_id)
+    device_row = plugin_device_rows(
+        db, user_id, device_id, installed_ids=[installed_id]
+    ).get(installed_id)
     installed = db.get(Kind, installed_id)
     release_id = installed.json.get("spec", {}).get("releaseId") if installed else None
     if (
@@ -610,7 +612,9 @@ def _required_sync_failed(
     if device_id and (not required_result or not required_result.success):
         return True
     if device_id and installed_id is not None:
-        row = plugin_device_rows(db, user_id, device_id).get(installed_id)
+        row = plugin_device_rows(
+            db, user_id, device_id, installed_ids=[installed_id]
+        ).get(installed_id)
         installed = db.get(Kind, installed_id)
         release_id = (
             installed.json.get("spec", {}).get("releaseId") if installed else None

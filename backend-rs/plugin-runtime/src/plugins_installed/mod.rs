@@ -15,6 +15,8 @@
 
 pub mod auth;
 mod auto_update;
+mod builtin_cloud;
+pub use builtin_cloud::builtin_plugin_names;
 mod catalog_reconcile;
 mod catalog_write;
 mod desired_capabilities;
@@ -24,6 +26,7 @@ mod item;
 mod list;
 #[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(test)]
 pub use list::enrich_installed_list;
 pub(crate) mod local_sync;
 

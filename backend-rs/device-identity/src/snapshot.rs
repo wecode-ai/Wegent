@@ -29,6 +29,7 @@ struct SnapshotDeviceRow {
 pub struct DeviceIdentitySnapshot {
     devices_by_user: HashMap<i64, Vec<DeviceKindRow>>,
     identities: HashMap<(i64, String), String>,
+    cloud_targets: HashMap<(i64, String), bool>,
 }
 
 impl DeviceIdentitySnapshot {
@@ -84,15 +85,30 @@ impl DeviceIdentitySnapshot {
         let rows: Vec<SnapshotDeviceRow> = mysql.fetch_all(sql, arguments).await?;
         let mut snapshot = Self::default();
         for row in rows {
+            let device = DeviceKindRow {
+                id: row.id,
+                name: row.name,
+                json: row.json,
+            };
+            let is_cloud = matches!(
+                device.json["spec"]["deviceType"].as_str(),
+                Some("cloud" | "remote")
+            );
+            let targets = std::iter::once(canonical_device_id(&device)).chain(
+                super::identity_from_device(&device).map(|identity| identity.runtime_device_id),
+            );
+            for target in targets {
+                snapshot
+                    .cloud_targets
+                    .entry((row.user_id, target))
+                    .and_modify(|existing| *existing &= is_cloud)
+                    .or_insert(is_cloud);
+            }
             snapshot
                 .devices_by_user
                 .entry(row.user_id)
                 .or_default()
-                .push(DeviceKindRow {
-                    id: row.id,
-                    name: row.name,
-                    json: row.json,
-                });
+                .push(device);
         }
         Ok(snapshot)
     }
@@ -117,5 +133,14 @@ impl DeviceIdentitySnapshot {
 
     pub fn device_count(&self) -> usize {
         self.devices_by_user.values().map(Vec::len).sum()
+    }
+
+    /// Reuse the resolved target and its already loaded Device document.
+    pub fn is_cloud(&mut self, user_id: i64, device_id: &str) -> bool {
+        let canonical = self.resolve(user_id, device_id);
+        self.cloud_targets
+            .get(&(user_id, canonical))
+            .copied()
+            .unwrap_or(false)
     }
 }

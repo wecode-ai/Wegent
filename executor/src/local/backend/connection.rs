@@ -7,7 +7,10 @@ use futures_util::{
     FutureExt,
 };
 
-use super::{client::reconcile_account_plugins, *};
+use super::{
+    client::{reconcile_device_plugins, PluginReconcileTrigger},
+    *,
+};
 
 pub(super) mod retry;
 use retry::{RetryBackoff, AUTHENTICATION_RETRY_PREFIX};
@@ -116,6 +119,9 @@ where
         if let Ok(mut route_id) = self.device_route_id.lock() {
             *route_id = None;
         }
+        if let Ok(mut record_id) = self.device_record_id.lock() {
+            *record_id = None;
+        }
         let epoch = *self.connection_epoch.lock().expect("connection epoch lock");
         self.client.connect().await?;
         match self
@@ -123,18 +129,21 @@ where
             .register_device(self.client.config.registration_timeout)
             .await
         {
-            Ok(Some(route_id)) => {
+            Ok(Some(registration)) => {
                 if let Some(handler) = &self.session_handler {
                     handler
                         .lock()
                         .expect("session handler lock")
                         .prepare_terminal_reconnect();
                 }
-                if let Err(error) = self.publish_registered_connection(epoch, route_id) {
+                if let Err(error) = self.publish_registered_connection(epoch, registration) {
                     let _ = self.client.disconnect().await;
                     return Err(error);
                 }
                 self.trigger_runtime_work_poll();
+                if matches!(self.client.config.device_type.as_str(), "cloud" | "remote") {
+                    self.trigger_plugin_reconcile(PluginReconcileTrigger::Registration);
+                }
                 Ok(())
             }
             Ok(None) => {
@@ -148,19 +157,66 @@ where
         }
     }
 
+    pub(super) fn trigger_plugin_reconcile(&self, trigger: PluginReconcileTrigger) {
+        // Reconnects and periodic ticks share one bounded request sequence.
+        let Ok(guard) = Arc::clone(&self.plugin_reconcile_lock).try_lock_owned() else {
+            return;
+        };
+        let config = Arc::clone(&self.client.config);
+        let device_record_id = self.device_record_id.lock().ok().and_then(|slot| *slot);
+        let device_id = self
+            .device_route_id
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| config.device_id.clone());
+        // The backend may answer over this same socket while reconciling.
+        // Keep registration, heartbeats and task admission independent of it.
+        let mut task = self
+            .plugin_reconcile_task
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *task = Some(tokio::spawn(async move {
+            let _guard = guard;
+            if let Err(error) =
+                reconcile_device_plugins(&config, &device_id, device_record_id, trigger).await
+            {
+                write_executor_error_line(&format_executor_log(
+                    "plugin reconcile fallback failed",
+                    &[("error", error)],
+                ));
+            }
+        }));
+    }
+
     /// Publish readiness atomically with respect to connection-close notifications.
     fn publish_registered_connection(
         &self,
         registered_epoch: u64,
-        route_id: String,
+        registration: RegisteredDevice,
     ) -> Result<(), String> {
         let epoch = self.connection_epoch.lock().expect("connection epoch lock");
         if *epoch != registered_epoch {
             return Err("local backend connection closed during registration".to_owned());
         }
         if let Ok(mut slot) = self.device_route_id.lock() {
-            *slot = (!route_id.is_empty()).then_some(route_id);
+            *slot = (!registration.route_id.is_empty()).then_some(registration.route_id);
         }
+        if let Ok(mut slot) = self.device_record_id.lock() {
+            *slot = registration.record_id;
+        }
+        log_executor_event(
+            "local backend device record registered",
+            &[(
+                "device_record_id",
+                registration
+                    .record_id
+                    .map(|id| id.to_string())
+                    .unwrap_or_default(),
+            )],
+        );
         self.connection_status.store(true, Ordering::Release);
         crate::plugin_account_auth::broker::request_reconcile(None);
         self.connector_sync_trigger.notify_one();
@@ -228,28 +284,7 @@ where
                 continue;
             }
             if matches!(tick, RunnerTick::PluginReconcile) {
-                // Fire-and-forget: the backend answers over this same socket
-                // while it reconciles, so the heartbeat loop must not await it.
-                let backend_url = self.client.config.backend_url.clone();
-                let auth_token = self.client.config.auth_token.clone();
-                let device_id = self
-                    .device_route_id
-                    .lock()
-                    .ok()
-                    .and_then(|slot| slot.clone())
-                    .map(|value| value.trim().to_owned())
-                    .filter(|value| !value.is_empty())
-                    .unwrap_or_else(|| self.client.config.device_id.clone());
-                tokio::spawn(async move {
-                    if let Err(error) =
-                        reconcile_account_plugins(&backend_url, &auth_token, &device_id).await
-                    {
-                        write_executor_error_line(&format_executor_log(
-                            "plugin reconcile fallback failed",
-                            &[("error", error)],
-                        ));
-                    }
-                });
+                self.trigger_plugin_reconcile(PluginReconcileTrigger::Periodic);
                 next_plugin_reconcile_at = Instant::now()
                     + plugin_reconcile_delay(&self.client.config.runtime_instance_id);
                 continue;

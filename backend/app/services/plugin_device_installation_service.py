@@ -19,9 +19,15 @@ from app.schemas.device import (
     DeviceCapabilityItemResult,
     DeviceCapabilitySyncResponse,
     DeviceCapabilitySyncResult,
+    DeviceType,
 )
 from app.schemas.installed_plugin import PluginDeviceReportItem
 from app.services.device.plugin_sync_protocol import lock_plugin_sync_state
+from app.services.device.plugin_targets import (
+    builtin_cloud_target_ids,
+    is_builtin_cloud_install,
+    project_plugin_installs,
+)
 from app.services.device_service import device_service
 from app.services.plugin_device_identity import (
     plugin_device_id,
@@ -119,6 +125,14 @@ class PluginDeviceInstallationService:
         if current_release_id != desired_release_id:
             db.commit()
             return
+        if is_builtin_cloud_install(installed):
+            eligible = builtin_cloud_target_ids(
+                db, user_id=user_id, device_ids=device_ids
+            )
+            device_ids = [target for target in device_ids if target in eligible]
+            if not device_ids:
+                db.commit()
+                return
         reconcile_plugin_device_rows(db, user_id, installed_ids=[installed_kind_id])
         reconciled = time.monotonic()
         seen_device_ids: set[str] = set()
@@ -675,16 +689,25 @@ class PluginDeviceInstallationService:
         user_id: int,
         device_id: str,
         manual_retry: bool = False,
+        device_type: DeviceType | None = None,
     ) -> int:
         """Ensure account desired plugins are pending on one device until synced.
 
         Creates missing rows and retries failed updates until their per-release
         circuit breaker opens. Manual retries reset that breaker.
         """
-        scopes = [item.id for item in self._desired_installs(db, user_id)]
+        installs = project_plugin_installs(
+            db,
+            user_id=user_id,
+            device_id=device_id,
+            installed_rows=self._desired_installs(db, user_id),
+            device_type=device_type,
+        )
+        scopes = [item.id for item in installs]
         if not scopes:
             db.commit()
             return 0
+        builtin_cloud_allowed = any(is_builtin_cloud_install(item) for item in installs)
         # A blocked device row must not hold the lease for a different plugin.
         return sum(
             self.ensure_plugin_pending_for_device(
@@ -693,6 +716,7 @@ class PluginDeviceInstallationService:
                 device_id=device_id,
                 installed_kind_id=installed_id,
                 manual_retry=manual_retry,
+                builtin_cloud_allowed=builtin_cloud_allowed,
             )
             for installed_id in scopes
         )
@@ -705,6 +729,7 @@ class PluginDeviceInstallationService:
         device_id: str,
         installed_kind_id: int,
         manual_retry: bool = False,
+        builtin_cloud_allowed: bool | None = None,
     ) -> int:
         """Prepare one plugin device row without changing unrelated plugins."""
         scope = [installed_kind_id]
@@ -712,6 +737,15 @@ class PluginDeviceInstallationService:
         reconcile_plugin_device_rows(db, user_id, installed_ids=scope)
         normalized_device_id = plugin_device_id(db, user_id, device_id)
         installs = self._desired_installs(db, user_id, installed_ids=scope)
+        if builtin_cloud_allowed is None:
+            installs = project_plugin_installs(
+                db,
+                user_id=user_id,
+                device_id=device_id,
+                installed_rows=installs,
+            )
+        elif not builtin_cloud_allowed:
+            installs = [item for item in installs if not is_builtin_cloud_install(item)]
         if not normalized_device_id or not installs:
             db.commit()
             return 0

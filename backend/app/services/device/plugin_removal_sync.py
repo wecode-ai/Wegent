@@ -12,10 +12,12 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db_session
 from app.models.kind import Kind
 from app.models.plugin_marketplace import PluginDeviceInstallation
-from app.schemas.device import DeviceCapabilitySyncResult
+from app.schemas.device import DeviceCapabilitySyncResult, DeviceType
 from app.services.device.capability_sync_service import device_capability_sync_service
+from app.services.device.identity import device_kind_type
 from app.services.device.plugin_sync_io import limit_plugin_sync_io, run_plugin_sync_db
 from app.services.device.plugin_sync_protocol import supports_plugin_sync_v2
+from app.services.device.plugin_targets import is_builtin_cloud_install
 from app.services.device.runtime_route import (
     RuntimeRouteError,
     runtime_device_route_id,
@@ -72,6 +74,11 @@ def prepare_plugin_removal(db: Session, user_id: int, installed_id: int) -> None
         .all()
     }
     for device in devices:
+        if is_builtin_cloud_install(installed) and device_kind_type(device) not in {
+            DeviceType.CLOUD,
+            DeviceType.REMOTE,
+        }:
+            continue
         target = plugin_device_id(db, user_id, runtime_device_route_id(device))
         if target and target not in existing:
             db.add(
@@ -196,6 +203,7 @@ async def _sync_device_once(user_id: int, device_id: str) -> None:
                 device_id=device_id,
                 installed_plugin_ids=list(removals),
                 versioned=True,
+                device_type=route.device_type,
             )
             revisions = removals
         else:
@@ -204,6 +212,7 @@ async def _sync_device_once(user_id: int, device_id: str) -> None:
                     user_id=user_id,
                     device_id=device_id,
                     versioned=False,
+                    device_type=route.device_type,
                     capture_plugin_revisions=partial(
                         _legacy_receipt_revisions, user_id=user_id, device_id=device_id
                     ),

@@ -9,23 +9,63 @@ import {
   settleReconcileBaselines,
   settleRetainedPluginBaseline,
 } from '../e2e/desktop/scenarios/plugin-periodic-reconcile.scenario.mjs'
+import {
+  assertBuiltinLifecycleSnapshot,
+  cloudRegistrationReadiness,
+} from '../e2e/desktop/scenarios/plugin-periodic-reconcile-builtins.mjs'
+
+test('requires the restarted cloud registration ACK and a heartbeat from that connection', () => {
+  const baseline = {
+    registrationCount: 1,
+    heartbeatCount: 1,
+    spawnedAt: 100,
+    deviceId: 'cloud-runtime',
+    runtimeInstanceId: 'persistent-instance',
+    deviceRecordId: 76,
+  }
+  const previous = {
+    at: 10,
+    acknowledgedAt: 11,
+    deviceId: baseline.deviceId,
+    runtimeInstanceId: baseline.runtimeInstanceId,
+    deviceRecordId: baseline.deviceRecordId,
+  }
+  const observation = {
+    registrations: [previous],
+    heartbeats: [{ at: 90, deviceId: baseline.deviceId }],
+  }
+  expect(cloudRegistrationReadiness(observation, baseline)).toBeNull()
+  const registration = { ...previous, at: 110, acknowledgedAt: undefined }
+  observation.registrations.push(registration)
+  expect(cloudRegistrationReadiness(observation, baseline)).toBeNull()
+  observation.heartbeats.push({ at: 115, deviceId: baseline.deviceId })
+  expect(cloudRegistrationReadiness(observation, baseline)).toBeNull()
+  registration.acknowledgedAt = 120
+  expect(cloudRegistrationReadiness(observation, baseline)).toBeNull()
+  const heartbeat = { at: 121, deviceId: baseline.deviceId }
+  observation.heartbeats.push(heartbeat)
+  expect(cloudRegistrationReadiness(observation, baseline)).toEqual({ registration, heartbeat })
+  registration.deviceRecordId = 77
+  expect(cloudRegistrationReadiness(observation, baseline)).toBeNull()
+})
 
 test('measures periodic scheduling from registration despite variable request latency', () => {
   const registeredAt = 1_795_007_158_095
   const reconciliations = [
-    { at: 1_795_007_248_258, reconcile: true },
-    { at: 1_795_007_338_152, reconcile: true },
+    { at: 1_795_007_248_258, reconcile: true, trigger: 'periodic' },
+    { at: 1_795_007_338_152, reconcile: true, trigger: 'periodic' },
   ]
-  expect(reconciliations[1].at - reconciliations[0].at).toBe(89_894)
-  expect(assertReconcileSchedule({ reconciliations }, registeredAt, reconciliations[1])).toEqual({
+  reconciliations.unshift({ at: registeredAt + 25, reconcile: true, trigger: 'registration' })
+  expect(reconciliations[2].at - reconciliations[1].at).toBe(89_894)
+  expect(assertReconcileSchedule({ reconciliations }, registeredAt, reconciliations[2])).toEqual({
     ticks: 2,
     elapsedMs: 180_057,
   })
   for (const at of [registeredAt + 179_999, registeredAt + 226_001]) {
-    const request = { at, reconcile: true }
+    const request = { at, reconcile: true, trigger: 'periodic' }
     expect(() =>
       assertReconcileSchedule(
-        { reconciliations: [reconciliations[0], request] },
+        { reconciliations: [reconciliations[0], reconciliations[1], request] },
         registeredAt,
         request
       )
@@ -112,7 +152,11 @@ test('revalidates every timer window after asynchronous baseline settlement', as
           now = 95_000
           for (const item of [first, second]) {
             const { target } = item
-            target.observation.reconciliations.push({ at: 94_999, completedAt: 95_000 })
+            target.observation.reconciliations.push({
+              at: 94_999,
+              completedAt: 95_000,
+              trigger: 'periodic',
+            })
             const request = {
               ...capabilities[0],
               at: 94_999,
@@ -151,28 +195,92 @@ test.each(['checksum', 'enabled', 'component_states', 'runtime'])(
   }
 )
 
-test('waits for a timer request already in flight to be acknowledged before baseline', async () => {
-  const { target, retained, before, write } = await fixture()
-  target.observation.reconciliations = [{ at: 220 }]
-  let settled = false
-  const pending = settleRetainedPluginBaseline(target, retained, 1000).then(value => {
-    settled = true
-    return value
-  })
-  // The old on-disk generation has a valid ACK, but predates the timer request.
-  await new Promise(resolve => setTimeout(resolve, 150))
-  expect(settled).toBe(false)
-  const request = {
-    ...target.observation.capabilities[0],
-    at: 230,
-    id: '7',
-    pluginSync: { version: 2, generation: 32, complete: true },
+test.each(['periodic', 'registration'])(
+  'waits for an in-flight %s request to be acknowledged before baseline',
+  async trigger => {
+    const { target, retained, before, write } = await fixture()
+    target.observation.reconciliations = [{ at: 220, trigger }]
+    let settled = false
+    const pending = settleRetainedPluginBaseline(target, retained, 1000).then(value => {
+      settled = true
+      return value
+    })
+    // The old on-disk generation has a valid ACK, but predates the timer request.
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect(settled).toBe(false)
+    const request = {
+      ...target.observation.capabilities[0],
+      at: 230,
+      id: '7',
+      pluginSync: { version: 2, generation: 32, complete: true },
+    }
+    target.observation.capabilities.push(request)
+    target.observation.acknowledgements.push({ ...request, at: 240, success: true })
+    await write({ ...before, plugin_sync_generation: 32 })
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect(settled).toBe(false)
+    target.observation.reconciliations[0].completedAt = 245
+    expect((await pending).plugin.plugin_sync_generation).toBe(32)
   }
-  target.observation.capabilities.push(request)
-  target.observation.acknowledgements.push({ ...request, at: 240, success: true })
-  await write({ ...before, plugin_sync_generation: 32 })
-  await new Promise(resolve => setTimeout(resolve, 150))
-  expect(settled).toBe(false)
-  target.observation.reconciliations[0].completedAt = 245
-  expect((await pending).plugin.plugin_sync_generation).toBe(32)
+)
+
+function builtinLifecycleFixture() {
+  const expected = ['auto', 'disabled', 'manual', 'uninstalled'].map((name, index) => ({
+    name,
+    kindName: `official-${name}`,
+    runtimeKey: `${name}@official`,
+    id: index + 1,
+    pluginId: index + 11,
+    releaseId: index === 2 ? 21 : 22,
+    version: index === 2 ? '1.0.0' : '2.0.0',
+    checksum: `sha256:package-${index}`,
+    enabled: index !== 1,
+    updatePolicy: index === 2 ? 'manual' : 'auto',
+    uninstalled: index === 3,
+  }))
+  const active = expected.filter(plugin => !plugin.uninstalled)
+  return {
+    expected,
+    snapshot: {
+      accounts: active.map(plugin => ({ ...plugin })),
+      runtimes: active.map(plugin => ({
+        ...plugin,
+        key: `${plugin.name}@official`,
+        installedId: plugin.id,
+        acknowledgement: { success: true },
+      })),
+      kinds: expected.map(plugin => ({
+        id: plugin.id,
+        name: plugin.kindName,
+        is_active: !plugin.uninstalled,
+        install_state: plugin.uninstalled ? 'uninstalled' : 'installed',
+      })),
+      receipts: active.map(plugin => ({
+        installed_kind_id: plugin.id,
+        state: 'installed',
+        desired_release_id: plugin.releaseId,
+        actual_release_id: plugin.releaseId,
+      })),
+    },
+  }
+}
+
+test('accepts a builtin auto upgrade while retaining disabled, manual and uninstalled choices', () => {
+  const { snapshot, expected } = builtinLifecycleFixture()
+  expect(() => assertBuiltinLifecycleSnapshot(snapshot, expected)).not.toThrow()
+})
+
+test.each([
+  ['duplicate account', value => value.accounts.push({ ...value.accounts[0] })],
+  ['duplicate disk key', value => value.runtimes.push({ ...value.runtimes[0], key: 'duplicate' })],
+  ['reactivated uninstall', value => (value.kinds[3].is_active = true)],
+  ['advanced manual release', value => (value.accounts[2].releaseId = 22)],
+  ['re-enabled plugin', value => (value.accounts[1].enabled = true)],
+  ['unpersisted actual release', value => (value.receipts[0].actual_release_id = 21)],
+  ['missing real ACK', value => (value.runtimes[0].acknowledgement = null)],
+  ['changed installation identity', value => (value.accounts[0].id = 99)],
+])('rejects a false-positive builtin lifecycle result: %s', (_case, change) => {
+  const { snapshot, expected } = builtinLifecycleFixture()
+  change(snapshot)
+  expect(() => assertBuiltinLifecycleSnapshot(snapshot, expected)).toThrow()
 })

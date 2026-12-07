@@ -42,7 +42,8 @@ async def test_device_register_does_not_wait_for_capability_sync(monkeypatch):
     async def fake_run_sync_in_executor(func, *args):
         return True, "MacBook", None, "device-1"
 
-    async def slow_capability_sync(*, user_id, device_id):
+    async def slow_capability_sync(*, user_id, device_id, device_type):
+        assert device_type == DeviceType.LOCAL
         sync_started.set()
         await sync_release.wait()
 

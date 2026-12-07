@@ -70,6 +70,18 @@ export function observePluginSyncTransport(proxy, { holdCapability = () => false
   observation.gate = gate
   const receive = gate.receive
   gate.receive = (text, frames, output) => {
+    const acknowledgement = socketPacket(text, '43')
+    if (acknowledgement) {
+      const registration = observation.registrations.findLast(
+        value => value.id === acknowledgement.id && value.namespace === acknowledgement.namespace
+      )
+      const payload = acknowledgement.data[0]
+      if (registration && payload?.success === true) {
+        registration.acknowledgedAt = Date.now()
+        registration.deviceRecordId = payload.device_record_id
+        registration.deviceRouteId = payload.device_route_id
+      }
+    }
     const packet = socketPacket(text, '42')
     if (packet?.data[0] === 'device:sync_capabilities') {
       const payload = packet.data[1]
@@ -96,6 +108,8 @@ export function observePluginSyncTransport(proxy, { holdCapability = () => false
       const payload = packet.data[1]
       observation.registrations.push({
         at: Date.now(),
+        id: packet.id,
+        namespace: packet.namespace,
         deviceId: payload.device_id,
         runtimeInstanceId: payload.runtime_instance_id,
       })
@@ -134,8 +148,15 @@ export function observePluginSyncTransport(proxy, { holdCapability = () => false
         method: request.method,
         path: url.pathname,
         deviceId: url.searchParams.get('device_id'),
+        trigger: url.searchParams.get('trigger'),
       }
       observation.writes.push(entry)
+      if (request.method === 'POST' && url.pathname === '/api/plugins/builtin/reconcile') {
+        response.once('finish', () => {
+          entry.completedAt = Date.now()
+          entry.statusCode = response.statusCode
+        })
+      }
       if (request.method === 'POST' && url.pathname.endsWith('/sync-device')) {
         const reconciliation = {
           ...entry,
@@ -144,6 +165,7 @@ export function observePluginSyncTransport(proxy, { holdCapability = () => false
         observation.reconciliations.push(reconciliation)
         response.once('finish', () => {
           reconciliation.completedAt = Date.now()
+          reconciliation.statusCode = response.statusCode
         })
       }
     }

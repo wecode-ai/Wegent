@@ -150,7 +150,7 @@ async fn standalone_runner_reports_actual_dynamic_gateway_port() {
 #[tokio::test]
 async fn local_backend_accepts_socketio_wrapped_registration_ack() {
     let transport = RecordingTransport::with_responses(vec![json!([
-        {"success": true, "device_id": "device-1"}
+        {"success": true, "device_id": "device-1", "device_route_id":"record-route-42", "device_record_id":42}
     ])]);
     let client = LocalBackendClient::new(local_backend_config(), transport);
 
@@ -159,7 +159,9 @@ async fn local_backend_accepts_socketio_wrapped_registration_ack() {
         .await
         .unwrap();
 
-    assert!(registered.is_some());
+    let registered = registered.unwrap();
+    assert_eq!(registered.route_id, "record-route-42");
+    assert_eq!(registered.record_id, Some(42));
 }
 
 #[tokio::test]

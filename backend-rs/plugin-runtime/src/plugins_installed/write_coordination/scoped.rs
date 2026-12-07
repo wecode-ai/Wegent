@@ -201,7 +201,7 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         Ok(lease.for_installations(ids))
     }
 
-    pub(super) async fn acquire_receipt_names_until(
+    pub(in crate::plugins_installed) async fn acquire_receipt_names_until(
         redis: Option<&'a R>,
         user_id: i64,
         names: Vec<String>,

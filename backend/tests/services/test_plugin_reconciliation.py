@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
 from app.models.plugin_marketplace import PluginDeviceInstallation
-from app.schemas.device import DeviceCapabilitySyncResult
+from app.schemas.device import DeviceCapabilitySyncResult, DeviceType
 from app.services import plugin_write_operations
 from app.services.device import capability_sync_service
 from app.services.device import plugin_reconciliation as module
@@ -566,7 +566,10 @@ async def test_legacy_removal_records_an_install_ack_in_the_same_full_snapshot(
         "resolve",
         AsyncMock(
             return_value=SimpleNamespace(
-                online_info={}, runtime_device_id="desktop", socket_id="socket"
+                online_info={},
+                runtime_device_id="desktop",
+                socket_id="socket",
+                device_type=DeviceType.LOCAL,
             )
         ),
     )

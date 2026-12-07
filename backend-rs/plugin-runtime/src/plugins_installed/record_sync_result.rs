@@ -663,19 +663,15 @@ async fn record_installation_result<Q: MysqlQuery>(
         }
     }
     let Some(row) = row else {
-        // `PluginDeviceInstallation(...)` plus `db.add`; the INSERT waits for
-        // the session's dirty flush and keeps the model defaults.
+        // A successful acknowledgement confirms the package even when this is
+        // the first receipt. Other states retain the model's actual-release default.
         let now = Local::now().naive_local();
         flush.push_insert(DesiredInsert {
             installed_kind_id: installed_id,
             user_id,
             device_id: device_id.to_string(),
             release_id,
-            actual_release_id: if confirmed_local && state == "installed" {
-                release_id
-            } else {
-                0
-            },
+            actual_release_id: if state == "installed" { release_id } else { 0 },
             state: state.to_string(),
             error_code: if state == "failed" {
                 item.as_ref()
