@@ -10,6 +10,7 @@ import { storyUntil } from './stand-in-source-story-evidence.mjs'
 import { verifyDirectCollectionBackoff } from './stand-in-direct-backoff.mjs'
 import { seedCollectionTimeout } from './stand-in-collection-timeout.mjs'
 import { verifyCollectionLockRecovery } from './stand-in-collection-lock.mjs'
+import { startDirectDelayedIndexVerification } from './stand-in-direct-delayed-index.mjs'
 import { verifyStandInGroupCatchUp } from './stand-in-group-catch-up.mjs'
 import {
   openStandInActivity,
@@ -491,6 +492,13 @@ export function createDirectRecoveryVerification(options) {
           })
         )
         await options.captureScreenshot(control, 'stand-in-direct-recovery.png')
+        const delayedDirect = await startDirectDelayedIndexVerification({
+          database,
+          rpc: (method, params) => rpc(control, method, params),
+          root,
+          userId: USER,
+          providerId: PROVIDER,
+        })
         await verifyStandInGroupCatchUp({
           database,
           rpc: (method, params) => rpc(control, method, params),
@@ -498,6 +506,7 @@ export function createDirectRecoveryVerification(options) {
           userId: USER,
           providerId: PROVIDER,
         })
+        await delayedDirect.verify()
       } finally {
         active = false
         await writeFile(join(root, 'active'), '')
