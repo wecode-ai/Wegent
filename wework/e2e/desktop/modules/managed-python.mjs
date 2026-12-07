@@ -3,7 +3,6 @@ import { execFile } from 'node:child_process'
 import { access, readFile, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, win32 } from 'node:path'
 import { promisify } from 'node:util'
-
 const run = promisify(execFile)
 export const PYTHON_BOOTSTRAP_TIMEOUT_MS = 16 * 60_000
 export const MANAGED_PYTHON_VERSION = '3.12.12'
@@ -73,8 +72,16 @@ export async function waitForPythonRuntimeEvent(
   startOffset = 0,
   deadline = Date.now() + PYTHON_BOOTSTRAP_TIMEOUT_MS
 ) {
+  let lastObservedBytes = -1
   while (Date.now() < deadline) {
     const log = (await readFile(logPath, 'utf8')).slice(startOffset)
+    if (log.length !== lastObservedBytes) {
+      lastObservedBytes = log.length
+      console.log(
+        '[desktop-e2e] checkpoint progress:',
+        `managed Python event=${event}, observedBytes=${log.length}`
+      )
+    }
     if (event === 'python-runtime-install-completed') {
       const failure = [
         'python-runtime-install-failed',

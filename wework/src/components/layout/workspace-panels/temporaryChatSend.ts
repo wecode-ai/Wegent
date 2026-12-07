@@ -20,7 +20,7 @@ import {
 } from '@/features/workbench/runtimeConversationCache'
 import { localRuntimeAttachments, remoteAttachmentIds } from '@/lib/runtime-attachments'
 import { appendConversationMentionContext } from '@/lib/conversation-mentions'
-import { getErrorMessage } from '@/lib/error-message'
+import { formatOperationError } from '@/lib/operation-error'
 import { persistAttachmentReferences } from '@/lib/attachments'
 import { runtimeGoalCreateInput } from '@/lib/runtime-goal'
 import { createRuntimeUserMessage } from '@/features/workbench/runtimeUserMessage'
@@ -259,7 +259,7 @@ export async function sendTemporaryChatMessage(
         setAcceptedSourceMessageIds(ids => [...ids, queuedMessage.id])
       return true
     } catch (cause) {
-      setError(getErrorMessage(cause, t('workbench.project_chat_send_failed')))
+      setError(formatOperationError(cause, t('workbench.project_chat_send_failed')))
       if (!transactionalDraft) restoreInput()
       restoreAttachments()
       return false

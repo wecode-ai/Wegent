@@ -27,11 +27,6 @@ interface FileChangesCardProps {
   }) => void
 }
 
-function getErrorMessage(error: unknown, fallback: string) {
-  if (error instanceof Error) return error.message
-  return fallback
-}
-
 export function FileChangesCard({
   subtaskId,
   summary,
@@ -71,8 +66,8 @@ export function FileChangesCard({
     try {
       await onRevert(subtaskId, summary)
       setConfirmOpen(false)
-    } catch (error) {
-      setActionError(getErrorMessage(error, t('file_changes.revert_failed')))
+    } catch {
+      setActionError(t('file_changes.revert_failed'))
       setConfirmOpen(false)
     } finally {
       setReverting(false)

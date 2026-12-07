@@ -1508,7 +1508,9 @@ const MessageBubble = memo(
         nextProps.msg.result?.error_info?.retry_policy &&
       prevProps.isPendingConfirmation === nextProps.isPendingConfirmation &&
       prevProps.isEditing === nextProps.isEditing &&
+      prevProps.onEdit === nextProps.onEdit &&
       prevProps.isLastAiMessage === nextProps.isLastAiMessage &&
+      Boolean(prevProps.onRegenerate) === Boolean(nextProps.onRegenerate) &&
       prevProps.isRegenerating === nextProps.isRegenerating &&
       prevProps.onUseAsReference === nextProps.onUseAsReference &&
       prevProps.onRetryWithModel === nextProps.onRetryWithModel &&

@@ -140,17 +140,14 @@ where
     }
 
     pub async fn send_heartbeat(&self, timeout: Duration) -> Result<bool, String> {
-        let response = self
-            .transport
-            .call(HEARTBEAT_EVENT, self.heartbeat_payload(), timeout)
-            .await?;
+        let response = tokio::time::timeout(
+            timeout,
+            self.transport
+                .call(HEARTBEAT_EVENT, self.heartbeat_payload(), timeout),
+        )
+        .await
+        .map_err(|_| "device:heartbeat timed out".to_owned())??;
         Ok(ack_success(&response))
-    }
-
-    pub async fn emit_liveness_heartbeat(&self) -> Result<(), String> {
-        self.transport
-            .emit(HEARTBEAT_EVENT, self.heartbeat_payload())
-            .await
     }
 
     pub async fn pull_runtime_work(
@@ -309,7 +306,17 @@ where
         unreachable!("the final delivery attempt returns")
     }
 
-    pub async fn emit_raw_event(&self, event: &str, payload: Value) -> Result<(), String> {
+    pub async fn emit_raw_event(&self, event: &str, mut payload: Value) -> Result<(), String> {
+        if event == super::RUNTIME_EVENT_EVENT
+            && payload["event"] == "runtime.stand_in.role_task.result_ready"
+        {
+            let backend = payload
+                .as_object_mut()
+                .and_then(|data| data.remove("sourceBackendUrl"));
+            if backend.as_ref().and_then(Value::as_str) != Some(self.config.backend_url.as_str()) {
+                return Ok(());
+            }
+        }
         self.transport.emit(event, payload).await
     }
 

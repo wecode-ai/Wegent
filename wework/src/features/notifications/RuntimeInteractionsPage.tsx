@@ -5,7 +5,6 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { cn } from '@/lib/utils'
 import type { RuntimeTaskAddress } from '@/types/api'
-import { issueWaitingSince } from '@wegent/collaboration'
 import {
   CollapsiblePanel,
   CollapsibleRoot,
@@ -34,10 +33,10 @@ import { openWeworkScheme } from './schemeEvents'
 import {
   projectDismissalId,
   projectItemId,
-  type PendingProjectIssue,
+  type PendingProjectIssueWithAge,
 } from './usePendingProjectIssues'
 
-const EMPTY_PROJECT_ROWS: PendingProjectIssue[] = []
+const EMPTY_PROJECT_ROWS: PendingProjectIssueWithAge[] = []
 
 interface PendingWorkRow {
   id: string
@@ -156,6 +155,7 @@ export function RuntimeInteractionsPage({
   const list = useRef<HTMLElement>(null)
   const detailFocus = useRef<HTMLElement>(null)
   const [contextRowId, setContextRowId] = useState<string | null>(null)
+  const [defaultRowId, setDefaultRowId] = useState<string | null>(null)
   const [page] = useState(() => createRuntimeInteractionsPageState(selectedId, twoPanes))
   const view = page.observe({
     owner,
@@ -194,8 +194,7 @@ export function RuntimeInteractionsPage({
   const projectEntries = useMemo<PendingWorkRow[]>(
     () =>
       projectRows.map(projectRow => {
-        const { item, store, userId } = projectRow
-        const waitingSince = issueWaitingSince(item, userId)
+        const { item, store, waitingSince } = projectRow
         return {
           id: projectItemId(projectRow),
           dismissalId: projectDismissalId(projectRow),
@@ -292,7 +291,20 @@ export function RuntimeInteractionsPage({
     if (entry) void dismissRows([entry])
   })
   const dismissLabel = t('interactions.skip')
-  const row = selected ? rows.find(item => item.id === selected) : rows[0]
+  const defaultRow =
+    !selected && !history && defaultRowId ? rows.find(item => item.id === defaultRowId) : undefined
+  // Keep the currently displayed default project issue stable when background tasks finish
+  // and re-enter the top of the queue, avoiding repeated detail-pane remounts and lost drafts.
+  const keepDefaultRow = Boolean(defaultRow?.projectItem && rows[0]?.projectItem)
+  const row = selected
+    ? rows.find(item => item.id === selected)
+    : keepDefaultRow
+      ? defaultRow
+      : rows[0]
+  const nextDefaultRowId = !selected && !history && row?.projectItem ? row.id : null
+  if (nextDefaultRowId !== defaultRowId) {
+    setDefaultRowId(nextDefaultRowId)
+  }
   const pendingQuestion = row ? pending.find(item => item.id === row.id) : undefined
   const liveQuestion = pendingQuestion?.cached ? undefined : pendingQuestion
   const quickReply = liveQuestion && canReplyToInteraction(liveQuestion) ? liveQuestion : null

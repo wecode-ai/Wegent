@@ -468,6 +468,12 @@ class TaskRequestBuilder:
             and bot_config
             and bot_config[0].get("shell_type") in {"ClaudeCode", "Codex"}
         )
+        leader_config = bot_config[0] if bot_config else {}
+        leader_refs = leader_config.get("skill_refs") or {}
+        configured_leader_skills = {
+            name: (leader_refs.get(name) or {}).get("skill_id")
+            for name in leader_config.get("skills") or []
+        }
         self._merge_runtime_skills(
             bot_configs=bot_config[:1] if native_coordinate else bot_config,
             resolved_skills=resolved_skills,
@@ -542,6 +548,15 @@ class TaskRequestBuilder:
         if bot_config:
             shell_type = bot_config[0].get("shell_type", "")
             if shell_type in {"ClaudeCode", "Codex"}:
+                manual_codex_team = (
+                    shell_type == "Codex"
+                    and native_coordinate
+                    and len(bot_config) > 1
+                    and any(
+                        config.get("capability_mode") != "follow_device"
+                        for config in bot_config
+                    )
+                )
                 if native_coordinate:
                     bot_config[0]["native_capability_scope"] = "bot"
                     for member in bot_config[1:]:
@@ -555,9 +570,29 @@ class TaskRequestBuilder:
                             user=user,
                         )
                         self._sync_skill_refs_to_bot_configs([member], member_refs)
+                        if manual_codex_team and not has_local_device:
+                            self._attach_selected_connector_skill_servers(
+                                [
+                                    skill
+                                    for skill in member_skills
+                                    if "mcpServers" not in skill
+                                ],
+                                list(member_refs),
+                            )
                         self._prepare_mcp_for_coding_executor(member, member_skills)
+                if manual_codex_team and not has_local_device:
+                    self._attach_selected_connector_skill_servers(
+                        [
+                            skill
+                            for skill in resolved_skills
+                            if "mcpServers" not in skill
+                            and configured_leader_skills.get(skill["name"])
+                            in (None, skill.get("skill_id"))
+                        ],
+                        list(configured_leader_skills),
+                    )
                 self._prepare_mcp_for_coding_executor(bot_config[0], resolved_skills)
-                if not has_local_device:
+                if not has_local_device and not manual_codex_team:
                     self._attach_connector_mcp_for_coding_shell(
                         bot_config[0],
                         user=user,
@@ -1076,6 +1111,18 @@ class TaskRequestBuilder:
             return request
 
         bot_config = request.bot[0]
+        if (
+            request.collaboration_model == "coordinate"
+            and len(request.bot) > 1
+            and bot_config.get("shell_type") == "Codex"
+            and bot.json.get("spec", {}).get("ghostRef")
+        ):
+            latest = self._get_bot_ghost_capabilities(bot, team).exclusive_resources
+            if latest:
+                # Initial MCP grants are still present alongside the new Skills.
+                bot_config["exclusive_resources"] = list(
+                    dict.fromkeys([*bot_config.get("exclusive_resources", []), *latest])
+                )
         existing_bot_skills = set(bot_config.get("skills", []))
         for skill_name in missing_skill_names:
             if skill_name not in existing_bot_skills:

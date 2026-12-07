@@ -516,18 +516,24 @@ export interface LocalWorkspaceOpenerAvailability {
   category: string
   available: boolean
   label?: string
+  iconDataUrl?: string
+  shortcutError?: string
 }
 
 let workspaceOpenersRequest: Promise<LocalWorkspaceOpenerAvailability[]> | null = null
 
-export async function listLocalWorkspaceOpeners(): Promise<LocalWorkspaceOpenerAvailability[]> {
+export async function listLocalWorkspaceOpeners(
+  refreshWindowsShortcuts = false
+): Promise<LocalWorkspaceOpenerAvailability[]> {
   if (!isLocalTerminalAvailable()) {
     return []
   }
 
+  if (refreshWindowsShortcuts) workspaceOpenersRequest = null
   if (!workspaceOpenersRequest) {
     const request = invokeDesktopHost<LocalWorkspaceOpenerAvailability[]>(
-      'workspace.listOpeners'
+      'workspace.listOpeners',
+      refreshWindowsShortcuts ? { refreshWindowsShortcuts } : undefined
     ).finally(() => {
       if (workspaceOpenersRequest === request) workspaceOpenersRequest = null
     })
@@ -568,10 +574,14 @@ export async function openLocalFileInWorkspaceApp(
   }
   const trimmedPath = path.trim()
   if (!trimmedPath) throw new Error('Local file path is empty')
-  const { getPreferredWorkspaceOpener, resolveWorkspaceOpener } =
-    await import('./workspace-opener-preferences')
+  const {
+    getPreferredWorkspaceOpener,
+    getWorkspaceOpenerDisplayPreferences,
+    resolveWorkspaceOpener,
+  } = await import('./workspace-opener-preferences')
+  const hidden = new Set(getWorkspaceOpenerDisplayPreferences().hidden)
   const available = (await listLocalWorkspaceOpeners())
-    .filter(item => item.available)
+    .filter(item => item.available && !hidden.has(item.id))
     .map(item => item.id)
   const opener = resolveWorkspaceOpener(available, getPreferredWorkspaceOpener(workspacePath))
   if (!opener) throw new Error('No available file opener')

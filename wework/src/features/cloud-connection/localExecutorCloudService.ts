@@ -1,7 +1,11 @@
 import { ConnectorSyncAbortedError, synchronizeConnectorApps } from './connectorAppSync'
 import { notifyLocalPluginSkillsChanged } from '@/features/plugins/pluginTrial'
 import { configurePluginNativeAuthorization } from '@/features/plugins/pluginNativeAuthorization'
-import { ensureLocalExecutorAvailable, requestLocalExecutor } from '@/desktop/localExecutor'
+import {
+  ensureLocalExecutorAvailable,
+  reconfigureLocalExecutor,
+  requestLocalExecutor,
+} from '@/desktop/localExecutor'
 import {
   applyLocalExecutorCloudConnection,
   type LocalExecutorCloudConnection,
@@ -47,8 +51,11 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
   let refreshTimer: ReturnType<typeof setTimeout> | null = null
   let statusTimer: ReturnType<typeof setTimeout> | null = null
   let applyingConnection = false
+  let checkingStatus = false
+  let recheckStatusRequested = false
   let retryScheduled = false
   let needsConnectorResync = false
+  let needsRuntimeConfigResync = false
   let pluginAuthorizationRefreshAt: number | null = null
   let refreshingPluginAuthorization = false
   const isCurrentConnectionAttempt = () => !cancelled
@@ -94,23 +101,61 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
     }
   }
 
+  const resyncRuntimeConfig = async () => {
+    if (!needsRuntimeConfigResync || !isCurrentConnectionAttempt()) return
+    try {
+      await reconfigureLocalExecutor()
+      if (!isCurrentConnectionAttempt()) return
+      needsRuntimeConfigResync = false
+    } catch (error) {
+      if (isCurrentConnectionAttempt()) {
+        console.warn(
+          '[CloudConnection] Failed to reconfigure restarted runtime configuration',
+          error
+        )
+      }
+    }
+  }
+
   const refreshConnectionStatus = async () => {
     if (!isCurrentConnectionAttempt() || !connected || !apiBaseUrl) return
-    const status = await refreshLocalExecutorCloudConnectionStatus(apiBaseUrl)
-    if (!isCurrentConnectionAttempt()) return
-    if (status?.configured === false && status.explicitly_disconnected !== true) {
-      // A restarted Executor has no in-memory Backend configuration. Socket
-      // disconnections alone remain owned by its existing reconnect loop.
-      needsConnectorResync = true
-      await applyConnection()
+    if (checkingStatus) {
+      recheckStatusRequested = true
+      return
     }
-    // Reuse the existing health tick without reconfiguring the device,
-    // rotating unrelated Runtime tokens, or postponing their renewal.
-    if (pluginAuthorizationRefreshAt !== null && pluginAuthorizationRefreshAt <= Date.now()) {
-      void refreshPluginAuthorization()
+    checkingStatus = true
+    if (statusTimer) {
+      clearTimeout(statusTimer)
+      statusTimer = null
     }
-    if (isCurrentConnectionAttempt()) {
-      statusTimer = setTimeout(() => void refreshConnectionStatus(), 1_000)
+    try {
+      const status = await refreshLocalExecutorCloudConnectionStatus(apiBaseUrl)
+      if (!isCurrentConnectionAttempt()) return
+      if (status?.configured === false && status.explicitly_disconnected !== true) {
+        // A restarted Executor has no in-memory Backend or Codex runtime
+        // configuration. Re-apply Backend auth first, then runtime config so
+        // resumed cloud turns have credentials before deferred recovery runs.
+        needsConnectorResync = true
+        needsRuntimeConfigResync = true
+        await applyConnection()
+      } else if (status?.configured === true && needsRuntimeConfigResync) {
+        await resyncRuntimeConfig()
+      }
+      // Reuse the existing health tick without reconfiguring the device,
+      // rotating unrelated Runtime tokens, or postponing their renewal.
+      if (pluginAuthorizationRefreshAt !== null && pluginAuthorizationRefreshAt <= Date.now()) {
+        void refreshPluginAuthorization()
+      }
+    } finally {
+      checkingStatus = false
+      if (isCurrentConnectionAttempt()) {
+        if (recheckStatusRequested) {
+          recheckStatusRequested = false
+          void refreshConnectionStatus()
+        } else {
+          statusTimer = setTimeout(() => void refreshConnectionStatus(), 1_000)
+        }
+      }
     }
   }
 
@@ -145,9 +190,15 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
       }
       if (!result.connected) {
         setLocalExecutorCloudConnectionStatus({ apiBaseUrl: apiBaseUrl || '', connected: false })
-      } else if (needsConnectorResync) {
-        needsConnectorResync = false
-        refreshConnectors()
+      } else {
+        if (needsRuntimeConfigResync) {
+          await resyncRuntimeConfig()
+          if (!isCurrentConnectionAttempt()) return
+        }
+        if (needsConnectorResync) {
+          needsConnectorResync = false
+          refreshConnectors()
+        }
       }
     } catch (error) {
       if (!isCurrentConnectionAttempt()) return
@@ -163,7 +214,29 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
       console.error('[CloudConnection] Failed to disconnect runtime task service from cloud', error)
     } finally {
       applyingConnection = false
+      if (recheckStatusRequested && !checkingStatus && isCurrentConnectionAttempt()) {
+        recheckStatusRequested = false
+        void refreshConnectionStatus()
+      }
     }
+  }
+
+  const handleExecutorRestarted = () => {
+    if (!isCurrentConnectionAttempt() || !connected || !apiBaseUrl) return false
+    needsRuntimeConfigResync = true
+    if (retryScheduled) {
+      retryScheduled = false
+      if (refreshTimer) {
+        clearTimeout(refreshTimer)
+        refreshTimer = null
+      }
+    }
+    if (applyingConnection) {
+      recheckStatusRequested = true
+      return true
+    }
+    void refreshConnectionStatus()
+    return true
   }
 
   setLocalExecutorCloudConnectionStatus({
@@ -171,11 +244,14 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
     connected: false,
   })
   void applyConnection().then(() => refreshConnectionStatus())
-  return () => {
-    cancelled = true
-    if (refreshTimer) clearTimeout(refreshTimer)
-    if (statusTimer) clearTimeout(statusTimer)
-    setLocalExecutorCloudConnectionStatus({ apiBaseUrl: apiBaseUrl || '', connected: false })
+  return {
+    stop: () => {
+      cancelled = true
+      if (refreshTimer) clearTimeout(refreshTimer)
+      if (statusTimer) clearTimeout(statusTimer)
+      setLocalExecutorCloudConnectionStatus({ apiBaseUrl: apiBaseUrl || '', connected: false })
+    },
+    handleExecutorRestarted,
   }
 }
 function startConnectors(input: LocalExecutorCloudInput) {
@@ -260,7 +336,7 @@ export function createLocalExecutorCloudService() {
   let input: LocalExecutorCloudInput | undefined
   let connectionKey: string | undefined
   let connectorKey: string | undefined
-  let stopConnection: (() => void) | undefined
+  let connectionHandle: ReturnType<typeof startConnection> | undefined
   let stopConnectors: (() => void) | undefined
   let listening = false
   const refreshConnectors = () => {
@@ -271,8 +347,8 @@ export function createLocalExecutorCloudService() {
     if (listening)
       window.removeEventListener(CONNECTOR_AUTHORIZATION_CHANGED_EVENT, refreshConnectors)
     listening = false
-    stopConnection?.()
-    stopConnection = undefined
+    connectionHandle?.stop()
+    connectionHandle = undefined
     stopConnectors?.()
     stopConnectors = undefined
     input = undefined
@@ -297,14 +373,17 @@ export function createLocalExecutorCloudService() {
       ])
       const nextConnectorKey = JSON.stringify([next.apiBaseUrl, next.isConnected, next.token])
       if (connectionKey !== nextConnectionKey) {
-        stopConnection?.()
+        connectionHandle?.stop()
         connectionKey = nextConnectionKey
-        stopConnection = startConnection(input, refreshConnectors)
+        connectionHandle = startConnection(input, refreshConnectors)
       }
       if (connectorKey !== nextConnectorKey) {
         connectorKey = nextConnectorKey
         refreshConnectors()
       }
+    },
+    handleExecutorRestarted() {
+      return connectionHandle?.handleExecutorRestarted() ?? false
     },
     dispose,
   }

@@ -8,6 +8,9 @@ const measurements = JSON.parse(
   readFileSync(new URL('../ci/wework-windows-checkpoint-durations.json', import.meta.url))
 )
 
+// This checkpoint's native sandbox probes require a Unix workspace and shell.
+const linuxOnlyCheckpoints = new Set(['stand-in-role-delegation-cross-device'])
+
 const preparationGroups = {
   'local-harness': [
     'claude-runtime',
@@ -99,7 +102,23 @@ function balanceMeasuredWork(shards, ordinary, unmeasured, checkpoints) {
   }
 }
 
+export function selectWindowsCheckpoints(matrix) {
+  return {
+    ...matrix,
+    include: matrix.include
+      .map(entry => ({
+        ...entry,
+        segments: entry.segments
+          .split(',')
+          .filter(segment => !linuxOnlyCheckpoints.has(segment))
+          .join(','),
+      }))
+      .filter(entry => entry.segments),
+  }
+}
+
 export function balanceWindowsMatrix(matrix, seconds = measurements.seconds, runnerScale = 1) {
+  matrix = selectWindowsCheckpoints(matrix)
   // Preserve the two exclusive benchmark shards when adding runner capacity.
   const fixed = new Set(['core-9', 'core-10'])
   const unmeasured = new Set()

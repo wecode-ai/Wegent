@@ -14,6 +14,10 @@ import { selectE2EModel } from '../modules/shared.mjs'
 import { verifyIssueCreationColumns } from '../modules/independent-issue-draft.mjs'
 import { switchPersonalPluginAccount } from '../modules/plugin-personal-uninstall-flow.mjs'
 import {
+  initializeFixtureAssistant,
+  prepareStandInOnboardingFixture,
+} from '../modules/stand-in-onboarding-fixture.mjs'
+import {
   seedNativeTerminalHistory,
   TERMINAL_HISTORY_TURN_COUNT,
 } from '../modules/terminal-history-search.mjs'
@@ -953,7 +957,10 @@ export function createDesktopScenario({
       await click(control, selector('conversation-find-close-button'))
 
       await verifyRemoteShare(control)
+      const { deviceId } = JSON.parse(await control.command('getLocalExecutorStatus', 'body'))
+      await initializeFixtureAssistant(cloud.backendUrl, colleagueToken, deviceId)
       await switchPersonalPluginAccount(control, { ...cloud, authToken: colleagueToken })
+      await prepareStandInOnboardingFixture(control, cloud, uiTimeoutMs, colleagueToken)
       const badge = selector('workspace-tab-issue-assignment-count')
       await wait(control, badge, { text: '0' })
       const userId = colleague.id
@@ -1039,8 +1046,17 @@ export function createDesktopScenario({
       await wait(control, `${reviewArticle} [role="img"][aria-label]`, { visible: true })
       await captureScreenshot(control, '12-assigned-independent-issue-assistant-reply.png')
 
-      // A selected fragment in a middle message retains context, order and explicit scope.
       await click(control, selector('independent-issue-close'))
+      await click(control, selector('collaboration-primary-home'))
+      await wait(control, selector('personal-home'), { visible: true })
+      await click(control, selector('personal-home-tab-stand-in'))
+      await click(control, selector('personal-home-assistant-view-toggle'))
+      await wait(control, selector(`personal-home-role-${reviewer.id}`), {
+        text: revoked.title,
+        visible: true,
+      })
+
+      // A selected fragment in a middle message retains context, order and explicit scope.
       await click(control, selector('workspace-tab-select-fixed-task'))
       await click(control, selector('runtime-chat-section-new-chat-button'))
       await wait(control, composer, { visible: true })

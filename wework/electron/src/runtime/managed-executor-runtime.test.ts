@@ -321,12 +321,16 @@ describe('managed executor runtime', () => {
     let directory: Awaited<ReturnType<typeof temporaryDirectory>>
     let ownerConnectionsPath: string
     let identityPath: string
+    let pauseOwnerPath: string
     let runtime: ManagedExecutorRuntime
+    let restartedCount = 0
 
     beforeEach(async () => {
+      restartedCount = 0
       directory = await temporaryDirectory('managed-executor-restart-')
       ownerConnectionsPath = join(directory.path, 'owner-connections')
       identityPath = join(directory.path, 'executor-identity.json')
+      pauseOwnerPath = join(directory.path, 'pause-owner')
       runtime = new ManagedExecutorRuntime({
         command: process.execPath,
         args: [
@@ -338,6 +342,7 @@ describe('managed executor runtime', () => {
           const endpoint = process.env.WEGENT_APP_IPC_ENDPOINT
           const ownerConnectionsPath = process.argv[1]
           const identityPath = process.argv[2]
+          const pauseOwnerPath = process.argv[3]
           fs.writeFileSync(identityPath, JSON.stringify({
             deviceId: process.env.WEGENT_APP_IPC_DEVICE_ID,
             registrationDeviceId: process.env.DEVICE_ID,
@@ -357,6 +362,8 @@ describe('managed executor runtime', () => {
                 message.token === process.env.WEGENT_APP_IPC_OWNER_TOKEN
               if (message.token === process.env.WEGENT_APP_IPC_OWNER_TOKEN) {
                 fs.appendFileSync(ownerConnectionsPath, 'connected\\n')
+                if (fs.existsSync(pauseOwnerPath)) return
+                socket.once('close', () => process.exit(0))
               }
               socket.write(JSON.stringify({
                 type: 'authenticated',
@@ -368,6 +375,7 @@ describe('managed executor runtime', () => {
         `,
           ownerConnectionsPath,
           identityPath,
+          pauseOwnerPath,
         ],
         environment: {
           ELECTRON_RUN_AS_NODE: process.env.ELECTRON_RUN_AS_NODE,
@@ -380,6 +388,9 @@ describe('managed executor runtime', () => {
         logDirectory: join(directory.path, 'logs'),
         deviceId: 'test-device',
         deviceName: 'Test Device',
+        onRestarted: () => {
+          restartedCount += 1
+        },
       })
 
       await runtime.start()
@@ -406,6 +417,7 @@ describe('managed executor runtime', () => {
 
       const firstPid = runtime.pid()
       expect(firstPid).not.toBeNull()
+      expect(restartedCount).toBe(0)
       process.kill(firstPid!, 'SIGKILL')
 
       await expect
@@ -415,6 +427,22 @@ describe('managed executor runtime', () => {
           { timeout: 5_000 }
         )
         .toBe(2)
+      await expect.poll(() => restartedCount, { timeout: 5_000 }).toBe(1)
+    })
+
+    test('stops a restarted executor while owner authentication is still pending', async () => {
+      await writeFile(pauseOwnerPath, '')
+      process.kill(runtime.pid()!, 'SIGKILL')
+      await expect
+        .poll(
+          async () =>
+            (await readFile(ownerConnectionsPath, 'utf8')).split('\n').filter(Boolean).length,
+          { timeout: 5_000 }
+        )
+        .toBe(2)
+
+      await expect(runtime.stop()).resolves.toBeUndefined()
+      expect(runtime.pid()).toBeNull()
     })
   })
 

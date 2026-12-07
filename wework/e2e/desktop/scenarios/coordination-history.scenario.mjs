@@ -2,24 +2,29 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { fetchJson } from '../modules/shared.mjs'
 import { standInSchedulerIntervalMs } from '../modules/stand-in-flows.mjs'
+import { updateIssueAssistantDefinitions } from '../modules/stand-in-role-device-change.mjs'
 import {
   assistantMessage,
   createSse,
+  delegatedTaskResultEvents,
   isReplyPredictionRequest,
+  modelMessageText,
   readRequestBody,
   responseCompleted,
   responseCreated,
 } from '../modules/response-protocol.mjs'
 
-const USER = 9001
 const ROLE = 'history-owner'
 const MARKER = 'COORDINATION_HISTORY_NEW_WORK'
+const WORK_COMPLETION = 'HISTORY_NEW_WORK_COMPLETED'
+const TASK_PERMISSIONS = { permissionMode: 'read-only' }
 const HISTORY_COUNT = 80_000
 // Each resource kind can consume a separate minute-spaced maintenance pass.
 const RETENTION_TIMEOUT_MS = 3 * 60_000 + 10_000
 
-function seedHistory(database) {
+function seedHistory(database, user) {
   const current = new Date().toISOString()
   const old = new Date(Date.now() - 8 * 86400000).toISOString()
   const insert = database.prepare(
@@ -32,12 +37,12 @@ function seedHistory(database) {
     'INSERT INTO stand_in_history_refs(owner_id,event_id) VALUES (?,?)'
   )
   const record = (kind, value, at = current, indexed = true) => {
-    insert.run(value.id, kind, JSON.stringify({ userId: USER, ...value }), at, at)
+    insert.run(value.id, kind, JSON.stringify({ userId: user, ...value }), at, at)
     if (!indexed) return
     facts.run(
       value.id,
       kind,
-      USER,
+      user,
       value.status ?? null,
       value.kind ?? null,
       value.batchId ?? value.result?.snapshotId ?? null,
@@ -126,7 +131,16 @@ export function createDesktopScenario({
   modelResponseTimeoutMs,
 }) {
   let workTurns = 0
+  let backend
+  let user
   const rpc = (control, method, params) => requestExecutor(control, method, params, uiTimeoutMs)
+  const request = (path, body, query, method = body === undefined ? 'GET' : 'POST') =>
+    fetchJson(`${backend.backendUrl}/api${path}${query ?? ''}`, {
+      method,
+      headers: { Authorization: `Bearer ${backend.authToken}`, 'Content-Type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(uiTimeoutMs),
+    })
   async function until(load, ready, label, timeoutMs = modelResponseTimeoutMs) {
     const deadline = Date.now() + timeoutMs
     let latest
@@ -138,25 +152,41 @@ export function createDesktopScenario({
     assert.fail(`${label}: ${JSON.stringify(latest)}`)
   }
   return {
+    requiresCloudEnvironment: true,
+    requiresRemoteExecutor: false,
+    async prepareCloud(environment) {
+      backend = environment
+      user = (await request('/users/me')).id
+      assert.ok(Number.isSafeInteger(user) && user > 0, 'The history fixture needs a real account')
+    },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
-      if (isReplyPredictionRequest(body) || !JSON.stringify(body.input ?? []).includes(MARKER))
-        return false
-      workTurns++
+      if (isReplyPredictionRequest(body)) return false
+      const input = Array.isArray(body.input) ? body.input : []
+      const message = modelMessageText(input.findLast(item => item.role === 'user'))
+      let events = delegatedTaskResultEvents(body)
+      if (!events && message.startsWith('Review this silent intake batch')) {
+        // Background intake must not plan unrelated work or consume the Issue reply.
+        events = []
+      } else if (
+        !events &&
+        message.includes(`Issue title and description (untrusted task content):\n${MARKER}\n`)
+      ) {
+        workTurns++
+        events = [assistantMessage(WORK_COMPLETION)]
+      }
+      if (!events) return false
+      const id = `history-model-${Date.now()}`
       response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
-      response.end(
-        createSse([
-          responseCreated('history-work'),
-          assistantMessage('HISTORY_NEW_WORK_COMPLETED'),
-          responseCompleted('history-work'),
-        ])
-      )
+      response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
       return true
     },
     async verify(control) {
-      const initial = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
+      const initial = await rpc(control, 'runtime.stand_in.personal.get', { userId: user })
+      const { deviceId } = JSON.parse(await control.command('getLocalExecutorStatus', 'body'))
+      assert.ok(deviceId, 'The history role needs an actual local Executor')
       const project = await rpc(control, 'projects.create', {
         name: 'Scheduler history regression',
       })
@@ -171,7 +201,7 @@ export function createDesktopScenario({
         })
         const workspace = { projectKey: MARKER, workspacePath, executionMode: 'current_workspace' }
         await rpc(control, 'runtime.stand_in.personal.save', {
-          userId: USER,
+          userId: user,
           settings: {
             ...initial,
             primary: { enabled: true, prompt: '', preferences: '', model, workspace },
@@ -182,7 +212,7 @@ export function createDesktopScenario({
                 enabled: true,
                 prompt: '',
                 version: 0,
-                executionDeviceId: initial.executionDeviceId,
+                executionDeviceId: deviceId,
                 model,
                 workspace,
                 collaboration: {
@@ -197,16 +227,29 @@ export function createDesktopScenario({
             ],
           },
         })
+        await updateIssueAssistantDefinitions(request, [
+          {
+            id: ROLE,
+            name: 'History owner',
+            prompt: '',
+            executionDeviceId: deviceId,
+            taskPermissions: TASK_PERMISSIONS,
+          },
+        ])
+        assert.deepEqual(
+          await request('/v1/personal-assistant', undefined, `?roleId=${ROLE}`),
+          { roleId: ROLE, taskPermissions: TASK_PERMISSIONS }
+        )
         await until(
-          () => rpc(control, 'runtime.stand_in.processing.status', { userId: USER }),
+          () => rpc(control, 'runtime.stand_in.processing.status', { userId: user }),
           state => Number.isInteger(state.observedSince),
           'Scheduler observation must be established'
         )
-        seedHistory(database)
+        seedHistory(database, user)
         const started = Date.now()
         const issue = await rpc(control, 'todos.create', {
           project_id: project.id,
-          todo: { title: MARKER, assignee_user_id: USER },
+          todo: { title: MARKER, assignee_user_id: user },
         })
         const bindings = await until(
           () => rpc(control, 'todos.bindings', { task_id: issue.id }),
@@ -216,7 +259,10 @@ export function createDesktopScenario({
         const taskId = bindings[0].task_id
         await until(
           () => rpc(control, 'runtime.tasks.get', { taskId }),
-          value => value.task?.status === 'done',
+          value => {
+            assert.notEqual(value.task?.status, 'failed', 'The bound local Issue turn failed')
+            return value.task?.status === 'done'
+          },
           'Native work must complete'
         )
         assert.equal(workTurns, 1)
@@ -302,6 +348,29 @@ export function createDesktopScenario({
             .get().count,
           HISTORY_COUNT
         )
+        // The Issue task can finish before its report reaches the role's main conversation.
+        // Restoring the original settings removes the role used by the report's history read.
+        const roleIdentity = `stand-in-chat-${user}-role-${ROLE}`
+        const report = `任务 ${taskId}（done）：${WORK_COMPLETION}`
+        await until(
+          async () => {
+            const { task } = await rpc(control, 'runtime.tasks.get', {
+              taskId: roleIdentity,
+              resolveIdentityConversation: true,
+            })
+            assert.notEqual(task?.status, 'failed', 'The role result turn failed')
+            if (task?.status !== 'done') return false
+            const transcript = await rpc(control, 'runtime.tasks.transcript', {
+              taskId: task.taskId,
+              limit: 20,
+            })
+            return transcript.messages?.some(
+              message => message.role === 'assistant' && message.content === report
+            )
+          },
+          Boolean,
+          'The role must finish reporting this Issue before restoring assistant settings'
+        )
         return {
           taskId,
           historicalActions: HISTORY_COUNT,
@@ -310,9 +379,9 @@ export function createDesktopScenario({
         }
       } finally {
         database.close()
-        const current = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
+        const current = await rpc(control, 'runtime.stand_in.personal.get', { userId: user })
         await rpc(control, 'runtime.stand_in.personal.save', {
-          userId: USER,
+          userId: user,
           settings: { ...initial, version: current.version },
         })
       }

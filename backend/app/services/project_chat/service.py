@@ -32,7 +32,10 @@ from app.models.project_chat_message import ProjectChatMessage
 from app.models.resource_member import MemberStatus, ResourceMember
 from app.models.share_link import ResourceType
 from app.schemas.base_role import BaseRole, has_permission
-from app.schemas.issue_activity_comment import AssistantPublicationSource
+from app.schemas.issue_activity_comment import (
+    AssistantPublicationSource,
+    AutomationPublicationSource,
+)
 from app.schemas.kind import Bot, Shell, Team
 from app.schemas.project_chat import (
     ProjectChatAgentCreate,
@@ -1040,8 +1043,11 @@ class ProjectChatService:
         user_name: str,
         request: ProjectChatSend,
         assistant_source: AssistantPublicationSource | None = None,
+        automation_source: AutomationPublicationSource | None = None,
         commit: bool = True,
     ) -> ProjectChatWriteResult:
+        if assistant_source is not None and automation_source is not None:
+            raise HTTPException(422, "Issue comment has multiple publication sources")
         project = self._require_scope(
             db,
             user_id=user_id,
@@ -1054,6 +1060,9 @@ class ProjectChatService:
         )
         assistant_source_binding = self._verified_assistant_source(
             db, user_id=user_id, request=request, source=assistant_source
+        )
+        automation_publication = self._automation_publication(
+            db, user_id=user_id, request=request, source=automation_source
         )
         existing = (
             db.query(ProjectChatMessage)
@@ -1080,15 +1089,17 @@ class ProjectChatService:
             )
             if (existing.metadata_json or {}).get(
                 "assistant_publication"
-            ) != expected_publication:
+            ) != expected_publication or (existing.metadata_json or {}).get(
+                "automation_publication"
+            ) != automation_publication:
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
                     "client_message_id has another publication source",
                 )
             if (
                 assistant_source_binding is not None
-                and existing.content != request.content
-            ):
+                or automation_publication is not None
+            ) and existing.content != request.content:
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
                     "client_message_id has different publication content",
@@ -1106,6 +1117,8 @@ class ProjectChatService:
                 assistant_source_binding,
                 requires_confirmation=assistant_source.requires_confirmation,
             )
+        if automation_publication is not None:
+            metadata["automation_publication"] = automation_publication
         if request.mentions and all(
             mention.type == "user" for mention in request.mentions
         ):
@@ -1161,6 +1174,17 @@ class ProjectChatService:
             item = db.get(LoopItem, request.task_id)
         else:
             item = None
+        if item is not None and project.task_provider == "local":
+            from app.services.project_chat.stand_in_events import enqueue_comment_event
+
+            enqueue_comment_event(
+                db,
+                project_id=request.project_id,
+                issue_id=request.task_id,
+                comment_id=message_id,
+                sender_type="user",
+                metadata=metadata,
+            )
         notify_project_chat_mentions(
             db,
             project=project,
@@ -1219,6 +1243,35 @@ class ProjectChatService:
                 status.HTTP_403_FORBIDDEN, "Assistant publication source is unavailable"
             )
         return binding
+
+    @staticmethod
+    def _automation_publication(
+        db: Session,
+        *,
+        user_id: int,
+        request: ProjectChatSend,
+        source: AutomationPublicationSource | None,
+    ) -> dict | None:
+        if source is None:
+            return None
+        if not request.task_id:
+            raise HTTPException(422, "Automation source requires an Issue")
+        device = resolve_owned_device_alias(
+            db, user_id=user_id, device_id=source.device_id
+        )
+        if device is None:
+            raise HTTPException(403, "Automation publication source is unavailable")
+        # Scope authorization has already run against the target Issue. This
+        # marker classifies an owned-device publication, not a bound task.
+        # The owner-only return address is verified against local Runtime state
+        # by the receiving Executor before any continuation.
+        return {
+            "device_owned": True,
+            "owner_user_id": user_id,
+            "device_record_id": device.id,
+            "device_id": source.device_id,
+            "task_id": source.task_id,
+        }
 
     @staticmethod
     def _assistant_publication(

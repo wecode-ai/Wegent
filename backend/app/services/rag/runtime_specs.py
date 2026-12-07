@@ -52,6 +52,9 @@ class IndexRuntimeSpec(RuntimeSpecModel):
     caller_user_id: int | None = Field(default=None, gt=0, strict=True)
     knowledge_base_id: int
     document_id: Optional[int] = None
+    generation: int = 0
+    trigger_summary: bool = True
+    trigger: str = "upload"
     index_owner_user_id: int
     retriever_name: str
     retriever_namespace: str

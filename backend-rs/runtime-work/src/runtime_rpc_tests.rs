@@ -93,7 +93,21 @@ fn submitted_interface_is_bound_to_the_authenticated_runtime_command() {
         json!({
             "kind":"submitted_interface", "actorUserId":23, "deviceId":"runner",
             "taskId":"existing-task", "commandId":"existing-command", "modelConfig":config,
+            "generatedCommandId":false,
         })
+    );
+    let pending = json!({"executionRequest":{"user_id":23,"model_config":config},
+        "address":{"taskId":"existing-task"},"clientUserMessageId":"owner-input"});
+    let envelope = runtime_request_envelope("runtime.tasks.send", pending.clone(), 23, "runner")
+        .expect("the executor assigns the send command");
+    assert_eq!(envelope["modelBinding"]["generatedCommandId"], true);
+    assert_eq!(
+        envelope["modelBinding"]["commandId"],
+        envelope["payload"]["commandId"]
+    );
+    assert_eq!(
+        envelope["payload"]["clientUserMessageId"],
+        pending["clientUserMessageId"]
     );
     let create = runtime_request_envelope(
         "runtime.tasks.create",
@@ -102,6 +116,7 @@ fn submitted_interface_is_bound_to_the_authenticated_runtime_command() {
         "runner",
     )
     .expect("task and command IDs are generated for creation");
+    assert_eq!(create["modelBinding"]["generatedCommandId"], true);
     assert!(
         create["payload"]["taskId"]
             .as_str()
@@ -315,6 +330,25 @@ fn app_worktree_response_uses_the_verified_installation_identity() {
     assert_eq!(projected["deviceId"], "app-record-11");
     assert_eq!(projected["worktrees"][0]["deviceId"], "app-record-11");
     assert_eq!(projected["worktrees"][1]["deviceId"], "other-host");
+}
+
+#[test]
+fn compact_resolves_account_proxy_only_for_remote_model_payloads() {
+    let method = "runtime.tasks.compact";
+    let payload = json!({"taskId": "task", "modelConfig": {"base_url": "http://provider"}});
+    for device_type in [DeviceType::Cloud, DeviceType::Remote] {
+        assert!(needs_account_runtime_proxy(device_type, method, &payload));
+    }
+    assert!(!needs_account_runtime_proxy(
+        DeviceType::App,
+        method,
+        &payload
+    ));
+    assert!(!needs_account_runtime_proxy(
+        DeviceType::Cloud,
+        method,
+        &json!({"taskId": "task"}),
+    ));
 }
 
 #[test]

@@ -11,15 +11,75 @@ import type {
 } from "./runtime-conversation";
 
 type UserItem = Extract<RuntimeConversationItem, { type: "user_message" }>;
+type BlockItem = Extract<RuntimeConversationItem, { type: "block" }>;
+type DisplayBlock = Extract<RuntimeAssistantDisplayItem, { type: "block" }>;
+
+const displayBlocks = new WeakMap<BlockItem, DisplayBlock>();
 
 const userProjections = new WeakMap<
   UserItem,
   { turnId: string | null; message: WorkbenchMessage }
 >();
-const flatTurnProjections = new WeakMap<
-  RuntimeConversationTurn,
-  { messages: WorkbenchMessage[]; textOnly: boolean }
->();
+interface FlatTurnProjection {
+  messages: WorkbenchMessage[];
+  textOnly: boolean;
+}
+const flatTurnProjections = new WeakMap<RuntimeConversationTurn, FlatTurnProjection>();
+const precedingTailProjections = new WeakMap<RuntimeConversationTurn, FlatTurnProjection>();
+
+/** Keep the last rendered view across revisions that replace only the last item. */
+export function retainProjectionForTailItem(
+  before: RuntimeConversationTurn,
+  after: RuntimeConversationTurn,
+) {
+  const projection = flatTurnProjections.get(before) ?? precedingTailProjections.get(before);
+  if (projection) precedingTailProjections.set(after, projection);
+}
+
+function updateTailProjection(
+  turn: RuntimeConversationTurn,
+  previous: FlatTurnProjection,
+): FlatTurnProjection | undefined {
+  const message = previous.messages.at(-1);
+  const items = message?.runtimeDisplayItems;
+  const before = items?.at(-1);
+  const after = turn.items.at(-1);
+  if (!message || !items || !before || !after || before.id !== after.id) return;
+
+  let next: WorkbenchMessage;
+  if (before.type === "assistant_text" && after.type === "assistant_text") {
+    const displayItems = items.slice();
+    displayItems[displayItems.length - 1] = { ...before, content: after.content };
+    next = {
+      ...message,
+      content: message.content.slice(0, message.content.length - before.content.length) + after.content,
+      runtimeDisplayItems: displayItems,
+    };
+  } else {
+    const blocks = message.blocks;
+    const lastBlock = blocks?.at(-1);
+    if (
+      before.type !== "block" ||
+      after.type !== "block" ||
+      after.block.type !== "thinking" ||
+      !blocks ||
+      lastBlock?.type !== "thinking" ||
+      lastBlock.id !== after.block.id
+    ) return;
+
+    const nextBlocks = blocks.slice();
+    nextBlocks[nextBlocks.length - 1] = after.block;
+    next = {
+      ...message,
+      blocks: nextBlocks,
+      streamingThinkingContent: turn.streamingThinkingContent,
+    };
+  }
+
+  const messages = previous.messages.slice();
+  messages[messages.length - 1] = next;
+  return { messages, textOnly: previous.textOnly };
+}
 
 export function runtimeAssistantViewId(
   turnId: string,
@@ -43,6 +103,7 @@ export function projectRuntimeConversationTurns(
   const hierarchy = turns.some(
     (turn) =>
       !flatTurnProjections.has(turn) &&
+      !precedingTailProjections.has(turn) &&
       turn.items.some(
         (item) =>
           item.type === "block" &&
@@ -54,6 +115,14 @@ export function projectRuntimeConversationTurns(
   return turns.flatMap((turn) => {
     const cached = flatTurnProjections.get(turn);
     if (cached && (!hierarchy || cached.textOnly)) return cached.messages;
+    const preceding = precedingTailProjections.get(turn);
+    if (preceding && (!hierarchy || preceding.textOnly)) {
+      const updated = updateTailProjection(turn, preceding);
+      if (updated) {
+        flatTurnProjections.set(turn, updated);
+        return updated.messages;
+      }
+    }
     const messages = projectTurn(turn, hierarchy);
     // Text projections are independent of child ownership across turns.
     const textOnly = turn.items.every(
@@ -125,10 +194,6 @@ function projectTurn(
   let text: string[] = [];
   let firstTextAt: string | undefined;
 
-  function appendBlock(block: ProcessingBlock, id: string) {
-    blocks.push(block);
-    displayItems.push({ id, type: "block" });
-  }
   let followsGuidance = false;
   let assistantAnchor = "assistant";
   let hasUser = false;
@@ -202,7 +267,8 @@ function projectTurn(
       }
       if (followsGuidance && turn.id !== null) {
         const block = projectedGuidanceBlock(item.message, turn.id);
-        appendBlock(block, block.id);
+        blocks.push(block);
+        displayItems.push({ id: block.id, type: "block" });
       }
       continue;
     }
@@ -215,7 +281,14 @@ function projectTurn(
         !hierarchy.nonSubagentParentIds.has(item.block.parentToolUseId)
       )
         continue;
-      appendBlock(hierarchy?.blocksById.get(item.block.id) ?? item.block, item.id);
+      blocks.push(hierarchy?.blocksById.get(item.block.id) ?? item.block);
+      // Content deltas reuse the canonical block items from earlier snapshots.
+      let display = displayBlocks.get(item);
+      if (!display) {
+        display = { id: item.id, type: "block" };
+        displayBlocks.set(item, display);
+      }
+      displayItems.push(display);
     } else {
       if (text.length === 0) firstTextAt = item.createdAt;
       text.push(item.content);

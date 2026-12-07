@@ -61,6 +61,7 @@ export function IssueProjectChatThread({
   upload,
   remove,
   members,
+  memberNames,
   agents,
 }: {
   thread: IssueActivityThreadModel<ProjectChatMessage>
@@ -71,6 +72,7 @@ export function IssueProjectChatThread({
   onChildComment?(text: string, requestId: string, sourceMessageId: string): Promise<void>
   send(text: string, replyToMessageId: string, mentions?: ProjectChatMention[]): Promise<unknown>
   members?: CollaborationMember[]
+  memberNames?: ReadonlyMap<string, string>
   agents?: CollaborationAgent[]
   translate(key: string, fallback?: string, options?: Record<string, string | number>): string
   platformTaskBindings?: ComponentProps<typeof IssueChatMessage>['platformTaskBindings']
@@ -104,7 +106,7 @@ export function IssueProjectChatThread({
         <ActivityMessage
           key={message.messageId}
           message={target?.activityMessage ?? message}
-          members={members}
+          memberNames={memberNames}
           singleExecution={singleExecution}
           platformTaskBindings={platformTaskBindings}
           persistedStatus={execution?.display_state}

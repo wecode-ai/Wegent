@@ -1,6 +1,7 @@
 import type { StandInExecutorApi, StandInInboxWork } from '@/api/standIn'
 import { useRuntimeInteractions } from '@/features/notifications/RuntimeInteractionsContext'
-import { standInState } from '@/features/notifications/standInNotifications'
+import { standInIssueLink, standInState } from '@/features/notifications/standInNotifications'
+import { openWeworkScheme } from '@/features/notifications/schemeEvents'
 import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
@@ -70,6 +71,7 @@ export function StandInWorkList({
     },
   })
   const selected = items.find(item => item.key === selectedKey)
+  const issueLink = selected && standInIssueLink(selected)
   const selectedState = selected && standInState(selected)
   const workByTask = useMemo(() => new Map(inbox.map(work => [work.taskId, work])), [inbox])
   const selectedWork = selected && workByTask.get(selected.task.taskId)
@@ -359,7 +361,20 @@ export function StandInWorkList({
               <X className="h-4 w-4" />
             </ControlButton>
           </header>
-          <p className="mt-3 text-xs text-text-muted">{selected.projectName}</p>
+          {issueLink ? (
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              data-testid="stand-in-preview-open-issue"
+              className="mt-3 flex min-h-11 items-center gap-1 self-start text-xs text-text-secondary hover:underline md:min-h-8"
+              onClick={() => openWeworkScheme(issueLink)}
+            >
+              {t('standIn.workspace.open_issue')}
+              <ArrowUpRight aria-hidden="true" className="h-4 w-4" />
+            </ControlButton>
+          ) : (
+            <p className="mt-3 text-xs text-text-muted">{selected.projectName}</p>
+          )}
           <p className="mt-5 whitespace-pre-wrap text-sm" data-testid="stand-in-preview-summary">
             {selectedState.summary ||
               selectedWork?.latestMessage?.text ||

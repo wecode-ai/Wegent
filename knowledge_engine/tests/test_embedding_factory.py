@@ -7,7 +7,9 @@ import struct
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
+from openai import RateLimitError
 from pytest_mock import MockerFixture
 
 from knowledge_engine.embedding.contract import ensure_vector_contract
@@ -20,6 +22,40 @@ from knowledge_engine.embedding.factory import (
     create_embedding_model_from_runtime_config,
 )
 from shared.models import RuntimeEmbeddingModelConfig
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_index_embedding_retries_each_batch_at_most_twice(recovers: bool) -> None:
+    calls = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if recovers and len(calls) == 3:
+            return httpx.Response(
+                200, json={"data": [{"index": 0, "embedding": [0.1, 0.2]}]}
+            )
+        return httpx.Response(
+            429,
+            headers={"Retry-After": "0.001"},
+            json={"error": {"message": "Try later"}},
+        )
+
+    embedding = create_embedding_model_from_runtime_config(
+        RuntimeEmbeddingModelConfig(
+            model_name="text-embedding-3-small",
+            resolved_config={"protocol": "openai", "api_key": "test", "dimensions": 2},
+        ),
+        request_timeout=30.0,
+    )
+    with httpx.Client(transport=httpx.MockTransport(serve)) as client:
+        embedding._http_client = client
+        if recovers:
+            assert embedding.get_text_embedding_batch(["text"]) == [[0.1, 0.2]]
+        else:
+            with pytest.raises(RateLimitError):
+                embedding.get_text_embedding_batch(["text"])
+    assert len(calls) == 3
+    assert all(request.extensions["timeout"]["read"] == 30.0 for request in calls)
 
 
 def test_create_embedding_model_uses_runtime_model_name_when_model_id_missing(

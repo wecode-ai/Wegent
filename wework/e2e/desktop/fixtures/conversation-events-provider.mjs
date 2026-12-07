@@ -50,6 +50,13 @@ export async function apply(ctx) {
               name: 'PR status',
               server: tools[0].server,
             },
+            {
+              id: 'recovery-record',
+              profile: 'fixture',
+              kind: 'record',
+              name: '恢复测试文档',
+              server: tools[0].server,
+            },
           ],
           hasMore: false,
         }
@@ -61,6 +68,7 @@ export async function apply(ctx) {
             'long-archive-record',
             'preexisting-checks-record',
             'pr-status-record',
+            'recovery-record',
           ].includes(source.id) ||
           source.profile !== 'fixture' ||
           source.kind !== 'record'
@@ -69,13 +77,21 @@ export async function apply(ctx) {
         return source
       },
       async initialize(context, source) {
-        if (source.id === 'pr-status-record') return { cursor: 0 }
+        if (['pr-status-record', 'recovery-record'].includes(source.id)) return { cursor: 0 }
         const events = await read(context, source)
         // This resource exposes the currently stored result on its first observation.
         return { cursor: source.id === 'preexisting-checks-record' ? 0 : events.length }
       },
-      async collect(context, { source, checkpoint }) {
-        const events = await read(context, source)
+      async collect(context, { source, checkpoint, force }) {
+        let events = await read(context, source)
+        if (source.id === 'recovery-record') {
+          if (events.failure && !(events.requiresRefresh && force))
+            throw Object.assign(
+              new Error('Test-owned document is temporarily unavailable'),
+              events.failure
+            )
+          events = events.events
+        }
         if (source.id === 'pr-status-record') {
           if (events.stall) {
             context.signal.throwIfAborted()

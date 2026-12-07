@@ -5,25 +5,18 @@
 //! `POST /api/internal/chat/guidance/{task_id}/{subtask_id}/expire` — expire
 //! the queued Chat Shell guidance items for one subtask.
 //!
-//! Mirrors `app/api/endpoints/internal/chat_storage.py:expire_guidance` and
-//! `app/services/chat/guidance_queue.py:GuidanceQueue.expire`. The queue is a
-//! Redis list keyed by task and subtask; expiring drains it with `LRANGE` and
-//! then `DEL`, and returns the `guidance_id` of every item that was still
-//! pending.
-//!
-//! The source emits a `chat:guidance_expired` Socket.IO event to the task room
-//! when at least one item was drained. That branch is unreachable in the
-//! recorded environment: the queue is empty for every recorded case and the
-//! rendered body is always `{"expired_ids":[]}`. The target has no Socket.IO
-//! server, so the source's `if expired_ids:` guard degrades to a no-op; the
-//! observable Redis state transition (drain and delete) is preserved.
+//! Terminal admission and cleanup for the Chat Shell guidance queue.
 
+use brz_http_server::Query;
 use brz_redis::{Redis, RedisBytes};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::http_compat::FastApiError;
+use crate::socketio_emit::{SOCKETIO_CHANNEL, emit_message};
 use crate::state::AppState;
+
+pub(crate) const GUIDANCE_TTL_SECONDS: u64 = 60 * 60 * 24;
 
 /// `GuidanceQueue.key`: the Redis list key for one Chat Shell subtask
 /// (`chat:guidance:{task_id}:{subtask_id}`). Shared by every guidance-queue
@@ -32,10 +25,55 @@ pub(crate) fn queue_key(task_id: i64, subtask_id: i64) -> String {
     format!("chat:guidance:{task_id}:{subtask_id}")
 }
 
+pub(crate) fn state_key(queue: &str) -> String {
+    // Match the existing list's hash slot without changing its key.
+    format!("{{{queue}}}:state")
+}
+
 /// Response for the expire endpoint (`GuidanceExpireResponse`).
 #[derive(Debug, Serialize)]
 struct GuidanceExpireResponse {
     expired_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ExpireQuery {
+    #[serde(default)]
+    cancelled: bool,
+}
+
+#[derive(Serialize)]
+struct GuidanceCloseResponse {
+    closed: bool,
+}
+
+#[brz_http_server::post("/api/internal/chat/guidance/:task_id/:subtask_id/close-if-empty")]
+async fn close_guidance_if_empty(
+    #[inject(state)] state: &AppState,
+    task_id: i64,
+    subtask_id: i64,
+    #[auth] _service: crate::internal_auth::InternalService,
+) -> Result<GuidanceCloseResponse, FastApiError> {
+    let redis = state.redis.as_ref().ok_or_else(FastApiError::unhandled)?;
+    let key = queue_key(task_id, subtask_id);
+    let queue_state = state_key(&key);
+    let closed: i64 = redis
+        .eval(
+            "if redis.call('LLEN', KEYS[1]) > 0 then return 0 end
+             redis.call('HSETNX', KEYS[2], 'closed', '1')
+             redis.call('EXPIRE', KEYS[2], ARGV[1])
+             return 1",
+            [key.as_str(), queue_state.as_str()],
+            [GUIDANCE_TTL_SECONDS.to_string()],
+        )
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, task_id, subtask_id, "guidance queue close failed");
+            FastApiError::unhandled()
+        })?;
+    Ok(GuidanceCloseResponse {
+        closed: closed == 1,
+    })
 }
 
 /// POST /api/internal/chat/guidance/{task_id}/{subtask_id}/expire.
@@ -44,22 +82,40 @@ async fn expire_guidance(
     #[inject(state)] state: &AppState,
     task_id: i64,
     subtask_id: i64,
+    query: Query<ExpireQuery>,
     #[auth] _service: crate::internal_auth::InternalService,
 ) -> Result<GuidanceExpireResponse, FastApiError> {
-    expire(state, task_id, subtask_id).await
+    let expired_ids =
+        expire_pending_guidance(state, task_id, subtask_id, query.0.cancelled).await?;
+    Ok(GuidanceExpireResponse { expired_ids })
 }
 
-/// Handler body for the expire route.
-///
-/// `GuidanceQueue.expire` reads the list with `LRANGE key 0 -1`, deletes it
-/// with `DEL key`, and then decodes each drained element. The source leaves
-/// every Redis or JSON failure uncaught, so the request fails with the
-/// framework's `500 {"detail":"Internal Server Error"}`.
-async fn expire(
+pub(crate) async fn expire_pending_guidance(
     state: &AppState,
     task_id: i64,
     subtask_id: i64,
-) -> Result<GuidanceExpireResponse, FastApiError> {
+    cancelled: bool,
+) -> Result<Vec<String>, FastApiError> {
+    settle_pending_guidance(state, task_id, subtask_id, cancelled, false).await
+}
+
+pub(crate) async fn reopen_guidance(
+    state: &AppState,
+    task_id: i64,
+    subtask_id: i64,
+    cancelled: bool,
+) -> Result<(), FastApiError> {
+    settle_pending_guidance(state, task_id, subtask_id, cancelled, true).await?;
+    Ok(())
+}
+
+async fn settle_pending_guidance(
+    state: &AppState,
+    task_id: i64,
+    subtask_id: i64,
+    cancelled: bool,
+    reopen: bool,
+) -> Result<Vec<String>, FastApiError> {
     let Some(redis) = state.redis.as_ref() else {
         tracing::error!(
             task_id,
@@ -69,18 +125,72 @@ async fn expire(
         return Err(FastApiError::unhandled());
     };
     let key = queue_key(task_id, subtask_id);
-    let raw_items: Vec<RedisBytes> = redis.lrange(key.as_str(), 0, -1).await.map_err(|error| {
-        tracing::error!(%error, task_id, subtask_id, "guidance queue LRANGE failed");
+    let queue_state = state_key(&key);
+    let ttl = GUIDANCE_TTL_SECONDS.to_string();
+    let keys = [key.as_str(), queue_state.as_str()];
+    let data = format!(
+        r#"[{{"task_id":{task_id},"subtask_id":{subtask_id},"guidance_ids":[],"cancelled":false}}]"#
+    );
+    let event = emit_message(
+        "chat:guidance_expired",
+        &data,
+        "/chat",
+        &format!("task:{task_id}"),
+    );
+    let (prefix, suffix) = event.split_once("[]").expect("empty guidance ID array");
+    let (before_cancelled, suffix) = suffix.split_once("false").expect("cancellation flag");
+    let queue_error = |error: brz_redis::RedisError| {
+        tracing::error!(%error, task_id, subtask_id, "guidance queue expire failed");
         FastApiError::unhandled()
-    })?;
-    redis.del(key.as_str()).await.map_err(|error| {
-        tracing::error!(%error, task_id, subtask_id, "guidance queue DEL failed");
-        FastApiError::unhandled()
-    })?;
+    };
 
+    let raw_items: Vec<RedisBytes> = redis
+        .eval(
+            "if ARGV[5] == 'cancelled' then
+                 redis.call('HSET', KEYS[2], 'closed', 'cancelled')
+             else
+                 redis.call('HSETNX', KEYS[2], 'closed', '1')
+             end
+             redis.call('EXPIRE', KEYS[2], ARGV[1])
+             local items = redis.call('LRANGE', KEYS[1], 0, -1)
+             local ids = {}
+             for _, raw in ipairs(items) do
+                 local item = cjson.decode(raw)
+                 local id = type(item) == 'table' and item.guidance_id
+                 if type(id) == 'string' and id ~= '' then
+                     ids[#ids + 1] = id
+                 elseif type(id) == 'number' and id ~= 0 then
+                     ids[#ids + 1] = tostring(id)
+                 elseif id == true then
+                     ids[#ids + 1] = 'True'
+                 elseif type(id) == 'table' and next(id) then
+                     ids[#ids + 1] = cjson.encode(id)
+                 end
+             end
+             if #ids > 0 then
+                 local cancelled = redis.call('HGET', KEYS[2], 'closed') == 'cancelled'
+                 local event = ARGV[3] .. cjson.encode(ids) .. ARGV[4] .. tostring(cancelled) .. ARGV[6]
+                 redis.call('PUBLISH', ARGV[2], event)
+             end
+             redis.call('DEL', KEYS[1])
+             if ARGV[7] == 'reopen' then redis.call('HDEL', KEYS[2], 'closed') end
+             return items",
+            keys,
+            [
+                ttl.as_str(),
+                SOCKETIO_CHANNEL,
+                prefix,
+                before_cancelled,
+                if cancelled { "cancelled" } else { "closed" },
+                suffix,
+                if reopen { "reopen" } else { "closed" },
+            ],
+        )
+        .await
+        .map_err(queue_error)?;
     let expired_ids = parse_expired_ids(raw_items.iter().map(RedisBytes::as_ref))?;
     tracing::info!(task_id, subtask_id, ?expired_ids, "guidance queue expired");
-    Ok(GuidanceExpireResponse { expired_ids })
+    Ok(expired_ids)
 }
 
 /// Collect the `guidance_id` of every drained item (`GuidanceQueue.expire`).

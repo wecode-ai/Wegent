@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
-import { getErrorMessage } from '@/lib/error-message'
+import { formatOperationError } from '@/lib/operation-error'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { RuntimeTaskAddress } from '@/types/api'
 
@@ -59,7 +59,7 @@ function ConfirmationButton({
         expectedStage: [root, stage],
       })
     } catch (cause) {
-      setError(getErrorMessage(cause, t('standIn.pipeline_confirmation_failed')))
+      setError(formatOperationError(cause, t('standIn.pipeline_confirmation_failed')))
     } finally {
       setSending(false)
     }

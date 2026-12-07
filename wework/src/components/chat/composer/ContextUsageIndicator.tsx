@@ -2,7 +2,8 @@ import { ContextUsageIndicator as SharedContextUsageIndicator } from '@wegent/co
 import type { ContextUsageIndicatorProps } from '@wegent/collaboration/composer/ContextUsageIndicator'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
-export function ContextUsageIndicator(
+import { memo } from 'react'
+export const ContextUsageIndicator = memo(function ContextUsageIndicator(
   props: Omit<ContextUsageIndicatorProps, 'translate' | 'compactionThreshold'>
 ) {
   const { t } = useTranslation('common')
@@ -14,4 +15,4 @@ export function ContextUsageIndicator(
       translate={(key, fallback, options) => String(t(key, { ...options, defaultValue: fallback }))}
     />
   )
-}
+})

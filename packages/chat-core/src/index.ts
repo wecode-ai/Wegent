@@ -7,6 +7,7 @@ export type {
   ContextMetricsSnapshot,
   TaskDetail,
   TaskDetailSubtask,
+  TaskHistoryCursor,
   TaskStatus,
 } from './api-types'
 export { nestMessageBlocks } from './message-blocks'

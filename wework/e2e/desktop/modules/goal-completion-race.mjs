@@ -22,10 +22,8 @@ export async function prepareGoalCompletionRace(control, address) {
     kind: 'response',
     name: 'runtime.tasks.transcript',
     holdFollowing: true,
-    where: [
-      { path: 'params.taskId', equals: address.taskId },
-      { path: 'result.turns.*.status', equals: 'streaming' },
-    ],
+    where: [{ path: 'params.taskId', equals: address.taskId }],
+    firstWhere: [{ path: 'result.turns.*.status', equals: 'streaming' }],
   })
   // The ordinary recovery path starts a canonical transcript read, not a fabricated snapshot.
   await control.command('dispatchRuntimeEventLagged', 'body')
@@ -35,10 +33,8 @@ export async function prepareGoalCompletionRace(control, address) {
     kind: 'response',
     name: 'runtime.tasks.list',
     holdFollowing: true,
-    where: [
-      { path: 'result.**.taskId', equals: address.taskId },
-      { path: 'result.**.running', equals: true },
-    ],
+    where: [{ path: 'result.**.taskId', equals: address.taskId }],
+    firstWhere: [{ path: 'result.**.running', equals: true }],
   })
   // The ordinary cross-window refresh reads the real sidebar snapshot independently.
   await control.command('refreshRuntimeWork', 'body', { value: JSON.stringify(address) })

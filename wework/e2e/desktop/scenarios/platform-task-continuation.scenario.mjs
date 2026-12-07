@@ -23,7 +23,13 @@ const replies = [
 ]
 const pane = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 
-export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenchReadyTimeoutMs }) {
+export function createDesktopScenario({
+  captureScreenshot,
+  uiTimeoutMs,
+  workbenchReadyTimeoutMs,
+  selectDevice = cloud => cloud.waitForConnectedAppDevice(),
+  verifyCurrentTask,
+}) {
   let cloud
   const observerJoined = Promise.withResolvers()
   const calls = []
@@ -98,12 +104,16 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         requires_workspace: false,
         is_active: true,
       })
-      const device = await cloud.waitForConnectedAppDevice()
-      assert.ok(device.execution_target_id)
+      const device = await selectDevice(cloud)
+      // App installations route through their execution target. Cloud device IDs
+      // already identify the registered executor.
+      const executionTargetId =
+        device.device_type === 'app' ? device.execution_target_id : device.device_id
+      assert.ok(executionTargetId, 'The selected device must expose its execution route')
       const send = (turn, taskId) =>
         post('/api/device-chat/tasks', {
           teamId: team.id,
-          deviceId: device.execution_target_id,
+          deviceId: executionTargetId,
           modelId: model,
           modelType: 'public',
           clientOrigin: 'frontend',
@@ -133,6 +143,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
           socket.connect()
         })
         const first = await send(0)
+        assert.equal(first.deviceId, executionTargetId, 'The platform must use the selected route')
         const detail = () =>
           requestJson(cloud.backendUrl, cloud.authToken, `/api/tasks/${first.taskId}`, {
             signal: AbortSignal.timeout(uiTimeoutMs),
@@ -191,6 +202,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
           value: `wework://platform-tasks/${encodeURIComponent(`${cloud.backendUrl}/api`)}/${owner.id}/${first.taskId}`,
         })
         await control.command('waitFor', pane, { text: replies[0], timeoutMs: uiTimeoutMs })
+        const originalRuntimeTask = await verifyCurrentTask?.()
         await control.command(
           'fill',
           `${pane} [data-testid="chat-message-input"][contenteditable="true"]`,
@@ -205,6 +217,11 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         await waitResult(1)
         const third = await send(2, first.taskId)
         assert.equal(third.taskId, first.taskId)
+        assert.equal(
+          third.deviceId,
+          first.deviceId,
+          'The platform must retain the original execution route'
+        )
         await releaseAfterBothReceivedPrefix(2)
         const final = await waitResult(2)
         await control.command('waitFor', pane, {
@@ -216,6 +233,11 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
           [0, 1, 2],
           'Each accepted turn must reach Codex exactly once'
         )
+        if (verifyCurrentTask) {
+          const resumed = await verifyCurrentTask()
+          assert.equal(resumed.taskId, originalRuntimeTask.taskId)
+          assert.equal(resumed.deviceId, originalRuntimeTask.deviceId)
+        }
         assert.ok(calls[0].thread, 'The model request must carry its real Codex thread ID')
         assert.equal(
           new Set(calls.map(call => call.thread)).size,

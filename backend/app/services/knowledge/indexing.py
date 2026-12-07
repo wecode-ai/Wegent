@@ -18,7 +18,7 @@ By centralizing the indexing logic here, we:
 Key concepts:
 - KnowledgeBaseIndexInfo: Container for KB-related indexing metadata
 - RAGIndexingParams: Parameters needed for scheduling RAG indexing
-- run_document_indexing: Core function that performs the actual indexing
+- run_document_indexing: Prepare and submit an indexing attempt to Runtime
 """
 
 import asyncio
@@ -56,14 +56,6 @@ EXCEL_FILE_SIZE_LIMIT = 2 * 1024 * 1024  # 2MB in bytes
 EXCEL_EXTENSIONS = frozenset({".xls", ".xlsx"})
 
 
-class OldIndexCleanupError(RuntimeError):
-    """Raised when a rebuild cannot remove the previous generation's chunks.
-
-    Writing the new generation on top of an index that still holds the old one
-    would leave both queryable, so the rebuild stops instead of continuing.
-    """
-
-
 @dataclass
 class RAGIndexingParams:
     """Parameters for scheduling RAG document indexing."""
@@ -84,8 +76,6 @@ class RAGIndexingParams:
 @dataclass
 class _IndexingPreparation:
     runtime_spec: Any | None
-    delete_spec: Any | None
-    kb_info: KnowledgeBaseIndexInfo | None
     skip_result: dict | None
     gateway: Any | None = None
 
@@ -282,8 +272,6 @@ def _prepare_indexing_runtime(
         )
         return _IndexingPreparation(
             runtime_spec=None,
-            delete_spec=None,
-            kb_info=None,
             skip_result={
                 "status": "skipped",
                 "reason": skip_reason,
@@ -329,134 +317,11 @@ def _prepare_indexing_runtime(
         kb_index_info=kb_info,
     )
 
-    delete_spec = None
-    if document_id is not None:
-        try:
-            delete_spec = runtime_resolver.build_delete_runtime_spec(
-                db=db,
-                knowledge_base_id=int(knowledge_base_id),
-                document_ref=str(document_id),
-                index_owner_user_id=kb_info.index_owner_user_id,
-            )
-        except Exception as e:
-            logger.error(
-                f"[Indexing] Error preparing old index delete for document {document_id}: "
-                f"{type(e).__name__}: {e}"
-            )
-            add_span_event(
-                "rag.indexing.old_index_delete_failed",
-                {
-                    "kb_id": str(knowledge_base_id),
-                    "document_id": str(document_id),
-                    "error_type": type(e).__name__,
-                    "error": str(e),
-                },
-            )
-            # The old generation cannot be addressed any more, so the new
-            # generation must not be written on top of it.
-            raise OldIndexCleanupError(
-                f"Cannot prepare the deletion of the old index for document "
-                f"{document_id}: {e}"
-            ) from e
-
     return _IndexingPreparation(
         runtime_spec=runtime_spec,
-        delete_spec=delete_spec,
-        kb_info=kb_info,
         skip_result=None,
         gateway=index_gateway,
     )
-
-
-def _run_indexing_gateway_calls(
-    *,
-    gateway: Any,
-    runtime_spec: Any,
-    delete_spec: Any | None,
-    document_id: Optional[int],
-    knowledge_base_id: str,
-    kb_info: KnowledgeBaseIndexInfo,
-    embedding_model_name: str,
-    embedding_model_namespace: str,
-) -> dict:
-    loop = asyncio.new_event_loop()
-    # Do NOT call asyncio.set_event_loop — that would overwrite the thread-local
-    # loop with one we are about to close, breaking any subsequent async work on
-    # this thread (e.g. the next Celery task in a thread-pool worker).
-    try:
-        if delete_spec is not None:
-            try:
-                delete_result = loop.run_until_complete(
-                    gateway.delete_document_index(delete_spec, db=None)
-                )
-                deleted_chunks = delete_result.get("deleted_chunks", 0)
-                if deleted_chunks > 0:
-                    logger.info(
-                        f"[Indexing] Deleted old index before re-indexing: document_id={document_id}, "
-                        f"deleted_chunks={deleted_chunks}"
-                    )
-                    add_span_event(
-                        "rag.indexing.old_index_deleted",
-                        {
-                            "kb_id": str(knowledge_base_id),
-                            "document_id": str(document_id),
-                            "deleted_chunks": deleted_chunks,
-                        },
-                    )
-                else:
-                    logger.info(
-                        f"[Indexing] No old index found for document {document_id}, proceeding with indexing"
-                    )
-                    add_span_event(
-                        "rag.indexing.old_index_not_found",
-                        {
-                            "kb_id": str(knowledge_base_id),
-                            "document_id": str(document_id),
-                        },
-                    )
-            except Exception as e:
-                logger.error(
-                    f"[Indexing] Error deleting old index for document {document_id}: {type(e).__name__}: {e}"
-                )
-                add_span_event(
-                    "rag.indexing.old_index_delete_failed",
-                    {
-                        "kb_id": str(knowledge_base_id),
-                        "document_id": str(document_id),
-                        "error_type": type(e).__name__,
-                        "error": str(e),
-                    },
-                )
-                # A rebuild that cannot drop the previous generation would leave
-                # both generations queryable, so fail instead of continuing.
-                raise OldIndexCleanupError(
-                    f"Cannot delete the old index for document {document_id}: {e}"
-                ) from e
-
-        logger.info(
-            f"[Indexing] Starting gateway index_document: kb_id={knowledge_base_id}, "
-            f"index_owner_user_id={kb_info.index_owner_user_id}"
-        )
-        add_span_event(
-            "rag.indexing.gateway.index_document.started",
-            {
-                "kb_id": str(knowledge_base_id),
-                "index_owner_user_id": str(kb_info.index_owner_user_id),
-                "embedding_model_name": embedding_model_name,
-                "embedding_model_namespace": embedding_model_namespace,
-            },
-        )
-        result = loop.run_until_complete(gateway.index_document(runtime_spec, db=None))
-        logger.info(
-            "[Indexing] gateway index_document returned: status=%s indexed_count=%s index_name=%s",
-            result.get("status"),
-            result.get("indexed_count"),
-            result.get("index_name"),
-        )
-        return result
-    finally:
-        loop.run_until_complete(loop.shutdown_asyncgens())
-        loop.close()
 
 
 def run_document_indexing(
@@ -475,48 +340,10 @@ def run_document_indexing(
     trigger_summary: bool = True,
     db: Optional[Session] = None,
     caller_user_id: int | None = None,
+    generation: int = 0,
+    trigger: str = "upload",
 ) -> dict:
-    """
-    Core function for RAG document indexing.
-
-    This is a synchronous function that creates its own event loop to run
-    the async indexing code. It can be called from:
-    - FastAPI BackgroundTasks
-    - Celery tasks
-    - Directly from other services
-
-    Args:
-        knowledge_base_id: Knowledge base ID
-        attachment_id: Attachment ID
-        retriever_name: Retriever name
-        retriever_namespace: Retriever namespace
-        embedding_model_name: Embedding model name
-        embedding_model_namespace: Embedding model namespace
-        user_id: User ID (the user who triggered the indexing)
-        user_name: Username for placeholder resolution
-        splitter_config: Optional splitter configuration object
-        splitter_config_dict: Optional splitter config as dict (for Celery serialization)
-        document_id: Optional document ID to use as doc_ref
-        kb_index_info: Pre-computed KB info (avoids redundant DB query if provided)
-        trigger_summary: Whether to trigger summary generation after indexing
-        db: Optional database session (will create new one if not provided)
-
-    Returns:
-        Dict with status, document_id, and indexed_count
-    """
-    logger.info(
-        f"[Indexing] Starting: kb_id={knowledge_base_id}, "
-        f"attachment_id={attachment_id}, document_id={document_id}"
-    )
-    add_span_event(
-        "rag.indexing.started",
-        {
-            "kb_id": str(knowledge_base_id),
-            "attachment_id": str(attachment_id),
-            "document_id": str(document_id),
-        },
-    )
-
+    """Prepare an authorized reference and submit the document to Runtime."""
     own_session = db is None
     if own_session:
         db = SessionLocal()
@@ -538,22 +365,6 @@ def run_document_indexing(
             kb_index_info=kb_index_info,
             caller_user_id=caller_user_id,
         )
-    except Exception as e:
-        logger.error(
-            f"[Indexing] FAILED: kb_id={knowledge_base_id}, document_id={document_id}, "
-            f"error={str(e)}",
-            exc_info=True,
-        )
-        add_span_event(
-            "rag.indexing.failed",
-            {
-                "kb_id": str(knowledge_base_id),
-                "document_id": str(document_id),
-                "error": str(e),
-            },
-        )
-        raise
-
     finally:
         if own_session:
             db.close()
@@ -565,60 +376,11 @@ def run_document_indexing(
     if preparation.skip_result:
         return preparation.skip_result
 
-    try:
-        result = _run_indexing_gateway_calls(
-            gateway=preparation.gateway,
-            runtime_spec=preparation.runtime_spec,
-            delete_spec=preparation.delete_spec,
-            document_id=document_id,
-            knowledge_base_id=knowledge_base_id,
-            kb_info=preparation.kb_info,
-            embedding_model_name=embedding_model_name,
-            embedding_model_namespace=embedding_model_namespace,
-        )
-
-        indexed_count = result.get("indexed_count", 0)
-        index_name = result.get("index_name", "unknown")
-        indexing_status = result.get("status", "unknown")
-
-        logger.info(
-            f"[Indexing] Completed: kb_id={knowledge_base_id}, "
-            f"document_id={document_id}, indexed_count={indexed_count}, "
-            f"index_name={index_name}, status={indexing_status}"
-        )
-        add_span_event(
-            "rag.indexing.completed",
-            {
-                "kb_id": str(knowledge_base_id),
-                "document_id": str(document_id),
-                "indexed_count": indexed_count,
-                "index_name": index_name,
-                "status": indexing_status,
-            },
-        )
-
-        return {
-            "status": indexing_status,
-            "reason": result.get("reason"),
-            "document_id": document_id,
-            "knowledge_base_id": knowledge_base_id,
-            "indexed_count": indexed_count,
-            "index_name": index_name,
-            "chunks_data": result.get("chunks_data"),
+    spec = preparation.runtime_spec.model_copy(
+        update={
+            "generation": generation,
+            "trigger_summary": trigger_summary,
+            "trigger": trigger,
         }
-
-    except Exception as e:
-        logger.error(
-            f"[Indexing] FAILED: kb_id={knowledge_base_id}, document_id={document_id}, "
-            f"error={str(e)}",
-            exc_info=True,
-        )
-        add_span_event(
-            "rag.indexing.failed",
-            {
-                "kb_id": str(knowledge_base_id),
-                "document_id": str(document_id),
-                "error": str(e),
-            },
-        )
-        raise
+    )
+    return asyncio.run(preparation.gateway.index_document(spec, db=None))

@@ -185,12 +185,12 @@ export function useResizableRightSplitChat({
       }
       const applyCollapse = () => {
         resizeState.setCollapseFrame(null)
+        onCollapse?.()
         setWidth(
           defaultPanelWidth !== undefined || panelWidthRatioRef.current === undefined
             ? getRightSplitChatDefaultWidth(containerWidth, defaultPanelWidth)
             : getRightSplitChatWidthFromPanelRatio(containerWidth, panelWidthRatioRef.current)
         )
-        onCollapse?.()
       }
 
       if (typeof window.requestAnimationFrame === 'function') {

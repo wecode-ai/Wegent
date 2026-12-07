@@ -1527,7 +1527,7 @@ describe('Wework collaboration workspace API', () => {
     expect(screen.queryByTestId('transient-notice')).not.toBeInTheDocument()
   })
 
-  it('refreshes only the cloud project bound to a changed Runtime task', async () => {
+  it('refreshes cloud boards on persisted issue changes and reconnect', async () => {
     vi.useFakeTimers()
     const lifecycleStore = new RuntimeTaskLifecycleStore('wework-cloud-status-refresh')
     const projectA = {
@@ -1554,11 +1554,25 @@ describe('Wework collaboration workspace API', () => {
       },
       projectA
     )
+    type IssueChange = { projectId: string; itemId: string; version: number; reason: string }
+    const issueChanges = new Set<(event: IssueChange) => void>()
+    const reconnects = new Set<() => void>()
+    const projectChatClient = {
+      async subscribeLoopItemChanges(receive: (event: IssueChange) => void) {
+        issueChanges.add(receive)
+        return () => issueChanges.delete(receive)
+      },
+      onReconnect(receive: () => void) {
+        reconnects.add(receive)
+        return () => reconnects.delete(receive)
+      },
+    }
     const projectProps = (projectId: string) => ({
       api: {
         projects: {},
         issues: {},
       } as unknown as SharedWorkspaceApi,
+      detailServices: { projectChatClient } as never,
       localProjects: [],
       locale: 'zh-CN' as const,
       location: {
@@ -1598,14 +1612,15 @@ describe('Wework collaboration workspace API', () => {
     const { rerender } = render(projects(lifecycleStore.getSnapshot()))
 
     await act(async () => {
+      await Promise.resolve()
       vi.runAllTimers()
     })
     expect(
       screen.getByTestId(`collaboration-app-refresh-probe-${projectA.projectId}`)
-    ).toHaveAttribute('data-refresh-key', '3')
+    ).toHaveAttribute('data-refresh-key', '1')
     expect(
       screen.getByTestId(`collaboration-app-refresh-probe-${projectB.projectId}`)
-    ).toHaveAttribute('data-refresh-key', '0')
+    ).toHaveAttribute('data-refresh-key', '1')
 
     lifecycleStore.syncRuntimeWork(
       runtimeWork([
@@ -1625,10 +1640,35 @@ describe('Wework collaboration workspace API', () => {
 
     expect(
       screen.getByTestId(`collaboration-app-refresh-probe-${projectA.projectId}`)
-    ).toHaveAttribute('data-refresh-key', '6')
+    ).toHaveAttribute('data-refresh-key', '1')
     expect(
       screen.getByTestId(`collaboration-app-refresh-probe-${projectB.projectId}`)
-    ).toHaveAttribute('data-refresh-key', '0')
+    ).toHaveAttribute('data-refresh-key', '1')
+
+    act(() => {
+      issueChanges.forEach(receive =>
+        receive({
+          projectId: projectA.projectId,
+          itemId: 'issue-a',
+          version: 2,
+          reason: 'runtime_execution_status',
+        })
+      )
+    })
+    expect(
+      screen.getByTestId(`collaboration-app-refresh-probe-${projectA.projectId}`)
+    ).toHaveAttribute('data-refresh-key', '2')
+    expect(
+      screen.getByTestId(`collaboration-app-refresh-probe-${projectB.projectId}`)
+    ).toHaveAttribute('data-refresh-key', '1')
+
+    act(() => reconnects.forEach(receive => receive()))
+    expect(
+      screen.getByTestId(`collaboration-app-refresh-probe-${projectA.projectId}`)
+    ).toHaveAttribute('data-refresh-key', '3')
+    expect(
+      screen.getByTestId(`collaboration-app-refresh-probe-${projectB.projectId}`)
+    ).toHaveAttribute('data-refresh-key', '2')
   })
 
   it('does not refresh a local board for unrelated tasks or unchanged execution status', async () => {

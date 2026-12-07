@@ -42,8 +42,13 @@ class GuidanceQueue(Protocol):
     async def consume(self, task_id: int, subtask_id: int) -> GuidanceItem | None:
         """Consume one pending guidance item, if any."""
 
-    async def expire(self, task_id: int, subtask_id: int) -> None:
+    async def expire(
+        self, task_id: int, subtask_id: int, *, cancelled: bool = False
+    ) -> None:
         """Expire pending guidance items for this execution."""
+
+    async def close_if_empty(self, task_id: int, subtask_id: int) -> bool:
+        """Close admission atomically, or leave queued guidance for the next call."""
 
 
 class RemoteGuidanceQueueClient:
@@ -80,7 +85,9 @@ class RemoteGuidanceQueueClient:
     async def consume(self, task_id: int, subtask_id: int) -> GuidanceItem | None:
         """Consume one pending guidance item from Backend."""
         client = await self._get_client()
-        response = await client.post(f"/chat/guidance/{task_id}/{subtask_id}/consume")
+        response = await client.post(
+            f"/chat/guidance/{task_id}/{subtask_id}/consume?defer_applied=true"
+        )
         response.raise_for_status()
         data = response.json()
         item_data = data.get("item") if isinstance(data, dict) else None
@@ -101,11 +108,22 @@ class RemoteGuidanceQueueClient:
             return None
         return GuidanceItem(guidance_id=guidance_id, message=message)
 
-    async def expire(self, task_id: int, subtask_id: int) -> None:
+    async def expire(
+        self, task_id: int, subtask_id: int, *, cancelled: bool = False
+    ) -> None:
         """Expire pending guidance items in Backend."""
         client = await self._get_client()
-        response = await client.post(f"/chat/guidance/{task_id}/{subtask_id}/expire")
+        path = f"/chat/guidance/{task_id}/{subtask_id}/expire"
+        response = await client.post(f"{path}?cancelled=true" if cancelled else path)
         response.raise_for_status()
+
+    async def close_if_empty(self, task_id: int, subtask_id: int) -> bool:
+        client = await self._get_client()
+        response = await client.post(
+            f"/chat/guidance/{task_id}/{subtask_id}/close-if-empty"
+        )
+        response.raise_for_status()
+        return response.json()["closed"]
 
 
 class PackageGuidanceQueueClient:
@@ -129,9 +147,16 @@ class PackageGuidanceQueueClient:
             return None
         return GuidanceItem(guidance_id=guidance_id, message=message)
 
-    async def expire(self, task_id: int, subtask_id: int) -> None:
+    async def expire(
+        self, task_id: int, subtask_id: int, *, cancelled: bool = False
+    ) -> None:
         """Expire pending guidance items in the in-process Backend service."""
-        await self.service.expire(task_id=task_id, subtask_id=subtask_id)
+        await self.service.expire_and_notify(
+            task_id=task_id, subtask_id=subtask_id, cancelled=cancelled
+        )
+
+    async def close_if_empty(self, task_id: int, subtask_id: int) -> bool:
+        return await self.service.close_if_empty(task_id=task_id, subtask_id=subtask_id)
 
 
 class GuidanceConsumer:
@@ -150,26 +175,15 @@ class GuidanceConsumer:
         self.queue = queue
         self.emitter = emitter
         self.is_cancelled = is_cancelled or (lambda: False)
-        self._consume_attempted = False
-        self._expire_attempted = False
+        self._queue_closed = False
 
     def create_pre_model_hook(self) -> Callable[[dict[str, Any]], Any]:
         """Create a LangGraph pre_model_hook that injects one guidance message per model loop."""
 
         async def pre_model_hook(state: dict[str, Any]) -> dict[str, Any]:
-            messages = list(state.get("messages") or [])
+            messages = state.get("llm_input_messages") or state.get("messages") or []
             if self.is_cancelled():
-                return {"llm_input_messages": messages}
-            if self._consume_attempted:
-                return {"llm_input_messages": messages}
-
-            self._consume_attempted = True
-
-            logger.info(
-                "[GuidanceConsumer] pre_model_hook consuming: task_id=%s subtask_id=%s",
-                self.task_id,
-                self.subtask_id,
-            )
+                return {}
             try:
                 item = await self.queue.consume(self.task_id, self.subtask_id)
             except Exception:
@@ -179,15 +193,10 @@ class GuidanceConsumer:
                     self.subtask_id,
                     exc_info=True,
                 )
-                return {"llm_input_messages": messages}
+                return {}
 
             if not item:
-                logger.info(
-                    "[GuidanceConsumer] no guidance in queue: task_id=%s subtask_id=%s",
-                    self.task_id,
-                    self.subtask_id,
-                )
-                return {"llm_input_messages": messages}
+                return {}
 
             logger.info(
                 "[GuidanceConsumer] consumed guidance: task_id=%s subtask_id=%s guidance_id=%s",
@@ -198,19 +207,41 @@ class GuidanceConsumer:
             block = self._build_guidance_block(item)
             await self._emit_guidance_block(block)
             guidance_message = HumanMessage(
-                content=GUIDANCE_MESSAGE_TEMPLATE.format(message=item.message)
+                id=f"guidance-{item.guidance_id}",
+                content=GUIDANCE_MESSAGE_TEMPLATE.format(message=item.message),
             )
-            return {"llm_input_messages": [*messages, guidance_message]}
+            return {
+                "messages": [guidance_message],
+                "llm_input_messages": [*messages, guidance_message],
+            }
 
         return pre_model_hook
 
+    async def should_continue(self) -> bool:
+        """Keep the current turn open when guidance arrived during its final call."""
+        if self.is_cancelled():
+            return False
+        try:
+            closed = await self.queue.close_if_empty(self.task_id, self.subtask_id)
+        except Exception:
+            logger.warning(
+                "Failed to close guidance queue: task_id=%s subtask_id=%s",
+                self.task_id,
+                self.subtask_id,
+                exc_info=True,
+            )
+            return False
+        self._queue_closed = closed
+        return not closed
+
     async def expire_pending(self) -> None:
         """Expire pending guidance items before execution leaves the active loop."""
-        if self._expire_attempted:
+        if self._queue_closed:
             return
-        self._expire_attempted = True
         try:
-            await self.queue.expire(self.task_id, self.subtask_id)
+            await self.queue.expire(
+                self.task_id, self.subtask_id, cancelled=self.is_cancelled()
+            )
         except Exception:
             logger.warning(
                 "[GuidanceConsumer] Failed to expire guidance: task_id=%s subtask_id=%s",
@@ -218,6 +249,8 @@ class GuidanceConsumer:
                 self.subtask_id,
                 exc_info=True,
             )
+        else:
+            self._queue_closed = True
 
     def _build_guidance_block(self, item: GuidanceItem) -> dict[str, Any]:
         """Build the UI block emitted when guidance is applied."""
@@ -236,6 +269,9 @@ class GuidanceConsumer:
         """Emit a guidance block through the available emitter API."""
         block_created = getattr(self.emitter, "block_created", None)
         if block_created is not None:
+            flush = getattr(self.emitter, "flush", None)
+            if flush is not None:
+                await flush()
             await block_created(block)
             return
 

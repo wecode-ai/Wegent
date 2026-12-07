@@ -34,6 +34,7 @@ export interface DisplayMessage {
   timestamp: number
   /** Subtask ID from backend (set when confirmed) */
   subtaskId?: number
+  inherited?: boolean
   /** Message ID from backend for ordering (primary sort key) */
   messageId?: number
   /** Error message if status is 'error' */
@@ -144,6 +145,7 @@ function toDisplayMessage(
     content: msg.content,
     timestamp: msg.timestamp,
     subtaskId: msg.subtaskId,
+    inherited: msg.inherited,
     messageId: msg.messageId,
     error: msg.error,
     errorType: msg.errorType,

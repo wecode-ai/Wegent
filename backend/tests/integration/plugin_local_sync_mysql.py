@@ -91,6 +91,16 @@ def verify(engine, url):
                 "status VARCHAR(24) NOT NULL,"
                 "execution_environment VARCHAR(16) NOT NULL)"
             )
+            db.exec_driver_sql(
+                "CREATE TABLE loop_items ("
+                "id VARCHAR(64) NOT NULL PRIMARY KEY,"
+                "parent_id VARCHAR(64),"
+                "resource_type VARCHAR(24) NOT NULL,"
+                "created_at DATETIME NOT NULL,"
+                "sort_order INTEGER NOT NULL DEFAULT 0,"
+                "user_id INTEGER,"
+                "loop_item_id VARCHAR(64))"
+            )
         command.stamp(config, "f3a7c9e1b2d4")
         tables = set(inspect(engine).get_table_names())
         command.upgrade(config, "head")

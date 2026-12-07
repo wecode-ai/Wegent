@@ -74,7 +74,6 @@ async fn clear_goal(
     })
 }
 
-#[tracing::instrument(skip_all, fields(user_id, method))]
 async fn call_goal(
     state: &RuntimeWorkState,
     user_id: i32,
@@ -82,6 +81,69 @@ async fn call_goal(
     method: &str,
     payload: Map<String, Value>,
 ) -> Result<GoalResult, FastApiError> {
+    let result = call_task_control(state, user_id, address, method, payload).await?;
+    serde_json::from_value(result).map_err(|_| gateway_error("Invalid Runtime goal response"))
+}
+
+#[brz_http_server::post("/api/runtime-work/sequence")]
+async fn control_message_sequence(
+    #[inject(state)] state: &RuntimeWorkState,
+    #[auth] user: SessionUser,
+    body: Value,
+) -> Result<Value, FastApiError> {
+    let request: SequenceRequest = decode_request(body)?;
+    let address = request.address.normalize()?;
+    let (method, payload) = request.operation.into_rpc(&address);
+    call_task_control(state, user.id, &address, method, payload).await
+}
+
+#[derive(Deserialize)]
+struct SequenceRequest {
+    address: TaskControlAddress,
+    #[serde(flatten)]
+    operation: SequenceOperation,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+enum SequenceOperation {
+    Get,
+    Append {
+        batch: Map<String, Value>,
+    },
+    Change {
+        revision: i64,
+        change: Map<String, Value>,
+    },
+}
+
+impl SequenceOperation {
+    fn into_rpc(self, address: &NormalizedAddress) -> (&'static str, Map<String, Value>) {
+        let mut payload = address.payload();
+        let method = match self {
+            Self::Get => "runtime.tasks.sequence.get",
+            Self::Append { batch } => {
+                payload.insert("batch".into(), Value::Object(batch));
+                "runtime.tasks.sequence.append"
+            }
+            Self::Change { revision, change } => {
+                payload.insert("revision".into(), json!(revision));
+                payload.insert("change".into(), Value::Object(change));
+                "runtime.tasks.sequence.change"
+            }
+        };
+        (method, payload)
+    }
+}
+
+#[tracing::instrument(skip_all, fields(user_id, method))]
+async fn call_task_control(
+    state: &RuntimeWorkState,
+    user_id: i32,
+    address: &NormalizedAddress,
+    method: &str,
+    payload: Map<String, Value>,
+) -> Result<Value, FastApiError> {
     let owner = i64::from(user_id);
     ensure_owned_device(state, owner, &address.device_id).await?;
     touch_workspace_mapping(state, owner, address).await?;
@@ -106,24 +168,24 @@ async fn call_goal(
         CallFailure::Rpc(error) => gateway_error(error.message),
         CallFailure::Internal => FastApiError::unhandled(),
     })?;
-    serde_json::from_value(result).map_err(|_| gateway_error("Invalid Runtime goal response"))
+    Ok(result)
 }
 
 #[derive(Deserialize)]
 struct GoalRequest {
-    address: GoalAddress,
+    address: TaskControlAddress,
 }
 
 #[derive(Deserialize)]
 struct GoalSetRequest {
-    address: GoalAddress,
+    address: TaskControlAddress,
     #[serde(flatten)]
     patch: GoalPatch,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct GoalAddress {
+struct TaskControlAddress {
     #[serde(alias = "device_id")]
     device_id: String,
     #[serde(alias = "workspace_path")]
@@ -134,7 +196,7 @@ struct GoalAddress {
     runtime_handle: Option<Map<String, Value>>,
 }
 
-impl GoalAddress {
+impl TaskControlAddress {
     fn normalize(self) -> Result<NormalizedAddress, FastApiError> {
         if self.device_id.trim().is_empty() {
             return Err(validation_error(
@@ -369,6 +431,25 @@ mod tests {
                 "runtimeHandle": {"wegentTeam": {"id": 42}}, "status": "paused", "tokenBudget": null
             }),
         );
+    }
+
+    #[test]
+    fn sequence_control_uses_only_the_authenticated_address_and_selected_action() {
+        let request: SequenceRequest = decode_request(json!({
+            "address": {"deviceId":"device-1","taskId":"task-1"},
+            "action":"change",
+            "revision":3,
+            "change":{"action":"move","id":"step-2","direction":"up"},
+            "taskId":"different-task",
+            "method":"runtime.tasks.send"
+        }))
+        .unwrap();
+        let address = request.address.normalize().unwrap();
+        let (method, payload) = request.operation.into_rpc(&address);
+        assert_eq!(method, "runtime.tasks.sequence.change");
+        assert_eq!(payload["taskId"], "task-1");
+        assert_eq!(payload["revision"], 3);
+        assert!(!payload.contains_key("method"));
     }
 
     #[test]

@@ -58,6 +58,10 @@ test('renderer performance runs for affected inputs and explicit full regression
     ['.github/workflows/wework-e2e.yml', false, false],
     ['wework/src/components/chat/ChatMessage.tsx', false, true],
     ['wework/scripts/profile-renderer.mjs', false, true],
+    ['wework/src/desktop/localExecutor.ts', false, true],
+    ['executor/src/local/backend/runtime_rpc_encoding.rs', false, true],
+    ['executor/crates/plugin-packages/src/local/plugin_cache.rs', false, true],
+    ['wework/dsh/executor-runtime/local-endpoint-transport.js', false, true],
     ['executor/crates/execution-stream/src/lib.rs', false, true],
     ['.github/workflows/wework-e2e.yml', true, true],
   ]) {

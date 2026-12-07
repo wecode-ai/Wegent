@@ -1072,8 +1072,8 @@ async fn default_personal_task_needs_no_project_environment() {
     let team_ref = store.personal_stand_in(7, "mac").unwrap()["primary"]["teamRef"].clone();
     let payload = handler
         .prepare_stand_in_task(
-            &json!({"id":"default","projectStore":"local","projectId":"not-configured","userId":7,"teamRef":team_ref}),
-            &json!({"id":"issue","title":"Task"}),
+            &json!({"id":"default","projectStore":"local","projectId":"not-configured","userId":7,"teamRef":team_ref,"prompt":"Configured assistant duty"}),
+            &json!({"id":"issue","title":"Task","description":"Issue body"}),
             &json!({"humanAssignmentId":"human"}),
         )
         .await
@@ -1083,6 +1083,14 @@ async fn default_personal_task_needs_no_project_environment() {
         Some("[$任务:issue](cloud://projects/not-configured/todos/issue)")
     );
     assert_eq!(payload["origin"]["projectStore"], "local");
+    let message = payload["message"].as_str().unwrap();
+    assert!(message.contains("Issue body"));
+    assert!(!message.contains("Configured assistant duty"));
+    let system = payload["executionRequest"]["system_prompt"]
+        .as_str()
+        .unwrap();
+    assert!(system.contains("Configured assistant duty"));
+    assert!(!system.contains("Issue body"));
     assert_eq!(
         payload["taskId"],
         handler.stand_in_task_id(
@@ -1103,6 +1111,49 @@ async fn default_personal_task_needs_no_project_environment() {
     assert!(request
         .system_prompt
         .contains("delegation grants no additional permissions"));
+}
+
+#[tokio::test]
+async fn issue_delegated_specialist_retains_tools_and_role_workspace() {
+    let root = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    let mut settings = store.personal_stand_in(7, "mac").unwrap();
+    settings["roles"] = json!([crate::test_env::stand_in_role("mac")]);
+    let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    let mut role = settings["roles"][0].clone();
+    role["userId"] = json!(7);
+    role["workspace"] = json!({"projectKey":"unavailable","executionMode":"git_worktree"});
+    let delegation = json!({"userId":7,"sourceTaskId":"stand-in-issue-abc","askBeforeAct":true,"roleDelegation":{"root":"root-1","ancestors":["stand-in-issue-abc"]}});
+    let error = handler
+        .prepare_delegated_turn(
+            &json!({"title":"Implement fix","message":"Implement the change and verify tests."}),
+            "issue-specialist",
+            &role,
+            delegation.clone(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.code, "workspace_unavailable",
+        "Issue-delegated specialist must honor its configured role workspace instead of stripping it"
+    );
+    role["workspace"] = Value::Null;
+    let payload = handler
+        .prepare_delegated_turn(
+            &json!({"title":"Implement fix","message":"Implement the change and verify tests."}),
+            "issue-specialist",
+            &role,
+            delegation,
+        )
+        .await
+        .unwrap();
+    assert_ne!(payload["executionRequest"]["enable_tools"], json!(false));
+    assert!(payload["executionRequest"]["system_prompt"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("You are the specialist responsible for this delegated task."));
 }
 
 #[tokio::test]

@@ -19,6 +19,7 @@ import { useRuntimeInteractionInputHost } from '@/features/notifications/useRunt
 import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
 import { useStandInActiveModelProvider } from './useStandInActiveModelProvider'
 import { StandInNotificationPrompt } from '@/features/todo/StandInNotificationPrompt'
+import { StandInIssueDelegatedWork } from '@/features/todo/StandInIssueDelegatedWork'
 import {
   createPluginTrialGuide,
   type PluginTrialGuide,
@@ -26,7 +27,11 @@ import {
 import { runtimePaneQueue } from './runtimePaneQueues'
 import { ComposerCatalogContext } from '@/components/chat/composer/ComposerCatalogContext'
 import { useRuntimeComposerCatalog } from '@/components/chat/composer/useRuntimeComposerCatalog'
-import { findWorkbenchDevice, resolveLocalWorkbenchDeviceId } from '@/lib/workbench-device'
+import {
+  findWorkbenchDevice,
+  getUnambiguousWorkbenchDeviceAliases,
+  resolveLocalWorkbenchDeviceId,
+} from '@/lib/workbench-device'
 import {
   runtimeQueuedMessageRequest,
   type RuntimeConversationQueuePort,
@@ -86,7 +91,7 @@ import { createRuntimeContextUsageStore } from '@wegent/chat-core/runtime-contex
 
 import { queueWorkbenchWorkspaceLaunch } from '@/features/workbench/workspaceLaunchRequest'
 import type { WorkspaceFileOpenOptions } from '@/types/workspace-files'
-import { getErrorMessage } from '@/lib/error-message'
+import { formatOperationError } from '@/lib/operation-error'
 
 import { focusComposerAtEnd } from '@/lib/workbenchComposerFocus'
 
@@ -218,6 +223,17 @@ export function TemporaryChatPanel({
     contextUsageStore.getSnapshot
   )
   const taskLifecycle = useRuntimeTaskLifecycle(address)
+  const issueOrigin = (taskLifecycle?.task?.runtimeHandle ?? address?.runtimeHandle)?.origin as
+    | Record<string, unknown>
+    | undefined
+  const issueDelegation = Boolean(
+    address &&
+    issueOrigin?.type === 'issue_dispatch' &&
+    issueOrigin.initiatedBy === 'stand_in' &&
+    issueOrigin.publicConversation === true &&
+    issueOrigin.runtimeTaskId === address.taskId &&
+    issueOrigin.userId === state.user?.id
+  )
   const taskPermissions = useRuntimeTaskPermissions(
     address,
     taskLifecycle?.task,
@@ -474,13 +490,20 @@ export function TemporaryChatPanel({
     error,
     sending,
     historyLoading,
-    historyError,
+    historyError: historyFailure,
     historyBeforeCursor,
     historyLoadingMoreBefore,
     pendingTerminalTurnId,
     queuedMessages,
     hiddenRequestUserInputIds,
   } = useSyncExternalStore(observation.subscribe, observation.getSnapshot, observation.getSnapshot)
+  const historyError = useMemo(
+    () =>
+      historyFailure
+        ? formatOperationError(historyFailure.cause, t('workbench.runtime_task_load_failed'), t)
+        : null,
+    [historyFailure, t]
+  )
   const sessionCommands = observation.commands
   const {
     setInput,
@@ -775,7 +798,7 @@ export function TemporaryChatPanel({
       })
       await onOpenRuntimeTask(target)
     } catch (cause) {
-      setError(getErrorMessage(cause, t('workbench.runtime_task_load_failed')))
+      setError(formatOperationError(cause, t('workbench.runtime_task_load_failed'), t))
     }
   }
 
@@ -874,7 +897,7 @@ export function TemporaryChatPanel({
         }
       )
     } catch (cause) {
-      submissionError = getErrorMessage(cause, fallback)
+      submissionError = formatOperationError(cause, fallback, t)
     } finally {
       setInputSubmissions(current => {
         const next = { ...current }
@@ -898,7 +921,7 @@ export function TemporaryChatPanel({
     try {
       cancelled = await cancelRuntimePaneTask(address)
     } catch (cause) {
-      cancelError = getErrorMessage(cause, t('interactions.failed'))
+      cancelError = formatOperationError(cause, t('operation_errors.stop_reply'), t)
     }
     if (!cancelled && key) {
       setHiddenRequestUserInputIds(current => {
@@ -1245,6 +1268,18 @@ export function TemporaryChatPanel({
               latestMessage={presentation.messages.at(-1)}
             />
             {contentFooter}
+            {issueDelegation && address && services.standInApi && state.user && (
+              <StandInIssueDelegatedWork
+                key={`${address.deviceId}:${address.taskId}`}
+                api={services.standInApi}
+                userId={state.user.id}
+                address={address}
+                aliases={getUnambiguousWorkbenchDeviceAliases(state.devices)}
+                active={active}
+                readOnly={readOnly}
+                onOpenTask={onOpenRuntimeTask}
+              />
+            )}
           </>
         }
         contentFooterClassName={DESKTOP_MESSAGE_LIST_CLASS}

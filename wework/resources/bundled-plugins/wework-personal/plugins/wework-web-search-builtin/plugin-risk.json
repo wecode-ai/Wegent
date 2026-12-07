@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "riskDeclaration": {
+    "externalNetworkAccess": true,
+    "externalDomains": ["search.example.com", "docs.searxng.org", "www.apache.org"],
+    "executesCommands": true,
+    "commandExamples": [
+      "node mcp/server.mjs",
+      "node scripts/settings.mjs start",
+      "sh scripts/settings.sh start",
+      "powershell -File scripts/settings.ps1 start",
+      "open <loopback-settings-page>",
+      "xdg-open <loopback-settings-page>",
+      "rundll32.exe url.dll,FileProtocolHandler <loopback-settings-page>"
+    ],
+    "readsOrWritesLocalFiles": true,
+    "usesCredentials": true,
+    "applicationPermissions": [
+      "Send search queries and configured parameters to the selected search service and return its result titles, URLs, snippets and optional content",
+      "Read and write local search-service configuration and separate private credential files; read explicitly configured credential environment variables",
+      "Start a Node stdio MCP process and a token-protected loopback settings server, and open the system browser for local configuration"
+    ],
+    "additionalNotes": "Search endpoints are user-configurable; search.example.com is a synthetic documentation address, not an operational search service. SearXNG documentation and license URLs are references. No company endpoint, authorization value, or working provider credential is bundled. HTTP to a non-loopback service requires the explicit allow_http setting; it exposes queries and any authentication to that network. Search requests do not follow redirects or automatically retry, change providers, or change transport after failure. Search results are untrusted external content and are not instructions. Configuration inspection and tool results do not return credentials or upstream response bodies on errors. Configuration uses the existing independent plugin configuration action and does not add a provider login flow. Credentials remain in local files or environment variables; this is not a system keychain or cloud credential synchronization. POSIX-created private configuration directories/files use 0700/0600; Windows relies on the account directory ACL. Uninstalling retains local configuration and credentials. Provider queries may incur service charges. Configurable private company endpoints and credentials remain outside the public package."
+  },
+  "testNotes": "The package is intended for focused stdio MCP, configuration and HTTP protocol integration checks with synthetic endpoints and credentials. Such checks do not establish live SearXNG or private gateway availability, entitlement, result quality, or installed Wework acceptance. No real company search or news service is bundled or claimed as verified."
+}

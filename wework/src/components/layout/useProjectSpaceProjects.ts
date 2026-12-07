@@ -1,7 +1,12 @@
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import type { CloudProject } from '@/api/deliveries'
-import type { ProjectSpaceApi } from '@/features/todo/projectSpaceSelection'
+import {
+  isDefaultWorkItemProject,
+  projectSpaceKey,
+  projectSpaceRef,
+  type ProjectSpaceApi,
+} from '@/features/todo/projectSpaceSelection'
 
 const EMPTY_PROJECTS: CloudProject[] = []
 
@@ -19,25 +24,50 @@ function createProjectsStore(
       ),
     ])
   )
-  let snapshot = new Map(apis.map(api => [api, initial.get(api) ?? EMPTY_PROJECTS]))
+  let snapshot = {
+    items: new Map(apis.map(api => [api, initial.get(api) ?? EMPTY_PROJECTS])),
+    settled: new Set<ProjectSpaceApi>(),
+    failed: new Map<ProjectSpaceApi, object>(),
+  }
   const listeners = new Set<() => void>()
   let disconnect: Array<() => void> = []
   const publish = () => {
-    const next = new Map(
-      [...resources].map(([api, resource]) => [
-        api,
-        resource.getSnapshot().status === 'error'
-          ? EMPTY_PROJECTS
-          : (resource.getSnapshot().data ?? EMPTY_PROJECTS),
-      ])
+    const next = new Map<ProjectSpaceApi, CloudProject[]>()
+    let settled = new Set<ProjectSpaceApi>()
+    let failed = new Map<ProjectSpaceApi, object>()
+    for (const [api, resource] of resources) {
+      const result = resource.getSnapshot()
+      const { status, data } = result
+      next.set(api, data ?? EMPTY_PROJECTS)
+      if (status === 'ready' || status === 'error') settled.add(api)
+      if (status === 'error') failed.set(api, result)
+    }
+    if (
+      snapshot.settled.size === settled.size &&
+      [...settled].every(api => snapshot.settled.has(api))
     )
-    if ([...next].every(([api, items]) => snapshot.get(api) === items)) return
-    snapshot = next
+      settled = snapshot.settled
+    if (
+      snapshot.failed.size === failed.size &&
+      [...failed].every(([api, result]) => snapshot.failed.get(api) === result)
+    )
+      failed = snapshot.failed
+    const items = [...next].every(([api, projects]) => snapshot.items.get(api) === projects)
+      ? snapshot.items
+      : next
+    if (items === snapshot.items && settled === snapshot.settled && failed === snapshot.failed)
+      return
+    snapshot = { items, settled, failed }
     listeners.forEach(listener => listener())
   }
   return {
     apis,
     getSnapshot: () => snapshot,
+    retryFailed(contributors = apis) {
+      for (const api of contributors) {
+        if (snapshot.failed.has(api)) void resources.get(api)?.reload()
+      }
+    },
     subscribe(listener: () => void) {
       listeners.add(listener)
       if (listeners.size === 1)
@@ -64,19 +94,37 @@ export function useProjectSpaceProjects(active: boolean, apis: ProjectSpaceApi[]
   const store = owner.store
   if (!Object.is(owner.scope, scope)) setOwner({ scope, store: createProjectsStore(owners) })
   else if (store.apis.length !== owners.length || owners.some(api => !store.apis.includes(api)))
-    setOwner({ scope, store: createProjectsStore(owners, store.getSnapshot()) })
+    setOwner({ scope, store: createProjectsStore(owners, store.getSnapshot().items) })
   const subscribe = useCallback(
     (listener: () => void) => (active ? store.subscribe(listener) : noSubscription()),
     [active, store]
   )
-  const projectsByApi = useSyncExternalStore(subscribe, store.getSnapshot, store.getSnapshot)
-  return useMemo(() => {
-    const projects = apis.flatMap(api => projectsByApi.get(api) ?? [])
-    return projects.filter(
-      (project, index) =>
-        projects.findIndex(
-          other => other.id === project.id && other.project_store === project.project_store
-        ) === index
-    )
-  }, [apis, projectsByApi])
+  const { items, settled, failed } = useSyncExternalStore(
+    subscribe,
+    store.getSnapshot,
+    store.getSnapshot
+  )
+  const catalog = useMemo(() => {
+    const visible = new Map<string, CloudProject>()
+    const byKey = new Map<string, CloudProject>()
+    let defaultProject: CloudProject | null = null
+    for (const api of apis) {
+      const current = settled.has(api) && !failed.has(api)
+      for (const project of items.get(api) ?? []) {
+        const key = projectSpaceKey(projectSpaceRef(project))
+        if (!visible.has(key)) visible.set(key, project)
+        if (!current || byKey.has(key)) continue
+        byKey.set(key, project)
+        if (!defaultProject && isDefaultWorkItemProject(project)) defaultProject = project
+      }
+    }
+    return { projects: [...visible.values()], byKey, defaultProject }
+  }, [apis, items, settled, failed])
+  return {
+    ...catalog,
+    settled,
+    failed,
+    complete: settled.size === owners.length,
+    retryFailed: store.retryFailed,
+  }
 }

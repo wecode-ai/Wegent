@@ -347,6 +347,8 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       includeUnset={selectedStatus === ''}
     />
   )
+  const priorityLabels = issuePriorityLabels(t)
+  const priorityLabel = priorityLabels[priority]
   const prioritySelect = (
     <IssueDetailPrioritySelect
       testId={
@@ -360,8 +362,15 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       }
       onChange={setPriority}
       disabled={!editable}
-      className={overlayControlClass}
-      labels={issuePriorityLabels(t)}
+      appearance={workspacePanel ? 'property' : undefined}
+      density={workspacePanel ? 'compact' : undefined}
+      className={
+        workspacePanel
+          ? 'disabled:cursor-default disabled:opacity-100 disabled:[&_svg]:hidden'
+          : overlayControlClass
+      }
+      triggerContent={workspacePanel ? <span className="truncate">{priorityLabel}</span> : undefined}
+      labels={priorityLabels}
     />
   )
   const assigneeValue = (
@@ -582,7 +591,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         priorityBadgeClasses[priority]
       )}
     >
-      {t(`todo.priority_${priority}`, priority)}
+      {priorityLabel}
     </span>
   )
   const collaboratorPreview = collaborators.slice(0, 2)
@@ -785,7 +794,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
   )
   const completedChildCount = childItems.filter(child => child.status === 'completed').length
   const workspaceProperties =
-    workspacePanel && item ? (
+    workspacePanel && item && (item.cloud_project_id || commentActions?.boardName) ? (
       <section
         className="task-detail-workspace-properties"
         data-testid="cloud-todo-current-assignment"
@@ -809,12 +818,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
               </span>
             </RailProp>
           ) : null}
-          <RailProp label={t('todo.issue_priority', '优先级')} control={prioritySelect}>
-            <span className="task-detail-workspace-tag">
-              {t(`todo.priority_${priority}`, priority)}
-              {editable ? <ChevronDown className="h-3 w-3" /> : null}
-            </span>
-          </RailProp>
           {showAssignee && item.cloud_project_id ? (
             item.assignment_history?.length ? (
               <IssueAssignmentHistoryDisclosure
@@ -891,7 +894,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     scheduleRangeControl,
     statusValue,
     issueSecurityLabel,
-    priorityValue,
     collaboratorPreview,
     statusChip,
     statusHistoryTrigger,

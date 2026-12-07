@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
 
-import verifyWindowsMigrationLock from './verify-windows-migration-lock.cjs'
+import migrationLock from './verify-windows-migration-lock.cjs'
+
+const { verifyWindowsMigrationExecutorChecksum, verifyWindowsMigrationLock } = migrationLock
 
 const directories = []
 afterEach(async () => {
@@ -27,35 +29,48 @@ async function packagedApp() {
 
 test('rejects a Windows update missing the pre-ready migration executor', async () => {
   const { context } = await packagedApp()
-  await expect(verifyWindowsMigrationLock(context)).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(verifyWindowsMigrationExecutorChecksum(context)).rejects.toMatchObject({
+    code: 'ENOENT',
+  })
 })
 
 test('rejects a Windows bootstrap binary that differs from the release manifest', async () => {
   const { executor, context } = await packagedApp()
   await writeFile(executor, 'wrong executor')
-  await expect(verifyWindowsMigrationLock(context)).rejects.toThrow('checksum mismatch')
+  await expect(verifyWindowsMigrationExecutorChecksum(context)).rejects.toThrow('checksum mismatch')
 })
 
-test('rejects an executor without the migration lock protocol even when its hash matches', async () => {
+test('checks packaged bytes without launching another executor', async () => {
   const { executor, manifestPath, context } = await packagedApp()
-  // Exercise the checksum and real child-process rejection without copying and
-  // booting the full Node binary, whose startup dominates this unit test.
-  await writeFile(
-    executor,
-    '#!/bin/sh\nprintf \'%s\\n\' \'{"protocol_version":0,"locked":false}\'\n',
-    {
-      mode: 0o755,
-    }
-  )
+  await writeFile(executor, 'executor bytes')
   const sha256 = createHash('sha256')
     .update(await readFile(executor))
     .digest('hex')
   await writeFile(manifestPath, JSON.stringify({ components: { executor: { sha256 } } }))
-  await expect(verifyWindowsMigrationLock(context)).rejects.toThrow('failed the startup lock check')
+  await expect(verifyWindowsMigrationExecutorChecksum(context)).resolves.toBeUndefined()
 })
+
+test('rejects a staged executable without the migration lock protocol', async () => {
+  await expect(verifyWindowsMigrationLock(process.execPath)).rejects.toThrow(
+    'failed the startup lock check'
+  )
+})
+
+test.runIf(process.platform !== 'win32')(
+  'rejects an invalid acknowledgement from a successful process',
+  async () => {
+    const { executor } = await packagedApp()
+    await writeFile(
+      executor,
+      '#!/bin/sh\nprintf \'%s\\n\' \'{"protocol_version":0,"locked":false}\'\n',
+      { mode: 0o755 }
+    )
+    await expect(verifyWindowsMigrationLock(executor)).rejects.toThrow('"status":0')
+  }
+)
 
 test.each(['darwin', 'linux'])('leaves %s package verification unchanged', async platform => {
   await expect(
-    verifyWindowsMigrationLock({ appOutDir: 'unused', electronPlatformName: platform })
+    verifyWindowsMigrationExecutorChecksum({ appOutDir: 'unused', electronPlatformName: platform })
   ).resolves.toBeUndefined()
 })

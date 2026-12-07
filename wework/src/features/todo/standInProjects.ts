@@ -15,7 +15,8 @@ export function hasAllCollaborationSources(source: ProjectSource): boolean {
     source.includeParticipatingIssues === true &&
     source.includeIndependentIssues === true &&
     (source.projectTrigger ?? 'both') === 'both' &&
-    (source.participatingTrigger ?? 'both') === 'both'
+    (source.participatingTrigger ?? 'both') === 'both' &&
+    source.independentTrigger === 'both'
   )
 }
 
@@ -41,6 +42,10 @@ function comparableSource(source: ProjectSource) {
     includeIndependentIssues: Boolean(source.includeIndependentIssues),
     projectTrigger: source.projectTrigger ?? 'both',
     participatingTrigger: source.participatingTrigger ?? 'both',
+    independentTrigger: source.independentTrigger ?? 'assignment',
+    projectCommentMode: source.projectCommentMode ?? 'off',
+    participatingCommentMode: source.participatingCommentMode ?? 'off',
+    independentCommentMode: source.independentCommentMode ?? 'off',
     projects: [...source.projects].sort(byReference),
     excludedProjects: [...source.excludedProjects].sort(byReference),
     projectPolicies: [...(source.projectPolicies ?? [])].sort(byReference),

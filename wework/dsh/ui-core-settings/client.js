@@ -135,6 +135,15 @@ window.__ModuleLoader__.load({
         ...coding,
       },
       {
+        id: 'workspace-openers',
+        path: '/settings/coding/openers',
+        icon: 'app-window',
+        labelKey: 'settings_nav_workspace_openers',
+        label: '打开方式',
+        desktopOnly: true,
+        ...coding,
+      },
+      {
         id: 'harnesses',
         order: 115,
         path: '/settings/harnesses',

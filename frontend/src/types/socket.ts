@@ -502,6 +502,7 @@ export interface ChatGuidanceExpiredPayload {
   task_id: number
   subtask_id?: number
   guidance_ids: string[]
+  cancelled?: boolean
 }
 export interface ChatMessageAttachment {
   id: number
@@ -742,6 +743,7 @@ export interface ChatGuideAck {
   subtask_id?: number
   guidance_id?: string
   client_guidance_id?: string
+  code?: string
   error?: string
 }
 

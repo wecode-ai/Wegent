@@ -1077,7 +1077,7 @@ fn runtime_handle_json(link: &RuntimeTaskLink) -> Value {
 
 fn merge_completed_transcript_message(existing: &mut Value, mut completed: Value) {
     // Exit snapshots are authoritative; running commands use their live event buffer.
-    visit_transcript_blocks_mut(&mut completed, |block| {
+    visit_transcript_blocks_mut(&mut completed, |block, _| {
         if block
             .pointer("/render_payload/kind")
             .and_then(Value::as_str)

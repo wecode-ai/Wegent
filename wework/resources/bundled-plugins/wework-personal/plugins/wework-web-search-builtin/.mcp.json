@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "wework-web-search-builtin": {
+      "command": "node",
+      "args": ["./mcp/server.mjs"],
+      "cwd": "."
+    }
+  }
+}

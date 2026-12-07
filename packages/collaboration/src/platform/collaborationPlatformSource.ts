@@ -552,18 +552,11 @@ export function createCollaborationPlatformSource(
         resources: emptyResources,
         loading: false,
       }))
-      if (workspaceView === 'home' || workspaceView === 'projects') {
-        void Promise.all([
-          api.workspaces.listMembers(workspaceId),
-          api.resources ? api.resources.list() : emptyResources,
-        ])
-          .then(([projectMembers, projectResources]) => {
-            if (!isCurrent()) return
-            setState(current => ({
-              ...current,
-              members: projectMembers,
-              resources: projectResources,
-            }))
+      if ((workspaceView === 'home' || workspaceView === 'projects') && api.resources) {
+        void api.resources
+          .list()
+          .then(resources => {
+            if (isCurrent()) setState(current => ({ ...current, resources }))
           })
           .catch(() => undefined)
       }

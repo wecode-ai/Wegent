@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { expect, test, vi } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import {
   DEFAULT_WORK_ITEM_PROJECT_ID,
   DEFAULT_WORK_ITEM_PROJECT_KEY,
@@ -14,6 +14,10 @@ import {
   publishProjectSpaceTaskContextChanged,
 } from '@/features/todo/projectSpaceSelection'
 import type { DeliveryApi } from '@/features/workbench/workbenchServices'
+import {
+  archiveRuntimeConversation,
+  unmarkRuntimeConversationArchived,
+} from '@/features/workbench/runtimeConversationCache'
 import type { DeviceInfo, RuntimeTaskAddress } from '@/types/api'
 import * as navigation from '@/lib/navigation'
 import { cloudRuntimePort, loopItem, project } from './workbenchCloudProjectContextTestFixtures'
@@ -526,6 +530,366 @@ test.each(['local', 'backend'] as const)(
       response.resolve({ project: board, loop_item: item })
       navigate.mockRestore()
     }
+  }
+)
+
+test('tracks accepted parallel tasks separately when only the optimistic primary is rejected', async () => {
+  const board = project('parallel-tracking')
+  const tracked = new Map<string, string>()
+  const services = {
+    deliveryApi: { listLoopItems: async () => ({ items: [] }) } as DeliveryApi,
+    workspaceRuntimePort: cloudRuntimePort({
+      trackProjectTask: async (projectId, task) => {
+        tracked.set(task.taskId, projectId)
+        return { item: { ...loopItem(projectId), id: task.taskId } }
+      },
+    }),
+  }
+  const primary = { deviceId: 'local', taskId: 'rejected-primary' }
+  const { result, rerender } = renderHook(
+    ({ task, creating }: { task: RuntimeTaskAddress | null; creating: boolean }) =>
+      useWorkbenchCloudProjectContext({
+        active: true,
+        currentRuntimeTask: task,
+        runtimeTaskCreationPending: creating,
+        defaultProjectSpace: null,
+        paneKey: task ? 'runtime:rejected-primary' : 'blank:parallel-tracking',
+        runtimeTaskTitle: null,
+        services,
+        userId: 1,
+      }),
+    { initialProps: { task: null, creating: false } }
+  )
+  act(() => result.current.handleSelectCloudProject(board))
+  await waitFor(() => expect(result.current.taskBoardAssociation?.loading).toBe(false))
+  act(() => result.current.associateRuntimeTaskWithNewItem())
+  expect(result.current.pendingCloudProject?.id).toBe(board.id)
+  const onError = vi.fn()
+  const submission = result.current.prepareSubmission('Compare models')
+  expect(submission.cloudProjectId).toBe(board.id)
+  act(() => submission.onRuntimeTaskCreated(primary))
+  rerender({ task: primary, creating: true })
+  expect(tracked.size).toBe(0)
+  act(() => submission.onRuntimeTaskCreationAbandoned?.(primary))
+  rerender({ task: primary, creating: false })
+  await act(async () => {
+    submission.onParallelTaskReady?.({ deviceId: 'local', taskId: 'secondary-a' }, onError)
+    submission.onParallelTaskReady?.({ deviceId: 'local', taskId: 'secondary-b' }, onError)
+  })
+  expect(tracked).toEqual(
+    new Map([
+      ['secondary-a', board.id],
+      ['secondary-b', board.id],
+    ])
+  )
+  expect(onError).not.toHaveBeenCalled()
+})
+
+test.each([
+  {
+    name: 'binds both accepted tasks after the blank pane becomes a task',
+    primaryAbandoned: false,
+    available: true,
+    configured: true,
+  },
+  {
+    name: 'binds accepted secondary tasks when the provisional primary is abandoned',
+    primaryAbandoned: true,
+    available: true,
+    configured: true,
+  },
+  {
+    name: 'binds the primary when only the secondary pane has loaded the project catalog',
+    primaryAbandoned: false,
+    secondaryActive: true,
+    available: true,
+    configured: true,
+  },
+  {
+    name: 'waits for another backend catalog before reporting a configured project missing',
+    primaryAbandoned: false,
+    multipleCatalogs: true,
+    available: true,
+    configured: true,
+  },
+  {
+    name: 'retains the primary binding error when that task is reopened after the secondary resolves',
+    primaryAbandoned: false,
+    secondaryActive: true,
+    primaryBindingFails: true,
+    available: true,
+    configured: true,
+  },
+  {
+    name: 'retries a failed project catalog without discarding the accepted tasks',
+    primaryAbandoned: false,
+    catalogRecovery: 'retry',
+    available: true,
+    configured: true,
+  },
+  {
+    name: 'resumes accepted project bindings when a pane is reopened after the catalog fails',
+    primaryAbandoned: false,
+    catalogRecovery: 'reopen',
+    available: true,
+    configured: true,
+  },
+  {
+    name: 'shows another catalog failure after the notice is dismissed during retry',
+    primaryAbandoned: false,
+    catalogRecovery: 'retry-again',
+    available: true,
+    configured: true,
+  },
+  {
+    name: 'keeps the explicit primary association and recovers the secondary default binding',
+    primaryAbandoned: false,
+    catalogRecovery: 'retry',
+    explicitAssociation: 'primary',
+    available: true,
+    configured: true,
+  },
+  {
+    name: 'keeps the explicit secondary association and recovers the primary default binding',
+    primaryAbandoned: false,
+    catalogRecovery: 'retry',
+    explicitAssociation: 'secondary',
+    available: true,
+    configured: true,
+  },
+  {
+    name: 'skips deferred project tracking after the secondary task is archived',
+    primaryAbandoned: false,
+    archiveSecondary: true,
+    available: true,
+    configured: true,
+  },
+  {
+    name: 'reports missing configured projects to each accepted task',
+    primaryAbandoned: false,
+    available: false,
+    configured: true,
+  },
+  {
+    name: 'leaves standalone launches alone when the catalog contains no default',
+    primaryAbandoned: false,
+    available: false,
+    configured: false,
+  },
+])(
+  '$name',
+  async ({
+    primaryAbandoned,
+    secondaryActive,
+    multipleCatalogs,
+    primaryBindingFails,
+    catalogRecovery,
+    explicitAssociation,
+    archiveSecondary,
+    available,
+    configured,
+  }) => {
+    const board = project('late-parallel-board')
+    const explicitBoard = project('explicit-parallel-board')
+    const catalog = Promise.withResolvers<{ items: (typeof board)[] }>()
+    const failedCatalog = Promise.withResolvers<{ items: (typeof board)[] }>()
+    const failedRetry = Promise.withResolvers<{ items: (typeof board)[] }>()
+    const otherCatalog = Promise.withResolvers<{ items: (typeof board)[] }>()
+    const explicitTracking = Promise.withResolvers<void>()
+    const error = new Error('Tracking failed')
+    const onError = vi.fn()
+    const trackProjectTask = vi.fn(async (projectId: string, task: RuntimeTaskAddress) => {
+      if (projectId === explicitBoard.id) await explicitTracking.promise
+      if (task.taskId === 'late-failure' || (primaryBindingFails && task.taskId === 'late-primary'))
+        throw error
+      return { item: { ...loopItem(projectId), id: task.taskId } }
+    })
+    const listCloudProjects = vi.fn(() => catalog.promise)
+    if (catalogRecovery) listCloudProjects.mockImplementationOnce(() => failedCatalog.promise)
+    if (catalogRecovery === 'retry-again')
+      listCloudProjects.mockImplementationOnce(() => failedRetry.promise)
+    const deliveryApi = {
+      listCloudProjects,
+      listLoopItems: async () => ({ items: [] }),
+    } as unknown as DeliveryApi
+    const services = {
+      deliveryApi,
+      projectSpaceApis: {
+        cloud: multipleCatalogs
+          ? { ...deliveryApi, listCloudProjects: () => otherCatalog.promise }
+          : { ...deliveryApi },
+      },
+      workspaceRuntimePort: cloudRuntimePort({ trackProjectTask }),
+    }
+    const primary = { deviceId: 'local', taskId: 'late-primary' }
+    const secondary = { deviceId: 'local', taskId: 'late-secondary' }
+    const failure = { deviceId: 'local', taskId: 'late-failure' }
+    const { result, rerender } = renderHook(
+      ({
+        submitted,
+        reopened,
+        reopenFailure,
+        paused,
+      }: {
+        submitted: boolean
+        reopened?: boolean
+        reopenFailure?: boolean
+        paused?: boolean
+      }) => {
+        const options = {
+          active: true,
+          defaultProjectSpace: configured ? projectSpaceRef(board) : null,
+          runtimeTaskTitle: null,
+          services,
+          userId: 1,
+        }
+        const source = useWorkbenchCloudProjectContext({
+          ...options,
+          active:
+            !paused && (Boolean(reopened) || !submitted || !(primaryAbandoned || secondaryActive)),
+          currentRuntimeTask:
+            submitted && !paused && (!primaryBindingFails || reopened) ? primary : null,
+          paneKey: submitted ? 'runtime:late-primary' : 'blank:late-parallel',
+        })
+        const second = useWorkbenchCloudProjectContext({
+          ...options,
+          active: submitted && Boolean(primaryAbandoned || secondaryActive),
+          currentRuntimeTask: submitted ? secondary : null,
+          paneKey: 'runtime:late-secondary',
+        })
+        const failed = useWorkbenchCloudProjectContext({
+          ...options,
+          active: false,
+          currentRuntimeTask: submitted && reopenFailure !== false ? failure : null,
+          paneKey: 'runtime:late-failure',
+        })
+        return { source, second, failed }
+      },
+      { initialProps: { submitted: false } }
+    )
+    expect(listCloudProjects).toHaveBeenCalledTimes(1)
+    let onParallelTaskReady: ReturnType<
+      typeof result.current.source.prepareSubmission
+    >['onParallelTaskReady']
+    act(() => {
+      const submission = result.current.source.prepareSubmission('Compare models')
+      submission.onRuntimeTaskCreated(primary)
+      if (primaryAbandoned) submission.onRuntimeTaskCreationAbandoned?.(primary)
+      onParallelTaskReady = submission.onParallelTaskReady
+    })
+    rerender({ submitted: true })
+    act(() => {
+      onParallelTaskReady?.(secondary, onError)
+      onParallelTaskReady?.(failure, onError)
+    })
+    if (archiveSecondary) {
+      archiveRuntimeConversation(secondary)
+      onTestFinished(() => unmarkRuntimeConversationArchived(secondary))
+    }
+    expect(trackProjectTask).not.toHaveBeenCalled()
+    if (multipleCatalogs) {
+      await act(async () => otherCatalog.resolve({ items: [] }))
+      expect(result.current.source.todoBindingError).toBeNull()
+      expect(onError).not.toHaveBeenCalled()
+    }
+    if (catalogRecovery) {
+      await act(async () => failedCatalog.reject(new Error('Project list unavailable')))
+      expect(result.current.source.todoBindingError).toBeTruthy()
+      expect(result.current.second.todoBindingError).toBeTruthy()
+      expect(onError).not.toHaveBeenCalled()
+      if (catalogRecovery !== 'reopen') {
+        const retryAction = result.current.source.projectSpaceContextRetryAction
+        expect(retryAction?.onClick).toBeTypeOf('function')
+        act(() => retryAction?.onClick())
+      } else {
+        rerender({ submitted: true, paused: true })
+        rerender({ submitted: true })
+      }
+      expect(listCloudProjects).toHaveBeenCalledTimes(2)
+      if (catalogRecovery === 'retry-again') {
+        act(() => result.current.source.clearTodoBindingError())
+        expect(result.current.source.todoBindingError).toBeNull()
+        await act(async () => failedRetry.reject(new Error('Still unavailable')))
+        expect(result.current.source.todoBindingError).toBeTruthy()
+        expect(result.current.source.projectSpaceContextRetryAction).toBeDefined()
+        act(() => result.current.source.projectSpaceContextRetryAction?.onClick())
+        expect(listCloudProjects).toHaveBeenCalledTimes(3)
+      }
+      if (explicitAssociation) {
+        const selected = () =>
+          explicitAssociation === 'primary' ? result.current.source : result.current.second
+        act(() => selected().handleSelectCloudProject(explicitBoard))
+        await waitFor(() => expect(selected().taskBoardAssociation?.loading).toBe(false))
+        act(() => {
+          void selected().associateRuntimeTaskWithNewItem()
+        })
+        expect(selected().taskBoardAssociation?.pending).toBe(true)
+      }
+    }
+
+    await act(async () => catalog.resolve({ items: available ? [board] : [] }))
+    if (explicitAssociation) {
+      const explicitAddress = explicitAssociation === 'primary' ? primary : secondary
+      const otherAddress = explicitAssociation === 'primary' ? secondary : primary
+      await waitFor(() => {
+        expect(
+          trackProjectTask.mock.calls.some(
+            ([id, address]) => id === board.id && address.taskId === otherAddress.taskId
+          )
+        ).toBe(true)
+      })
+      expect(
+        trackProjectTask.mock.calls.some(
+          ([id, address]) => id === board.id && address.taskId === explicitAddress.taskId
+        )
+      ).toBe(false)
+      await act(async () => explicitTracking.resolve())
+    }
+    if (!available) {
+      expect(trackProjectTask).not.toHaveBeenCalled()
+      if (configured) {
+        expect(result.current.source.todoBindingError).toBeTruthy()
+        expect(onError).toHaveBeenCalledTimes(2)
+      } else {
+        expect(result.current.source.todoBindingError).toBeNull()
+        expect(onError).not.toHaveBeenCalled()
+      }
+      return
+    }
+    if (primaryBindingFails) {
+      await waitFor(() => expect(trackProjectTask).toHaveBeenCalledTimes(3))
+      expect(result.current.second.todoBindingError).toBeNull()
+      rerender({ submitted: true, reopened: true })
+      await waitFor(() => expect(result.current.source.todoBindingError).toBe(error.message))
+      act(() => result.current.source.clearTodoBindingError())
+      expect(result.current.source.todoBindingError).toBeNull()
+      expect(trackProjectTask).toHaveBeenCalledTimes(3)
+      return
+    }
+    await waitFor(() => {
+      expect(result.current.source.boundCloudItem?.id).toBe(
+        primaryAbandoned ? undefined : primary.taskId
+      )
+      expect(result.current.second.boundCloudItem?.id).toBe(
+        archiveSecondary ? undefined : secondary.taskId
+      )
+      expect(onError).toHaveBeenCalledExactlyOnceWith(error)
+    })
+    expect(result.current.source.todoBindingError).toBeNull()
+    expect(result.current.second.todoBindingError).toBeNull()
+    if (explicitAssociation) {
+      expect(result.current.source.boundCloudProject?.id).toBe(
+        explicitAssociation === 'primary' ? explicitBoard.id : board.id
+      )
+      expect(result.current.second.boundCloudProject?.id).toBe(
+        explicitAssociation === 'secondary' ? explicitBoard.id : board.id
+      )
+    }
+    const expectedTracks = primaryAbandoned || archiveSecondary ? 2 : 3
+    expect(trackProjectTask).toHaveBeenCalledTimes(expectedTracks)
+    rerender({ submitted: true, reopenFailure: false })
+    rerender({ submitted: true, reopenFailure: true })
+    expect(trackProjectTask).toHaveBeenCalledTimes(expectedTracks)
   }
 )
 

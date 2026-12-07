@@ -17,13 +17,24 @@ const connection: StandInSourceConnection = {
   policy: { automatic: true, askBeforeAct: true },
 }
 
-function fixture(status: string) {
-  const role = { ...newStandInRole('source', 'role'), enabled: true, connections: [connection] }
+function fixture(status: string, options: { staleSource?: boolean; editedName?: string } = {}) {
+  const role = {
+    ...newStandInRole('source', 'role'),
+    enabled: true,
+    connections: [connection],
+    taskPermissions: { permissionMode: 'workspace-write', commandApproval: 'ai' } as const,
+  }
   const source = standInProfile('source', [role])
   const target = standInProfile('target', [])
   const save = vi.fn<StandInExecutorApi['personalSave']>(async (_user, profile) => profile)
   const api = {
-    personalGet: async (_user: number, device: string) => (device === 'target' ? target : source),
+    personalGet: async (_user: number, device: string) =>
+      device === 'target'
+        ? target
+        : {
+            ...source,
+            version: options.staleSource ? source.version + 1 : source.version,
+          },
     personalSave: save,
     connectionProviders: async () => ({
       items: [{ id: connection.providerId, availability: { status } }],
@@ -35,12 +46,30 @@ function fixture(status: string) {
       sourceDevice: 'source',
       source,
       draft: source,
-      role: { ...role, executionDeviceId: 'target' },
+      definitionChange: { kind: 'update', roleId: role.id },
+      role: {
+        ...role,
+        ...(options.editedName !== undefined && { name: options.editedName }),
+        executionDeviceId: 'target',
+        taskPermissions: { permissionMode: 'full-access' },
+      },
     })
   return { move, save }
 }
 
 describe('moving a role with a bound webhook', () => {
+  it('rejects a stale source before staging any destination settings', async () => {
+    const { move, save } = fixture('ready', { staleSource: true })
+    await expect(move()).rejects.toMatchObject({ code: 'version_conflict' })
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('preserves explicit definition edits during activation on the destination', async () => {
+    const { move, save } = fixture('ready', { editedName: 'Edited role' })
+    await expect(move()).resolves.toMatchObject({ name: 'Edited role' })
+    expect(save.mock.calls.at(-1)?.[4]).toEqual({ kind: 'update', roleId: 'role' })
+  })
+
   it('claims the subscription generation after redirecting intake and drops the source cursor', async () => {
     const { move, save } = fixture('ready')
     const moved = await move()
@@ -54,6 +83,14 @@ describe('moving a role with a bound webhook', () => {
       policy: connection.policy,
     })
     expect(moved.connections?.[0].boundary).toBeUndefined()
+    expect(save.mock.calls[0][1].roles[0].taskPermissions).toBeUndefined()
+    expect(save.mock.calls[2][3]).toBeUndefined()
+    expect(save.mock.calls[2][1].roles[0].taskPermissions).toBeUndefined()
+    expect(save.mock.calls[2][4]).toEqual({
+      kind: 'update',
+      roleId: 'role',
+      executionDeviceOnly: true,
+    })
   })
 
   it('restores source intake after a webhook activation fails before writing', async () => {
