@@ -1,5 +1,4 @@
 import { WorkbenchRouteLayout } from '@/components/layout/WorkbenchRouteLayout'
-import { createCloudWorkSource } from './cloudWorkSource'
 import { useCreatePermanentWorktree } from '@/components/layout/useCreatePermanentWorktree'
 import { requestProjectCreateMode } from '@/components/layout/workbenchShellEvents'
 import { DeviceSection } from './DeviceSection'
@@ -11,10 +10,32 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo } from '@/lib/navigation'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
-import type { RuntimeProjectWork } from '@/types/api'
+import type { DeviceInfo, RuntimeProjectWork } from '@/types/api'
+import type { DeviceInfo as ManagedDeviceInfo } from '@/types/devices'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Cloud, FolderGit2, Monitor, Plus, Settings } from 'lucide-react'
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
+
+function projectInventory(devices: DeviceInfo[], projects: RuntimeProjectWork[] | undefined) {
+  const cloudDevices = devices.flatMap(device => {
+    if (device.device_type !== 'cloud' && device.device_type !== 'remote') return []
+    const managed: ManagedDeviceInfo = {
+      ...device,
+      device_type: device.device_type,
+      bind_shell: device.bind_shell === 'openclaw' ? 'openclaw' : 'claudecode',
+    }
+    return [managed]
+  })
+  const cloudDeviceIds = new Set(cloudDevices.map(device => device.device_id))
+  const cloudProjects = (projects ?? []).filter(project => {
+    const stateDeviceId = project.project.stateDeviceId
+    return (
+      (stateDeviceId ? cloudDeviceIds.has(stateDeviceId) : false) ||
+      project.deviceWorkspaces.some(workspace => cloudDeviceIds.has(workspace.deviceId))
+    )
+  })
+  return { cloudDevices, cloudDeviceIds, cloudProjects }
+}
 
 function getCloudProjectWorkspace(
   projectWork: RuntimeProjectWork,
@@ -34,6 +55,7 @@ export function CloudWorkPage() {
   const isDesktop = isElectronRuntime()
   const {
     state,
+    cloudWorkStatus,
     services,
     selectProject,
     openRuntimeTask,
@@ -47,31 +69,23 @@ export function CloudWorkPage() {
     openStandaloneWorkspace
   )
 
-  const inventoryInput = {
-    devices: state.devices,
-    projects: state.runtimeWork?.projects,
-    refresh: refreshDevices,
-  }
-  const [reader, setReader] = useState(() => ({
-    userId: state.user?.id,
-    api: services?.deviceApi,
-    inventory: createCloudWorkSource(inventoryInput),
-  }))
-  let inventory = reader.inventory
-  if (reader.userId !== state.user?.id || reader.api !== services?.deviceApi) {
-    inventory = createCloudWorkSource(inventoryInput)
-    setReader({ userId: state.user?.id, api: services?.deviceApi, inventory })
-  }
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      inventory.subscribe(listener, {
-        devices: state.devices,
-        projects: state.runtimeWork?.projects,
-        refresh: refreshDevices,
-      }),
-    [inventory, state.devices, state.runtimeWork?.projects, refreshDevices]
+  const { devices, runtimeWork } = state
+  const projects = runtimeWork?.projects
+  const { cloudDevices, cloudDeviceIds, cloudProjects } = useMemo(
+    () => projectInventory(devices, projects),
+    [devices, projects]
   )
   const cloudConnection = useOptionalCloudConnection()
+  const deviceCheck = cloudWorkStatus.deviceInventory
+  const loadingDevices =
+    cloudConnection.isConnected && (deviceCheck === 'idle' || deviceCheck === 'syncing')
+  const refreshCloudDevices = async () => {
+    try {
+      await refreshDevices({ cloudOnly: true })
+    } catch (error) {
+      console.warn('[Wework] Failed to refresh cloud devices.', error)
+    }
+  }
   const computerCollection = useMemo(
     () => createSettingsDeviceCollection(cloudConnection),
     [cloudConnection]
@@ -92,10 +106,6 @@ export function CloudWorkPage() {
   const currentRuntimeInstanceId = isDesktop
     ? state.devices.find(device => device.device_type === 'local')?.runtime_instance_id
     : null
-  const { cloudDevices, cloudDeviceIds, cloudProjects } = useSyncExternalStore(
-    subscribe,
-    inventory.getSnapshot
-  )
 
   const handleSelectProject = (projectId: number) => {
     navigateTo('/')
@@ -240,21 +250,42 @@ export function CloudWorkPage() {
                       />
                     </div>
                   )}
+                  {deviceCheck === 'unavailable' && (
+                    <div role="alert" className="mb-4 flex items-center justify-between gap-2">
+                      <p className="text-sm text-destructive">
+                        {t('workbench.cloud_work_devices_load_failed')}
+                      </p>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 md:min-h-8"
+                        data-testid="cloud-work-devices-retry"
+                        onClick={() => void refreshCloudDevices()}
+                      >
+                        {t('workbench.retry')}
+                      </Button>
+                    </div>
+                  )}
                   {cloudDevices.length > 0 ? (
                     <DeviceSection
                       title={t('workbench.cloud_work_available_devices', '云端与远程设备')}
                       devices={cloudDevices}
-                      onChanged={refreshDevices}
+                      onChanged={refreshCloudDevices}
                       icon={Cloud}
                     />
-                  ) : (
+                  ) : loadingDevices ? (
+                    <p role="status" className="text-sm text-text-secondary">
+                      {t('workbench.cloud_work_devices_loading')}
+                    </p>
+                  ) : deviceCheck !== 'unavailable' ? (
                     <div
                       data-testid="cloud-work-devices-empty"
                       className="rounded-xl border border-border px-4 py-8 text-center text-sm text-text-secondary"
                     >
                       {t('workbench.cloud_work_no_devices', '还没有可用的云端设备')}
                     </div>
-                  )}
+                  ) : null}
                 </section>
 
                 <section data-testid="cloud-work-projects-section">
