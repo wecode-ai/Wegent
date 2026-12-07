@@ -153,6 +153,14 @@ export async function verifyBoardPreferenceIsolation(
     await selectProjectForOwner(control, reader, localProject.name, uiTimeoutMs)
     await selectProjectForOwner(control, reader, null, uiTimeoutMs)
 
+    // The Windows runner can terminate Electron before the renderer's write queue drains.
+    assert.equal(
+      await control.command('getCommittedLocalStorageItem', 'body', {
+        value: await lastProjectStorageKey(control, reader),
+      }),
+      'none',
+      'The cleared project selection was not committed before restarting Electron'
+    )
     // This stops and starts Electron with the same user data directory, rather than reloading React.
     await restartDesktopApp()
     await assertProjectSelection(control, reader, null, uiTimeoutMs)
