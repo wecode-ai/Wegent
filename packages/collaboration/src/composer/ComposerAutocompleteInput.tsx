@@ -98,8 +98,10 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   skillMenuClassName = 'w-[min(28rem,calc(100vw-2rem))]',
   slashMenuClassName = skillMenuClassName,
   disableAutocomplete = false,
+  hidden = false,
   onKeyDown,
   onPasteFiles,
+  onPendingPathTransfer,
   onOpenSkillFile,
   workspaceTarget,
   workspaceFileApi,
@@ -691,6 +693,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
         selectMentionCandidate,
         workspaceTarget,
         onPickWorkspacePaths,
+        onPendingPathTransfer,
         onPasteFiles,
         setActionError,
       }),
@@ -707,6 +710,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       selectMentionCandidate,
       workspaceTarget,
       onPickWorkspacePaths,
+      onPendingPathTransfer,
       onPasteFiles,
       autocompleteState,
     ]
@@ -844,6 +848,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     commitEditorValue,
     disabled,
     onPasteFiles,
+    onPendingPathTransfer,
     services: transferServices,
   })
 
@@ -857,7 +862,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     modelSelectorOpen
 
   return (
-    <div ref={setPopupAnchor} className="relative min-w-0 flex-1 w-full">
+    <div ref={setPopupAnchor} hidden={hidden} className="relative min-w-0 flex-1 w-full">
       <ComposerErrorBanner error={transferError || actionError} />
       {Bindings && (
         <Bindings
@@ -922,7 +927,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
           editorRef.current?.focus()
         }}
       />
-      {(showSkillMenu || showSlashMenu || modelMenuOpen) && (
+      {!hidden && (showSkillMenu || showSlashMenu || modelMenuOpen) && (
         <ComposerAutocompletePopup
           anchor={popupAnchor}
           editorRef={textareaRef}
@@ -1004,7 +1009,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
           )}
         </ComposerAutocompletePopup>
       )}
-      {editingLink && (
+      {!hidden && editingLink && (
         <LinkEditPopover
           key={`${editingLink.url}-${editingLink.label}`}
           payload={{ url: editingLink.url, label: editingLink.label }}

@@ -411,6 +411,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
           renderEditor={editorProps => (
             <ComposerTextarea
               {...editorProps}
+              hidden={hideDraftEditor}
               bindDesktopComposer={!hideDraftEditor}
               predictionStatusTarget={hideDraftEditor ? undefined : predictionStatusTarget}
               onOpenModelSelector={

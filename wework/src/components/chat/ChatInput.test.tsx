@@ -1,3 +1,6 @@
+import { readSequenceAdmissionMessages } from '@/features/workbench/runtimeMessageSequenceAdmission'
+import type { ComposerMessageSequenceTarget } from './composer/useComposerMessageSequence'
+import { desktopComposerTransferServices } from './composer/desktopComposerServices'
 import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import * as desktopHost from '@/api/dsh/desktopHost'
 import { createModelCatalog } from '@/api/hybrid/modelCatalog'
@@ -224,6 +227,63 @@ describe('ChatInput', () => {
       value: originalInnerWidth,
     })
     delete window.__WEWORK_RUNTIME_CONFIG__
+  })
+
+  test('admits a message group immediately and keeps a drop that resolves after admission', async () => {
+    let finish!: (value: { referenceEntries: []; attachmentFiles: File[] }) => void
+    const resolveTransfer = vi.spyOn(desktopComposerTransferServices, 'resolveTransfer')
+    resolveTransfer.mockImplementationOnce(
+      () =>
+        new Promise<{ referenceEntries: []; attachmentFiles: File[] }>(resolve => {
+          finish = resolve
+        })
+    )
+    const draftOwner = createScopedDraftStore()
+    const scope = 'dropped-file-group'
+    const file = new File(['details'], 'details.pdf', { type: 'application/pdf' })
+    const prepare = vi
+      .fn<NonNullable<ComposerMessageSequenceTarget['prepare']>>()
+      .mockImplementation(async batch => batch)
+    const submit = vi
+      .fn<ComposerMessageSequenceTarget['submit']>()
+      .mockImplementation(async (_batch, prepareBatch) => {
+        await prepareBatch()
+        return { deviceId: 'device-1', taskId: 'task-1' }
+      })
+
+    render(
+      <ChatInput
+        value="Read the attached details"
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        disabled={false}
+        variant="desktop"
+        messageSequenceTarget={{ scope, draftOwner, prepare, submit }}
+      />
+    )
+    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    fireEvent.drop(screen.getByTestId('sequence-content-1'), {
+      dataTransfer: { files: [file], types: ['Files'], getData: () => '' },
+    })
+    fireEvent.click(screen.getByTestId('sequence-submit'))
+
+    expect(resolveTransfer).toHaveBeenCalled()
+    expect(readSequenceAdmissionMessages(draftOwner, scope)).toEqual([
+      expect.objectContaining({ content: 'Read the attached details', status: 'sending' }),
+    ])
+    expect(prepare).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('sequence-content-1')).toBeNull()
+
+    await act(async () => finish({ referenceEntries: [], attachmentFiles: [file] }))
+
+    expect(prepare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        steps: [expect.objectContaining({ content: 'Read the attached details' })],
+      }),
+      [expect.objectContaining({ files: [file] })],
+      undefined
+    )
+    resolveTransfer.mockRestore()
   })
 
   test('integrates work-item context and goal into the composer without a separate card', () => {

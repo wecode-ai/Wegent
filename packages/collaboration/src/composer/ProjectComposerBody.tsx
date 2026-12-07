@@ -302,48 +302,46 @@ export const ProjectComposerBody = forwardRef<ComposerInputHandle, ProjectCompos
               {inputLeadingContext}
             </div>
           )}
-          <div hidden={hideDraftEditor} className={hideDraftEditor ? undefined : 'contents'}>
-            {renderEditor({
-              ref: editorRef,
-              textareaRef,
-              value,
-              onChange: handleChange,
-              onSubmit: submitValue,
-              onBlur,
-              onCompositionStart,
-              onCompositionEnd,
-              canSend,
-              disabled,
-              placeholder,
-              testId: inputTestId,
-              nativeEmptyCaret,
-              rows: 2,
-              onPasteFiles: onFileSelect,
-              className:
-                presentation === 'document' ? DOCUMENT_EDITOR_CLASS : PROJECT_CHAT_EDITOR_CLASS,
-              scrollContainerClassName:
-                presentation === 'document' ? undefined : PROJECT_CHAT_SCROLL_CONTAINER_CLASS,
-              sendKey,
-              followUpBehavior,
-              isStreaming,
-              transferServices,
-              onKeyDown: (event, snapshot) => {
-                if (
-                  !onDismissInputLeadingContext ||
-                  !inputLeadingContext ||
-                  event.key !== 'Backspace' ||
-                  event.metaKey ||
-                  event.ctrlKey ||
-                  event.altKey ||
-                  snapshot.value.length ||
-                  snapshot.selectionStart !== 0
-                )
-                  return false
-                onDismissInputLeadingContext()
-                return true
-              },
-            })}
-          </div>
+          {renderEditor({
+            ref: editorRef,
+            textareaRef,
+            value,
+            onChange: handleChange,
+            onSubmit: submitValue,
+            onBlur,
+            onCompositionStart,
+            onCompositionEnd,
+            canSend,
+            disabled,
+            placeholder,
+            testId: inputTestId,
+            nativeEmptyCaret,
+            rows: 2,
+            onPasteFiles: onFileSelect,
+            className:
+              presentation === 'document' ? DOCUMENT_EDITOR_CLASS : PROJECT_CHAT_EDITOR_CLASS,
+            scrollContainerClassName:
+              presentation === 'document' ? undefined : PROJECT_CHAT_SCROLL_CONTAINER_CLASS,
+            sendKey,
+            followUpBehavior,
+            isStreaming,
+            transferServices,
+            onKeyDown: (event, snapshot) => {
+              if (
+                !onDismissInputLeadingContext ||
+                !inputLeadingContext ||
+                event.key !== 'Backspace' ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.altKey ||
+                snapshot.value.length ||
+                snapshot.selectionStart !== 0
+              )
+                return false
+              onDismissInputLeadingContext()
+              return true
+            },
+          })}
         </ProjectChatComposerSurface>
       </>
     )

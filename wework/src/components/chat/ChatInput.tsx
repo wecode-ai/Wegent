@@ -592,14 +592,24 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       onChange('')
     }
   )
-  const currentRuntimeProject = projectWork?.runtimeWork?.projects.find(
-    item => runtimeProjectUiId(item.project) === projectWork.currentProject?.id
-  )?.project
-  const projectQuickPhrases =
-    projectPhrases ??
-    (isDeviceRuntimeProject(currentRuntimeProject)
-      ? currentRuntimeProject?.aiSettings?.quickPhrases
-      : undefined)
+  const runtimeWork = projectWork?.runtimeWork
+  const projectId = projectWork?.currentProject?.id
+  const projectQuickPhrases = useMemo(() => {
+    if (projectPhrases) return projectPhrases
+    const project = runtimeWork?.projects.find(
+      item => runtimeProjectUiId(item.project) === projectId
+    )?.project
+    return isDeviceRuntimeProject(project) ? project?.aiSettings?.quickPhrases : undefined
+  }, [projectPhrases, runtimeWork, projectId])
+  const taskId = projectWork?.currentRuntimeTask?.taskId
+  const deviceId = projectWork?.currentRuntimeTask?.deviceId
+  const quotaWait = useMemo(
+    () =>
+      deviceId && taskId
+        ? findRuntimeTask(runtimeWork, { deviceId, taskId })?.runtimeHandle?.quotaWait
+        : undefined,
+    [runtimeWork, deviceId, taskId]
+  )
   const applyTrialTemplate = (template: PluginPathComponent) => {
     if (activeQueuedEdit?.saving) return
     const editor = composerRef.current
@@ -834,15 +844,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       }
     />
   )
-  const quotaWaitStatus = (
-    <QuotaWaitStatus
-      onCancel={onPause}
-      wait={
-        findRuntimeTask(projectWork?.runtimeWork, projectWork?.currentRuntimeTask)?.runtimeHandle
-          ?.quotaWait
-      }
-    />
-  )
+  const quotaWaitStatus = <QuotaWaitStatus onCancel={onPause} wait={quotaWait} />
   const queue = {
     queuedMessages,
     guidanceMessages,

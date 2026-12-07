@@ -33,6 +33,7 @@ import {
   type ComposerMessageStep,
   type SequenceEditorContext,
 } from './ComposerMessageSequenceEditor'
+import { resolveSequenceStepTransfers } from './composerMessageSequenceStep'
 
 export interface ComposerMessageSequenceTarget {
   scope: string
@@ -220,6 +221,11 @@ export function useComposerMessageSequence({
     })
   }
 
+  const resolveDraftSteps = (steps: ComposerMessageStep[]) =>
+    Promise.all(steps.map(resolveSequenceStepTransfers)).catch(() => {
+      throw new Error(t('workbench.message_sequence_attachment_reselect'))
+    })
+
   function submit(next: SequenceDraft) {
     if (!target || !next.steps.length || !next.steps.every(hasMessage)) return
     const batch = {
@@ -239,7 +245,20 @@ export function useComposerMessageSequence({
         throw new Error(t('workbench.message_sequence_original_device_required'))
       }
       boundDeviceId = deviceId
-      prepared ??= target.prepare ? await target.prepare(batch, next.steps, deviceId) : batch
+      if (prepared) return prepared
+      if (!target.prepare) return batch
+      const drafts = await resolveDraftSteps(next.steps)
+      if (!drafts.every(hasMessage)) {
+        throw new Error(t('workbench.message_sequence_attachment_unavailable'))
+      }
+      const resolvedBatch = {
+        ...batch,
+        steps: batch.steps.map((step, index) => ({
+          ...step,
+          content: drafts[index].content.trim(),
+        })),
+      }
+      prepared = await target.prepare(resolvedBatch, drafts, deviceId)
       return prepared
     }
     const modelSnapshot: { selection?: ModelSelectionConfig | null } = {}
@@ -320,7 +339,8 @@ export function useComposerMessageSequence({
         confirmTestId="sequence-dialog-submit"
         onClose={() => setSaving(false)}
         onSubmit={async title => {
-          const [first, ...rest] = visible.steps.map(step => {
+          const steps = await resolveDraftSteps(visible.steps)
+          const [first, ...rest] = steps.map(step => {
             const paths = step.attachments?.map(attachment => {
               if (!attachment.local_path) {
                 throw new Error(t('workbench.message_sequence_attachment_unavailable'))
@@ -388,9 +408,13 @@ export function useComposerMessageSequence({
 }
 
 function hasMessage(step: ComposerMessageStep) {
+  if (step.pathTransferFailed) return false
   return Boolean(
     step.content.trim() ||
     (step.mode !== 'goal' &&
-      (step.attachments?.length || step.attachmentPaths?.length || step.files?.length))
+      (step.attachments?.length ||
+        step.attachmentPaths?.length ||
+        step.files?.length ||
+        step.pendingTransfers?.length))
   )
 }

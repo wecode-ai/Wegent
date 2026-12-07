@@ -5,20 +5,22 @@ import { IconButton } from '@wegent/collaboration/controls/IconButton'
 import { composerActionDensity } from '@wegent/collaboration/controls/recipes'
 import { SelectField } from '@wegent/collaboration/controls/SelectField'
 import {
+  ComposerErrorBanner,
   ComposerPredictionContext,
   ComposerPredictionPendingContext,
   PROJECT_CHAT_EDITOR_CLASS,
   PROJECT_CHAT_SCROLL_CONTAINER_CLASS,
+  type ComposerPathTransfer,
 } from '@wegent/collaboration/composer'
 import { useEditorFocusRequest } from '@wegent/collaboration/dom-events'
 import { applyQuickPhrase } from '@wegent/collaboration/composer/applyQuickPhrase'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import type { QuickPhrase, QuickPhraseStep } from '@wegent/chat-core/composer-quick-phrases'
-import type { Attachment } from '@/types/api'
+import type { QuickPhrase } from '@wegent/chat-core/composer-quick-phrases'
 import { useTranslation } from '@/hooks/useTranslation'
 import { ComposerTextarea, type ComposerTextareaHandle } from './ComposerTextarea'
 import type { ComposerTextareaProps } from './composerTextareaTypes'
 import { QuickPhraseMenu } from './QuickPhraseMenu'
+import { appendStepTransfer, type ComposerMessageStep } from './composerMessageSequenceStep'
 
 export type SequenceEditorContext = Pick<
   ComposerTextareaProps,
@@ -37,11 +39,7 @@ export type SequenceEditorContext = Pick<
   | 'onListLocalApps'
 >
 
-export type ComposerMessageStep = QuickPhraseStep & {
-  id: string
-  attachments?: Attachment[]
-  files?: File[]
-}
+export type { ComposerMessageStep } from './composerMessageSequenceStep'
 
 export function ComposerMessageSequenceEditor({
   id,
@@ -201,9 +199,12 @@ const SequenceStep = memo(function SequenceStep({
     { value: 'goal', label: 'Goal' },
   ] as const
   const update = (patch: (current: ComposerMessageStep) => Partial<ComposerMessageStep>) =>
-    onChange(steps =>
-      steps.map(current => (current.id === step.id ? { ...current, ...patch(current) } : current))
-    )
+    onChange(steps => {
+      const index = steps.findIndex(current => current.id === step.id)
+      if (index < 0) return steps
+      const current = steps[index]
+      return steps.with(index, { ...current, ...patch(current) })
+    })
   const move = (offset: -1 | 1) =>
     onChange(steps => {
       const from = steps.findIndex(item => item.id === step.id)
@@ -215,7 +216,27 @@ const SequenceStep = memo(function SequenceStep({
       return next
     })
   const addFiles = (files: File[]) =>
-    update(current => ({ files: [...(current.files ?? []), ...files] }))
+    update(current => ({ files: [...(current.files ?? []), ...files], pathTransferFailed: false }))
+
+  const trackPathTransfer = (transfer: Promise<ComposerPathTransfer>) => {
+    update(current => ({
+      pendingTransfers: [...(current.pendingTransfers ?? []), transfer],
+      pathTransferFailed: false,
+    }))
+    void transfer.then(
+      result =>
+        update(current => ({
+          ...appendStepTransfer(current, result),
+          pendingTransfers: current.pendingTransfers?.filter(pending => pending !== transfer),
+        })),
+      // An admitted snapshot still owns the rejected promise.
+      () =>
+        update(current => ({
+          pathTransferFailed: true,
+          pendingTransfers: current.pendingTransfers?.filter(pending => pending !== transfer),
+        }))
+    )
+  }
 
   return (
     <li className="min-w-0 px-1 py-1">
@@ -315,6 +336,7 @@ const SequenceStep = memo(function SequenceStep({
           value={step.content}
           onChange={content => update(() => ({ content }))}
           onPasteFiles={allowFiles ? addFiles : undefined}
+          onPendingPathTransfer={allowFiles ? trackPathTransfer : undefined}
           onSetPlanMode={() => update(() => ({ mode: 'plan' }))}
           onSetGoal={() => update(() => ({ mode: 'goal' }))}
           planModeActive={step.mode === 'plan'}
@@ -331,6 +353,23 @@ const SequenceStep = memo(function SequenceStep({
           scrollContainerClassName={PROJECT_CHAT_SCROLL_CONTAINER_CLASS}
           testId={`sequence-content-${number}`}
         />
+        {step.pathTransferFailed && (
+          <ComposerErrorBanner
+            error={t('workbench.message_sequence_attachment_reselect')}
+            action={
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={disabled}
+                data-testid={`sequence-dismiss-transfer-error-${number}`}
+                onClick={() => update(() => ({ pathTransferFailed: false }))}
+              >
+                {t('workbench.message_sequence_remove_failed_attachment')}
+              </Button>
+            }
+          />
+        )}
         {step.attachments?.length || step.attachmentPaths?.length || step.files?.length ? (
           <span className="block truncate px-2 pb-1 text-xs text-text-secondary">
             {[

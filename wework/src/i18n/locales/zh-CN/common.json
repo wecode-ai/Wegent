@@ -4339,6 +4339,8 @@
     "message_sequence_submit_failed": "无法提交消息组",
     "message_sequence_save_failed": "无法保存快捷短语",
     "message_sequence_attachment_unavailable": "无法读取消息组中的附件",
+    "message_sequence_attachment_reselect": "附件读取失败，请重新选择。",
+    "message_sequence_remove_failed_attachment": "移除失败的附件",
     "message_sequence_attached_files": "已附加文件",
     "message_sequence_original_device_required": "请选择原设备后重试这组消息。",
     "message_sequence_edit_pending": "编辑待发送消息",
