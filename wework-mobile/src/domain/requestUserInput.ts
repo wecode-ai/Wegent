@@ -73,36 +73,41 @@ export function pendingMobileUserInput(
   return pending
 }
 
+function updateUserInputBlocks(
+  messages: ChatMessage[],
+  update: (block: ChatToolBlock) => ChatToolBlock
+): ChatMessage[] {
+  return messages.map(message => {
+    const blocks = message.blocks?.map(block => (block.type === 'tool' ? update(block) : block))
+    return blocks?.some((block, index) => block !== message.blocks?.[index])
+      ? { ...message, blocks }
+      : message
+  })
+}
+
 export function applyMobileUserInputResponse(
   messages: ChatMessage[],
   response: RequestUserInputResponse
 ): ChatMessage[] {
-  return messages.map(message => ({
-    ...message,
-    blocks: message.blocks?.map(block => {
-      if (block.type !== 'tool') return block
-      return applyRequestUserInputResponseToBlock(block, response) as ChatToolBlock
-    }),
-  }))
+  return updateUserInputBlocks(
+    messages,
+    block => applyRequestUserInputResponseToBlock(block, response) as ChatToolBlock
+  )
 }
 
 export function settleMobileUserInput(messages: ChatMessage[], key: string): ChatMessage[] {
-  return messages.map(message => ({
-    ...message,
-    blocks: message.blocks?.map(block => {
-      if (
-        block.type !== 'tool' ||
-        !isPendingRequestUserInputBlock(block) ||
-        requestUserInputPayloadKey(block.renderPayload) !== key
-      )
-        return block
-      return {
-        ...block,
-        status: 'done',
-        renderPayload: { ...block.renderPayload, interactionStatus: 'cancelled' },
-      }
-    }),
-  }))
+  return updateUserInputBlocks(messages, block => {
+    if (
+      !isPendingRequestUserInputBlock(block) ||
+      requestUserInputPayloadKey(block.renderPayload) !== key
+    )
+      return block
+    return {
+      ...block,
+      status: 'done',
+      renderPayload: { ...block.renderPayload, interactionStatus: 'cancelled' },
+    }
+  })
 }
 
 export function preserveMobileUserInput(
@@ -115,25 +120,27 @@ export function preserveMobileUserInput(
       .filter((block): block is ChatToolBlock => block.type === 'tool')
       .map(block => [block.id, block])
   )
-  return snapshot.map(message => ({
-    ...message,
-    blocks: message.blocks?.map(block => {
-      if (block.type !== 'tool') return block
-      const local = previousBlocks.get(block.id)
-      if (!local || !isRequestUserInputBlock(local) || !isRequestUserInputBlock(block)) return block
-      if (
-        requestUserInputPayloadKey(local.renderPayload) !==
-        requestUserInputPayloadKey(block.renderPayload)
-      )
-        return block
-      if (
-        local.renderPayload.interactionStatus === 'cancelled' &&
-        isPendingRequestUserInputBlock(block)
-      )
-        return local
-      return preserveRequestUserInputResponse(local, block) as ChatToolBlock
-    }),
-  }))
+  return updateUserInputBlocks(snapshot, block => {
+    const local = previousBlocks.get(block.id)
+    if (
+      !local ||
+      local === block ||
+      !isRequestUserInputBlock(local) ||
+      !isRequestUserInputBlock(block)
+    )
+      return block
+    if (
+      requestUserInputPayloadKey(local.renderPayload) !==
+      requestUserInputPayloadKey(block.renderPayload)
+    )
+      return block
+    if (
+      local.renderPayload.interactionStatus === 'cancelled' &&
+      isPendingRequestUserInputBlock(block)
+    )
+      return local
+    return preserveRequestUserInputResponse(local, block) as ChatToolBlock
+  })
 }
 
 export function userInputQuestions(payload: RequestUserInputPayload) {
