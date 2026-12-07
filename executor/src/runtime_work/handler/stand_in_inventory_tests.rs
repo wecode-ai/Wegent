@@ -12,9 +12,45 @@ async fn authorized_inventory_survives_read_capacity_and_conversations_are_read_
     let settings = store
         .save_personal_stand_in(7, "device-1", settings)
         .unwrap();
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: "stand-in-chat-7-primary".into(),
+        runtime_handle: json!({
+            "origin":{"type":"stand_in_identity","userId":7,"deviceId":"device-1","standInId":null},
+            "executionRequest":{"user_id":7}
+        }),
+        ..Default::default()
+    });
     let target = "authorized-delegate";
     for (id, user) in [(target, 7), ("unlisted-owned", 7), ("foreign", 8)] {
-        handler.upsert_local_task(RuntimeTaskLink {local_task_id:id.into(),runtime:"codex".into(),thread_id:Some("thread-1".into()),status:"done".into(),title:"Existing delegated work".into(),runtime_handle:json!({"origin":{"type":"stand_in_task","initiatedBy":"stand_in","userId":user,"deviceId":"device-1","standInId":"@primary","sourceTaskId":"stand-in-chat-7-primary"},"executionRequest":{"user_id":user}}),..Default::default()});
+        let source = format!("stand-in-chat-{user}-primary");
+        let branch = json!({
+            "root":"owner-command-root",
+            "rootDevice":"device-1",
+            "roles":["@owner","@primary"],
+            "ancestors":[source]
+        });
+        handler.upsert_local_task(RuntimeTaskLink {
+            local_task_id: id.into(),
+            runtime: "codex".into(),
+            thread_id: Some("thread-1".into()),
+            status: "done".into(),
+            title: "Existing delegated work".into(),
+            runtime_handle: json!({
+                "origin":{
+                    "type":"stand_in_task","initiatedBy":"stand_in","userId":user,
+                    "deviceId":"device-1","standInId":"@primary","sourceTaskId":source,
+                    "roleDelegation":branch
+                },
+                "executionRequest":{
+                    "user_id":user,
+                    "standInDelegation":{
+                        "userId":user,"sourceTaskId":source,"readSources":[],
+                        "roleDelegation":branch,"attempt":0
+                    }
+                }
+            }),
+            ..Default::default()
+        });
     }
     install_native_history(
         &mut handler,

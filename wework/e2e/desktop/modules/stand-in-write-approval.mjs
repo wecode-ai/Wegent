@@ -16,7 +16,11 @@ const OPTION = 'request-user-input-option-__codex_approval-'
 const REMOVAL = `${QUESTION} strong.text-destructive`
 
 export function approvedWriteEvents(
-  body, callPrefix, expectedFollowup, completionMessage, decision = 'allow'
+  body,
+  callPrefix,
+  expectedFollowup,
+  completionMessage,
+  decision = 'allow'
 ) {
   let callId = callPrefix
   for (let sequence = 1; requestContainsToolOutput(body, callId); sequence += 1) {
@@ -45,6 +49,29 @@ export function approvedWriteEvents(
     }
   }
   throw new Error('The approved command has no tool result')
+}
+
+export async function configureStandInManualReview(rpc, userId, settings) {
+  const [role, ...otherRoles] = settings.roles
+  assert.ok(role, 'The manual approval case requires a configured assistant')
+  const saved = await rpc('runtime.stand_in.personal.save', {
+    userId,
+    settings: {
+      ...settings,
+      roles: [
+        {
+          ...role,
+          taskPermissions: {
+            permissionMode: role.taskPermissions?.permissionMode ?? 'read-only',
+            commandApproval: 'manual',
+          },
+        },
+        ...otherRoles,
+      ],
+    },
+  })
+  assert.equal(saved.roles[0].taskPermissions.commandApproval, 'manual')
+  return saved
 }
 
 export async function createStandInWriteApprovalTask(

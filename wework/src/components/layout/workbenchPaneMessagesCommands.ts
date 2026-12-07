@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { track } from '@/telemetry/client'
 import {
   logRuntimeQueueStage,
@@ -431,9 +432,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     try {
       return await dispatchContinuation(input.trim(), options)
     } catch (error) {
-      setError(
-        error instanceof Error ? error.message : i18n.t('workbench.project_chat_send_failed')
-      )
+      setError(formatOperationError(error, i18n.t('workbench.project_chat_send_failed')))
       return false
     } finally {
       sessionOwner.live.continuationInFlight = false

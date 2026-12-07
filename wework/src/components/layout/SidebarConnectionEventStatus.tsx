@@ -30,8 +30,10 @@ export function SidebarConnectionEventStatus({
           ? t('workbench.sidebar_event_error', '事件监听异常')
           : state === 'preparing'
             ? t('workbench.connection_event_preparing', '正在设置事件等待')
-            : t('workbench.sidebar_event_waiting', '等待事件')
-  const Icon = state === 'waiting' ? null : eventIcons[state]
+            : state === 'retrying'
+              ? t('workbench.connection_event_sync_retrying', '正在恢复事件监听')
+              : t('workbench.sidebar_event_waiting', '等待事件')
+  const Icon = state === 'waiting' || state === 'retrying' ? null : eventIcons[state]
   return (
     <Tooltip label={label} testId={`runtime-local-task-event-tooltip-${taskId}`}>
       <span

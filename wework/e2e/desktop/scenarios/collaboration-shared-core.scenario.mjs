@@ -794,7 +794,7 @@ export function createDesktopScenario({
         await control.command(
           'waitFor',
           scoped('[data-testid="collaboration-workspace-create-error"]'),
-          { text: 'Request parameter validation failed', timeoutMs: uiTimeoutMs }
+          { text: '分组信息未通过校验，请检查名称、描述和归属后再试。', timeoutMs: uiTimeoutMs }
         )
         assert.equal(
           await control.command(

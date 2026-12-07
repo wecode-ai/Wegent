@@ -14,6 +14,7 @@ Follow `../AGENTS.md` first. For visual, layout, accessibility, and responsive r
 - Keep task model selectors mounted across loading, errors, empty catalogs, and deleted models (block sending if unready, never hide recovery).
 - In project-board hover popups, keep self-contained actions (send, retry, runtime input, diff load/revert) inline and navigate to the bound Runtime task for workbench actions; never render an enabled control without a handler.
 - Preserve ProseMirror text-navigation semantics (no document-level `baseKeymap`; scope mention caret workarounds to unmodified arrows) and keep empty WKWebView contenteditable nodes native for programmatic focus.
+- Translate application errors at the user-facing boundary using stable error codes/status and localized, operation-specific next-step copy for unknown failures; keep diagnostics in diagnostic views and logs.
 - When changing user-facing entries, update `docs/{zh,en}/wework/interface-navigation.md` and the owning `<!-- ui-source: ... -->` topic together.
 
 ## Message submission

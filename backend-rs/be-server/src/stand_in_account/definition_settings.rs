@@ -1,6 +1,7 @@
 //! Portable inputs for the private, account-owned assistant definition.
 
 use serde::{Deserialize, Serialize};
+use wegent_protocol::StandInChannelTaskPolicy;
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -17,6 +18,8 @@ pub(super) struct DefinitionSettings {
     collaboration_policy: Option<HandlingPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     calendar_policy: Option<HandlingPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channel_task_policy: Option<StandInChannelTaskPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<ModelReference>,
     #[serde(skip_serializing_if = "Option::is_none")]

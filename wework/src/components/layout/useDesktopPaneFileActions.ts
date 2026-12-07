@@ -34,7 +34,7 @@ import {
 } from './desktopWorkbenchPaneTypes'
 import { useWorkbenchPaneEnvironment } from './useWorkbenchPaneEnvironment'
 import type { RuntimeTaskAddress } from '@/types/api'
-import { getErrorMessage } from '@/lib/error-message'
+import { formatOperationError } from '@/lib/operation-error'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { TFunction } from 'i18next'
 import type {
@@ -391,7 +391,7 @@ export function useDesktopPaneFileActions({
       } catch (error) {
         if (!scope.isCurrent()) return
 
-        setFileOpenError(getErrorMessage(error, t('workbench.workspace_file_preview_failed')))
+        setFileOpenError(formatOperationError(error, t('workbench.workspace_file_preview_failed')))
       }
     },
     [
@@ -441,7 +441,7 @@ export function useDesktopPaneFileActions({
       } catch (error) {
         if (!scope.isCurrent()) return
 
-        setFileOpenError(getErrorMessage(error, t('workbench.workspace_file_preview_failed')))
+        setFileOpenError(formatOperationError(error, t('workbench.workspace_file_preview_failed')))
       }
     },
     [

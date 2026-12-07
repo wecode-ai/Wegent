@@ -1,6 +1,6 @@
 ---
 name: wework-docs
-description: Answer questions about Wework feature locations, usage, setup and troubleshooting from bundled docs. Not for ordinary coding, document creation or unrelated OpenAI/Codex product questions.
+description: Find, use, set up or troubleshoot Wework features using bundled product docs.
 ---
 
 # Wework Docs
