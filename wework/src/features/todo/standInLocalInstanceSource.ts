@@ -24,6 +24,7 @@ import {
 import type { PersonalStandInSettings } from '@/api/personalStandIn'
 import type { PersonalAssistantAccount } from '@/api/personalAssistantAccount'
 import { findWorkbenchDevice, getWorkbenchDeviceIds } from '@/lib/workbench-device'
+import { beginStandInReadDiagnostic, markStandInReadInvalidation } from './standInReadDiagnostics'
 
 export interface InstanceSnapshot {
   binding?: StandInInstanceBinding
@@ -83,6 +84,19 @@ export function getStandInAccountStopIntent(
   const device = findWorkbenchDevice(devices, deviceId)
   const ids = device ? getWorkbenchDeviceIds(device) : [deviceId]
   return account?.stopIntents?.find(intent => ids.includes(intent.deviceId))
+}
+
+export async function confirmStoppedProfile(
+  api: StandInExecutorApi,
+  target: StandInBindingTarget,
+  profile: PersonalStandInSettings
+) {
+  const stopped = await api.lifecycle(target.userId, target.deviceId, 'stop', profile.version)
+  if (stopped.lifecycle?.status !== 'stopped')
+    throw Object.assign(new Error('Stand-in cancellation is incomplete'), {
+      code: 'stand_in_stop_incomplete',
+    })
+  return stopped
 }
 
 export async function activateStandInBinding(
@@ -283,6 +297,7 @@ export function createLocalStandInInstanceSource({
     const owner = observation
     if (!owner?.active || !listeners.size || snapshot.busy) return
     const revision = ++readRevision
+    const diagnostic = beginStandInReadDiagnostic(legacyOnly ? 'legacy' : 'local', revision)
     const epoch = activation
     const ownerRevision = lifetime
     const current = () =>
@@ -294,9 +309,11 @@ export function createLocalStandInInstanceSource({
       // A new subscriber must not adopt a durable preparation while its previous
       // owner is still deciding whether to activate or cancel it.
       if (pendingSetup) {
+        diagnostic?.stage('setup', readRevision)
         await pendingSetup
         if (!current()) return
       }
+      diagnostic?.stage('identity', readRevision)
       const identity = await services.getLocalRuntimeSidebarIdentity?.()
       if (!identity || !api) throw new Error('Executor identity is unavailable')
       if (current())
@@ -306,6 +323,7 @@ export function createLocalStandInInstanceSource({
             ? { binding: undefined, stoppedProfile: undefined, setupTarget: undefined }
             : {}),
         })
+      diagnostic?.stage('binding', readRevision)
       let binding = await api.binding(identity.deviceId)
       if (!current()) return
       const abandoned = abandonedActivation
@@ -358,6 +376,7 @@ export function createLocalStandInInstanceSource({
       ) {
         // Binding choices remain usable while the stopped device profile is loading.
         publishBinding(binding)
+        diagnostic?.stage('profile', readRevision)
         const stoppedProfile = await api.personalGet(binding.target.userId, binding.target.deviceId)
         if (current()) publish({ stoppedProfile, error: null })
         return
@@ -382,6 +401,8 @@ export function createLocalStandInInstanceSource({
       }
     } catch (cause) {
       if (current()) publish({ error: { cause, fallback: 'load_settings_failed' } })
+    } finally {
+      diagnostic?.finish(readRevision, Boolean(current()))
     }
   }
   const mutate = async (
@@ -599,6 +620,12 @@ export function createLocalStandInInstanceSource({
       if (!previous || previous.active !== owner.active || previous.entry !== owner.entry)
         activation++
       if (changed) {
+        markStandInReadInvalidation(
+          legacyOnly ? 'legacy' : 'local',
+          previous?.devices !== owner.devices ? 'devices' : 'observation',
+          readRevision,
+          undefined
+        )
         readRevision++
         if (owner.active && !snapshot.busy) void read()
       }

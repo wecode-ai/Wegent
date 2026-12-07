@@ -136,15 +136,21 @@ export function createBuiltinPluginImageChecks({
   }
 
   async function verify(control) {
-    const waitForImage = (selector, sourceProtocol = 'blob:') =>
+    const waitForImage = (selector, sourceProtocol = 'blob:', expectedSource) =>
       waitForValue(
-        async () => JSON.parse(await control.command('getImageLoadState', selector)),
+        async () =>
+          JSON.parse(
+            await control.command('getImageLoadState', selector, {
+              value: expectedSource === undefined ? undefined : 'includeSource',
+            })
+          ),
         values =>
           values.length === 1 &&
           values[0].complete &&
           values[0].naturalWidth === 10 &&
           values[0].naturalHeight === 10 &&
-          values[0].sourceProtocol === sourceProtocol,
+          values[0].sourceProtocol === sourceProtocol &&
+          (expectedSource === undefined || values[0].src === expectedSource),
         `The real generated PNG did not finish decoding in ${selector}`,
         uiTimeoutMs
       )
@@ -423,11 +429,16 @@ export function createBuiltinPluginImageChecks({
           timeoutMs: uiTimeoutMs,
         })
         await control.command('waitFor', binary, { visible: true, timeoutMs: uiTimeoutMs })
-        await waitForImage(outputImage, 'data:')
-        assert.equal(
-          await control.command('getAttribute', outputImage, { value: 'src' }),
+        await control.command('waitFor', testId('workspace-file-preview-loading-indicator'), {
+          visible: false,
+          timeoutMs: uiTimeoutMs,
+        })
+        const [outputImageState] = await waitForImage(
+          outputImage,
+          'data:',
           `data:image/png;base64,${ATTACHMENT_BASE64}`
         )
+        assert.equal(outputImageState.src, `data:image/png;base64,${ATTACHMENT_BASE64}`)
         assert.equal(
           Number(await control.command('getElementCount', `${binary} img`, { visible: true })),
           1
@@ -564,11 +575,16 @@ export function createBuiltinPluginImageChecks({
         timeoutMs: uiTimeoutMs,
       })
       await control.command('waitFor', binary, { visible: true, timeoutMs: uiTimeoutMs })
-      await waitForImage(outputImage, 'data:')
-      assert.equal(
-        await control.command('getAttribute', outputImage, { value: 'src' }),
+      await control.command('waitFor', testId('workspace-file-preview-loading-indicator'), {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+      const [editedOutputImageState] = await waitForImage(
+        outputImage,
+        'data:',
         `data:image/png;base64,${EDITED_BASE64}`
       )
+      assert.equal(editedOutputImageState.src, `data:image/png;base64,${EDITED_BASE64}`)
       assert.equal(modelRequests, 2, 'The generation and edit must each make one model request')
       const savedFiles = (await readdir(directory)).sort()
       assert.equal(savedFiles.length, 2)

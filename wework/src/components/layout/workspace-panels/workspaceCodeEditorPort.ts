@@ -26,6 +26,17 @@ export function createWorkspaceCodeEditorPort(path: string) {
   let host: HTMLElement | null = null
   let binding: { view: WorkspaceCodeView } | null = null
   let lineTarget: { lineStart?: number; lineEnd?: number } | null = null
+  let interactive = true
+  let pendingFocus = false
+  const focusEditor = (target: WorkspaceEditor | null = editor) => {
+    if (!target) return
+    if (!interactive) {
+      pendingFocus = true
+      return
+    }
+    pendingFocus = false
+    target.focus()
+  }
   const setEditor = (next: WorkspaceEditor | null) => {
     content?.removeAttribute('data-testid')
     editor = next
@@ -55,7 +66,7 @@ export function createWorkspaceCodeEditorPort(path: string) {
     )
     const start = Math.min(first, last) - 1
     const end = Math.max(first, last) - 1
-    editor.focus()
+    focusEditor(editor)
     editor.setSelections([
       {
         start: { line: start, character: 0 },
@@ -73,7 +84,7 @@ export function createWorkspaceCodeEditorPort(path: string) {
         onAttach: (attached, instance) => {
           setEditor(attached)
           options.onAttach?.(attached, instance)
-          attached.focus()
+          focusEditor(attached)
           reveal()
         },
         onChange: event => {
@@ -96,16 +107,20 @@ export function createWorkspaceCodeEditorPort(path: string) {
       view: WorkspaceCodeView,
       container: HTMLElement | null,
       lineStart?: number,
-      lineEnd?: number
+      lineEnd?: number,
+      nextInteractive = true
     ) {
       host = container
       const next = { view }
       binding = next
+      const becameInteractive = !interactive && nextInteractive
+      interactive = nextInteractive
       const changed =
         !lineTarget || lineTarget.lineStart !== lineStart || lineTarget.lineEnd !== lineEnd
       lineTarget = { lineStart, lineEnd }
       setEditor(editor)
       if (changed) reveal()
+      else if (becameInteractive && pendingFocus) focusEditor()
       publishSelection()
       return () => {
         if (binding !== next) return
