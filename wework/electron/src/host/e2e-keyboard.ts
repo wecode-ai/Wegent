@@ -5,6 +5,7 @@ const KEYS: Record<string, string> = {
   Meta: 'Meta',
   Control: 'Control',
   '1': '1',
+  '9': '9',
   '[': '[',
   ']': ']',
   Tab: 'Tab',
