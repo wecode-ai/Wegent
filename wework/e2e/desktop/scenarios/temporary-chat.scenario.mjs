@@ -593,6 +593,22 @@ export function createDesktopScenario({
       await control.command('waitFor', SIDE_COMPOSER, { timeoutMs: uiTimeoutMs })
       await assertComposerBottomSpacing(control, uiTimeoutMs)
       await selectSideChatModel(control)
+      const sideModelButton = `${SIDE_CHAT} [data-testid="model-selector-button"]`
+      const pickerFocus =
+        '[data-model-selector-layer="true"]:focus, [data-model-selector-layer="true"] :focus'
+      await control.command('nativePress', SIDE_COMPOSER, { key: 'Control+Shift+M' })
+      await control.command('waitFor', `${sideModelButton}[aria-expanded="true"]`, {
+        timeoutMs: 5_000,
+      })
+      assert.equal(
+        await control.command('getAttribute', MAIN_MODEL_SELECTOR, { value: 'aria-expanded' }),
+        'false'
+      )
+      await control.command('waitFor', pickerFocus, { visible: true, timeoutMs: 5_000 })
+      await control.command('nativePress', pickerFocus, { key: 'Control+Shift+M' })
+      await control.command('waitFor', `${sideModelButton}[aria-expanded="false"]`, {
+        timeoutMs: 5_000,
+      })
       const executorLogPath = join(resultDir, 'executor.log')
       const executorLogOffset = (await readFile(executorLogPath, 'utf8').catch(() => '')).length
       await control.command('dropFile', SIDE_COMPOSER, {

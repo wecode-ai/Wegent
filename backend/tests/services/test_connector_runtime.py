@@ -262,11 +262,28 @@ async def test_expired_grant_stays_connected_while_it_can_be_refreshed(
         external_account_name=None,
         expires_at=expired,
     )
+    connector_connection_service.save_oauth_connection(
+        test_db,
+        slug="removed-app",
+        user_id=test_user.id,
+        access_token="previous-grant",
+        refresh_token="previous-refresh",
+        token_type="bearer",
+        granted_scopes=[],
+        external_account_name=None,
+        expires_at=expired,
+    )
 
     apps, connections = ConnectorRuntimeService._connected_apps(test_db, test_user)
 
     assert [app.slug for app in apps] == ["refreshable"]
+    assert set(connections) == {"refreshable", "dead"}
     assert connector_connection_service.is_usable(connections["dead"]) is False
+    scoped_apps, scoped_connections = ConnectorRuntimeService._connected_apps(
+        test_db, test_user, app_slug="refreshable"
+    )
+    assert [app.slug for app in scoped_apps] == ["refreshable"]
+    assert set(scoped_connections) == {"refreshable"}
 
 
 @pytest.mark.asyncio

@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import {
   loadRuntimeFileChangesDiff,
   revertRuntimeFileChanges,
@@ -78,6 +79,7 @@ import type {
   RuntimePaneGuidanceResult,
   RuntimeTaskModelSelectionControls,
   SendCurrentInputOptions,
+  RuntimeAttachmentTransport,
 } from './workbenchContextTypes'
 import { DEVICE_STATUS_LABELS, normalizeGuidanceError } from './workbenchProviderHelpers'
 import type { WorkbenchAction } from './workbenchReducer'
@@ -161,11 +163,6 @@ function trackLaunchFailure(
   failureStage: ConversationLaunchFailureStage
 ): void {
   trackBusinessEvent('conversation_launch_failed', { ...launch, failure_stage: failureStage })
-}
-
-interface RuntimeAttachmentTransport {
-  attachmentIds: number[]
-  attachments: Attachment[]
 }
 
 function runtimeCreateMessage(intent: PreparedRuntimeTaskIntent): string {
@@ -309,13 +306,13 @@ interface UseWorkbenchRuntimeMessagingOptions {
 }
 
 export function runtimeSendError(error: unknown, fallback: string): string {
-  const message = error instanceof Error ? error.message : fallback
+  const message = error instanceof Error ? error.message : ''
   if (message === REMOTE_TEAM_BACKEND_UNSUPPORTED) {
     return i18n.t('workbench.remote_team_backend_unsupported')
   }
   return isRuntimeTaskBusyError(message)
     ? i18n.t('workbench.runtime_task_running_message')
-    : message
+    : formatOperationError(error, fallback)
 }
 
 export function runtimeThreadId(address?: RuntimeTaskAddress | null): string | null {
@@ -627,12 +624,11 @@ export function useWorkbenchRuntimeMessaging({
           lifecycleStore.sendRequested(request.address)
           sendRequested = true
         }
+        const sendAttempt = sendRequested
+          ? advanceRuntimeSendAttempt(sendAttemptsRef.current, request.address)
+          : null
         const outboundRequest = await prepareRuntimeSendRequest(outboundRequestWithClientId)
         if (!isCurrent()) return false
-        const sendAttempt = advanceRuntimeSendAttempt(
-          sendAttemptsRef.current,
-          outboundRequest.address
-        )
         const response = await executorClient.runtime.sendRuntimeMessage(outboundRequest)
         if (!response.accepted && response.code === 'cancelled') {
           if (optimisticUserMessage) {
@@ -640,10 +636,8 @@ export function useWorkbenchRuntimeMessaging({
               clientUserMessageId: optimisticUserMessage.id,
             })
           }
-          if (isLatestRuntimeSendAttempt(sendAttemptsRef.current, sendAttempt)) {
-            lifecycleStore.stopRequested(outboundRequest.address)
-            lifecycleStore.turnSettled(outboundRequest.address, undefined, 'cancelled')
-            lifecycleStore.executorSettled(outboundRequest.address)
+          if (sendAttempt && isLatestRuntimeSendAttempt(sendAttemptsRef.current, sendAttempt)) {
+            lifecycleStore.pendingSendCancelled(outboundRequest.address)
           }
           await refreshWorkLists().catch(error => {
             console.warn('[Wework] Cancelled stale send but work list refresh failed', {
@@ -655,7 +649,18 @@ export function useWorkbenchRuntimeMessaging({
         }
         if (!isCurrent()) return false
         if (!response.accepted) {
-          throw new Error(response.error || '发送失败')
+          throw Object.assign(new Error(response.error || '发送失败'), { code: response.code })
+        }
+        if (response.sequenceQueued) {
+          if (sendRequested) lifecycleStore.sendRejected(outboundRequest.address)
+          if (optimisticUserMessage) {
+            removeRuntimeConversationTurn(outboundRequest.address, {
+              clientUserMessageId: optimisticUserMessage.id,
+            })
+          }
+          options?.onQueued?.(response)
+          options?.onAccepted?.(response)
+          return true
         }
         if (response.guided) {
           if (sendRequested) lifecycleStore.sendAccepted(outboundRequest.address)
@@ -722,7 +727,7 @@ export function useWorkbenchRuntimeMessaging({
             error: errorMessage,
           })
         }
-        reportError(runtimeSendError(error, '发送失败'), options)
+        reportError(runtimeSendError(error, i18n.t('workbench.project_chat_send_failed')), options)
         return false
       } finally {
         operation?.dispose()
@@ -768,7 +773,7 @@ export function useWorkbenchRuntimeMessaging({
         return true
       } catch (error) {
         if (sendRequested) lifecycleStore.sendRejected(request.address)
-        reportError(runtimeSendError(error, '打断并发送失败'), options)
+        reportError(runtimeSendError(error, i18n.t('workbench.project_chat_send_failed')), options)
         return false
       }
     },
@@ -821,7 +826,7 @@ export function useWorkbenchRuntimeMessaging({
         })
         dispatch({
           type: 'error_set',
-          error: error instanceof Error ? error.message : '编辑失败',
+          error: formatOperationError(error, i18n.t('workbench.message_edit_failed')),
         })
         return false
       }
@@ -892,7 +897,7 @@ export function useWorkbenchRuntimeMessaging({
           workspacePath: request.address.workspacePath ?? null,
           error: error instanceof Error ? error.message : String(error),
         })
-        reportError(normalizeGuidanceError(error instanceof Error ? error.message : '引导发送失败'))
+        reportError(normalizeGuidanceError(error instanceof Error ? error.message : undefined))
         return {
           sent: false,
           error: error instanceof Error ? error.message : '引导发送失败',
@@ -936,7 +941,10 @@ export function useWorkbenchRuntimeMessaging({
           workspacePath: address.workspacePath ?? null,
           error: message,
         })
-        reportError(message, options)
+        reportError(
+          formatOperationError(error, i18n.t('operation_errors.compact_context')),
+          options
+        )
         return false
       }
     },
@@ -952,7 +960,7 @@ export function useWorkbenchRuntimeMessaging({
             : address
         )
         if (!ack.accepted) {
-          reportError(normalizeGuidanceError(ack.error ?? '取消当前回复失败'), options)
+          reportError(formatOperationError(ack, i18n.t('operation_errors.stop_reply')), options)
           return false
         }
         lifecycleStore.stopRequested(address)
@@ -966,10 +974,7 @@ export function useWorkbenchRuntimeMessaging({
         }
         return true
       } catch (error) {
-        reportError(
-          normalizeGuidanceError(error instanceof Error ? error.message : '取消当前回复失败'),
-          options
-        )
+        reportError(formatOperationError(error, i18n.t('operation_errors.stop_reply')), options)
         return false
       }
     },
@@ -1091,8 +1096,12 @@ export function useWorkbenchRuntimeMessaging({
       options: Pick<
         SendCurrentInputOptions,
         | 'clientUserMessageId'
+        | 'launchBatch'
         | 'optimisticUserMessage'
         | 'initialGoal'
+        | 'initialMessageSequence'
+        | 'prepareInitialMessageSequence'
+        | 'codeCommentContexts'
         | 'initialSupervisor'
         | 'onError'
         | 'onRuntimeTaskOptimisticOpen'
@@ -1252,7 +1261,7 @@ export function useWorkbenchRuntimeMessaging({
               )
           : null
       const taskSeed = createRuntimeTaskId(runtime)
-      const taskId = createRuntimeTaskIdFromSeed(taskSeed)
+      const taskId = createRuntimeTaskIdFromSeed(options?.initialMessageSequence?.id ?? taskSeed)
       const clientUserMessageId =
         options?.optimisticUserMessage?.id ?? options?.clientUserMessageId ?? crypto.randomUUID()
       logRuntimeTaskLaunchTiming('prepared-send-entered', launchStartedAt, {
@@ -1422,7 +1431,7 @@ export function useWorkbenchRuntimeMessaging({
           deviceId: optimisticDeviceId,
           error: runtimeLaunchErrorName(error),
         })
-        reportError(runtimeSendError(error, '发送失败'), options)
+        reportError(runtimeSendError(error, i18n.t('operation_errors.prepare_model')), options)
         return false
       }
 
@@ -1440,6 +1449,12 @@ export function useWorkbenchRuntimeMessaging({
             ? selectedProjectWorkspace?.workspaceSource
             : undefined,
       })
+      const sequence = options?.initialMessageSequence
+      const createMessage =
+        runtimeCreateMessage(intent) ||
+        (sequence?.steps[0]?.attachmentIds?.length
+          ? i18n.t('workbench.message_sequence_attached_files')
+          : '')
       const createRequest: RuntimeTaskCreateRequest = {
         schemaVersion: 2,
         ...(options?.taskCreateRequest
@@ -1453,7 +1468,7 @@ export function useWorkbenchRuntimeMessaging({
           ? { runtimePermissionMode: options.runtimePermissionMode }
           : {}),
         ...(options?.wegentTeamId ? { wegentTeamId: options.wegentTeamId } : {}),
-        message: runtimeCreateMessage(intent),
+        message: createMessage,
         clientUserMessageId,
         title:
           options?.taskCreateRequest?.title ?? buildRuntimeTaskTitle(displayMessage, intent.title),
@@ -1484,6 +1499,16 @@ export function useWorkbenchRuntimeMessaging({
         ...(options?.ephemeral ? { ephemeral: true } : {}),
         ...(options?.sideSource ? { sideSource: options.sideSource } : {}),
         ...(options?.initialGoal ? { initialGoal: options.initialGoal } : {}),
+        ...(sequence
+          ? {
+              initialMessageSequence: {
+                ...sequence,
+                steps: sequence.steps.map((step, index) =>
+                  index === 0 ? { ...step, content: createMessage } : step
+                ),
+              },
+            }
+          : {}),
         ...(options?.initialSupervisor ? { initialSupervisor: options.initialSupervisor } : {}),
         ...(options?.deliveryId ? { deliveryId: options.deliveryId } : {}),
         ...(options?.cloudProjectId ? { cloudProjectId: options.cloudProjectId } : {}),
@@ -1581,15 +1606,41 @@ export function useWorkbenchRuntimeMessaging({
         : undefined
       let launchStage: 'attachments' | 'dispatch' = 'attachments'
       const createResponsePromise = (async () => {
-        const prepared = await prepareRuntimeAttachmentsForDevice(
-          optimisticDeviceId,
-          state.devices,
-          intent.attachmentIds,
-          intent.attachments,
-          services.attachmentApi?.uploadLocalAttachmentToCloud
-        )
-        createRequest.attachmentIds = prepared.attachmentIds
-        createRequest.attachments = prepared.attachments
+        if (options.prepareInitialMessageSequence) {
+          const batch = await options.prepareInitialMessageSequence(optimisticDeviceId)
+          const [first, ...remaining] = batch.steps
+          const message = appendCodeCommentContexts(
+            first.content ||
+              i18n.t(
+                options.codeCommentContexts?.length
+                  ? 'workbench.code_comment_fallback'
+                  : 'workbench.message_sequence_attached_files'
+              ),
+            options.codeCommentContexts ?? []
+          )
+          createRequest.message = message
+          createRequest.attachmentIds = first.attachmentIds
+          createRequest.attachments = first.attachments
+          createRequest.initialMessageSequence = {
+            ...batch,
+            steps: [{ ...first, content: message }, ...remaining],
+          }
+        } else {
+          const prepareAttachments = () =>
+            prepareRuntimeAttachmentsForDevice(
+              optimisticDeviceId,
+              state.devices,
+              intent.attachmentIds,
+              intent.attachments,
+              services.attachmentApi?.uploadLocalAttachmentToCloud
+            )
+          const cache = options.launchBatch?.attachmentsByDevice
+          const preparation = cache?.get(optimisticDeviceId) ?? prepareAttachments()
+          cache?.set(optimisticDeviceId, preparation)
+          const prepared = await preparation
+          createRequest.attachmentIds = prepared.attachmentIds
+          createRequest.attachments = prepared.attachments
+        }
         const worktreeCreationDelayMs = Number(
           getDesktopE2ERuntimeConfig().worktreeCreationDelayMs ??
             import.meta.env.VITE_WEWORK_E2E_WORKTREE_CREATION_DELAY_MS ??
@@ -1783,19 +1834,26 @@ export function useWorkbenchRuntimeMessaging({
         } else {
           lifecycleStore.sendAccepted(address)
         }
-        if (!options?.ephemeral) {
-          void notifyMainRuntimeWorkChanged(
-            { deviceId: address.deviceId, taskId: address.taskId },
-            workspaceTabId
-          ).catch(error => {
+        const notifyCreated = ({ deviceId, taskId }: RuntimeTaskAddress) => {
+          void notifyMainRuntimeWorkChanged({ deviceId, taskId }, workspaceTabId).catch(error => {
             console.warn('[Wework] Failed to notify main window about runtime task creation', {
-              deviceId: address.deviceId,
-              taskId: address.taskId,
+              deviceId,
+              taskId,
               error,
             })
           })
         }
-        if (options?.refreshWorkListsOnResolve !== false) {
+        if (options.launchBatch) {
+          options.launchBatch.reconcile ??= created => {
+            notifyCreated(created)
+            void refreshWorkLists().catch(error => {
+              console.warn('[Wework] Failed to refresh created runtime tasks', { error })
+            })
+          }
+        } else if (!options.ephemeral) {
+          notifyCreated(address)
+        }
+        if (!options.launchBatch && options.refreshWorkListsOnResolve !== false) {
           try {
             await refreshWorkLists()
           } catch (error) {
@@ -1824,7 +1882,7 @@ export function useWorkbenchRuntimeMessaging({
           deviceId: optimisticAddress.deviceId,
           error: runtimeLaunchErrorName(error),
         })
-        const message = runtimeSendError(error, '发送失败')
+        const message = runtimeSendError(error, i18n.t('workbench.project_chat_send_failed'))
         if (rollbackPreparedRuntimeTask) {
           try {
             await rollbackPreparedRuntimeTask()
@@ -1900,7 +1958,11 @@ export function useWorkbenchRuntimeMessaging({
       const trimmedMessage = rawInput.trim()
       const effectiveCodeCommentContexts = options?.codeCommentContexts ?? []
       const selectedAttachments = options?.attachments ?? attachmentSelection.attachments
-      const hasAttachments = selectedAttachments.length > 0
+      const sequenceAttachmentIds = options?.initialMessageSequence?.steps[0]?.attachmentIds ?? []
+      const hasAttachments =
+        selectedAttachments.length > 0 ||
+        sequenceAttachmentIds.length > 0 ||
+        Boolean(!trimmedMessage && options?.prepareInitialMessageSequence)
       const hasCodeComments = effectiveCodeCommentContexts.length > 0
       if (!trimmedMessage && !hasAttachments && !hasCodeComments) {
         reportSendBlocked('请输入内容或添加附件后再发送', undefined, options)
@@ -1955,15 +2017,25 @@ export function useWorkbenchRuntimeMessaging({
         options?.forceNewTask || !isOptionsLocked,
         options?.additionalSkills
       )
+      if (sequenceAttachmentIds.length) {
+        prepared.intent.attachmentIds = [
+          ...new Set([...(prepared.intent.attachmentIds ?? []), ...sequenceAttachmentIds]),
+        ]
+      }
       const sent = await sendPreparedRuntimeMessage(
         message,
         prepared.intent,
         prepared.activeDeviceId,
         {
           entryPoint: 'composer',
+          openInMainPane: options?.openInMainPane,
+          launchBatch: options?.launchBatch,
           launchStartedAt,
           hasSelectedAttachments: hasAttachments,
           initialGoal: options?.initialGoal,
+          initialMessageSequence: options?.initialMessageSequence,
+          prepareInitialMessageSequence: options?.prepareInitialMessageSequence,
+          codeCommentContexts: effectiveCodeCommentContexts,
           initialSupervisor: options?.initialSupervisor,
           onError: options?.onError,
           onRuntimeTaskOptimisticOpen: options?.onRuntimeTaskOptimisticOpen,
@@ -2249,7 +2321,7 @@ export function useWorkbenchRuntimeMessaging({
     if (!ack.accepted) {
       dispatch({
         type: 'error_set',
-        error: normalizeGuidanceError(ack.error ?? '取消当前回复失败'),
+        error: formatOperationError(ack, i18n.t('operation_errors.stop_reply')),
       })
       return
     }

@@ -1,5 +1,11 @@
 {
-  "resourceBudget": "local",
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": { "expected": 4434, "max": 6651 },
+    "mysqlRowsExamined": { "expected": 799, "max": 1199 },
+    "redisCommands": { "expected": 45919, "max": 68879 },
+    "reason": "Provisional Cloud limits use the existing remote conversation-event checkpoint, pending measurement for this Hook workload. The Core run retains the zero-cloud-traffic budget."
+  },
   "order": 157100,
   "scenario": "./scenarios/async-turn-hooks.scenario.mjs",
   "scenarioOnly": true,
@@ -11,5 +17,8 @@
     "executor/src/runtime_work/handler/claude_turns.rs",
     "wework/dsh/ui-core-settings/src/[Hh]ook*"
   ],
-  "ci": { "core": { "order": 103100, "shard": 7, "position": 8100 } }
+  "ci": {
+    "core": { "order": 103100, "shard": 7, "position": 8100 },
+    "cloud": { "order": 43540, "shard": 4, "position": 8300 }
+  }
 }

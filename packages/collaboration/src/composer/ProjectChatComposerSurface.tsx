@@ -56,7 +56,9 @@ export function ProjectChatComposerSurface({
   )
   const surfaceContent = (
     <>
-      {contextHeader}
+      {contextHeader && (
+        <div className={cn('contents', styles.shortPaneContext)}>{contextHeader}</div>
+      )}
       <div data-testid="project-chat-composer-content" className="min-w-0 w-full">
         {children}
       </div>

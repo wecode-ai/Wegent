@@ -436,7 +436,7 @@ const sharedMessages: Record<
     "todo.open_task_attachment": "打开 {{name}}",
     "todo.open_task_attachment_failed": "打开任务附件失败",
     "todo.close_preview": "关闭预览",
-    "todo.files_load_failed": "加载文件失败",
+    "todo.files_load_failed": "无法加载文件，请检查连接后重试。",
     "todo.file_preview_failed": "预览失败",
     "todo.file_upload_failed": "上传失败，请重试",
     "todo.folder_create_failed": "创建文件夹失败",
@@ -461,6 +461,8 @@ const sharedMessages: Record<
       "第 {{step}} 个初始化步骤超时。请检查命令后重新准备项目目录。",
     "todo.execution_environment_setup_failed":
       "第 {{step}} 个初始化步骤失败。请检查命令和工作目录后重新准备。",
+    "todo.execution_environment_prepare_failed":
+      "无法准备执行环境，请检查设备连接、仓库访问权限和初始化配置后重试。",
     "todo.event_sources_empty":
       "当前项目尚未接入事件来源。请由项目管理员完成来源接入，再刷新列表。",
     "todo.event_sources_setup_help": "查看接入说明",
@@ -1093,7 +1095,7 @@ const sharedMessages: Record<
     "todo.open_task_attachment": "Open {{name}}",
     "todo.open_task_attachment_failed": "Could not open task attachment",
     "todo.close_preview": "Close preview",
-    "todo.files_load_failed": "Failed to load files",
+    "todo.files_load_failed": "Files could not be loaded. Check your connection and try again.",
     "todo.file_preview_failed": "Failed to preview file",
     "todo.file_upload_failed": "Upload failed. Try again.",
     "todo.folder_create_failed": "Failed to create folder",
@@ -1123,6 +1125,8 @@ const sharedMessages: Record<
       "Setup step {{step}} timed out. Check the command, then prepare the project directory again.",
     "todo.execution_environment_setup_failed":
       "Setup step {{step}} failed. Check its command and working directory, then prepare again.",
+    "todo.execution_environment_prepare_failed":
+      "The execution environment could not be prepared. Check the device connection, repository access, and setup configuration before trying again.",
     "todo.event_sources_empty":
       "No event sources are connected to this project. Ask a project administrator to connect a source, then refresh the list.",
     "todo.event_sources_setup_help": "Setup instructions",

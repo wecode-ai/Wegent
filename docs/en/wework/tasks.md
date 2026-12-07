@@ -28,6 +28,22 @@ When a red error notice appears above the task composer, select **Dismiss notice
 | Voice                            | Microphone → record → stop and transcribe → review → send                        | First prepare a model and OS microphone access                                                                             |
 | Queue, guide and pause           | Use the running-task send actions; pause to interrupt the current reply          | Message queues, execution queues and persistent goals are separate                                                         |
 
+<a id="sequential-messages"></a>
+
+### Send messages in order
+
+In a new or existing personal Codex or Claude Code conversation, select the **Send in order** list icon in the composer toolbar. If the entire draft is an ordered or unordered list, each nonempty top-level item fills one message in list order and nested lists stay with their parent item. Other drafts fill the first message. Edit each message, choose Normal, Plan or Goal, and attach files separately. Use the up and down arrows to adjust the order.
+
+Choose **Send message group**. Pending messages share one queue above the composer. Individual messages you queue while the conversation is busy join the end of that queue. A message leaves the pending list once the executor confirms its turn has started. A Normal or Plan message releases the next item after its turn succeeds. A Goal can span several turns. The next item waits until the Goal is complete and its last turn has settled. After a failure or cancellation, the queue shows the failed item and holds the following messages. Retry the current message, or remove it and resume manually.
+
+While a Goal waits for a subscribed event, subsequent messages stay queued. After the event wakes the Goal, the queue advances once the Goal finishes.
+
+Choose **Edit** from a pending message's menu to change its text in the composer. Saving updates the message in its current queue position. Saving or canceling restores your previous draft.
+
+Select **Save as quick phrase** and name the group to reuse it. Choose the group from **Quick phrases** in the composer toolbar to review it before sending. Existing single-message phrases still populate the composer directly.
+
+The execution device keeps the queue when you switch conversations. Work resumes when an offline executor returns. If delivery is uncertain after a restart, the queue stops at that message for review.
+
 ### Persistent-goal status and controls
 
 When you send a goal draft with images, a Codex model that supports image input receives them in the goal's first turn.
@@ -116,7 +132,7 @@ A signal icon in the composer and task sidebar marks connection event waits, suc
 
 After an event arrives and before execution starts, **Event received; waiting for this conversation to continue** explains the pending delivery. An unresolved question or approval takes priority and shows **Event received; waiting for your answer or approval**. The Goal shows **Waiting to continue**, without asking you to start it again. Events never answer human requests or authorize external actions. Click **Cancel watch** on the source status row to cancel that subscription directly without a model call, or ask AI to cancel it. Cancellation also removes the subscription’s queued continuation. Work already started can finish, and a waiting Goal still requires a continuation. If the device is offline, reconnect before cancelling; a failed cancellation retains the watch and offers retry. For a waiting Goal, **Pause goal** also stops automatic recovery; paused, cleared or replaced Goals are never resumed by an old wait.
 
-**Preparing event wait** means setup is still in progress. A setup failure shows **Event wait is not ready; ask AI to check and retry**. If **Connection needs authorization** appears, authorize that connection again. If **Status synchronization failed; check the connection** appears, ask AI in the same conversation to inspect the subscription and connection. **Event continuation needs attention; check this conversation** points to an execution problem; inspect the failure in the conversation. Cancelling a subscription does not resume its waiting Goal; explicitly request continuation when wanted.
+**Preparing event wait** means setup is still in progress. A setup failure shows **Event wait is not ready; ask AI to check and retry**. If **Connection needs authorization** appears, authorize that connection again. **Reconnecting to resume event monitoring** means Wework retries automatically. For Git sign-in or CLI issues on the local device, select **Open Git hosting settings** on the same row, then return and select **Retry sync**. On an online device with event refresh support, **Retry sync** requests a fresh collection when automatic recovery is unavailable. While Wework is retrying automatically, wait for it to reconnect. **Event continuation needs attention; check this conversation** points to an execution problem; inspect the failure in the conversation. Cancelling a subscription does not resume its waiting Goal; explicitly request continuation when wanted.
 
 AI sets the wake condition, and the connection filters events before starting a model turn. For example, “notify me when the PR can merge” should wait for the aggregate merge state; individual E2E completions should update the connection without waking the model. If all checks must pass, use the aggregate check result as well. Ordinary messages and Goals share this filtering. Instructions for what to do after waking are not event conditions. Unsupported conditions must be explained rather than silently replaced with every-change wakeups.
 
@@ -160,6 +176,8 @@ After you send a local image, Wework keeps its preview in the message. The image
 <a id="image-preview"></a>
 
 Local images generated by plugins share the native image gallery and viewer, with each image shown once. Images carrying a prompt show it on hover or keyboard focus and appear under **Outputs** in the task summary; selecting an output opens it in the Files panel. Both Git and non-Git workspaces show available outputs and sources, while Git workspaces retain their available Git actions. If Outputs or another section reports **Failed to load**, choose **Retry** in that section; other summaries remain available. Files are read from their execution device. An offline remote device never causes a read from the same path on the viewer's computer. See [Plugin configuration and image generation](./plugins-and-skills.md#plugin-configuration) for service setup.
+
+Open the task summary in the top-right corner to see up to three entries each under **Outputs** and **Sources**. For a longer list, choose **Show N more** within that group, then **Show less** to collapse it again.
 
 In a desktop task, click an image thumbnail in the composer or transcript to open the preview. Use the header to zoom, download, open a local image in its default app, or move the image to the right-hand Files panel and continue editing in the same task. For local images, the **Open with** menu lists installed editors and can reveal the file in the file manager. In tasks where you can send messages, use the bottom toolbar to mark up the image or pin comments. Markup supports pen, text, shapes, selection and movement, erasing, undo and redo. You can add pinned comments alongside markup and add instructions before sending. When editing markup on a composer thumbnail, choose **Save** in the preview or Files panel to replace the draft attachment. Send the draft when ready. In comment mode, choose **Save comment** beside each pin, then **Send** in the bottom toolbar. The sent message includes each comment and its image-relative coordinates. With **Erase**, brush over an area before sending. **Remove BG** or selecting a **Resize** ratio sends an edit request immediately. The task model handles the request and the original image and unsent draft are preserved.
 
@@ -350,7 +368,7 @@ A plan generated in Plan mode remains part of the visible response instead of be
 
 Conversations can be continued, renamed, copied to another device, or archived. Project conversations stay under their project; standalone conversations appear in the conversation list.
 
-You can click Archive on several tasks in succession. After each task's undo window closes, its request joins the same queue as batch archives. Tasks leave the list once they are successfully archived.
+You can click Archive on several tasks in succession. After clicking Archive on a task, you have 8 seconds to click Undo in the notice. When that window expires, the request joins the same queue as batch archives. Tasks leave the list once they are successfully archived.
 
 Right-click a started task and select **Move to project** to place it under another available project on the same device. The task retains its session, history, and execution directory, and remains under the destination project after restarting Wework.
 

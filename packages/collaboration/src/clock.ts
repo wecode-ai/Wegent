@@ -7,7 +7,8 @@ function updateTimer() {
   clearTimeout(timer)
   timer = undefined
   if (!subscriptions.size) return
-  const nextAt = Math.min(...Array.from(subscriptions.values(), entry => entry.nextAt))
+  let nextAt = Infinity
+  for (const entry of subscriptions.values()) nextAt = Math.min(nextAt, entry.nextAt)
   timer = setTimeout(tick, Math.max(1, Math.min(nextAt - Date.now(), 2_147_483_647)))
 }
 
@@ -40,13 +41,16 @@ function subscribeClock(listener: (now: number) => void, resolution: number) {
   }
 }
 
+const noop = () => {}
+
 function createClockReader(until: number | undefined, resolution: number, active: boolean) {
   let snapshot = Date.now()
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
+      if (!active) return noop
       snapshot = Date.now()
-      if (!active || (until !== undefined && snapshot >= until)) return () => {}
+      if (until !== undefined && snapshot >= until) return noop
       const unsubscribe = subscribeClock(now => {
         snapshot = now
         listener()

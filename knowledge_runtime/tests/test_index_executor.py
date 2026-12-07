@@ -67,6 +67,7 @@ def index_request():
         knowledge_base_id=1,
         user_id=42,
         document_id=100,
+        attempt={"generation": 5},
         content_ref=PresignedUrlContentRef(
             kind="presigned_url",
             url="https://storage.example.com/bucket/test.pdf",
@@ -125,7 +126,7 @@ class TestIndexExecutor:
                 return_value=mock_response
             )
 
-            result = await executor.execute(index_request)
+            result = await executor.execute(index_request, job=MagicMock())
 
         assert result["chunk_count"] == 5
         assert result["doc_ref"] == "100"
@@ -183,7 +184,7 @@ class TestIndexExecutor:
                 return_value=mock_response
             )
 
-            await executor.execute(index_request)
+            await executor.execute(index_request, job=MagicMock())
 
         call_kwargs = mock_document_service.index_with_metadata.call_args.kwargs
         # Should use request metadata, not fetched. The module builds the
@@ -233,12 +234,15 @@ class TestIndexExecutor:
                 return_value=mock_response
             )
 
-            await executor.execute(index_request)
+            await executor.execute(index_request, job=MagicMock())
 
         # Verify factories were called with resolved configs
-        mock_create_storage.assert_called_once_with(mock_index_config.retriever_config)
+        mock_create_storage.assert_called_once_with(
+            mock_index_config.retriever_config, request_timeout=20.0, network_only=False
+        )
         mock_create_embed.assert_called_once_with(
-            mock_index_config.embedding_model_config
+            mock_index_config.embedding_model_config,
+            request_timeout=30.0,
         )
 
         # Verify document service was called with resolved user_id and splitter_config
@@ -270,7 +274,7 @@ class TestIndexExecutor:
             )
 
             with pytest.raises(ContentFetchError) as exc_info:
-                await executor.execute(index_request)
+                await executor.execute(index_request, job=MagicMock())
 
             assert exc_info.value.retryable
 
@@ -315,7 +319,7 @@ class TestIndexExecutor:
             )
 
             with pytest.raises(ValueError, match="Storage connection failed"):
-                await executor.execute(index_request)
+                await executor.execute(index_request, job=MagicMock())
 
     @pytest.mark.asyncio
     async def test_execute_config_resolution_error_propagates(
@@ -332,6 +336,6 @@ class TestIndexExecutor:
         executor = IndexExecutor(config_loader=mock_config_loader)
 
         with pytest.raises(ConfigResolutionError) as exc_info:
-            await executor.execute(index_request)
+            await executor.execute(index_request, job=MagicMock())
 
         assert exc_info.value.code == "config_not_found"

@@ -161,21 +161,16 @@ class TestConvertDocumentTask:
 
     @patch("knowledge_doc_converter.tasks.conversion_task.lock_service")
     @patch("knowledge_doc_converter.tasks.conversion_task.callback_client")
-    def test_lock_retry_exhausted_notifies_backend(
+    def test_lock_retry_exhausted_preserves_current_conversion(
         self, mock_callback, mock_lock, mock_settings
     ):
-        """When lock retry is exhausted, converter should notify backend of failure."""
+        """A duplicate cannot finalize the conversion that still holds the lock."""
         mock_self = _make_mock_task()
         # Simulate lock not acquired
         mock_ctx = MagicMock()
         mock_ctx.__enter__ = MagicMock(return_value=False)
         mock_ctx.__exit__ = MagicMock(return_value=False)
         mock_lock.acquire_watchdog_context.return_value = mock_ctx
-
-        mock_callback.notify_failed.return_value = {
-            "ok": True,
-            "document_exists": True,
-        }
 
         with patch(
             "knowledge_doc_converter.tasks.conversion_task.settings", mock_settings
@@ -193,17 +188,7 @@ class TestConvertDocumentTask:
 
         assert result["status"] == "skipped"
         assert result["reason"] == "lock_retry_exhausted"
-        mock_callback.notify_failed.assert_called_once_with(
-            path=TASK_KWARGS["callback_status_path"],
-            document_id=TASK_KWARGS["document_id"],
-            generation=TASK_KWARGS["index_generation"],
-            error_message="conversion_lock_timeout",
-            error_code="conversion_lock_timeout",
-            user_message=(
-                "The document conversion task waited too long. Please retry."
-            ),
-            retryable=True,
-        )
+        assert mock_callback.mock_calls == []
 
     @patch("knowledge_doc_converter.tasks.conversion_task.lock_service")
     @patch("knowledge_doc_converter.tasks.conversion_task.callback_client")

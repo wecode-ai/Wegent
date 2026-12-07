@@ -10,6 +10,7 @@
 //! stored token state.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use brz_http_server::StatusCode;
 use brz_mysql::Mysql;
@@ -77,8 +78,10 @@ where
     };
 
     let mut row = row;
-    if connection::response(Some(&ConnectorConnection::from_row(&row))).status == "expired" {
-        refresh::refresh(mysql, app, user.users_id)
+    let connection = ConnectorConnection::from_row(&row);
+    if connection::response(Some(&connection)).status == "expired" {
+        let started = Instant::now();
+        let refreshed = refresh::refresh(mysql, app, user.users_id)
             .await
             .map_err(|error| {
                 tracing::warn!(
@@ -94,6 +97,15 @@ where
             .await
             .map_err(internal_error)?
             .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, CONNECTION_NOT_FOUND))?;
+        refreshed.log(&app.slug, "manual", started);
+    } else {
+        tracing::info!(
+            connector = %app.slug,
+            request_id = crate::request_id().as_deref(),
+            trigger = "manual",
+            expires_at = ?connection.expires_at,
+            "connector grant refresh skipped because it was not expired"
+        );
     }
 
     match probe_upstream(mysql, app, user).await {

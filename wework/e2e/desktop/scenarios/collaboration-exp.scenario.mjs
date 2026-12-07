@@ -30,7 +30,14 @@ import {
 } from '../modules/collaboration-exp-assistant-entry.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 import { finishStandInOnboarding } from '../modules/stand-in-instance-flows.mjs'
-import { createSse, readRequestBody, streamingTextEvents } from '../modules/response-protocol.mjs'
+import {
+  createSse,
+  delegatedTaskResultEvents,
+  readRequestBody,
+  responseCompleted,
+  responseCreated,
+  streamingTextEvents,
+} from '../modules/response-protocol.mjs'
 import {
   COLLABORATION_EXP_RHYTHM_MARKER,
   createCollaborationExpRhythmFixture,
@@ -215,6 +222,15 @@ export function createDesktopScenario({
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const resultId = `collaboration-exp-result-${Date.now()}`
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        response.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+        return true
+      }
       const marker = [
         COLLABORATION_EXP_RHYTHM_MARKER,
         PRIVATE_MESSAGE,

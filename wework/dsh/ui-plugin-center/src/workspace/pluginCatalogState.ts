@@ -50,6 +50,7 @@ import {
   mergeCloudMarketplaceRefresh,
 } from './pluginCatalogRefresh'
 import { pluginInventoryReadIsCurrent } from '@/features/plugins/pluginInventory'
+import { recordPluginCatalogRevalidation } from '@/features/plugins/pluginRefreshDiagnostics'
 
 export interface PluginCatalogInput {
   pluginApi: ReturnType<typeof createLocalDevicePluginApi>
@@ -348,6 +349,7 @@ export function createPluginCatalogState(key: string, initial: PluginCatalogInpu
           publish({
             marketplaceCatalogState: { ...state.marketplaceCatalogState, items, error: null },
           })
+        if (personal.complete) recordPluginCatalogRevalidation(state.currentDeviceId)
       })
       .catch(() => undefined)
   }

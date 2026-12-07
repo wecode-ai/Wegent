@@ -246,10 +246,12 @@ where
     pub(super) fn runtime_rpc_handler(&self) -> EventHandler {
         let runtime_work_handler = self.runtime_work_handler.clone();
         let config = self.client.config.clone();
+        let connection_snapshot = Arc::clone(&self.connection_snapshot);
         let remote_task_access = self.client.remote_task_access.clone();
         Arc::new(move |payload| {
             let runtime_work_handler = runtime_work_handler.clone();
             let config = config.clone();
+            let connection_snapshot = Arc::clone(&connection_snapshot);
             let remote_task_access = remote_task_access.clone();
             Box::pin(async move {
                 let method = payload
@@ -291,10 +293,64 @@ where
                     ],
                 ));
                 let response = if let Some(handler) = runtime_work_handler {
-                    match handler.handle_runtime_rpc(payload).await {
-                        Ok(result) => result,
-                        Err(error) => runtime_error_response(error),
-                    }
+                    let role_result = method == "runtime.stand_in.role_task.result_ready";
+                    let control = payload["personalRuntimeControl"] == true
+                        && (matches!(
+                            method.as_str(),
+                            "runtime.tasks.create" | "runtime.tasks.create_from_intent"
+                        ) || (method == "runtime.tasks.send"
+                            && payload.get("personalRuntimeContinuationUserId").is_some()));
+                    let compiled = payload.get("compiledContinuation").is_some();
+                    let result = if role_result
+                        || control
+                        || compiled
+                        || payload.get("modelBinding").is_some()
+                    {
+                        let binding =
+                            super::socket_transport::inbound_socket_binding().filter(|_| {
+                                !role_result
+                                    || payload["appTaskAccessScope"] == "stand-in-role-result-ready"
+                            });
+                        match binding {
+                            Some(socket) => {
+                                let backend_url = config.backend_url.clone();
+                                let binding = Arc::new(move || {
+                                    socket()
+                                        && connection_snapshot.lock().ok().is_some_and(|snapshot| {
+                                            snapshot.as_ref().is_some_and(|current| {
+                                                current.backend_url == config.backend_url
+                                                    && super::config::normalize_token(
+                                                        &current.auth_token,
+                                                    ) == config.auth_token
+                                                    && config.authenticated_user_id.is_none_or(
+                                                        |owner| {
+                                                            current.authenticated_user_id
+                                                                == Some(owner)
+                                                        },
+                                                    )
+                                            })
+                                        })
+                                });
+                                if role_result {
+                                    handler.handle_socket_role_result_ready(
+                                        payload["payload"].clone(),
+                                        binding,
+                                    )
+                                } else {
+                                    handler
+                                        .handle_socket_runtime_rpc(payload, backend_url, binding)
+                                        .await
+                                }
+                            }
+                            None => Err(AppIpcError::new(
+                                "permission_denied",
+                                "A current device connection is required",
+                            )),
+                        }
+                    } else {
+                        handler.handle_runtime_rpc(payload).await
+                    };
+                    result.unwrap_or_else(runtime_error_response)
                 } else {
                     runtime_error_response(AppIpcError::new(
                         "runtime_unavailable",

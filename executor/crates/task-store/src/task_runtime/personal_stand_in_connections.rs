@@ -138,6 +138,15 @@ fn valid_exclusions(source: &Value) -> bool {
     })
 }
 
+pub fn source_work_title(source: &Value) -> String {
+    source["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| name.chars().take(80).collect())
+        .unwrap_or_else(|| "Connected work".into())
+}
+
 pub fn source_provider(source: &Value) -> &str {
     // Historical work/source records retain their identity and are read without re-keying.
     source["providerId"].as_str().unwrap_or(DINGTALK_PROVIDER)

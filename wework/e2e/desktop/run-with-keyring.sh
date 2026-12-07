@@ -33,15 +33,44 @@ gnome-keyring-daemon --foreground --components=secrets --unlock <<'EOF' >&2 &
 wework-isolated-e2e-keyring
 EOF
 keyring_pid=$!
-gdbus wait --session --timeout 10 org.freedesktop.secrets
+keyring_failure() {
+  keyring_stage=$1
+  keyring_exit_status=$2
+  keyring_daemon_alive=false
+  if kill -0 "$keyring_pid" 2>/dev/null; then
+    keyring_daemon_alive=true
+  fi
+  printf '[desktop-e2e-keyring] failure stage=%s exit_status=%s daemon_alive=%s lookup_match=%s\n' \
+    "$keyring_stage" "$keyring_exit_status" "$keyring_daemon_alive" "${3:-not_checked}" >&2
+  exit 1
+}
+if gdbus wait --session --timeout 10 org.freedesktop.secrets; then
+  :
+else
+  keyring_failure name-wait "$?"
+fi
 # Probe through libsecret, as Electron does. A short-lived raw D-Bus
 # property call can crash gnome-keyring while it initializes its client session.
-if ! printf '%s' 'checkpoint-ready' | timeout 10 secret-tool store \
-  --label='Wework E2E readiness' wework-e2e probe ||
-  [ "$(timeout 10 secret-tool lookup wework-e2e probe)" != 'checkpoint-ready' ] ||
-  ! timeout 10 secret-tool clear wework-e2e probe; then
-  echo 'The isolated Secret Service failed its readiness round trip' >&2
-  exit 1
+if printf '%s' 'checkpoint-ready' | timeout 10 secret-tool store \
+  --label='Wework E2E readiness' wework-e2e probe; then
+  :
+else
+  keyring_failure store "$?"
+fi
+keyring_lookup_status=0
+keyring_lookup_value=$(timeout 10 secret-tool lookup wework-e2e probe) || keyring_lookup_status=$?
+keyring_lookup_match=false
+if [ "$keyring_lookup_value" = 'checkpoint-ready' ]; then
+  keyring_lookup_match=true
+fi
+unset keyring_lookup_value
+if [ "$keyring_lookup_match" != true ]; then
+  keyring_failure lookup "$keyring_lookup_status" "$keyring_lookup_match"
+fi
+if timeout 10 secret-tool clear wework-e2e probe; then
+  :
+else
+  keyring_failure clear "$?"
 fi
 echo '[desktop-e2e-keyring] isolated Secret Service ready' >&2
 "$@"

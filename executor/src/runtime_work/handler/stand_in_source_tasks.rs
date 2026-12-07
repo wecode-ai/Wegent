@@ -139,8 +139,15 @@ impl RuntimeWorkRpcHandler {
         }
         let delegation = json!({"userId":identity.user,"sourceTaskId":identity.task_id,
             "sourceMessageId":message,"askBeforeAct":config["handlingPolicy"]["askBeforeAct"],"readSources":[]});
-        self.start_delegated_task(args, &id, &config, delegation, None, None)
-            .await
+        self.start_delegated_task(
+            args,
+            &id,
+            &config,
+            delegation,
+            super::stand_in_task_permissions::AssistantPermissionAuthority::SourcePolicy,
+            None,
+        )
+        .await
     }
 
     pub(super) fn source_task_parent(

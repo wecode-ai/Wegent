@@ -160,6 +160,7 @@ export function bindGitProvider(providerId, provider, request, declaredAuthTarge
               'git_cli_failed',
               'git_cli_timeout',
               'git_rate_limited',
+              'git_status_unavailable',
               'cloud_unavailable',
               'cloud_request_failed',
             ].includes(error.code)

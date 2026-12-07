@@ -19,7 +19,6 @@ import {
 import { BoardLayoutEditor } from './BoardLayoutEditor'
 import { ProjectProviderSection, ProjectTagsSection } from './ProjectManageSections'
 import { ProjectMembersSection } from './ProjectMembersSection'
-import { requestFailureMessage } from '../controls/requestFailure'
 import {
   projectSettingsContentClassName,
   projectSettingsPageClassName,
@@ -269,9 +268,7 @@ export function ProjectManageView<
   const tagLoadState = {
     loading: tagSnapshot.status === 'idle' || tagSnapshot.status === 'loading',
     error:
-      tagSnapshot.status === 'error'
-        ? requestFailureMessage(tagSnapshot.error, tagLoadFailed)
-        : null,
+      tagSnapshot.status === 'error' ? tagLoadFailed : null,
   }
 
   const allTags = useMemo(

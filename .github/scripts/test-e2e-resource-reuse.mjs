@@ -1012,6 +1012,7 @@ test("platform sharding uses eight runners and preserves every provider shard", 
   }
   assert(!services.includes("milvus"));
   assert(!services.includes("etcd"));
+  assert(!services.includes("kafka"));
   const knowledgeSteps = steps.filter((step) =>
     step.run?.includes("run-knowledge-provider-e2e.sh"),
   );
@@ -1041,7 +1042,7 @@ const calls = fs.existsSync(process.env.CALL_LOG) ? fs.readFileSync(process.env.
 fs.appendFileSync(process.env.CALL_LOG, JSON.stringify({ command, args }) + '\\n')
 if (command === 'docker' && args[0] === 'inspect') {
   if (args[2] === '{{.State.Status}}') console.log(process.env.TEST_MODE === 'process-exited' && args.at(-1).startsWith('knowledge-milvus-') ? 'exited' : 'running')
-  else if (args[2].includes('Healthcheck')) console.log(JSON.stringify({ Test: ['CMD-SHELL', 'curl'] }))
+  else if (args[2].includes('Healthcheck')) console.log(JSON.stringify(args.at(-1).startsWith('knowledge-kafka-') ? null : { Test: ['CMD-SHELL', 'curl'] }))
   else console.log(JSON.stringify({ ExitCode: process.env.TEST_MODE === 'process-exited' ? 137 : 0, Health: { Log: ['probe evidence'] } }))
 }
 if (command === 'curl') {
@@ -1090,8 +1091,12 @@ if (command === 'uv' && process.env.TEST_MODE === 'test-failure' && args.at(-1).
       const starts = calls.filter(
         (call) => call.command === "docker" && call.args[0] === "run",
       );
-      assert.equal(starts.length, 2);
-      assert(starts[0].args.includes("gcr.io/etcd-development/etcd:v3.5.16"));
+      assert.deepEqual(
+        starts.map((call) => call.args[call.args.indexOf("--name") + 1]),
+        ["knowledge-kafka-123-1", "knowledge-etcd-123-1", "knowledge-milvus-123-1"],
+      );
+      assert(starts[0].args.includes("apache/kafka:3.9.1"));
+      assert(starts[1].args.includes("gcr.io/etcd-development/etcd:v3.5.16"));
       assert(
         starts.every(
           (call) =>
@@ -1113,6 +1118,17 @@ if (command === 'uv' && process.env.TEST_MODE === 'test-failure' && args.at(-1).
           call.command === "docker" &&
           call.args[0] === "run" &&
           call.args.includes("milvusdb/milvus:v2.5.4"),
+      );
+      assert(milvusStart >= 0, "Milvus was never started");
+      assert(
+        calls.slice(0, milvusStart).some(
+          (call) =>
+            call.command === "docker" &&
+            call.args[0] === "exec" &&
+            call.args[1] === "knowledge-kafka-123-1" &&
+            call.args.includes("--list"),
+        ),
+        "Kafka must answer the readiness probe before Milvus starts",
       );
       assert(
         calls
@@ -1148,6 +1164,7 @@ if (command === 'uv' && process.env.TEST_MODE === 'test-failure' && args.at(-1).
       if (mode === "startup-budget") assert.equal(probes.length, 1);
       if (mode === "process-exited") assert.equal(probes.length, 0);
       for (const container of [
+        "knowledge-kafka-123-1",
         "knowledge-etcd-123-1",
         "knowledge-milvus-123-1",
       ]) {
@@ -1164,7 +1181,10 @@ if (command === 'uv' && process.env.TEST_MODE === 'test-failure' && args.at(-1).
         const healthcheck = JSON.parse(
           readFileSync(join(evidence, `${container}-healthcheck.json`), "utf8"),
         );
-        assert.deepEqual(healthcheck.Test, ["CMD-SHELL", "curl"]);
+        assert.deepEqual(
+          healthcheck,
+          container.startsWith("knowledge-kafka-") ? null : { Test: ["CMD-SHELL", "curl"] },
+        );
       }
     } finally {
       rmSync(root, { recursive: true, force: true });

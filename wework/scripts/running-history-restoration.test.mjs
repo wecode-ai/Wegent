@@ -37,7 +37,7 @@ function historyControl(pages, { onScroll, onClick, failure } = {}) {
           : String(Number(Boolean(page.button)))
       }
       if (action === 'scrollToRatioAsUser') {
-        assert.ok(selector.includes('desktop-chat-scroll'))
+        assert.ok(selector.includes('desktop-workbench-content'))
         assert.equal(options.value, '0')
         onScroll?.(pages)
         return ''

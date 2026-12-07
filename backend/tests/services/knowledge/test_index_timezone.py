@@ -250,9 +250,15 @@ def test_scanner_observes_timeout_boundary_in_session_timezone(
         "database_datetime_timezone",
         lambda: timezone(timedelta(hours=offset)),
     )
-    for name in ["QUEUED", "PENDING_CONVERSION", "CONVERTING", "INDEXING"]:
+    for name in ["QUEUED", "PENDING_CONVERSION", "CONVERTING"]:
         monkeypatch.setattr(settings, "KNOWLEDGE_INDEX_STALE_" + name + "_SECONDS", 60)
     now = datetime(2026, 10, 6, 13 + offset)
+    updated_at = now - timedelta(seconds=age)
+    if status == DocumentIndexStatus.INDEXING:
+        lease_client = mocker.patch("app.services.knowledge.index_lease._client")
+        lease_client.return_value.mget.return_value = [None if expired else "live"]
+        # A live lease protects an old timestamp, and a missing lease expires a fresh one.
+        updated_at = now if expired else now - timedelta(days=1)
     document = KnowledgeDocument(
         kind_id=1,
         user_id=test_user.id,
@@ -261,7 +267,7 @@ def test_scanner_observes_timeout_boundary_in_session_timezone(
         is_active=True,
         index_generation=3,
         index_status=status,
-        updated_at=now - timedelta(seconds=age),
+        updated_at=updated_at,
     )
     test_db.add(document)
     test_db.commit()

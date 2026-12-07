@@ -4,6 +4,7 @@ import { requestExecutor } from './executor-rpc.mjs'
 import { openStandInSettings } from './stand-in-profile-navigation.mjs'
 import { openConnectionTypePicker } from './stand-in-flows.mjs'
 import { reloadMainWindow } from './workspace-flows.mjs'
+import { fixtureAssistantRequest } from './stand-in-onboarding-fixture.mjs'
 
 const id = testId => `[data-testid="${testId}"]`
 const dingtalk = name => id(`stand-in-dingtalk-${name}`)
@@ -46,19 +47,37 @@ async function save(control) {
 async function verifyScheduleEditor(control, userId, options) {
   const rpc = (method, params) => requestExecutor(control, method, params, options.uiTimeoutMs)
   const name = 'Review open project work'
-  const initial = await rpc('runtime.stand_in.personal.get', { userId })
-  const paused = await rpc('runtime.stand_in.personal.save', {
-    userId,
-    settings: {
-      ...initial,
-      primary: {
-        ...initial.primary,
-        calendar: { policy: { automatic: false, askBeforeAct: false } },
-      },
-    },
+  const accountRequest = async (method, body) => {
+    const response = await fixtureAssistantRequest(options.cloud, options.assistantOwnerToken, {
+      method,
+      body,
+      timeoutMs: options.uiTimeoutMs,
+    })
+    assert.ok(response.assistant, 'Assistant calendar setup requires the fixture owner account')
+    return response.assistant
+  }
+  const calendarPolicy = account =>
+    account.definitions.find(definition => definition.roleId === '@primary').settings.calendarPolicy
+  const account = await accountRequest('GET')
+  const definitions = account.definitions.map(definition => ({
+    roleId: definition.roleId,
+    name: definition.team.metadata.displayName ?? '',
+    prompt: definition.ghost.spec.systemPrompt,
+    ...(definition.roleId === '@primary'
+      ? {
+          settings: {
+            ...definition.settings,
+            calendarPolicy: { automatic: false, askBeforeAct: false },
+          },
+        }
+      : {}),
+  }))
+  const paused = await accountRequest('PATCH', {
+    revision: account.revision,
+    desired: { definitions },
   })
-  assert.equal(paused.primary.calendar.policy.automatic, false)
-  await reloadMainWindow(control, 'The assistant should read the paused legacy schedule policy')
+  assert.equal(calendarPolicy(paused).automatic, false)
+  await reloadMainWindow(control, 'The assistant should read the saved paused schedule policy')
   await control.command('clickWhenEnabled', id('personal-stand-in-button'))
   await control.command('clickWhenEnabled', id('stand-in-primary-open'))
   let schedule
@@ -71,10 +90,10 @@ async function verifyScheduleEditor(control, userId, options) {
     await options.captureScreenshot(control, 'connection-calendar-paused.png', panel)
     await control.command('clickWhenEnabled', resume)
     await control.command('clickWhenEnabled', id('stand-in-calendar-policy-ask-before-act'))
-    const pending = (await rpc('runtime.stand_in.personal.get', { userId })).primary.calendar.policy
+    const pending = calendarPolicy(await accountRequest('GET'))
     assert.equal(pending.automatic, false, 'Resuming scheduled work stays in the draft until save')
     await save(control)
-    const saved = (await rpc('runtime.stand_in.personal.get', { userId })).primary.calendar.policy
+    const saved = calendarPolicy(await accountRequest('GET'))
     assert.equal(saved.automatic, true)
     assert.equal(saved.askBeforeAct, true)
     await openConnections(control)

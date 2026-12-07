@@ -1,3 +1,4 @@
+import i18n from '@/i18n'
 import { expect, test, vi } from 'vitest'
 import type { WorkspaceFileApi, WorkspaceFileEntry } from '@/types/workspace-files'
 import { createWorkspaceDirectoryResource } from './workspaceDirectoryResource'
@@ -40,7 +41,9 @@ test('deduplicates reads while independent folder errors preserve the root catal
   child.reject(new Error('Folder denied'))
   await childRead
   expect(resource.getSnapshot().entries['/repo'][0].name).toBe('README.md')
-  expect(resource.getSnapshot().errors).toEqual({ '/repo/src': 'Folder denied' })
+  expect(resource.getSnapshot().errors).toEqual({
+    '/repo/src': i18n.t('workbench.project_directory_load_failed'),
+  })
   await resource.load('/repo/src', true)
   expect(resource.getSnapshot().errors).toEqual({})
   expect(resource.getSnapshot().entries['/repo/src'][0].name).toBe('ready.ts')

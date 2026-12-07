@@ -11,6 +11,65 @@ from knowledge_engine.splitter.config import normalize_splitter_config
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("embedding_fails", [False, True])
+async def test_index_replacement_embeds_before_deleting_old_index(embedding_fails):
+    from knowledge_engine.services.document_service import DocumentService
+    from knowledge_engine.storage.base import BaseStorageBackend
+    from knowledge_engine.storage.index_writes import (
+        IndexReplacement,
+        check_index_write,
+    )
+    from shared.knowledge_module import build_document_chunk_metadata
+
+    events = []
+    storage = MagicMock()
+    storage.prepare_nodes_for_embedding.side_effect = lambda nodes: nodes
+    storage.prepare_index_vectors.side_effect = (
+        BaseStorageBackend.prepare_index_vectors.__get__(storage)
+    )
+    embed_model = MagicMock(embed_batch_size=1)
+
+    def embed(texts):
+        events.append("embed")
+        if embedding_fails:
+            raise TimeoutError("embedding request timed out")
+        return [[0.1, 0.2] for _ in texts]
+
+    def store(*, nodes, **kwargs):
+        check_index_write()
+        events.append("write")
+        assert all(node.get_embedding() == [0.1, 0.2] for node in nodes)
+        return {"status": "success"}
+
+    embed_model.get_text_embedding_batch.side_effect = embed
+    storage.delete_document.side_effect = lambda **kwargs: events.append("delete")
+    storage.index_with_metadata.side_effect = store
+    replacement = IndexReplacement(
+        begin=lambda: events.append("mark"),
+        before_write=lambda: events.append("check"),
+        check_running=lambda: None,
+    )
+    service = DocumentService(storage_backend=storage)
+    operation = service.index_with_metadata(
+        metadata=build_document_chunk_metadata(
+            knowledge_id="1", document_id=2, source_file="notes.md"
+        ),
+        binary_data=b"# Release notes\n\nKeep every supported document indexed.",
+        file_extension=".md",
+        embed_model=embed_model,
+        user_id=1,
+        replacement=replacement,
+    )
+    if embedding_fails:
+        with pytest.raises(TimeoutError, match="embedding request"):
+            await operation
+        assert events == ["embed"]
+    else:
+        await operation
+        assert events == ["embed", "mark", "delete", "check", "write"]
+
+
+@pytest.mark.asyncio
 async def test_index_document_from_binary_delegates_to_indexer() -> None:
     from knowledge_engine.services.document_service import DocumentService
 

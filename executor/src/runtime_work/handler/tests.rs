@@ -309,8 +309,10 @@ fn deferred_worktree_preparation_can_be_cancelled_before_runtime_start() {
             .expect("preparing turn map lock should not be poisoned")
             .get("task-1"),
         Some(&PreparingTurn {
+            client_user_message_id: None,
             owner_request: None,
-            quota_recheck_key: None,
+            quota_recheck: None,
+            issue_grant_owner: None,
             cancellation_requested: true
         })
     );
@@ -910,7 +912,7 @@ async fn automatic_prune_removes_old_archived_worktree_and_preserves_snapshot() 
 
     let batch = handler
         .worktrees
-        .prune_auto_batch(&handler.store.list_task_summaries(true))
+        .prune_auto_batch(&handler.store.list_task_summaries(true), &handler.store)
         .expect("automatic prune batch should succeed");
 
     assert_eq!(batch.removed.len(), 1);

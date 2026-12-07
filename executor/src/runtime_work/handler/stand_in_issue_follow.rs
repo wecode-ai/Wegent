@@ -254,7 +254,7 @@ impl RuntimeWorkRpcHandler {
                 return Err(denied("The connected account changed"));
             }
             request["after"] = json!(inbox.cursor);
-        } else if Self::connected_runtime_user(&connection).await? != user {
+        } else if self.connected_runtime_user(&connection).await? != user {
             return Err(denied(
                 "The requested owner must match the connected account",
             ));
@@ -448,7 +448,10 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn collect_local_stand_in_issue_events(&self) -> Result<(), AppIpcError> {
         let gate = self.task_send_gate("stand-in-issue-event-collection:local");
         let _guard = gate.lock().await;
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         let settings = store
             .all_personal_stand_ins(&self.device_id)
             .map_err(settings_error)?;
@@ -479,7 +482,10 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn collect_remote_stand_in_issue_events(&self) -> Result<(), AppIpcError> {
         let gate = self.task_send_gate("stand-in-issue-event-collection:remote");
         let _guard = gate.lock().await;
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         let settings = store
             .all_personal_stand_ins(&self.device_id)
             .map_err(settings_error)?;
@@ -493,7 +499,7 @@ impl RuntimeWorkRpcHandler {
                 .filter_map(|settings| settings["userId"].as_i64())
                 .any(|user| !self.issue_inbox_candidates(&settings, user).is_empty()) =>
             {
-                (Self::connected_runtime_user(&connection).await?, true)
+                (self.connected_runtime_user(&connection).await?, true)
             }
             None => return Ok(()),
         };
@@ -533,7 +539,7 @@ impl RuntimeWorkRpcHandler {
                         record["event"]["projectStore"] != "local" && enabled(&record["roleId"])
                     }));
         let account = if needs_account {
-            if !verified && Self::connected_runtime_user(&connection).await? != user {
+            if !verified && self.connected_runtime_user(&connection).await? != user {
                 return Err(denied(
                     "The requested owner must match the connected account",
                 ));

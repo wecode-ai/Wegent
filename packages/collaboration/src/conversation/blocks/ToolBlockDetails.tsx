@@ -212,15 +212,15 @@ function stringifyToolValue(value: unknown): string {
 function ImageViewBlockDetail({ block }: { block: ToolBlock }) {
   const { t } = useConversationTranslation()
   const source = getImageViewSource(block)
-  const { url, loading, error } = useResolvedImageViewSource(source)
+  const { url, loading, failed } = useResolvedImageViewSource(source)
 
   if (loading) {
     return <p role="status">{t('tool_activity.image_loading')}</p>
   }
-  if (error) {
+  if (failed) {
     return (
       <p role="alert">
-        {t('tool_activity.image_load_failed')}: {error}
+        {t('tool_activity.image_load_failed')}
       </p>
     )
   }
@@ -244,7 +244,7 @@ function ImageViewBlockDetail({ block }: { block: ToolBlock }) {
 function useResolvedImageViewSource(source?: string): {
   url: string | null
   loading: boolean
-  error: string | null
+  failed: boolean
 } {
   const { readLocalFile } = useMarkdownServices()
   const { readImageFile } = useToolInteractionServices()
@@ -276,15 +276,13 @@ function useResolvedImageViewSource(source?: string): {
     return {
       url: snapshot.data ?? null,
       loading: snapshot.data === undefined && !failed,
-      error: failed
-        ? String(snapshot.error instanceof Error ? snapshot.error.message : snapshot.error)
-        : null,
+      failed,
     }
   }
   return {
     url: source ? resolveDirectMarkdownImageSrc(source) : null,
     loading: false,
-    error: null,
+    failed: false,
   }
 }
 

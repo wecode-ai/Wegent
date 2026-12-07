@@ -340,6 +340,8 @@ export function ArchivedConversationGroups({
               const deleteLabel = t('workbench.archived_delete_tooltip', '删除已归档任务')
               const deviceLabel =
                 item.source === 'cloud' ? item.deviceAddress || item.deviceId : null
+              const modelLabel = [item.modelName, item.modelProvider].filter(Boolean).join(' · ')
+              const archivedTime = formatArchivedTime(item.updatedAt || item.createdAt)
 
               return (
                 <div
@@ -352,8 +354,16 @@ export function ArchivedConversationGroups({
                       {item.title}
                     </div>
                     <div className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-text-muted">
-                      <span className="truncate">
-                        {formatArchivedTime(item.updatedAt || item.createdAt)}
+                      {modelLabel && (
+                        <>
+                          <span className="truncate" title={modelLabel}>
+                            {modelLabel}
+                          </span>
+                          <span aria-hidden="true">•</span>
+                        </>
+                      )}
+                      <span className="truncate" title={archivedTime}>
+                        {archivedTime}
                       </span>
                       {deviceLabel && (
                         <>
@@ -406,7 +416,7 @@ function sanitizeTestId(value: string) {
   return value.replace(/[^a-zA-Z0-9_-]/g, '-')
 }
 
-function formatArchivedTime(value?: string | number | null) {
+function formatArchivedTime(value?: string | number | null): string {
   if (!value) return ''
   try {
     return new Intl.DateTimeFormat(undefined, {
@@ -417,6 +427,6 @@ function formatArchivedTime(value?: string | number | null) {
       minute: '2-digit',
     }).format(new Date(value))
   } catch {
-    return value
+    return String(value)
   }
 }

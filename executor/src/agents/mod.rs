@@ -14,9 +14,7 @@ use wegent_claude_harness::claude_options;
 mod codex;
 #[cfg(test)]
 pub(crate) use codex::turn_context_for_test;
-pub(crate) use codex::{
-    codex_error_type, codex_guidance_input, validate_routine_issue_model_route, CodexTurnConnection,
-};
+pub(crate) use codex::{codex_error_type, codex_guidance_input, CodexTurnConnection};
 pub(crate) use codex::{existing_rollout_path, is_rollout_path, read_rollout_header};
 pub(crate) use codex::{
     managed_mcp_keeps_native_policy, prepare_provider_migration, provider_state_is_current,
@@ -27,6 +25,7 @@ mod completed_file_changes;
 pub(crate) use codex::LaunchEnvironment as CodexLaunchEnvironment;
 mod codex_log_db;
 pub use codex::CodexInputAdmission;
+pub(crate) use codex::CodexScopedInputAdmission;
 pub use codex::EventGoalAdmission;
 pub(crate) use codex::ModelActionRegistration;
 pub(crate) const AUTOMATIC_INPUT_WAITING_FOR_HUMAN: &str = "automatic_input_waiting_for_human";
@@ -65,9 +64,9 @@ use claude_code::{
 };
 pub use claude_options::{extract_claude_options, ClaudeOptions};
 pub(crate) use codex::{
-    codex_notification_requires_user_input, codex_request_inherits_wework_default,
-    codex_runtime_approval_policy, completed_native_codex_turn,
-    configured_inference_model_provider, executor_home,
+    codex_auto_approve_commands, codex_notification_requires_user_input,
+    codex_request_inherits_wework_default, codex_runtime_approval_policy,
+    completed_native_codex_turn, configured_inference_model_provider, executor_home,
     mcp_server_elicitation_request_user_input_params, normalize_reasoning_effort_alias,
     prepare_codex_runtime_notification, reload_skill_configuration, replace_config,
     restrict_stand_in_approval, same_goal_configuration, select_wework_codex_user_instructions,

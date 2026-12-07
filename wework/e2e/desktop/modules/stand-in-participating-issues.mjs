@@ -4,6 +4,7 @@ import {
   assistantMessage,
   codexRequestKind,
   createSse,
+  delegatedTaskResultEvents,
   readRequestBody,
   responseCompleted,
   responseCreated,
@@ -21,6 +22,15 @@ export function createParticipatingIssuesStory({ uiTimeoutMs, modelResponseTimeo
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const resultId = `participating-issues-result-${Date.now()}`
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        res.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+        return true
+      }
       if (
         JSON.stringify(body).includes(MARKER) &&
         !['prewarm', 'compaction'].includes(codexRequestKind(body))

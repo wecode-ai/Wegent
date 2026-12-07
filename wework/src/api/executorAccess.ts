@@ -1,3 +1,7 @@
+import type {
+  RuntimeMessageSequenceRequest,
+  RuntimeMessageSequenceResult,
+} from '@/api/runtimeMessageSequence'
 import type { createDeviceApi } from '@/api/devices'
 import type { createRuntimeWorkApi } from '@/api/runtimeWork'
 import type {
@@ -135,6 +139,9 @@ export interface ExecutorRuntimeClient {
   rollbackRuntimeTask: (data: RuntimeRollbackRequest) => Promise<RuntimeSendResponse>
   compactRuntimeTask: (data: RuntimeCompactRequest) => Promise<RuntimeSendResponse>
   guideRuntimeTask: (data: RuntimeGuidanceRequest) => Promise<RuntimeGuidanceResponse>
+  controlRuntimeMessageSequence?: (
+    data: RuntimeMessageSequenceRequest
+  ) => Promise<RuntimeMessageSequenceResult>
   getRuntimeGoal: (data: RuntimeGoalGetRequest) => Promise<RuntimeGoalGetResponse>
   setRuntimeGoal: (data: RuntimeGoalSetRequest) => Promise<RuntimeGoalSetResponse>
   clearRuntimeGoal: (data: RuntimeGoalClearRequest) => Promise<RuntimeGoalClearResponse>

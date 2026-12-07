@@ -1,3 +1,4 @@
+import { outputAsRecord } from '@/api/environment'
 import { supportsConnectionEvents } from '@/lib/device-capabilities'
 import { cancelConnectionEventSubscription } from '@/api/connectionEventSubscriptions'
 import type { DeviceInfo, RuntimeTaskAddress } from '@/types/api'
@@ -41,6 +42,25 @@ export function useDesktopPaneConnectionEvents({
       t,
     ]
   )
+  const refreshCurrentEventSubscription = useCallback(
+    async (key: string) => {
+      if (
+        !deviceApi ||
+        !currentRuntimeTask ||
+        activeDeviceUnavailable ||
+        eventCancellationUnsupported
+      )
+        throw new Error('Event observation refresh is unavailable')
+      const result = await deviceApi.executeCommand(currentRuntimeTask.deviceId, {
+        command_key: 'connection_observation_refresh',
+        args: [currentRuntimeTask.taskId, key],
+      })
+      const subscription = outputAsRecord(result.stdout)?.subscription
+      if (!result.success || outputAsRecord(subscription)?.subscription_key !== key)
+        throw new Error('Event observation refresh was not confirmed')
+    },
+    [deviceApi, currentRuntimeTask, activeDeviceUnavailable, eventCancellationUnsupported]
+  )
   const eventSubscriptionScope = currentRuntimeTask
     ? JSON.stringify([
         currentRuntimeTask.deviceId,
@@ -51,5 +71,10 @@ export function useDesktopPaneConnectionEvents({
         eventCancellationUnsupported,
       ])
     : ''
-  return { eventCancellationUnsupported, cancelCurrentEventSubscription, eventSubscriptionScope }
+  return {
+    eventCancellationUnsupported,
+    cancelCurrentEventSubscription,
+    refreshCurrentEventSubscription,
+    eventSubscriptionScope,
+  }
 }

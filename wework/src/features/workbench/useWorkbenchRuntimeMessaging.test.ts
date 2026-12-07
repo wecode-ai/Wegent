@@ -1050,52 +1050,6 @@ describe('runtime pane cancellation', () => {
     }
   )
 
-  test('settles a send rejected after its optimistic cancellation', async () => {
-    const { address, store, cancel, send, messaging } = messagingFixture()
-    let finishSend!: (value: { accepted: boolean; taskId: string; code: string }) => void
-    send.mockReturnValueOnce(
-      new Promise(resolve => {
-        finishSend = resolve
-      })
-    )
-    const optimisticUserMessage = {
-      id: 'cancelled-before-dispatch',
-      role: 'user' as const,
-      content: 'Old prompt',
-      status: 'done' as const,
-    }
-    try {
-      const sending = messaging.sendRuntimePaneMessage(
-        {
-          address,
-          message: 'Old prompt',
-          clientUserMessageId: optimisticUserMessage.id,
-          modelId: 'test-model',
-        },
-        { optimisticUserMessage }
-      )
-      await waitFor(() => expect(send).toHaveBeenCalledOnce())
-      await messaging.cancelRuntimePaneTask(address, {
-        pendingClientUserMessageId: optimisticUserMessage.id,
-      })
-      finishSend({ accepted: false, code: 'cancelled', taskId: address.taskId })
-
-      await expect(sending).resolves.toBe(true)
-      expect(cancel).toHaveBeenCalledExactlyOnceWith({
-        ...address,
-        clientUserMessageId: optimisticUserMessage.id,
-      })
-      expect(store.getTask(address)).toMatchObject({
-        execution: { phase: 'idle' },
-        turn: { active: false, outcome: 'cancelled' },
-      })
-      expect(getRuntimeConversationTurns(address)).toEqual([])
-    } finally {
-      store.remove(address)
-      clearRuntimeConversationCacheForTests()
-    }
-  })
-
   test('does not let a late cancelled send clear a newer send', async () => {
     const { address, store, send, messaging } = messagingFixture()
     const responses: Array<(value: { accepted: boolean; taskId: string; code?: string }) => void> =
@@ -1179,7 +1133,10 @@ describe.each([{ isSelectionReady: false }, { isConfiguredModelUnavailable: true
       'preserves native acceptance for an async reply while composer discovery is unavailable (accepted=%s)',
       async accepted => {
         const { address, store, send, messaging } = messagingFixture(modelState)
-        send.mockResolvedValue({ accepted })
+        send.mockResolvedValue({
+          accepted,
+          code: accepted ? undefined : 'missing_request_user_input',
+        })
         cacheAsyncQuestion(address)
         const onError = vi.fn()
         const destination = {
@@ -1202,7 +1159,7 @@ describe.each([{ isSelectionReady: false }, { isConfiguredModelUnavailable: true
             })
           )
           if (accepted) expect(onError).not.toHaveBeenCalled()
-          else expect(onError).toHaveBeenCalledWith('发送失败')
+          else expect(onError).toHaveBeenCalledWith(i18n.t('operation_errors.question_expired'))
         } finally {
           store.remove(address)
           clearRuntimeConversationCacheForTests()
@@ -1457,6 +1414,22 @@ test('keeps a current-task send with a stale catalog model sendable', async () =
 })
 
 describe('runtimeSendError', () => {
+  test('uses the localized send message for an unrecognized executor rejection', () => {
+    const fallback = i18n.t('workbench.project_chat_send_failed')
+    expect(runtimeSendError(new Error('unexpected response body from executor'), fallback)).toBe(
+      fallback
+    )
+  })
+
+  test('preserves model recovery guidance from a structured executor rejection', () => {
+    const error = Object.assign(new Error('model could not start'), {
+      code: 'RUNNER_MODEL_UNAVAILABLE',
+    })
+    expect(runtimeSendError(error, i18n.t('workbench.project_chat_send_failed'))).toBe(
+      i18n.t('operation_errors.model')
+    )
+  })
+
   test('localizes an unsupported remote Team backend', () => {
     expect(runtimeSendError(new Error('REMOTE_TEAM_BACKEND_UNSUPPORTED'), 'fallback')).toBe(
       i18n.t('workbench.remote_team_backend_unsupported')

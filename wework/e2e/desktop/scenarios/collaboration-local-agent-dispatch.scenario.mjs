@@ -12,8 +12,11 @@ import {
 } from '../modules/response-protocol.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
-  sendIssueReply,
   verifyExecutionActivityOrder,
+  readIssueExecutionCardId,
+  verifyQueuedIssueReplies,
+  verifyRunningIssueDispatch,
+  waitForIssueDispatchResult,
 } from '../modules/issue-execution-activity-order.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { verifyLocalIssueAssigneeRecovery } from '../modules/local-issue-assignee-recovery.mjs'
@@ -212,7 +215,7 @@ async function createIssueAndAssignAgent(control, agentId, timeoutMs) {
   )
   assert.equal(runs.filter(candidate => candidate.loop_item_id === issue.id).length, 1)
   assert.equal(runs.find(candidate => candidate.loop_item_id === issue.id).agent_id, bindings[0].id)
-  return { project, source }
+  return { project, source, issue }
 }
 
 async function waitForIssueStatus(control, expected, timeoutMs) {
@@ -241,19 +244,6 @@ async function waitForModelRequest(started, timeoutMs) {
   } finally {
     clearTimeout(timer)
   }
-}
-
-async function waitForModelRequestCount(requests, expected, timeoutMs) {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (requests.length >= expected) return
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  assert.fail(
-    `Direct local Agent did not start ${expected} model requests. Requests: ${JSON.stringify(
-      requests
-    )}`
-  )
 }
 
 async function renameIssueWhileRunning(control, timeoutMs) {
@@ -398,18 +388,24 @@ export async function createDesktopScenario({
       const agentId = await addLocalAgent(control, uiTimeoutMs)
       const fixture = await createIssueAndAssignAgent(control, agentId, uiTimeoutMs)
 
-      await waitForModelRequest(modelStarted, modelResponseTimeoutMs)
-      await waitForIssueStatus(control, 'in_progress', modelResponseTimeoutMs)
-      await verifyExecutionActivityOrder(control, scoped, 'running', uiTimeoutMs)
+      const waitForStatus = expected =>
+        waitForIssueStatus(control, expected, modelResponseTimeoutMs)
+      await verifyRunningIssueDispatch(control, scoped, {
+        waitForExecutionStart: () => waitForModelRequest(modelStarted, modelResponseTimeoutMs),
+        waitForStatus,
+        timeoutMs: uiTimeoutMs,
+      })
       await renameIssueWhileRunning(control, uiTimeoutMs)
       await captureScreenshot(control, 'local-agent-dispatch-01-running.png', CONTENT)
 
       releaseRequests.get('initial')?.()
-      await waitForIssueStatus(control, 'in_review', modelResponseTimeoutMs)
-      await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {
-        text: RESULT,
-        timeoutMs: modelResponseTimeoutMs,
-      })
+      await waitForIssueDispatchResult(
+        control,
+        scoped,
+        RESULT,
+        modelResponseTimeoutMs,
+        waitForStatus
+      )
 
       const taskSummaryTestId = await waitForTestIdPrefix(
         control,
@@ -551,47 +547,74 @@ export async function createDesktopScenario({
         'Returning to the Issue did not retain its saved title'
       )
 
-      await sendIssueReply(control, scoped, activityId, FOLLOW_UP_ONE, uiTimeoutMs)
-      await waitForModelRequestCount(modelRequests, 2, modelResponseTimeoutMs)
-      assert.deepEqual(
-        modelRequests,
-        ['initial', 'follow-up-one'],
-        'The first Issue follow-up did not reuse the existing execution'
-      )
-      await waitForIssueStatus(control, 'in_progress', modelResponseTimeoutMs)
-
-      await sendIssueReply(control, scoped, activityId, FOLLOW_UP_TWO, uiTimeoutMs)
-      await new Promise(resolve => setTimeout(resolve, 500))
-      assert.deepEqual(
-        modelRequests,
-        ['initial', 'follow-up-one'],
-        'The second Issue follow-up started concurrently instead of waiting in the task queue'
-      )
-      assert.equal(
-        (
-          await control.command('getText', scoped('[data-testid="cloud-task-activity-list"]'))
-        ).includes('runtime task is already running'),
-        false,
-        'The queued Issue follow-up was exposed as a Runtime busy failure'
-      )
-      await waitForIssueStatus(control, 'in_progress', modelResponseTimeoutMs)
-      await captureScreenshot(control, 'local-agent-dispatch-05-follow-up-queued.png', CONTENT)
-
-      releaseRequests.get('follow-up-one')?.()
-      await waitForModelRequestCount(modelRequests, 3, modelResponseTimeoutMs)
-      assert.deepEqual(
-        modelRequests,
-        ['initial', 'follow-up-one', 'follow-up-two'],
-        'Queued Issue follow-ups did not execute in submission order'
-      )
-      await waitForIssueStatus(control, 'in_progress', modelResponseTimeoutMs)
-      releaseRequests.get('follow-up-two')?.()
-      await waitForIssueStatus(control, 'in_review', modelResponseTimeoutMs)
-      await control.command('waitFor', scoped('[data-testid="cloud-task-activity-list"]'), {
-        text: FOLLOW_UP_TWO_RESULT,
-        timeoutMs: modelResponseTimeoutMs,
+      const rpc = (method, params) =>
+        requestExecutor(control, method, params, modelResponseTimeoutMs)
+      const executions = await rpc('executions.list', {
+        project_id: fixture.project.id,
+        include_terminal: true,
       })
-      await captureScreenshot(control, 'local-agent-dispatch-06-follow-ups-completed.png', CONTENT)
+      const taskId = executions.find(run => run.loop_item_id === fixture.issue.id)?.runtime_task_id
+      assert.ok(taskId, 'The local Issue execution did not persist its Runtime task')
+      const executionCardId = await readIssueExecutionCardId(
+        control,
+        scoped,
+        `[data-testid="${taskSummaryTestId}"]`,
+        uiTimeoutMs
+      )
+      await verifyQueuedIssueReplies(control, scoped, {
+        activityId: executionCardId,
+        taskId,
+        replies: [
+          { prompt: FOLLOW_UP_ONE, result: FOLLOW_UP_ONE_RESULT, timeoutMs: uiTimeoutMs },
+          { prompt: FOLLOW_UP_TWO, result: FOLLOW_UP_TWO_RESULT, timeoutMs: uiTimeoutMs },
+        ],
+        timeoutMs: modelResponseTimeoutMs,
+        model: {
+          turns: () =>
+            modelRequests.slice(1).map(
+              kind =>
+                ({
+                  'follow-up-one': FOLLOW_UP_ONE,
+                  'follow-up-two': FOLLOW_UP_TWO,
+                })[kind]
+            ),
+          releaseFirst: () => releaseRequests.get('follow-up-one')?.(),
+          releaseSecond: () => releaseRequests.get('follow-up-two')?.(),
+        },
+        readTask: async () => (await rpc('runtime.tasks.get', { taskId })).task,
+        readTranscript: () => rpc('runtime.tasks.transcript', { taskId, refresh: true, limit: 20 }),
+        observe: {
+          firstRunning: () => waitForStatus('in_progress'),
+          async queued() {
+            await new Promise(resolve => setTimeout(resolve, 500))
+            assert.equal(
+              (
+                await control.command('getText', scoped('[data-testid="cloud-task-activity-list"]'))
+              ).includes('runtime task is already running'),
+              false,
+              'The queued Issue follow-up was exposed as a Runtime busy failure'
+            )
+            await waitForStatus('in_progress')
+          },
+          beforeFirstRelease: () =>
+            captureScreenshot(control, 'local-agent-dispatch-05-follow-up-queued.png', CONTENT),
+          secondRunning: () => waitForStatus('in_progress'),
+          async completed() {
+            await waitForIssueDispatchResult(
+              control,
+              scoped,
+              FOLLOW_UP_TWO_RESULT,
+              modelResponseTimeoutMs,
+              waitForStatus
+            )
+            await captureScreenshot(
+              control,
+              'local-agent-dispatch-06-follow-ups-completed.png',
+              CONTENT
+            )
+          },
+        },
+      })
       for (const mode of ['create', 'edit']) {
         // Retain the native providers, then hide the interactions Activity.
         // A tab-owned singleton handler would be cleared on that transition.

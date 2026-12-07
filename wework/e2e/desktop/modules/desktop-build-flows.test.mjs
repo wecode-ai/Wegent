@@ -6,7 +6,12 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
 
-import { prepareHarnessRuntimeRoots, resolveDesktopCodexBinary } from './desktop-build-flows.mjs'
+import {
+  prepareHarnessRuntimeRoots,
+  resolveDesktopCodexBinary,
+  writeCodexConfig,
+} from './desktop-build-flows.mjs'
+import { DesktopE2EServer } from './desktop-server.mjs'
 import { createPreparationObserver } from './preparation-progress.mjs'
 
 const execute = promisify(execFile)
@@ -24,6 +29,35 @@ test('resolves the per-run coding CLI instead of inheriting another run configur
     if (inherited === undefined) delete process.env.WEWORK_E2E_CODEX_BIN
     else process.env.WEWORK_E2E_CODEX_BIN = inherited
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('isolated Codex configuration routes ChatGPT requests to a stalled response', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'wework-chatgpt-timeout-'))
+  const server = new DesktopE2EServer(home)
+  try {
+    await server.start({ modelPort: 0, controlPort: 0 })
+    await writeCodexConfig(home, server.url)
+    const config = await readFile(join(home, 'config.toml'), 'utf8')
+    const [, backendUrl] = config.match(/^chatgpt_base_url = "([^"]+)"$/m) ?? []
+    assert.ok(backendUrl)
+    assert.ok(config.includes(`base_url = "${server.url}/v1"`))
+
+    const requestUrl = new URL('wham/settings/user', backendUrl)
+    await assert.rejects(fetch(requestUrl, { signal: AbortSignal.timeout(500) }), {
+      name: 'TimeoutError',
+    })
+    const request = server.httpRequests.find(entry => entry.pathname === requestUrl.pathname)
+    assert.ok(request, 'The request must reach the fixture before timing out')
+    assert.equal(request.finishedAtUnixMs, undefined)
+
+    const authFixture = 'chatgpt_base_url = "https://example.test/backend-api/"'
+    await writeCodexConfig(home, server.url, authFixture)
+    const override = await readFile(join(home, 'config.toml'), 'utf8')
+    assert.deepEqual(override.match(/^chatgpt_base_url = .*$/gm), [authFixture])
+  } finally {
+    await server.close()
+    await rm(home, { recursive: true, force: true })
   }
 })
 

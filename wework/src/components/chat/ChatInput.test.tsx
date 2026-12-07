@@ -1,3 +1,4 @@
+import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import * as desktopHost from '@/api/dsh/desktopHost'
 import { createModelCatalog } from '@/api/hybrid/modelCatalog'
 import { resolvePluginAssetUrl } from '@/components/plugins/plugin-assets'
@@ -237,17 +238,20 @@ describe('ChatInput', () => {
       updatedAt: 1780000000000,
     }
 
-    render(
-      <ChatInput
-        value=""
-        onChange={vi.fn()}
-        onSubmit={vi.fn()}
-        disabled={false}
-        variant="desktop"
-        contextHeader={<div data-testid="work-item-context-summary">WORK-1 · 下一步：验收</div>}
-        goal={goal}
-      />
-    )
+    const props = {
+      value: '',
+      onChange: vi.fn(),
+      onSubmit: vi.fn(),
+      disabled: false,
+      variant: 'desktop' as const,
+      contextHeader: <div data-testid="work-item-context-summary">WORK-1 · 下一步：验收</div>,
+      messageSequenceTarget: {
+        scope: 'test-task',
+        draftOwner: createScopedDraftStore(),
+        submit: vi.fn(),
+      },
+    }
+    const { rerender } = render(<ChatInput {...props} allowContextHeaderCollapse goal={goal} />)
 
     const rail = screen.getByTestId('composer-context-rail')
     const composer = screen.getByTestId('project-chat-composer-form')
@@ -264,6 +268,14 @@ describe('ChatInput', () => {
     expect(rail.compareDocumentPosition(screen.getByTestId('chat-message-input'))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING
     )
+    rerender(<ChatInput {...props} />)
+    expect(composer).not.toHaveAttribute('data-short-collapse', 'true')
+    rerender(<ChatInput {...props} allowContextHeaderCollapse />)
+    expect(composer).toHaveAttribute('data-short-collapse', 'true')
+    expect(composer).toContainElement(screen.getByTestId('composer-message-sequence'))
+    expect(composer).toContainElement(screen.getByTestId('work-item-context-summary'))
+    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    expect(composer).not.toHaveAttribute('data-short-collapse', 'true')
   })
 
   test('shows pending supervision as task context above the editor', () => {

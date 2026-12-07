@@ -37,6 +37,7 @@ mod reader;
 mod remote_projects;
 pub(crate) mod remote_task_access;
 mod response;
+pub(crate) use response::CONNECTION_EVENT_SUBSCRIPTIONS;
 mod restored_workspaces;
 mod runtime_handle_messages;
 mod stand_in_task_permissions;
@@ -52,7 +53,9 @@ mod transcript_transport;
 pub(crate) mod transcript_work;
 mod util;
 pub(crate) use util::stand_in_requires_confirmation;
-pub(crate) use util::{calendar_allows_full_access, external_work_kind, ExternalWorkKind};
+pub(crate) use util::{
+    calendar_allows_full_access, calendar_confirmation, external_work_kind, ExternalWorkKind,
+};
 pub(crate) use util::{normalize_runtime_goal_timestamps, prompt_text};
 mod worktrees;
 

@@ -746,6 +746,8 @@ Core invariants:
 
 ### WebSocket Architecture (Socket.IO)
 
+The Executor registers in the `/local-executor` namespace and waits for the server to acknowledge each heartbeat. After two consecutive timeouts or rejections, it reconnects and registers again. Task polling and terminal event forwarding continue while it waits for an acknowledgement.
+
 The chat system uses Socket.IO for bidirectional real-time communication:
 
 **Namespace**: `/chat`

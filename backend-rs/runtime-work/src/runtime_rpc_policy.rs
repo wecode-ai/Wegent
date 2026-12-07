@@ -10,7 +10,7 @@ use crate::remote_control_is_enabled;
 
 use super::runtime_rpc::Route;
 
-const PERSONAL_TASK_METHODS: [&str; 26] = [
+const PERSONAL_TASK_METHODS: [&str; 29] = [
     "runtime.tasks.create",
     "runtime.tasks.open_platform_task",
     "runtime.tasks.list",
@@ -21,6 +21,9 @@ const PERSONAL_TASK_METHODS: [&str; 26] = [
     "runtime.tasks.permissions.set",
     "runtime.tasks.guidance",
     "runtime.tasks.cancel",
+    "runtime.tasks.sequence.get",
+    "runtime.tasks.sequence.append",
+    "runtime.tasks.sequence.change",
     "runtime.tasks.goal.get",
     "runtime.tasks.goal.set",
     "runtime.tasks.goal.clear",
@@ -51,6 +54,8 @@ const PROJECT_READ_METHODS: [&str; 2] = [
     "runtime.tasks.transcript.search",
 ];
 pub(super) const STAND_IN_ROLE_START_METHOD: &str = "runtime.stand_in.role_task.start";
+pub(super) const STAND_IN_ROLE_RESULT_READY_METHOD: &str =
+    "runtime.stand_in.role_task.result_ready";
 const ASSISTANT_SHARE_DEFINITION_METHOD: &str = "runtime.stand_in.share.definition";
 const STAND_IN_ROLE_METHODS: [&str; 7] = [
     STAND_IN_ROLE_START_METHOD,
@@ -72,6 +77,9 @@ pub(super) enum TaskGrant {
 }
 
 pub(super) fn authorize(route: &Route, method: &str, project_read: bool) -> Option<TaskGrant> {
+    if method == STAND_IN_ROLE_RESULT_READY_METHOD {
+        return None;
+    }
     if method == ASSISTANT_SHARE_DEFINITION_METHOD {
         return Some(TaskGrant::AssistantShareDefinition);
     }
@@ -236,6 +244,7 @@ mod tests {
         let mut target = route(Value::Null);
         for device_type in [DeviceType::App, DeviceType::Cloud, DeviceType::Remote] {
             target.device_type = device_type;
+            assert!(authorize(&target, STAND_IN_ROLE_RESULT_READY_METHOD, false).is_none());
             for method in STAND_IN_ROLE_METHODS {
                 assert_eq!(
                     authorize(&target, method, false),

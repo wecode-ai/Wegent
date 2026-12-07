@@ -31,6 +31,15 @@ function createAssignmentScope(getOwner: () => number) {
   }
 }
 
+export class IssueAssigneeSaveError extends Error {}
+
+export function inactiveRecipientError(error: unknown, translate: CollaborationTranslate) {
+  if (!(error instanceof Error) || error.message !== 'Issue recipient must be an active user') {
+    return null
+  }
+  return new IssueAssigneeSaveError(translate('todo.assignment_inactive_recipient'), { cause: error })
+}
+
 export function useIssueAssigneeController({
   props,
   item,
@@ -135,7 +144,7 @@ export function useIssueAssigneeController({
     const target = await resolveAssigneeTarget(selectedTarget)
     if (!collections.isActive()) throw new Error('Issue editor scope changed')
     if (redeliver && (!target.startsWith('user:') || target !== issueAssigneeTarget(source)))
-      throw new Error(t('todo.redeliver_assignee_changed', '负责人已变化，请重新选择。'))
+      throw new IssueAssigneeSaveError(t('todo.redeliver_assignee_changed', '负责人已变化，请重新选择。'))
     if (!target)
       return editorPort.issues.update(source.id, {
         version: source.version,
@@ -212,7 +221,7 @@ export function useIssueAssigneeController({
             (legacyLocal && latest.action === 'assign' && previousCount === 0))
         if (!confirmed) {
           synchronizeAssigneeSource(updated, expectedDraftTarget, owner, true)
-          throw new Error(
+          throw new IssueAssigneeSaveError(
             t('todo.redeliver_unconfirmed', '未能确认重新投递，请升级服务后核实投递记录。')
           )
         }
@@ -222,10 +231,18 @@ export function useIssueAssigneeController({
       const conflict =
         isIssueVersionConflict(error) ||
         (error && typeof error === 'object' && 'status' in error && error.status === 409)
-      if (!conflict || !collections.isActive(owner)) throw error
+      if (!collections.isActive(owner) || error instanceof IssueAssigneeSaveError) throw error
+      if (!conflict) {
+        const inactive = inactiveRecipientError(error, t)
+        if (inactive) throw inactive
+        const fallback = shortcut.kind === 'redeliver' ? 'todo.redeliver_failed' : 'todo.reassign_failed'
+        throw new IssueAssigneeSaveError(runnerEnvironmentError(error, t) ?? t(fallback), {
+          cause: error,
+        })
+      }
       const latest = await editorPort.issues.get(source.id)
       synchronizeAssigneeSource(latest, expectedDraftTarget, owner)
-      throw new Error(t('todo.assignment_reselect', '事项已更新，请重新选择负责人。'))
+      throw new IssueAssigneeSaveError(t('todo.assignment_reselect', '事项已更新，请重新选择负责人。'))
     }
   }
 
@@ -246,7 +263,7 @@ export function useIssueAssigneeController({
           setIssueDraftField('assigneeTarget', current =>
             current === next ? issueAssigneeTarget(latest) : current
           )
-        throw error
+        throw inactiveRecipientError(error, t) ?? error
       }
       const latest = fieldSaves.getSource() ?? item
       if (latest?.id === source.id) {

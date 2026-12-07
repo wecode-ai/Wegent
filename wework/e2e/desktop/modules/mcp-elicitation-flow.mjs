@@ -32,7 +32,6 @@ import {
   reloadMainWindow,
   waitForWorkbenchDebugState,
 } from './workspace-flows.mjs'
-import { findRuntimeWorkTask } from './runtime-task-evidence.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
 import { selectRiskyCommandApproval } from './risky-command-approval-flow.mjs'
 
@@ -48,8 +47,8 @@ function assertElicitationCountdown(text, durationMs) {
   )
 }
 
-async function verifyMcpElicitationInFullAccess(control) {
-  await verifyConcurrentMcpUserInput(control)
+async function verifyMcpElicitationInFullAccess(control, runtime) {
+  await verifyConcurrentMcpUserInput(control, runtime)
   const evidencePath = join(resultDir, 'mcp-elicitation-result.jsonl')
   assert.equal(
     await pathExists(evidencePath),
@@ -108,7 +107,7 @@ async function verifyMcpElicitationInFullAccess(control) {
   const runningSnapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
   const taskId = runningSnapshot.workbench?.currentRuntimeTask?.taskId
   assert.ok(taskId, 'The MCP elicitation form was not attached to a runtime task')
-  const firstForm = await readPendingElicitation(control, taskId)
+  const firstForm = await readPendingElicitation(control, taskId, runtime.transcript)
 
   await control.command('click', '[data-testid="request-user-input-option-audience-1"]')
   await control.command('waitFor', '[data-testid="message-assistant"]', {
@@ -154,17 +153,17 @@ async function verifyMcpElicitationInFullAccess(control) {
     'The MCP fixture did not receive the accepted stable audience value'
   )
   await captureVerificationScreenshot(control, 'permission-08-mcp-elicitation-complete.png')
-  await verifyAnsweredElicitationReload(control, taskId, firstForm, 1)
-  await verifyFollowUpElicitationRecovery(control, taskId, evidencePath)
-  await verifyElicitationTimeout(control, taskId, evidencePath, 'url_timeout', 3)
-  await verifyElicitationTimeout(control, taskId, evidencePath, 'form_timeout', 4)
-  await verifyUnansweredToolApproval(control, taskId, evidencePath)
+  await verifyAnsweredElicitationReload(control, runtime, taskId, firstForm, 1)
+  await verifyFollowUpElicitationRecovery(control, runtime, taskId, evidencePath)
+  await verifyElicitationTimeout(control, runtime, taskId, evidencePath, 'url_timeout', 3)
+  await verifyElicitationTimeout(control, runtime, taskId, evidencePath, 'form_timeout', 4)
+  await verifyUnansweredToolApproval(control, runtime, taskId, evidencePath)
 }
 
-async function verifyUnansweredToolApproval(control, taskId, evidencePath) {
+async function verifyUnansweredToolApproval(control, runtime, taskId, evidencePath) {
   // The test needs a native approval request that reaches the missing observer.
   await selectRiskyCommandApproval(control, 'manual')
-  const logPath = join(resultDir, 'executor.log')
+  const logPath = runtime.logPath
   const logOffset = (await readFile(logPath, 'utf8')).length
   await sendPromptUntilScenarioRequest(
     control,
@@ -235,7 +234,7 @@ async function expandLauncherWithPendingForm(control, formSelector) {
   )
 }
 
-async function verifyFollowUpElicitationRecovery(control, taskId, evidencePath) {
+async function verifyFollowUpElicitationRecovery(control, runtime, taskId, evidencePath) {
   // The real MCP fixture reuses its request IDs after the first turn is answered.
   // Keep the old answered form in this chat while the new turn awaits input.
   await sendPromptUntilScenarioRequest(
@@ -293,7 +292,7 @@ async function verifyFollowUpElicitationRecovery(control, taskId, evidencePath) 
     'Reload answered the pending form without user input'
   )
   await captureVerificationScreenshot(control, 'permission-11-mcp-pending-reloaded.png')
-  const secondForm = await readPendingElicitation(control, taskId)
+  const secondForm = await readPendingElicitation(control, taskId, runtime.transcript)
 
   // Reload restores the chat with the workspace panel closed. Expand it again
   // so the second response also exercises answering above an expanded panel.
@@ -328,7 +327,7 @@ async function verifyFollowUpElicitationRecovery(control, taskId, evidencePath) 
   )
   await captureVerificationScreenshot(control, 'permission-12-mcp-follow-up-complete.png')
   await control.command('click', '[data-testid="toggle-right-workspace-panel-button"]')
-  await verifyAnsweredElicitationReload(control, taskId, secondForm, 2)
+  await verifyAnsweredElicitationReload(control, runtime, taskId, secondForm, 2)
 }
 
 async function revealElicitationSummary(control, round) {
@@ -354,11 +353,9 @@ async function revealElicitationSummary(control, round) {
   return anchor
 }
 
-async function verifyAnsweredElicitationReload(control, taskId, original, round) {
+async function verifyAnsweredElicitationReload(control, runtime, taskId, original, round) {
   await reloadMainWindow(control, 'The WebView did not reconnect after answering the MCP form')
-  await control.command('ensureLocalModelCatalogReady', 'body', {
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
+  await runtime.ensureCatalogReady(WORKBENCH_READY_TIMEOUT_MS)
   await waitForWorkbenchDebugState(
     control,
     state =>
@@ -366,7 +363,7 @@ async function verifyAnsweredElicitationReload(control, taskId, original, round)
       state.pane?.status?.isBusy === false,
     'Reload did not restore the completed elicitation chat'
   )
-  const restored = await readMatchingElicitation(control, taskId, original)
+  const restored = await readMatchingElicitation(control, taskId, original, runtime.transcript)
   assert.equal(restored.interactionStatus, 'answered')
   assert.deepEqual(
     restored.response,
@@ -390,8 +387,8 @@ async function verifyAnsweredElicitationReload(control, taskId, original, round)
   await captureVerificationScreenshot(control, `permission-mcp-answered-${round}-reloaded.png`)
 }
 
-async function assertExpiredElicitation(control, taskId, original, round) {
-  const restored = await readMatchingElicitation(control, taskId, original)
+async function assertExpiredElicitation(control, runtime, taskId, original, round) {
+  const restored = await readMatchingElicitation(control, taskId, original, runtime.transcript)
   assert.equal(restored.interactionStatus, 'expired')
   assert.equal(restored.expiresAtUnixMs, original.expiresAtUnixMs)
   assert.equal(restored.response, undefined, 'An expired interaction acquired an answer')
@@ -416,16 +413,13 @@ async function assertExpiredElicitation(control, taskId, original, round) {
     visible: true,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  const task = findRuntimeWorkTask(
-    JSON.parse(await control.command('getLocalRuntimeWork', 'body')),
-    taskId
-  )
+  const task = await runtime.readTask(taskId)
   assert.ok(task, 'The executor lost the owning task')
   assert.equal(task.running, false, 'Timeout left the task running')
   assert.equal(task.interactionStatus, null, 'Timeout left the task waiting for input')
 }
 
-async function verifyElicitationTimeout(control, taskId, evidencePath, scenario, round) {
+async function verifyElicitationTimeout(control, runtime, taskId, evidencePath, scenario, round) {
   const isUrl = scenario === 'url_timeout'
   const durationMs = isUrl ? MCP_URL_TIMEOUT_MS : MCP_FORM_TIMEOUT_MS
   await sendPromptUntilScenarioRequest(
@@ -447,9 +441,9 @@ async function verifyElicitationTimeout(control, taskId, evidencePath, scenario,
   )
   assertElicitationCountdown(card, durationMs)
   const transcriptRequestedAt = Date.now()
-  const original = await readPendingElicitation(control, taskId)
+  const original = await readPendingElicitation(control, taskId, runtime.transcript)
   const remainingSeconds = Math.ceil((original.expiresAtUnixMs - transcriptRequestedAt) / 1000)
-  assert.ok(remainingSeconds > 0 && remainingSeconds <= durationMs / 1000)
+  assert.ok(remainingSeconds > 0 && remainingSeconds <= Math.ceil(durationMs / 1000))
   assert.equal(original.interactionKind === 'mcp_url', isUrl)
   const requests = (await readElicitationEvidence(evidencePath)).filter(
     record => record.event === 'timeout_elicitation_request' && record.scenario === scenario
@@ -468,22 +462,18 @@ async function verifyElicitationTimeout(control, taskId, evidencePath, scenario,
       state.pane?.status?.isBusy === false,
     `${scenario} did not release the waiting session after the real MCP cancel`
   )
-  await assertExpiredElicitation(control, taskId, original, round)
+  await assertExpiredElicitation(control, runtime, taskId, original, round)
   const recordsBeforeLateAnswer = await readElicitationEvidence(evidencePath)
-  const response = JSON.parse(
-    await control.command('answerRuntimeUserInputDirectly', 'body', {
-      value: JSON.stringify({
-        taskId,
-        requestUserInputResponse: {
-          requestId: original.requestId,
-          interactionScope: original.interactionScope,
-          answers: isUrl
-            ? { __mcp_url: { answers: ['accept'] } }
-            : { audience: { answers: ['仅自己'] } },
-        },
-      }),
-    })
-  )
+  const response = await runtime.answer({
+    taskId,
+    requestUserInputResponse: {
+      requestId: original.requestId,
+      interactionScope: original.interactionScope,
+      answers: isUrl
+        ? { __mcp_url: { answers: ['accept'] } }
+        : { audience: { answers: ['仅自己'] } },
+    },
+  })
   assert.equal(response.success, false, 'The real executor accepted a late response')
   assert.ok(['missing_request_user_input', 'stale_request_user_input'].includes(response.code))
   await reloadMainWindow(control, `Reload failed after ${scenario}`)
@@ -492,9 +482,7 @@ async function verifyElicitationTimeout(control, taskId, evidencePath, scenario,
   await waitForValue(
     async () => {
       try {
-        await control.command('ensureLocalModelCatalogReady', 'body', {
-          timeoutMs: Math.max(1, deadline - Date.now()),
-        })
+        await runtime.ensureCatalogReady(Math.max(1, deadline - Date.now()))
         return { ready: true }
       } catch (error) {
         if (!error.message.startsWith('Local model catalog is not ready:')) throw error
@@ -505,7 +493,7 @@ async function verifyElicitationTimeout(control, taskId, evidencePath, scenario,
     `Local model catalog did not become ready after reloading ${scenario}`,
     CATALOG_RELOAD_TIMEOUT_MS
   )
-  await assertExpiredElicitation(control, taskId, original, round)
+  await assertExpiredElicitation(control, runtime, taskId, original, round)
   assert.deepEqual(
     await readElicitationEvidence(evidencePath),
     recordsBeforeLateAnswer,
