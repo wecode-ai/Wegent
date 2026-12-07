@@ -144,19 +144,32 @@ export function IssueDetailWorkSummary({
             {activeTitle}
           </span>
           <span className="desktop-issue-work-task-name">{activeTask.task.task_title}</span>
-          {props.onOpenTaskConversation ? (
-            <ControlButton
-              type="button"
-              variant="unstyled"
-              className="desktop-issue-open-conversation"
-              data-testid="issue-work-summary-open-conversation"
-              onClick={() => props.onOpenTaskConversation?.(activeTask.task)}
-            >
-              {activeTask.status === 'waiting_approval'
-                ? t('todo.issue_view_approval', '查看')
-                : t('todo.issue_open_conversation', '打开会话')}
-            </ControlButton>
-          ) : null}
+          <div className="desktop-issue-work-actions">
+            {props.onOpenTaskConversation ? (
+              <ControlButton
+                type="button"
+                variant="unstyled"
+                className="desktop-issue-open-conversation"
+                data-testid="issue-work-summary-open-conversation"
+                onClick={() => props.onOpenTaskConversation?.(activeTask.task)}
+              >
+                {activeTask.status === 'waiting_approval'
+                  ? t('todo.issue_view_approval', '查看')
+                  : t('todo.issue_open_conversation', '打开会话')}
+              </ControlButton>
+            ) : null}
+            {activeTask.status === 'waiting_approval' && props.onReviewTaskApproval ? (
+              <ControlButton
+                type="button"
+                variant="unstyled"
+                className="desktop-issue-open-conversation desktop-issue-primary-action"
+                data-testid="issue-work-summary-review-approval"
+                onClick={() => props.onReviewTaskApproval?.(activeTask.task)}
+              >
+                {t('todo.issue_review_approval', '前往批准')}
+              </ControlButton>
+            ) : null}
+          </div>
         </div>
       ) : showIdle ? (
         <>

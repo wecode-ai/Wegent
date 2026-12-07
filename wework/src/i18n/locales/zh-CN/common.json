@@ -4746,6 +4746,11 @@
     "source_unavailable": "来源会话不可用，已收录的内容仍可保留或移除。"
   },
   "todo": {
+    "aitable_save_failed": "字段未保存，请重试。",
+    "aitable_empty_value": "未填写",
+    "aitable_edit_field": "编辑{{field}}",
+    "aitable_open_source": "在钉钉中打开",
+    "aitable_source_notice": "字段以钉钉 AI 表格为准，修改会同步回表格。此项目不提供评论。",
     "aitable_fields": "表格字段",
     "aitable_refresh_from_source": "从钉钉刷新",
     "aitable_record_source": "来自钉钉 AI 表格",

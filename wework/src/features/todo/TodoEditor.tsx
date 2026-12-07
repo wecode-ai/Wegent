@@ -131,6 +131,7 @@ export type TodoEditorProps = TodoEditorApiProps & {
   deleteLabel?: string
   existingTaskSource?: ExistingIssueTaskSource
   onCreateTask?: () => void
+  onReviewTaskApproval?: (task: LoopItemTaskBinding) => void
   onOpenTaskConversation?: (task: LoopItemTaskBinding) => void
   onOpenRuntimeTask?: (address: RuntimeTaskAddress) => void
   onOpenChildTask?: (task: CloudLoopItem) => void
@@ -473,6 +474,10 @@ export function TodoEditor(props: TodoEditorProps) {
     onCreateTask: props.onCreateTask,
     onAddAssigneeMember: props.onAddAssigneeMember,
     onAddAssigneeAgent: props.onAddAssigneeAgent,
+    onReviewTaskApproval: props.onReviewTaskApproval
+      ? (task: SharedIssueDetailTaskBinding) =>
+          props.onReviewTaskApproval?.(task as unknown as LoopItemTaskBinding)
+      : undefined,
     onOpenTaskConversation: props.onOpenTaskConversation
       ? (task: SharedIssueDetailTaskBinding) =>
           props.onOpenTaskConversation?.(task as unknown as LoopItemTaskBinding)

@@ -14,6 +14,7 @@ import {
   ChevronRight,
   ExternalLink,
   Loader2,
+  LockKeyhole,
   Pencil,
   RefreshCw,
   Sparkles,
@@ -103,14 +104,28 @@ function normalizeValue(field: AITableField, current: unknown, next: unknown): u
   return next
 }
 
+function externalHttpUrl(value: unknown) {
+  if (typeof value !== 'string') return null
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null
+  } catch {
+    return null
+  }
+}
+
 function FieldValue({ field, value }: { field: AITableField; value: unknown }) {
   const text = textValue(value)
   if (field.type === 'checkbox')
     return <span>{value === true || value === 'true' ? '是' : '否'}</span>
-  if (field.type === 'url' && typeof value === 'object' && value !== null) {
+  const link =
+    field.type === 'url' && typeof value === 'object' && value !== null
+      ? externalHttpUrl((value as Record<string, unknown>).link)
+      : null
+  if (link) {
     return (
       <a
-        href={String((value as Record<string, unknown>).link ?? '')}
+        href={link}
         target="_blank"
         rel="noreferrer"
         className="inline-flex max-w-full items-center gap-1 break-all text-focus hover:underline"
@@ -135,15 +150,20 @@ function FieldEditor({
   onCancel: () => void
   onSave: (value: unknown) => Promise<void>
 }) {
+  const { t } = useTranslation('common')
   const [draft, setDraft] = useState(textValue(value))
+  const [saveFailed, setSaveFailed] = useState(false)
   const [saving, setSaving] = useState(false)
   const options = fieldOptions(field)
 
   async function save(next: unknown = draft) {
     setSaving(true)
+    setSaveFailed(false)
     try {
       await onSave(normalizeValue(field, value, next))
       onCancel()
+    } catch {
+      setSaveFailed(true)
     } finally {
       setSaving(false)
     }
@@ -192,6 +212,11 @@ function FieldEditor({
           rows={expanded ? 8 : 2}
           className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm leading-6 outline-none keyboard:focus:border-focus"
         />
+      )}
+      {saveFailed && (
+        <p role="alert" className="text-xs text-destructive">
+          {t('todo.aitable_save_failed')}
+        </p>
       )}
       <div className="flex justify-end gap-2">
         <ControlButton
@@ -310,36 +335,50 @@ function PropertyItem({
   onSave: (value: unknown) => Promise<void>
 }) {
   const [editing, setEditing] = useState(false)
+  const { t } = useTranslation('common')
+  const editable = canEdit && editableField(field)
+  const isLink = field.type === 'url'
+  const valueContent = textValue(value) ? (
+    <FieldValue field={field} value={value} />
+  ) : (
+    <span className="text-text-secondary">{t('todo.aitable_empty_value')}</span>
+  )
+  const editAction = (
+    <ControlButton
+      variant="unstyled"
+      type="button"
+      data-testid={`aitable-detail-edit-button-${field.id}`}
+      aria-label={t('todo.aitable_edit_field', { field: field.name })}
+      className="desktop-issue-inline-action max-w-full"
+      onClick={() => setEditing(true)}
+    >
+      {isLink ? <Pencil size={14} aria-hidden="true" /> : valueContent}
+      {!isLink && ['singleSelect', 'date'].includes(field.type) && (
+        <ChevronDown size={12} aria-hidden="true" />
+      )}
+    </ControlButton>
+  )
   return (
-    <div className="group min-w-0 border-t border-border py-2.5 first:border-t-0">
-      <div className="flex min-w-0 items-start gap-3">
-        <span className="w-24 shrink-0 truncate text-xs text-text-muted" title={field.name}>
-          {field.name}
-        </span>
-        <div className="min-w-0 flex-1 text-sm text-text-secondary">
-          {editing ? (
-            <FieldEditor
-              field={field}
-              value={value}
-              onCancel={() => setEditing(false)}
-              onSave={onSave}
-            />
-          ) : (
-            <FieldValue field={field} value={value} />
-          )}
-        </div>
-        {canEdit && editableField(field) && !editing ? (
-          <ControlButton
-            variant="unstyled"
-            type="button"
-            data-testid={`aitable-detail-edit-button-${field.id}`}
-            onClick={() => setEditing(true)}
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-text-muted opacity-0 hover:bg-muted hover:text-text-primary focus-visible:opacity-100 group-hover:opacity-100"
-            aria-label={`编辑${field.name}`}
-          >
-            <Pencil className="h-3.5 w-3.5" />
-          </ControlButton>
-        ) : null}
+    <div className="grid min-w-0 grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3">
+      <span className="flex min-h-8 items-center break-words text-sm text-text-secondary">
+        {field.name}
+      </span>
+      <div className="flex min-h-8 min-w-0 items-center gap-1 text-sm">
+        {editing ? (
+          <FieldEditor
+            field={field}
+            value={value}
+            onCancel={() => setEditing(false)}
+            onSave={onSave}
+          />
+        ) : editable && !isLink ? (
+          editAction
+        ) : (
+          <>
+            {valueContent}
+            {editable && editAction}
+          </>
+        )}
       </div>
     </div>
   )
@@ -441,6 +480,7 @@ export function AITableTaskFields({
     }
   }
 
+  const sourceUrl = externalHttpUrl(project.provider_config?.source_url)
   const refreshing = snapshot.status === 'loading'
   const refreshLabel = t('todo.aitable_refresh_from_source', '从钉钉刷新')
   const refresh = (
@@ -490,6 +530,18 @@ export function AITableTaskFields({
             : t('todo.aitable_loaded', '已同步')}
         </span>
         {refresh}
+        {sourceUrl && (
+          <a
+            href={sourceUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="desktop-issue-inline-action"
+            data-testid="aitable-detail-open-source"
+          >
+            {t('todo.aitable_open_source')}
+            <ExternalLink size={14} aria-hidden="true" />
+          </a>
+        )}
       </header>
       {layout.content.length > 0 ? (
         <div data-testid="aitable-detail-content-blocks">
@@ -510,7 +562,7 @@ export function AITableTaskFields({
           data-testid="aitable-detail-properties"
           aria-label={t('todo.aitable_fields', '表格字段')}
         >
-          <div className="grid">
+          <div className="grid gap-y-0.5 py-1">
             {layout.properties.map(field => (
               <PropertyItem
                 key={field.id}
@@ -552,6 +604,10 @@ export function AITableTaskFields({
           ) : null}
         </section>
       ) : null}
+      <p className="mt-2 flex items-center gap-1.5 text-xs text-text-secondary">
+        <LockKeyhole size={14} aria-hidden="true" />
+        {t('todo.aitable_source_notice')}
+      </p>
     </section>
   )
 }

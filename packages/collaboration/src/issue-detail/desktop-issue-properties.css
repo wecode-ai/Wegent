@@ -113,11 +113,12 @@
 }
 
 .desktop-issue-assignee-content:has(+ :not(:empty)) .desktop-issue-property-trigger {
-  padding-inline-end: 6px;
+  padding-inline-end: 0;
 }
 
 .desktop-issue-property-chip [data-testid='issue-assignment-receipts'] {
   padding-inline-end: 10px;
+  color: rgb(var(--color-text-secondary));
   font-size: var(--text-xs);
 }
 
@@ -129,9 +130,6 @@
 .desktop-issue-property-chip .issue-assignment-receipt-badge,
 .desktop-issue-property-chip .desktop-issue-status-duration {
   display: inline-block;
-  padding-inline: 4px;
-  border-radius: 4px;
-  background: var(--issue-subtle);
   white-space: nowrap;
 }
 
@@ -239,8 +237,10 @@
   }
 }
 
-@media (max-width: 767px) {
-  .desktop-issue-primary-chips {
-    --issue-control-height: 44px;
+@media (max-width: 420px) {
+  .desktop-issue-primary-chips:not([data-compact-empty]) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, max-content));
+    justify-items: start;
   }
 }

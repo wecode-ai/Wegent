@@ -23,6 +23,7 @@ import {
   projectSpaceRef,
   sameProjectSpace,
 } from './projectSpaceSelection'
+import { issueExecutionAddress } from './weworkCollaborationRuntime'
 import { TodoEditor } from './TodoEditor'
 import { columnDotClasses } from './todoShared'
 import { AiChatModal } from './AiChatModal'
@@ -395,6 +396,20 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
                   false
                 )
               }}
+              onReviewTaskApproval={
+                selectedItemProject && onOpenRuntimeTask
+                  ? task =>
+                      void onOpenRuntimeTask(
+                        issueExecutionAddress(
+                          task,
+                          runtimeWork,
+                          String(selectedItemProject.id),
+                          selectedItem.id,
+                          selectedItemProject.project_store
+                        )
+                      )
+                  : undefined
+              }
               onOpenTaskConversation={task => {
                 openTaskBinding({
                   ...task,

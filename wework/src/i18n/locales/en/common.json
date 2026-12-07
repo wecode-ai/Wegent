@@ -4756,6 +4756,11 @@
     "source_unavailable": "The source conversation is unavailable. Existing messages can still be kept or removed."
   },
   "todo": {
+    "aitable_save_failed": "Could not save the field. Try again.",
+    "aitable_empty_value": "Not set",
+    "aitable_edit_field": "Edit {{field}}",
+    "aitable_open_source": "Open in DingTalk",
+    "aitable_source_notice": "Changes sync back to DingTalk AI Table. Comments are unavailable in this project.",
     "aitable_fields": "Table fields",
     "aitable_refresh_from_source": "Refresh from DingTalk",
     "aitable_record_source": "From DingTalk AI Table",

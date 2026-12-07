@@ -50,7 +50,15 @@ function IssueStatusIcon({ status }: { status: string }) {
   )
 }
 
-function IssueStatusDuration({ since, t }: { since: string; t: IssueDetailViewModel['t'] }) {
+function IssueStatusDuration({
+  since,
+  status,
+  t,
+}: {
+  since: string
+  status: string
+  t: IssueDetailViewModel['t']
+}) {
   const timestamp = Date.parse(since)
   const now = useClock(Number.isFinite(timestamp), { resolutionMs: 60000 })
   const minutes = Math.floor((now - timestamp) / 60000)
@@ -63,7 +71,9 @@ function IssueStatusDuration({ since, t }: { since: string; t: IssueDetailViewMo
         : t('todo.elapsed_minutes', '{{count}} 分钟', { count: minutes })
   return (
     <span className="desktop-issue-status-duration">
-      {t('todo.issue_status_duration', '已停留 {{duration}}', { duration })}
+      {status === 'in_progress'
+        ? t('todo.issue_active_duration', '已 {{duration}}', { duration })
+        : t('todo.issue_status_duration', '已停留 {{duration}}', { duration })}
     </span>
   )
 }
@@ -113,7 +123,7 @@ export function IssueDetailMetadata({ model }: { model: IssueDetailViewModel }) 
   if (!item) return null
   const compactProperties =
     Number(!priority || priority === 'none') +
-      Number(!dueDate) +
+      Number(!startDate && !dueDate) +
       Number(!item.milestone_id) +
       Number(tags.length === 0) >=
     3
@@ -179,7 +189,9 @@ export function IssueDetailMetadata({ model }: { model: IssueDetailViewModel }) 
                     ) : (
                       statusValue
                     )}
-                    {statusSince ? <IssueStatusDuration since={statusSince} t={t} /> : null}
+                    {statusSince ? (
+                      <IssueStatusDuration since={statusSince} status={status} t={t} />
+                    ) : null}
                     {editable && !desktopIssueLayout ? (
                       <ChevronDown aria-hidden="true" size={12} />
                     ) : null}

@@ -384,6 +384,7 @@ export type TodoEditorProps = {
   selectedTaskId?: string | null
   linkedTaskAction?: (tasks: SharedIssueDetailTaskBinding[]) => ReactNode
   onCreateTask?: () => void
+  onReviewTaskApproval?: (task: SharedIssueDetailTaskBinding) => void
   onOpenTaskConversation?: (task: SharedIssueDetailTaskBinding) => void
   onOpenChildTask?: (task: CloudLoopItem) => void
   onOpenRelatedIssue?: (issue: CloudLoopItem) => void
