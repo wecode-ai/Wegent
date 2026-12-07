@@ -56,10 +56,17 @@ test.skipIf(process.platform === 'win32')(
     await rename(source, destination)
     const launcher = join(destination, 'codex-path', 'codex')
     expect((await stat(launcher)).mode & 0o777).toBe(0o755)
-    const { stdout } = await promisify(execFile)(launcher, ['mcp', 'logout', 'name with spaces'])
-    expect(stdout).toBe('mcp\nlogout\nname with spaces\n')
+    const { stdout } = await promisify(execFile)(launcher, ['name with spaces', '"quoted"', ''])
+    expect(stdout).toBe('name with spaces\n"quoted"\n\n')
   }
 )
+
+test('prepares no shell launcher for the Windows native executable', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-codex-entrypoint-'))
+  temporaryDirectories.push(directory)
+  await prepareCodexPathEntrypoint(directory, 'bin/codex.exe')
+  await expect(stat(join(directory, 'codex-path'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
 
 test('direct execution through a directory link still runs the native preparation command', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'wework-codex-main-'))

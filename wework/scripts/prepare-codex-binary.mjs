@@ -239,21 +239,20 @@ async function ensureExtractedTarget(tarballPath, targetRoot, binaryPath, codeMo
 
 export async function prepareCodexPathEntrypoint(targetRoot, binaryRelativePath) {
   const binaryPath = join(targetRoot, binaryRelativePath)
-  const windows = basename(binaryPath) === 'codex.exe'
+  // Keep Windows on direct native invocation so PowerShell preserves arguments.
+  if (basename(binaryPath) !== 'codex') return
   const directory = join(dirname(binaryPath), '..', 'codex-path')
-  const entrypoint = join(directory, windows ? 'codex.cmd' : 'codex')
+  const entrypoint = join(directory, 'codex')
   if (await pathExists(entrypoint)) return
 
   // A small launcher stays relative through packaging and component staging.
   // The native binary retains the same signature for Keychain access.
-  const launcher = windows
-    ? '@"%~dp0..\\bin\\codex.exe" %*\r\n@exit /b %errorlevel%\r\n'
-    : '#!/bin/sh\nexec "${0%/*}/../bin/codex" "$@"\n'
+  const launcher = '#!/bin/sh\nexec "${0%/*}/../bin/codex" "$@"\n'
   await mkdir(directory, { recursive: true })
   const temporary = join(dirname(targetRoot), `.codex-${randomUUID()}`)
   try {
     await writeFile(temporary, launcher, { flag: 'wx', mode: 0o755 })
-    if (!windows) await chmod(temporary, 0o755)
+    await chmod(temporary, 0o755)
     await rename(temporary, entrypoint)
   } finally {
     await rm(temporary, { force: true })
