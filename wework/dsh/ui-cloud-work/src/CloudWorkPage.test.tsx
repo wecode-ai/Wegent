@@ -8,6 +8,10 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { installGitUiTestContributions } from '../../ui-git/test-support'
 import { CloudWorkPage } from './CloudWorkPage'
+import ConnectionsDeviceSettingsPage from './ConnectionsDeviceSettingsPage'
+import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
+import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
+import type { CloudWorkStatus } from '@/types/workbench'
 
 const getAllDevices = vi.hoisted(() => vi.fn())
 const sidebarMock = vi.hoisted(() => ({ renderReal: false }))
@@ -89,6 +93,7 @@ const workbenchMock = vi.hoisted(() => ({
     },
     cloudWorkStatus: {
       availability: 'available',
+      deviceInventory: 'available' as CloudWorkStatus['deviceInventory'],
       checks: {
         teams: 'available',
         devices: 'available',
@@ -129,7 +134,8 @@ const workbenchMock = vi.hoisted(() => ({
   },
 }))
 
-vi.mock('@/features/workbench/useWorkbench', () => ({
+vi.mock('@/features/workbench/useWorkbench', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/features/workbench/useWorkbench')>()),
   useWorkbench: () => workbenchMock.value,
 }))
 
@@ -179,11 +185,22 @@ vi.mock('@/components/settings/settings-cloud-api', async importOriginal => ({
 }))
 
 vi.mock('./DeviceSection', () => ({
-  DeviceSection: ({ devices }: { devices: Array<{ device_id: string }> }) => (
+  DeviceSection: ({
+    devices,
+    onChanged,
+  }: {
+    devices: Array<{ device_id: string; name: string }>
+    onChanged: () => void | Promise<void>
+  }) => (
     <div data-testid="cloud-device-section">
       {devices.map(device => (
-        <span key={device.device_id}>{device.device_id}</span>
+        <span key={device.device_id}>
+          {device.device_id} {device.name}
+        </span>
       ))}
+      <button type="button" onClick={() => void onChanged()}>
+        Complete device change
+      </button>
     </div>
   ),
 }))
@@ -230,6 +247,92 @@ describe('CloudWorkPage', () => {
       expect(navigateTo).toHaveBeenCalledExactlyOnceWith('/settings/about')
     } finally {
       workbenchMock.value.state.devices = originalDevices
+    }
+  })
+
+  test('renders before the workbench owner is ready and displays inventory as it arrives', () => {
+    const { state, refreshDevices } = workbenchMock.value
+    const devices = state.devices
+    refreshDevices.mockImplementation(() => {
+      throw new Error('Workbench owner has closed')
+    })
+    state.devices = []
+    try {
+      const view = render(<CloudWorkPage />)
+      expect(screen.getByTestId('cloud-work-devices-empty')).toBeVisible()
+      expect(screen.getByTestId('cloud-work-projects-empty')).toBeVisible()
+
+      state.devices = devices
+      view.rerender(<CloudWorkPage />)
+      expect(screen.getByTestId('cloud-device-section')).toHaveTextContent('cloud-device')
+      expect(screen.getByRole('button', { name: /Cloud Project/ })).toBeVisible()
+    } finally {
+      state.devices = devices
+      refreshDevices.mockReset().mockResolvedValue(undefined)
+    }
+  })
+
+  test('retries failed cloud device inventory without blocking registered computers', async () => {
+    const { state, cloudWorkStatus, refreshDevices } = workbenchMock.value
+    const initialDevices = state.devices
+    const initialCheck = cloudWorkStatus.deviceInventory
+    state.devices = []
+    cloudWorkStatus.deviceInventory = 'unavailable'
+    try {
+      const view = render(<CloudWorkPage />)
+      expect(screen.getByRole('alert')).toHaveTextContent('无法加载云端与远程设备')
+      expect(screen.queryByTestId('cloud-work-devices-empty')).not.toBeInTheDocument()
+      await screen.findByText('此账号暂无已注册的电脑。')
+
+      refreshDevices.mockImplementationOnce(async () => {
+        cloudWorkStatus.deviceInventory = 'syncing'
+        view.rerender(<CloudWorkPage />)
+      })
+      await userEvent.click(screen.getByTestId('cloud-work-devices-retry'))
+      expect(refreshDevices).toHaveBeenCalledExactlyOnceWith({ cloudOnly: true })
+      expect(getAllDevices).toHaveBeenCalledOnce()
+      expect(screen.getByText('正在加载云端与远程设备…')).toBeVisible()
+
+      state.devices = initialDevices
+      cloudWorkStatus.deviceInventory = 'available'
+      view.rerender(<CloudWorkPage />)
+      expect(screen.getByTestId('cloud-device-section')).toHaveTextContent('Cloud Box')
+      expect(screen.queryByTestId('cloud-work-devices-retry')).not.toBeInTheDocument()
+    } finally {
+      state.devices = initialDevices
+      cloudWorkStatus.deviceInventory = initialCheck
+    }
+  })
+
+  test('shows the updated device on return from connection settings after a device change', async () => {
+    const { state, refreshDevices } = workbenchMock.value
+    const initialDevices = state.devices
+    const cloudDevice = initialDevices[1]
+    const updatedDevice = { ...cloudDevice, name: 'Renamed Box' }
+    const tree = (settings: boolean) => (
+      <WorkbenchContext.Provider value={workbenchMock.value as unknown as WorkbenchContextValue}>
+        {settings ? <ConnectionsDeviceSettingsPage /> : <CloudWorkPage />}
+      </WorkbenchContext.Provider>
+    )
+    getAllDevices.mockResolvedValue([cloudDevice])
+    try {
+      const view = render(tree(false))
+      expect(screen.getByTestId('cloud-device-section')).toHaveTextContent('Cloud Box')
+      view.rerender(tree(true))
+      const completed = await screen.findByRole('button', { name: 'Complete device change' })
+      getAllDevices.mockResolvedValue([updatedDevice])
+      refreshDevices.mockImplementationOnce(async () => {
+        state.devices = [initialDevices[0], updatedDevice]
+      })
+      await userEvent.click(completed)
+      await waitFor(() =>
+        expect(screen.getByTestId('cloud-device-section')).toHaveTextContent('Renamed Box')
+      )
+      view.rerender(tree(false))
+      expect(screen.getByTestId('cloud-device-section')).toHaveTextContent('Renamed Box')
+      expect(refreshDevices).toHaveBeenCalledExactlyOnceWith({ cloudOnly: true })
+    } finally {
+      state.devices = initialDevices
     }
   })
 

@@ -214,8 +214,10 @@ export function createDesktopScenario(options) {
           assert.equal(before.threadId, stopped.pane.goal.threadId)
           if (continuing) {
             await existing.overloadTerminalGate.release()
-            if (action === 'resume')
-              await rpc('runtime.tasks.goal.set', { address, status: 'active' })
+            if (action === 'resume') {
+              const resumed = await rpc('runtime.tasks.goal.set', { address, status: 'active' })
+              assert.equal(resumed.goal.status, 'active', 'Explicit Goal resume did not activate')
+            }
             await waitForWorkbenchDebugState(
               control,
               snapshot =>
