@@ -38,15 +38,10 @@ import {
   getLevelAllLabelKey,
 } from '@/features/knowledge/knowledgeLevelSources'
 import type { LucideIcon } from 'lucide-react'
-
-interface KnowledgeSourceRow {
-  key: KnowledgeSourceKey
-  label: string
-  count: number | null
-  icon: LucideIcon
-  dividerBefore?: boolean
-}
-import { useAdvancedKnowledgeMode } from '@/features/knowledge/document/hooks/useAdvancedKnowledgeMode'
+import {
+  hasAdvancedKnowledgeBases,
+  useAdvancedKnowledgeMode,
+} from '@/features/knowledge/document/hooks/useAdvancedKnowledgeMode'
 import { toKnowledgeBase } from '@/features/knowledge/document/navigation'
 import { useKnowledgeCatalog } from '@/features/knowledge/useKnowledgeCatalog'
 import { DocumentFormatIcon } from '@/components/icons/DocumentFormatIcon'
@@ -74,6 +69,7 @@ import type {
   ExternalKnowledgeScope,
 } from '@/types/external-knowledge'
 import { cn } from '@/lib/utils'
+import { getRuntimeConfigSync } from '@/lib/runtime-config'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useDingTalkDocTrees } from './DingTalkDocContextSelector'
@@ -96,6 +92,20 @@ import {
   type KnowledgeSourceKey,
   useKnowledgePickerNavigation,
 } from './useKnowledgePickerNavigation'
+
+interface KnowledgeSourceRow {
+  key: KnowledgeSourceKey
+  label: string
+  count: number | null
+  icon: LucideIcon
+  dividerBefore?: boolean
+}
+
+type KnowledgeBaseRow = KnowledgeBase & {
+  spaceName?: string | null
+  knowledgeLevel?: string | null
+  organizationName?: string | null
+}
 
 export interface GroupedKnowledgeBases {
   personal: KnowledgeBase[]
@@ -637,6 +647,7 @@ export function KnowledgeSourcePicker({
     key => key === activeSource
   )
   const [category, setCategory] = useState<KnowledgeBaseCategory>('all')
+  const [accountWithCodeLibraries, setAccountWithCodeLibraries] = useState<number>()
   const [documentQuery, setDocumentQuery] = useState('')
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false)
   const pickerRef = useRef<HTMLDivElement>(null)
@@ -670,6 +681,17 @@ export function KnowledgeSourcePicker({
     },
     catalogEnabled ? catalogAccountId : undefined
   )
+  // Remember existing code libraries when the current filter excludes them.
+  const codeLibrariesInPage = hasAdvancedKnowledgeBases(catalog.page?.items ?? [])
+  useEffect(() => {
+    if (catalogAccountId !== undefined && codeLibrariesInPage) {
+      setAccountWithCodeLibraries(catalogAccountId)
+    }
+  }, [catalogAccountId, codeLibrariesInPage])
+  const showCodeCategory =
+    catalogEnabled &&
+    showAdvancedKnowledge &&
+    (getRuntimeConfigSync().enableCodeWiki || accountWithCodeLibraries === catalogAccountId)
   const boundIds = useMemo(
     () => new Set(boundKnowledgeBases.map(kb => kb.id)),
     [boundKnowledgeBases]
@@ -678,7 +700,12 @@ export function KnowledgeSourcePicker({
     () =>
       (catalog.page?.items ?? [])
         .filter(row => row.id !== excludeKnowledgeBaseId && !boundIds.has(row.id))
-        .map(row => ({ ...toKnowledgeBase(row), spaceName: row.namespace_display_name })),
+        .map(row => ({
+          ...toKnowledgeBase(row),
+          spaceName: row.namespace_display_name,
+          knowledgeLevel: row.knowledge_level,
+          organizationName: row.organization_name,
+        })),
     [catalog.page, excludeKnowledgeBaseId, boundIds]
   )
   const dingtalkTrees = useDingTalkDocTrees({ enabled: activeSource.startsWith('dingtalk') })
@@ -785,12 +812,11 @@ export function KnowledgeSourcePicker({
         icon: Database,
       },
       ...(levelSources
-        ? levelSources.map((source, index) => ({
+        ? levelSources.map(source => ({
             key: source.key as KnowledgeSourceKey,
             label: t(source.labelKey),
             count: null,
             icon: source.icon ?? Database,
-            dividerBefore: index === 0,
           }))
         : [
             {
@@ -816,9 +842,9 @@ export function KnowledgeSourcePicker({
       {
         key: 'dingtalk' as KnowledgeSourceKey,
         label: tChat('dingtalkDocs.tabTitle'),
-        count: 2,
+        count: null,
         icon: MessageSquareText,
-        dividerBefore: Boolean(levelSources),
+        dividerBefore: true,
       },
       ...browseableExternalSources.map(source => ({
         key: `external:${source.providerId}` as KnowledgeSourceKey,
@@ -1715,7 +1741,9 @@ export function KnowledgeSourcePicker({
           >
             {sourceRows.map(row => (
               <React.Fragment key={row.key}>
-                {row.dividerBefore && <div aria-hidden className="my-1 border-t border-border" />}
+                {row.dividerBefore && (
+                  <div role="separator" className="my-1 border-t border-border" />
+                )}
                 <Button
                   type="button"
                   variant="ghost"
@@ -1753,10 +1781,11 @@ export function KnowledgeSourcePicker({
         return (
           <React.Fragment key={row.key}>
             {row.dividerBefore && (
-              <div aria-hidden className="my-1 hidden border-t border-border lg:block" />
+              <div role="separator" className="my-1 hidden border-t border-border lg:block" />
             )}
             <button
               type="button"
+              aria-pressed={active}
               className={cn(
                 'flex min-h-11 items-center py-2 text-left',
                 'max-lg:w-auto max-lg:shrink-0 max-lg:justify-start max-lg:gap-2 max-lg:rounded-lg max-lg:border max-lg:border-border max-lg:px-3',
@@ -2082,7 +2111,7 @@ export function KnowledgeSourcePicker({
     <div ref={pickerRef} className="flex min-h-0 flex-1 flex-col">
       <div
         className={cn(
-          'shrink-0 border-b border-border',
+          'shrink-0 space-y-2 border-b border-border p-2',
           hasResponsiveDocumentView && 'hidden md:block'
         )}
       >
@@ -2091,14 +2120,15 @@ export function KnowledgeSourcePicker({
           placeholder={t(nativeSource ? 'document.navigation.search' : 'search_placeholder')}
           value={searchValue}
           onChange={event => onSearchValueChange(event.target.value)}
-          className="h-11 rounded-none border-0 text-sm lg:h-9"
+          className="h-11 text-sm lg:h-9"
           data-testid="context-selector-knowledge-search-input"
         />
-        {nativeSource && showAdvancedKnowledge && (
-          <div className="px-2 pb-2">
-            <KnowledgeBaseCategoryFilter value={category} onValueChange={setCategory} showCode />
-          </div>
-        )}
+        <KnowledgeBaseCategoryFilter
+          value={category}
+          onValueChange={setCategory}
+          showCode={showCodeCategory}
+          allLabel={t('document.knowledgeBase.categoryFilter.allTypes')}
+        />
       </div>
       <KnowledgeSourcePickerLayout
         hasDocumentView={hasResponsiveDocumentView}
@@ -2138,7 +2168,7 @@ function KnowledgeBaseRows({
   onOpen,
   onToggle,
 }: {
-  items: (KnowledgeBase & { spaceName?: string | null })[]
+  items: KnowledgeBaseRow[]
   query: string
   selectedContexts: ContextItem[]
   activeId?: number
@@ -2151,9 +2181,23 @@ function KnowledgeBaseRows({
     return <PickerEmpty label={t('picker.emptyKnowledgeBases')} />
   }
 
+  const levelSources = getKnowledgeLevelSources()
+  const levelLabels = new Map(levelSources?.map(source => [source.key, t(source.labelKey)]))
+  const personalSpaceLabel = t(
+    levelSources ? 'document.navigation.personalSpace' : 'picker.sources.personal'
+  )
+
   return (
     <div className="space-y-1 p-2">
       {visibleItems.map(item => {
+        const levelLabel = levelLabels.get(item.knowledgeLevel ?? '')
+        let subtitle =
+          levelLabel ??
+          item.spaceName ??
+          (item.namespace === 'default' ? personalSpaceLabel : item.namespace)
+        if (levelLabel && item.knowledgeLevel === 'organization' && item.organizationName) {
+          subtitle = `${levelLabel} · ${item.organizationName}`
+        }
         const existing = getKnowledgeContext(selectedContexts, item.id)
         const selectionState = !existing
           ? 'unchecked'
@@ -2181,10 +2225,11 @@ function KnowledgeBaseRows({
                   focusable={false}
                   className="text-sm font-medium text-text-primary"
                 />
-                <span className="block text-xs text-text-muted">
-                  {item.spaceName ??
-                    (item.namespace === 'default' ? t('picker.sources.personal') : item.namespace)}
-                </span>
+                <TruncatedText
+                  text={subtitle}
+                  focusable={false}
+                  className="text-xs text-text-muted"
+                />
               </span>
               <ChevronRight className="ml-auto h-4 w-4 shrink-0 text-text-muted lg:hidden" />
             </button>

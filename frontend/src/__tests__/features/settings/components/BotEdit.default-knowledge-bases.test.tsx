@@ -973,7 +973,9 @@ describe('BotEdit default knowledge bases', () => {
     expect(screen.queryByTestId('default-knowledge-base-option-101')).not.toBeInTheDocument()
     expect(screen.queryByTestId('default-knowledge-base-option-404')).not.toBeInTheDocument()
     expect(screen.queryByTestId('default-knowledge-base-option-202')).not.toBeInTheDocument()
-    expect(await screen.findByText('Company-wide security guidance')).toBeInTheDocument()
+    expect(screen.getByTestId('default-knowledge-base-option-303')).toHaveTextContent(
+      'Organization'
+    )
   })
 
   test('shows only current group and organization knowledge bases for group bots', async () => {
@@ -990,8 +992,12 @@ describe('BotEdit default knowledge bases', () => {
     expect(await screen.findByTestId('default-knowledge-base-option-202')).toBeInTheDocument()
     expect(screen.queryByTestId('default-knowledge-base-option-101')).not.toBeInTheDocument()
     expect(screen.queryByTestId('default-knowledge-base-option-404')).not.toBeInTheDocument()
-    expect(await screen.findByText('Ops guides')).toBeInTheDocument()
-    expect(await screen.findByText('Company-wide security guidance')).toBeInTheDocument()
+    expect(screen.getByTestId('default-knowledge-base-option-202')).toHaveTextContent(
+      'Group · Platform'
+    )
+    expect(screen.getByTestId('default-knowledge-base-option-303')).toHaveTextContent(
+      'Organization'
+    )
     expect(screen.queryByTestId('default-knowledge-base-option-505')).not.toBeInTheDocument()
     expect(screen.queryByText('Growth experiments')).not.toBeInTheDocument()
   })
@@ -1146,7 +1152,7 @@ describe('BotEdit default knowledge bases', () => {
     })
   })
 
-  test('renders popover-based selector with grouped metadata', async () => {
+  test('renders a library dialog with the current selection and level labels', async () => {
     await renderBotEdit()
 
     fireEvent.click(await screen.findByTestId('default-knowledge-base-trigger'))
@@ -1157,23 +1163,14 @@ describe('BotEdit default knowledge bases', () => {
     expect(screen.getByTestId('default-knowledge-base-search-input')).toBeInTheDocument()
 
     expect(await screen.findByTestId('default-knowledge-base-option-303')).toBeInTheDocument()
-    // The catalog list keeps the already-bound library visible but disabled.
     expect(screen.getAllByTestId(/^default-knowledge-base-option-/)).toHaveLength(5)
-    expect(screen.getByTestId('default-knowledge-base-option-101')).toHaveAttribute(
-      'aria-disabled',
-      'true'
+    expect(screen.getByTestId('default-knowledge-base-option-101')).toBeChecked()
+    expect(screen.getByTestId('default-knowledge-base-option-202')).toHaveTextContent(
+      'Group · Platform'
     )
-
-    expect(screen.getByText('Ops guides')).toBeInTheDocument()
-    expect(screen.getByText('Company-wide security guidance')).toBeInTheDocument()
-    expect(screen.getByText('Shared support answers')).toBeInTheDocument()
-    expect(screen.getAllByText('Group').length).toBeGreaterThan(0)
-    expect(screen.getByText('Organization')).toBeInTheDocument()
-    expect(screen.getByText('Shared')).toBeInTheDocument()
-    expect(screen.getByText('Platform')).toBeInTheDocument()
-    expect(screen.getByText('4 documents')).toBeInTheDocument()
-    expect(screen.getByText('6 documents')).toBeInTheDocument()
-    expect(screen.getAllByText(/Updated 2026-04-02/).length).toBeGreaterThan(0)
+    expect(screen.getByTestId('default-knowledge-base-option-303')).toHaveTextContent(
+      'Organization'
+    )
   })
 
   test('allows adding and removing multiple knowledge bases', async () => {
@@ -1185,6 +1182,7 @@ describe('BotEdit default knowledge bases', () => {
     fireEvent.change(searchInput, { target: { value: 'Runbooks' } })
 
     fireEvent.click(await screen.findByTestId('default-knowledge-base-option-202'))
+    fireEvent.click(screen.getByTestId('default-knowledge-base-done'))
 
     expect(screen.getByTestId('default-knowledge-base-chip-101')).toBeInTheDocument()
     expect(screen.getByTestId('default-knowledge-base-chip-202')).toBeInTheDocument()
@@ -1205,6 +1203,7 @@ describe('BotEdit default knowledge bases', () => {
     const searchInput = await screen.findByTestId('default-knowledge-base-search-input')
     fireEvent.change(searchInput, { target: { value: 'Runbooks' } })
     fireEvent.click(await screen.findByTestId('default-knowledge-base-option-202'))
+    fireEvent.click(screen.getByTestId('default-knowledge-base-done'))
 
     // A newly added binding is revalidated before the save is allowed.
     await waitFor(() => expect(screen.getByTestId('save-button')).toBeEnabled())

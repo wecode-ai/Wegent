@@ -17,6 +17,11 @@
   "documents_count": "{{count}} documents",
   "picker": {
     "selectContent": "Select content",
+    "selectDefaultKnowledgeBases": "Select default knowledge bases",
+    "allLevels": "All levels",
+    "levelLabel": "Level",
+    "defaultKnowledgeBaseCount_one": "{{count}} selected",
+    "defaultKnowledgeBaseCount_other": "{{count}} selected",
     "searchDocuments": "Search documents in this library",
     "alreadySelected": "Selected",
     "invalidBinding": "Unavailable in this scope",
@@ -255,6 +260,7 @@
       "categoryFilter": {
         "label": "Knowledge base category",
         "all": "All",
+        "allTypes": "All types",
         "document": "Document",
         "code": "Code",
         "emptyDocument": "No document knowledge bases",

@@ -3,10 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useEffect, useMemo, useState } from 'react'
-import {
-  getCompanyLevelSource,
-  getKnowledgeLevelSources,
-} from '@/features/knowledge/knowledgeLevelSources'
 
 import { knowledgeBaseApi } from '@/apis/knowledge-base'
 import { getKnowledgeCatalogPage, type KnowledgeCatalogRow } from '@/apis/knowledge'
@@ -25,6 +21,8 @@ export interface KnowledgeBaseOption {
   source: KnowledgeBaseOptionSource
   isShared: boolean
   kbType?: KnowledgeCatalogRow['kb_type']
+  knowledgeLevel?: KnowledgeCatalogRow['knowledge_level']
+  organizationName?: string | null
 }
 
 interface UseKnowledgeBaseOptionsResult {
@@ -65,6 +63,8 @@ export function toCatalogKnowledgeBaseOption(
     source: item.namespace_level,
     isShared: item.namespace_level === 'personal' && item.user_id !== userId,
     kbType: item.kb_type,
+    knowledgeLevel: item.knowledge_level,
+    organizationName: item.organization_name,
   }
 }
 
@@ -190,12 +190,7 @@ export function useKnowledgeBindingValidation(
             query: '',
             category: 'all',
             include_code: true,
-            level:
-              organizationOnly && getKnowledgeLevelSources()
-                ? getCompanyLevelSource()?.key
-                : undefined,
-            space_level:
-              organizationOnly && !getKnowledgeLevelSources() ? 'organization' : undefined,
+            space_level: organizationOnly ? 'organization' : undefined,
             binding_group: bindingGroup,
             candidate_ids: ids.slice(index, index + VALIDATION_PAGE_SIZE),
           },

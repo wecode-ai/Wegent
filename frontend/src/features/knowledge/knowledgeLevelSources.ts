@@ -1,3 +1,5 @@
+import type { LucideIcon } from 'lucide-react'
+
 /* Deployment-registered native level sources for knowledge pickers.
  *
  * The open-source pickers classify native libraries by space (personal, group,
@@ -36,13 +38,3 @@ export function getKnowledgeLevelSources(): KnowledgeLevelSource[] | null {
 export function getLevelAllLabelKey(): string | undefined {
   return levelSources?.length ? allLabelKey : undefined
 }
-
-/** The level that stands for company-wide libraries, when a deployment defines one. */
-export function getCompanyLevelSource(): KnowledgeLevelSource | undefined {
-  return (
-    levelSources?.find(
-      source => source.allowedBy.length === 1 && source.allowedBy[0] === 'organization'
-    ) ?? undefined
-  )
-}
-import type { LucideIcon } from 'lucide-react'
