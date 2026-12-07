@@ -467,7 +467,18 @@ export async function collectWindowsProcessIdentity(processId) {
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      `$ErrorActionPreference = 'Stop'; @(Get-Process -Id ${processId} -ErrorAction SilentlyContinue | Select-Object Id, ProcessName, @{Name='StartedAt'; Expression={$_.StartTime.ToUniversalTime().ToString('o')}}) | ConvertTo-Json -Compress`,
+      `$ErrorActionPreference = 'Stop'
+      $p = Get-Process -Id ${processId} -ErrorAction SilentlyContinue
+      if ($null -eq $p) { return }
+      try {
+        if ($p.HasExited) { return }
+        $name = $p.ProcessName
+        $created = $p.StartTime.ToUniversalTime().ToString('o')
+      } catch {
+        if ($p.HasExited) { return }
+        throw
+      }
+      @{Id=$p.Id; ProcessName=$name; StartedAt=$created} | ConvertTo-Json -Compress`,
     ],
     {
       encoding: 'utf8',
