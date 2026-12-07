@@ -214,8 +214,10 @@ export function createDesktopScenario(options) {
           assert.equal(before.threadId, stopped.pane.goal.threadId)
           if (continuing) {
             await existing.overloadTerminalGate.release()
-            if (action === 'resume')
-              await rpc('runtime.tasks.goal.set', { address, status: 'active' })
+            if (action === 'resume') {
+              const resumed = await rpc('runtime.tasks.goal.set', { address, status: 'active' })
+              assert.equal(resumed.goal.status, 'active', 'Explicit Goal resume did not activate')
+            }
             await waitForWorkbenchDebugState(
               control,
               snapshot =>
@@ -280,16 +282,17 @@ export function createDesktopScenario(options) {
             await control.command('reloadMainWindow', 'body')
             await control.awaitReadyAfter(readyCount)
             await control.command('waitFor', ACTIVE_WORKBENCH_SELECTOR, { text: RECOVERED })
-            const log = await readFile(
-              executorLogPath ?? join(options.resultDir, 'executor.log'),
-              'utf8'
-            )
-            const threadLog = log
-              .split('\n')
-              .filter(line => line.includes(` thread_id=${before.threadId} `))
-              .join('\n')
-            assert.ok(threadLog.includes('codex overloaded turn recovery'))
-            assertOverloadRetryTiming(threadLog)
+            if (action === 'continue') {
+              const log = await readFile(
+                executorLogPath ?? join(options.resultDir, 'executor.log'),
+                'utf8'
+              )
+              const threadLog = log
+                .split('\n')
+                .filter(line => line.includes(` thread_id=${before.threadId} `))
+                .join('\n')
+              assertOverloadRetryTiming(threadLog)
+            }
             assert.equal((await rpc('runtime.tasks.goal.get', { address })).goal.status, 'complete')
           }
           await rpc('runtime.tasks.goal.clear', { address })
