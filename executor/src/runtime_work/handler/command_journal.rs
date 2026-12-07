@@ -249,6 +249,7 @@ impl RuntimeCommand {
             ..Default::default()
         };
         self.turn.send_payload = None;
+        self.turn.claude_edit = None;
         self.turn.fork_thread_path = None;
         self.turn.initial_thread_goal = None;
     }
@@ -484,6 +485,7 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required with commandId"))?;
         let runtime = string_field(payload, "runtime").unwrap_or_else(|| "codex".to_owned());
         let turn = SpawnTurnRequest {
+            claude_edit: None,
             scoped_followup: None,
             platform_command: None,
             task_kind: None,
@@ -990,6 +992,17 @@ impl RuntimeWorkRpcHandler {
             }
             let task = &turn.local_task_id;
             let request = &turn.request;
+            if let Some(edit) = &command.turn.claude_edit {
+                let replacement = self
+                    .store
+                    .shell_turn_replacement(task, &edit.source_turn)
+                    .map_err(|error| {
+                        AppIpcError::new("runtime_storage_unavailable", error.to_string())
+                    })?;
+                if replacement.as_deref() != Some(request.subtask_id.as_str()) {
+                    return Ok(false);
+                }
+            }
             let Some(outcome) = self
                 .store
                 .portable_turn(task, &request.subtask_id)

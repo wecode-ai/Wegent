@@ -64,6 +64,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "executionRequest",
     "execution_request",
     "executorSession",
+    "lastShellRevisionTurnId",
     "providerInstanceId",
     "providerRevision",
     "protectedClaudeState",
@@ -1064,10 +1065,32 @@ struct MetadataSnapshot {
     revision: Option<String>,
 }
 
+fn log_incremental_task_write_error(error: io::Error) -> Option<()> {
+    eprintln!("[runtime-work-store] incremental task write failed: {error}");
+    None
+}
+
+pub(super) struct ShellTurnRevision<'a> {
+    pub(super) source_turn_id: &'a str,
+    pub(super) source_session_id: &'a str,
+    pub(super) replacement_turn_id: &'a str,
+    pub(super) replacement_session: Value,
+    pub(super) user: Value,
+    pub(super) reply: Value,
+    pub(super) presentation: Option<Value>,
+    pub(super) timestamp: i64,
+}
+
+struct RevisionInput<'a> {
+    source_turn_id: &'a str,
+    user: Value,
+}
+
 struct PendingTurnWrite<'a> {
     turn_id: &'a str,
     guard: &'a dyn Fn(&RuntimeTaskLink) -> bool,
     message: Option<Value>,
+    revision: Option<RevisionInput<'a>>,
     presentation: Option<Value>,
     terminal_status: Option<PortableTurnStatus>,
 }
@@ -1140,7 +1163,33 @@ struct IndexFileState {
     readable: bool,
 }
 
+pub(super) struct VisibleTranscriptPage {
+    pub task: RuntimeTaskLink,
+    pub total: usize,
+    pub range: std::ops::Range<usize>,
+    pub messages: Vec<Value>,
+    pub projections: Option<Vec<Value>>,
+    pub revision_sources: Vec<String>,
+}
+
 impl RuntimeWorkStore {
+    /// Read the revision-visible transcript and metadata from the same SQLite snapshot.
+    pub(super) fn visible_transcript_page(
+        &self,
+        task_id: &str,
+        revision_candidates: Option<&[String]>,
+        select_range: impl FnOnce(usize) -> std::ops::Range<usize>,
+    ) -> io::Result<Option<VisibleTranscriptPage>> {
+        let Some(sqlite) = &self.sqlite else {
+            return Ok(None);
+        };
+        sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work SQLite lock is poisoned"))?
+            .database
+            .visible_transcript_page(task_id, revision_candidates, select_range)
+    }
+
     pub(super) fn index_path(&self) -> &Path {
         &self.index_path
     }
@@ -1484,7 +1533,12 @@ impl RuntimeWorkStore {
             .history_tasks
             .recent_ids_after(&user, after)
             .take(limit)
-            .filter_map(|id| index.tasks.get(id).map(RuntimeTaskLink::context_search_summary))
+            .filter_map(|id| {
+                index
+                    .tasks
+                    .get(id)
+                    .map(RuntimeTaskLink::context_search_summary)
+            })
             .collect()
     }
 
@@ -2355,6 +2409,7 @@ impl RuntimeWorkStore {
                 turn_id,
                 guard: &|_| true,
                 message,
+                revision: None,
                 presentation,
                 terminal_status: None,
             },
@@ -2381,9 +2436,13 @@ impl RuntimeWorkStore {
             timestamp,
             terminal_status,
             |_| true,
+            |_| {},
         )
+        .unwrap_or_else(log_incremental_task_write_error)
     }
 
+    /// Commit the reply with its task metadata. The updater may run again after a generation conflict.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn record_shell_outcome_if(
         &self,
         task_id: &str,
@@ -2392,22 +2451,120 @@ impl RuntimeWorkStore {
         timestamp: i64,
         terminal_status: Option<PortableTurnStatus>,
         guard: impl Fn(&RuntimeTaskLink) -> bool,
-    ) -> Option<()> {
-        self.write_task_rows_incrementally(
+        mut update_metadata: impl FnMut(&mut RuntimeTaskLink),
+    ) -> io::Result<Option<()>> {
+        self.write_task_rows_incrementally_result(
             task_id,
             PendingTurnWrite {
                 turn_id,
                 guard: &guard,
                 message: Some(message),
+                revision: None,
                 presentation: None,
                 terminal_status,
             },
             |task| {
                 task.updated_at = timestamp;
+                update_metadata(task);
                 (false, None)
             },
             || (),
         )
+    }
+
+    pub(super) fn record_shell_turn_revision(
+        &self,
+        task_id: &str,
+        edit: ShellTurnRevision<'_>,
+    ) -> io::Result<Option<()>> {
+        let ShellTurnRevision {
+            source_turn_id,
+            source_session_id,
+            replacement_turn_id,
+            replacement_session,
+            user,
+            reply,
+            presentation,
+            timestamp,
+        } = edit;
+        if replacement_turn_id == source_turn_id
+            || replacement_session["runtimeTaskId"] != task_id
+            || replacement_session["agent"] != "ClaudeCode"
+            || replacement_session["sessionId"]
+                .as_str()
+                .is_none_or(|id| id == source_session_id)
+            || replacement_session["lastUserInput"]["turnId"] != replacement_turn_id
+            || user["turnId"] != replacement_turn_id
+            || user["role"] != "user"
+            || reply["turnId"] != replacement_turn_id
+            || reply["role"] != "assistant"
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Inconsistent Claude turn revision",
+            ));
+        }
+        self.write_task_rows_incrementally_result(
+            task_id,
+            PendingTurnWrite {
+                turn_id: replacement_turn_id,
+                guard: &|task| {
+                    let session = &task.runtime_handle["executorSession"];
+                    task.runtime == "claude_code"
+                        && session["runtimeTaskId"] == task_id
+                        && session["sessionId"] == source_session_id
+                        && session["lastUserInput"]["turnId"] == source_turn_id
+                },
+                message: Some(reply),
+                revision: Some(RevisionInput {
+                    source_turn_id,
+                    user,
+                }),
+                presentation,
+                terminal_status: Some(PortableTurnStatus::Completed),
+            },
+            |task| {
+                task.runtime_handle["executorSession"] = replacement_session.clone();
+                task.runtime_handle["lastTurnId"] = Value::String(replacement_turn_id.to_owned());
+                task.runtime_handle["lastShellRevisionTurnId"] =
+                    Value::String(replacement_turn_id.to_owned());
+                task.updated_at = timestamp;
+                (false, None)
+            },
+            || (),
+        )
+    }
+
+    pub(super) fn shell_turn_replacement(
+        &self,
+        task_id: &str,
+        source_turn_id: &str,
+    ) -> io::Result<Option<String>> {
+        let state = self
+            .sqlite
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Turn revisions require SQLite"))?
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work SQLite lock is poisoned"))?;
+        state
+            .database
+            .shell_turn_replacement(task_id, source_turn_id)
+    }
+
+    /// Resolve the revisions belonging to the same persisted snapshot as the messages.
+    pub(super) fn shell_revision_sources(&self, task: &RuntimeTaskLink) -> io::Result<Vec<String>> {
+        let Some(visible_through) = task.runtime_handle["lastShellRevisionTurnId"].as_str() else {
+            return Ok(Vec::new());
+        };
+        let state = self
+            .sqlite
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Turn revisions require SQLite"))?
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work SQLite lock is poisoned"))?;
+        state
+            .database
+            .shell_revision_sources(&task.local_task_id, visible_through)
     }
 
     pub(super) fn portable_turn(&self, task_id: &str, turn_id: &str) -> io::Result<Option<Value>> {
@@ -2506,6 +2663,7 @@ impl RuntimeWorkStore {
                 turn_id: "",
                 guard: &|_| true,
                 message: None,
+                revision: None,
                 presentation: None,
                 terminal_status: None,
             },
@@ -2517,11 +2675,25 @@ impl RuntimeWorkStore {
     fn write_task_rows_incrementally(
         &self,
         task_id: &str,
+        turn_write: PendingTurnWrite<'_>,
+        update: impl FnMut(&mut RuntimeTaskLink) -> (bool, Option<String>),
+        committed: impl FnOnce(),
+    ) -> Option<()> {
+        self.write_task_rows_incrementally_result(task_id, turn_write, update, committed)
+            .unwrap_or_else(log_incremental_task_write_error)
+    }
+
+    fn write_task_rows_incrementally_result(
+        &self,
+        task_id: &str,
         mut turn_write: PendingTurnWrite<'_>,
         mut update: impl FnMut(&mut RuntimeTaskLink) -> (bool, Option<String>),
         committed: impl FnOnce(),
-    ) -> Option<()> {
+    ) -> io::Result<Option<()>> {
         let Some(sqlite) = self.sqlite.as_ref() else {
+            if turn_write.revision.is_some() {
+                return Err(io::Error::other("Turn revisions require SQLite"));
+            }
             let PendingTurnWrite {
                 guard,
                 message,
@@ -2529,7 +2701,7 @@ impl RuntimeWorkStore {
                 ..
             } = turn_write;
             let accepted = std::cell::Cell::new(false);
-            return self.update_task_with_persistence(task_id, |task| {
+            return Ok(self.update_task_with_persistence(task_id, |task| {
                 if !guard(task) {
                     return;
                 }
@@ -2560,18 +2732,17 @@ impl RuntimeWorkStore {
                         message,
                     );
                 }
-            }, true, |_| { if accepted.get() { committed(); } }).filter(|_| accepted.get());
+            }, true, |_| { if accepted.get() { committed(); } }).filter(|_| accepted.get()));
         };
         if turn_write
             .message
             .as_ref()
             .is_some_and(|message| message["id"].as_str().is_none())
         {
-            eprintln!("[runtime-work-store] shell message requires a stable id");
-            return None;
+            return Err(io::Error::other("shell message requires a stable id"));
         }
         let mut committed = Some(committed);
-        for attempt in 1..=3 {
+        for _ in 0..2 {
             match self.try_write_task_rows_incrementally(
                 sqlite,
                 task_id,
@@ -2579,15 +2750,17 @@ impl RuntimeWorkStore {
                 &mut update,
                 &mut committed,
             ) {
-                Ok(result) => return result,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock && attempt < 3 => continue,
-                Err(error) => {
-                    eprintln!("[runtime-work-store] incremental task write failed: {error}");
-                    return None;
-                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                outcome => return outcome,
             }
         }
-        None
+        self.try_write_task_rows_incrementally(
+            sqlite,
+            task_id,
+            &mut turn_write,
+            &mut update,
+            &mut committed,
+        )
     }
 
     fn try_write_task_rows_incrementally(
@@ -2602,6 +2775,7 @@ impl RuntimeWorkStore {
             turn_id,
             guard,
             message,
+            revision,
             presentation,
             terminal_status,
         } = turn_write;
@@ -2679,6 +2853,10 @@ impl RuntimeWorkStore {
                         &metadata,
                         sqlite::IncrementalWrite {
                             turn,
+                            revision: revision.as_ref().map(|revision| sqlite::TurnRevision {
+                                source_turn_id: revision.source_turn_id,
+                                user: &revision.user,
+                            }),
                             presentation: presentation
                                 .as_ref()
                                 .map(|value| (value, presentation_count)),
@@ -2696,12 +2874,13 @@ impl RuntimeWorkStore {
             Ok(Some(presentation_index)) => {
                 // The thread tag owns its transient completed cache.
                 if let Some(completed) = completed_transcript.filter(|_| {
-                    next.runtime_handle.get("completedTranscriptThreadId")
-                        == task.runtime_handle.get("completedTranscriptThreadId")
+                    revision.is_none()
+                        && next.runtime_handle.get("completedTranscriptThreadId")
+                            == task.runtime_handle.get("completedTranscriptThreadId")
                 }) {
                     next.runtime_handle["completedTranscriptMessages"] = completed;
                 }
-                if let Some(snapshot) = native_snapshot {
+                if let Some(snapshot) = native_snapshot.filter(|_| revision.is_none()) {
                     next.runtime_handle["transcriptSnapshotMessages"] = snapshot;
                 }
                 if let Some(presentations) = presentations {
@@ -2717,6 +2896,12 @@ impl RuntimeWorkStore {
                 }
                 if let Some(messages) = messages.filter(|_| !clear_messages) {
                     next.runtime_handle["messages"] = messages;
+                }
+                if let Some(revision) = revision.take() {
+                    super::runtime_handle_messages::append_runtime_handle_message(
+                        &mut next.runtime_handle,
+                        revision.user,
+                    );
                 }
                 if let Some(message) = message.take() {
                     super::runtime_handle_messages::append_runtime_handle_message(
@@ -2750,6 +2935,9 @@ impl RuntimeWorkStore {
                     task.runtime_handle["messages"] = messages;
                 }
                 result?;
+                if revision.is_some() {
+                    return Ok(None);
+                }
                 if let Some(committed) = committed.take() {
                     committed();
                 }

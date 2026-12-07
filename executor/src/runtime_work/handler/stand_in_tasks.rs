@@ -136,12 +136,16 @@ pub(super) fn supports_ordinary_followup_runtime(link: &RuntimeTaskLink) -> bool
         && request["enable_tools"] != false
         && ["runtime_permission_profile", "runtimePermissionProfile"]
             .into_iter()
-            .all(|key| request.get(key).is_none_or(|profile| {
-                profile == CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
-            }))
+            .all(|key| {
+                request
+                    .get(key)
+                    .is_none_or(|profile| profile == CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE)
+            })
         && request.get("standInSourceBindings").is_none()
         && delegation["sourceMessageId"].is_null()
-        && delegation["readSources"].as_array().is_none_or(Vec::is_empty)
+        && delegation["readSources"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
 }
 
 fn stand_in_orchestration_snapshot(link: &RuntimeTaskLink) -> RuntimeTaskLink {
@@ -1232,6 +1236,7 @@ mod tests {
             let mut request = execution_request(payload).unwrap();
             apply_runtime_payload_metadata(&mut request, payload);
             SpawnTurnRequest {
+                claude_edit: None,
                 scoped_followup: None,
                 platform_command: None,
                 task_kind: None,
@@ -1581,7 +1586,10 @@ mod operation_tests {
 
             if is_claude_runtime(runtime) {
                 for (key, value) in [
-                    ("standInDelegation", json!({"readSources":[{"kind":"connection"}]})),
+                    (
+                        "standInDelegation",
+                        json!({"readSources":[{"kind":"connection"}]}),
+                    ),
                     ("enable_tools", json!(false)),
                     ("runtimePermissionProfile", json!("read-only")),
                 ] {

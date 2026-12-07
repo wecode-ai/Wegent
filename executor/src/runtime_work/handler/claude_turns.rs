@@ -9,6 +9,7 @@ use std::{
 };
 
 use serde_json::{json, Value};
+use wegent_execution_contracts::ClaudeJournalObservation;
 
 use crate::{
     agents::request_backend_url,
@@ -23,6 +24,8 @@ pub(super) use protected_launch::{
 };
 
 mod approvals;
+mod edit;
+pub(super) use edit::ClaudeEditIntent;
 mod hosted_commands;
 mod protected_launch;
 mod protected_state;
@@ -70,9 +73,17 @@ pub(super) struct ShellRuntimeEventSink {
     permission_revision: Option<uuid::Uuid>,
 }
 
+pub(super) struct ClaudeTurnSession {
+    session: Value,
+    protected: bool,
+}
+
 #[derive(Default)]
 pub(super) struct TurnTranscript {
     blocks: BTreeMap<String, Value>,
+    native_session: Option<String>,
+    native_journal: Option<ClaudeJournalObservation>,
+    native_launch: Option<String>,
     closed: bool,
 }
 
@@ -160,6 +171,32 @@ impl ShellRuntimeEventSink {
 
 impl EventSink for ShellRuntimeEventSink {
     type SendFuture = Ready<Result<(), String>>;
+
+    fn native_session_observed(&self, id: &str) {
+        if uuid::Uuid::parse_str(id).is_ok() {
+            if let Ok(mut transcript) = self.transcript.lock() {
+                transcript.native_session = Some(id.to_owned());
+            }
+        }
+    }
+
+    fn claude_session_started(&self, id: &str) {
+        if uuid::Uuid::parse_str(id).is_ok() {
+            if let Ok(mut transcript) = self.transcript.lock() {
+                if !transcript.closed {
+                    transcript.native_launch = Some(id.to_owned());
+                }
+            }
+        }
+    }
+
+    fn claude_journal_observed(&self, observation: ClaudeJournalObservation) {
+        if let Ok(mut transcript) = self.transcript.lock() {
+            if !transcript.closed {
+                transcript.native_journal = Some(observation);
+            }
+        }
+    }
 
     fn send(&self, event: EventEnvelope) -> Self::SendFuture {
         let active = self
@@ -279,6 +316,48 @@ impl RuntimeWorkRpcHandler {
         );
     }
 
+    fn bind_owned_claude_session(
+        &self,
+        task_id: &str,
+        request: &mut ExecutionRequest,
+    ) -> Result<(), String> {
+        request.bound_claude_session_id = None;
+        request.bound_claude_journal_project = None;
+        if request.new_session || request.stand_in_task_permissions.is_some() {
+            return Ok(());
+        }
+        let selected = self.store.read_task(task_id, |link| {
+            let session = &link.runtime_handle["executorSession"];
+            if !is_claude_runtime(&link.runtime)
+                || link.has_platform_history()
+                || session["runtimeTaskId"] != task_id
+            {
+                return Ok(None);
+            }
+            if super::personal_pipeline::is_pipeline_turn(request) {
+                return if super::personal_pipeline::current_pipeline_stage(link, request) {
+                    Ok(None)
+                } else {
+                    Err("The execution request does not belong to the current team stage")
+                };
+            }
+            if request.task_id != task_id
+                || wegent_native_home::instance_home::request_home(request).is_some()
+            {
+                return Err("The execution request does not match the saved Claude conversation");
+            }
+            crate::agent_session::claude_session_for_bound_bot(request, session)
+                .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+                .map(|id| Some((id, string_field(session, "journalProject"))))
+                .ok_or("The execution tool does not match the saved Claude conversation")
+        });
+        if let Some((id, project)) = selected.transpose()?.flatten() {
+            request.bound_claude_session_id = Some(id);
+            request.bound_claude_journal_project = project;
+        }
+        Ok(())
+    }
+
     pub(super) fn prepare_claude_shell(
         &self,
         local_task_id: String,
@@ -287,6 +366,7 @@ impl RuntimeWorkRpcHandler {
         requires_task_link: bool,
         permission_revision: Option<uuid::Uuid>,
         delivered_policy: Option<Value>,
+        edit: Option<ClaudeEditIntent>,
     ) -> Option<PreparedShell<'_>> {
         let owner = ReservationOwner::from_request(&request);
         let protected = request.stand_in_task_permissions.is_some();
@@ -298,21 +378,22 @@ impl RuntimeWorkRpcHandler {
             snapshot["ghostVersion"] = Value::Null;
         }
         request.agent_home_runtime_task_id = Some(local_task_id.clone());
-        let backend_connection = if protected && super::automatic_turns::is_automatic_input(&request) {
-            self.validate_saved_task_grant_account(&local_task_id, &request)
-        } else if protected && request.extra.contains_key("standInSchedule") {
-            self.validate_saved_task_grant_account(&local_task_id, &request)
-                .and_then(|connection| {
-                    connection.map(Some).ok_or_else(|| {
-                        AppIpcError::new(
-                            "permission_denied",
-                            "The protected model requires its original backend account",
-                        )
+        let backend_connection =
+            if protected && super::automatic_turns::is_automatic_input(&request) {
+                self.validate_saved_task_grant_account(&local_task_id, &request)
+            } else if protected && request.extra.contains_key("standInSchedule") {
+                self.validate_saved_task_grant_account(&local_task_id, &request)
+                    .and_then(|connection| {
+                        connection.map(Some).ok_or_else(|| {
+                            AppIpcError::new(
+                                "permission_denied",
+                                "The protected model requires its original backend account",
+                            )
+                        })
                     })
-                })
-        } else {
-            self.backend_connection_snapshot()
-        };
+            } else {
+                self.backend_connection_snapshot()
+            };
         let backend_connection = match backend_connection {
             Ok(connection) => connection,
             Err(error) => {
@@ -415,7 +496,8 @@ impl RuntimeWorkRpcHandler {
                         return;
                     }
                     let mut authorization = if protected {
-                        handler.automatic_input_admission(&local_task_id, &request)
+                        handler
+                            .automatic_input_admission(&local_task_id, &request)
                             .map(|admit| admit())
                             .transpose()
                             .map(|_| ())
@@ -480,10 +562,34 @@ impl RuntimeWorkRpcHandler {
                     {
                         authorization = Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned());
                     }
+                    authorization = authorization.and_then(|()| {
+                        handler.bind_owned_claude_session(&local_task_id, &mut request)
+                    });
+                    if authorization.is_ok()
+                        && !protected
+                        && request.task_id == local_task_id
+                        && !request.extra.contains_key("interactive_form_answer")
+                        && !super::personal_pipeline::is_pipeline_turn(&request)
+                        && wegent_native_home::instance_home::request_home(&request).is_none()
+                        && (request.new_session || request.bound_claude_session_id.is_some())
+                    {
+                        request.claude_input_id = Some(uuid::Uuid::new_v4().to_string());
+                    }
+
+                    if let Some(intent) = &edit {
+                        authorization = authorization.and_then(|()| {
+                            handler.prepare_claude_edit_request(
+                                &local_task_id,
+                                &mut request,
+                                intent,
+                            )
+                        });
+                    }
                     let native_session = (!protected)
                         .then(|| crate::agent_session::resumed_session_id(&request))
                         .flatten();
-                    if !protected
+                    if edit.is_none()
+                        && !protected
                         && authorization.is_ok()
                         && handler
                             .deliver_portable_shell_input(
@@ -495,6 +601,7 @@ impl RuntimeWorkRpcHandler {
                     {
                         authorization = Err("Could not record Claude input provenance".to_owned());
                     }
+                    let authorized = authorization.is_ok();
                     let mut protected_session = None;
                     let outcome = match authorization {
                         Err(message) if message == CODEX_APP_SERVER_TURN_CANCELLED => {
@@ -513,11 +620,22 @@ impl RuntimeWorkRpcHandler {
                                     result.outcome
                                 }
                                 Err(message) if message == CODEX_APP_SERVER_TURN_CANCELLED => {
-                                    ExecutionOutcome::Cancelled { message: "cancelled".into() }
+                                    ExecutionOutcome::Cancelled {
+                                        message: "cancelled".into(),
+                                    }
                                 }
-                                Err(message) if message == crate::agents::AUTOMATIC_INPUT_WAITING_FOR_HUMAN => {
-                                    if handler.defer_automatic_input(&local_task_id, &request, execution_id)
-                                        .await.is_ok_and(|deferred| deferred)
+                                Err(message)
+                                    if message
+                                        == crate::agents::AUTOMATIC_INPUT_WAITING_FOR_HUMAN =>
+                                {
+                                    if handler
+                                        .defer_automatic_input(
+                                            &local_task_id,
+                                            &request,
+                                            execution_id,
+                                        )
+                                        .await
+                                        .is_ok_and(|deferred| deferred)
                                     {
                                         completion.transfer();
                                         return;
@@ -548,6 +666,25 @@ impl RuntimeWorkRpcHandler {
                         }
                     };
                     drop(model_proxy);
+                    if let Some(edit) = edit {
+                        let committed = handler
+                            .finish_claude_edit(
+                                &sink,
+                                &builder,
+                                edit,
+                                &request,
+                                outcome,
+                                &completion,
+                            )
+                            .await;
+                        if let Some(hooks) = lifecycle.as_mut() {
+                            hooks.finish(if committed { "done" } else { "failed" });
+                        }
+                        if let Some(restore_startup) = restore_startup.as_ref() {
+                            restore_startup.finish();
+                        }
+                        return;
+                    }
                     if matches!(
                         outcome,
                         ExecutionOutcome::Completed { .. }
@@ -561,12 +698,32 @@ impl RuntimeWorkRpcHandler {
                         handler.event_goal_admission_failed(&local_task_id, &request);
                     }
 
+                    let observed = sink
+                        .transcript
+                        .lock()
+                        .ok()
+                        .and_then(|state| state.native_session.clone());
+                    let session_ready = matches!(
+                        &outcome,
+                        ExecutionOutcome::Completed { .. }
+                            | ExecutionOutcome::WaitingForUserInput { .. }
+                    );
                     let session = if protected {
                         protected_session
                             .as_ref()
                             .map(|id| json!({"agent":"ClaudeCode","sessionId":id}))
+                    } else if !authorized {
+                        // A rejected input must not change the session or its portable lineage.
+                        None
+                    } else if let Some(bound) = request.bound_claude_session_id.as_deref() {
+                        // A failed attempt cannot replace the saved binding with a stale marker.
+                        session_ready
+                            .then(|| crate::agent_session::observed_claude_session(&request, bound))
                     } else {
-                        crate::agent_session::saved_executor_session(&request)
+                        observed
+                            .as_deref()
+                            .map(|id| crate::agent_session::observed_claude_session(&request, id))
+                            .or_else(|| crate::agent_session::saved_executor_session(&request))
                     };
                     if let Some(hooks) = lifecycle.as_mut() {
                         if let Some(session_id) = session
@@ -575,7 +732,6 @@ impl RuntimeWorkRpcHandler {
                         {
                             hooks.started(&session_id, &request.subtask_id);
                         }
-                        hooks.finish(super::hooks::lifecycle_status(&outcome));
                     }
                     let actual_session = session
                         .as_ref()
@@ -598,35 +754,56 @@ impl RuntimeWorkRpcHandler {
                             None,
                         );
                     }
-                    if let Some(session) = session {
-                        handler.with_current_local_task_execution(
-                            &local_task_id,
-                            execution_id,
-                            || {
-                                handler.store.update_task_metadata(&local_task_id, |link| {
-                                    if !super::personal_pipeline::current_pipeline_stage(
-                                        link, &request,
-                                    ) {
-                                        return;
-                                    }
-                                    if let Some(id) = protected_session.as_ref() {
-                                        link.runtime_handle
-                                            [protected_launch::PROTECTED_CLAUDE_SESSION] =
-                                            json!(id);
-                                    }
-                                    super::personal_pipeline::update_claude_stage_session(
-                                        link,
-                                        &request,
-                                        session.clone(),
-                                    );
-                                });
-                            },
-                        );
-                    }
+                    let claude_session = session.map(|mut session| {
+                        if !protected
+                            && request.task_id == local_task_id
+                            && (request.bound_claude_session_id.is_some()
+                                || (request.new_session && observed.is_some()))
+                            && session_ready
+                            && !super::personal_pipeline::is_pipeline_turn(&request)
+                            && wegent_native_home::instance_home::request_home(&request).is_none()
+                        {
+                            session["runtimeTaskId"] = json!(local_task_id);
+                            let journal = sink
+                                .transcript
+                                .lock()
+                                .ok()
+                                .and_then(|mut transcript| transcript.native_journal.take())
+                                .filter(|journal| session["sessionId"] == journal.session_id);
+                            if let Some(journal) = journal {
+                                session["journalProject"] = json!(journal.project);
+                                if let Some(input) = journal.input {
+                                    session["lastUserInput"] = json!({
+                                        "turnId":request.subtask_id,
+                                        "userId":input.user_id,
+                                        "parentId":input.parent_id,
+                                        "userOffset":input.user_offset,
+                                        "journalEnd":input.journal_end,
+                                    });
+                                }
+                            } else if let Some(project) =
+                                request.bound_claude_journal_project.as_deref()
+                            {
+                                session["journalProject"] = json!(project);
+                            }
+                        }
+                        ClaudeTurnSession { session, protected }
+                    });
                     let blocks = sink.finish_transcript();
-                    handler
-                        .finish_shell_outcome(&sink, &builder, outcome, blocks, &completion)
+                    let hook_status = super::hooks::lifecycle_status(&outcome);
+                    let settled = handler
+                        .finish_shell_outcome(
+                            &sink,
+                            &builder,
+                            outcome,
+                            blocks,
+                            &completion,
+                            claude_session,
+                        )
                         .await;
+                    if let Some(hooks) = lifecycle.as_mut() {
+                        hooks.finish(if settled { hook_status } else { "failed" });
+                    }
                     if let Some(restore_startup) = restore_startup.as_ref() {
                         restore_startup.finish();
                     }
@@ -642,11 +819,12 @@ impl RuntimeWorkRpcHandler {
         outcome: ExecutionOutcome,
         blocks: Vec<Value>,
         completion: &ScheduledTurnGuard,
-    ) {
+        claude_session: Option<ClaudeTurnSession>,
+    ) -> bool {
         let id = &sink.local_task_id;
         let request = &sink.request;
         let Some(settlement) = TurnSettlement::from_outcome(Ok(&outcome)) else {
-            return;
+            return false;
         };
         let timestamp = now_ms();
         let mut message = settlement.assistant_message(id, request, blocks, timestamp);
@@ -661,6 +839,11 @@ impl RuntimeWorkRpcHandler {
             ExecutionOutcome::Cancelled { .. } => Some(PortableTurnStatus::Cancelled),
             _ => None,
         };
+        let native_launch = sink
+            .transcript
+            .lock()
+            .ok()
+            .and_then(|mut transcript| transcript.native_launch.take());
         let recorded = self.with_current_local_task_execution(id, sink.execution_id, || {
             self.store.record_shell_outcome_if(
                 id,
@@ -669,14 +852,60 @@ impl RuntimeWorkRpcHandler {
                 timestamp,
                 terminal_status,
                 |link| super::personal_pipeline::current_pipeline_stage(link, request),
+                |link| {
+                    if let Some(launched) = native_launch.as_deref() {
+                        let previous = &mut link.runtime_handle["executorSession"];
+                        if previous["runtimeTaskId"] == id.as_str()
+                            && previous["sessionId"] == launched
+                        {
+                            if let Some(snapshot) = previous.as_object_mut() {
+                                snapshot.remove("lastUserInput");
+                            }
+                        }
+                    }
+                    if let Some(binding) = &claude_session {
+                        if binding.protected {
+                            link.runtime_handle[protected_launch::PROTECTED_CLAUDE_SESSION] =
+                                binding.session["sessionId"].clone();
+                        }
+                        super::personal_pipeline::update_claude_stage_session(
+                            link,
+                            request,
+                            binding.session.clone(),
+                        );
+                    }
+                },
             )
         });
-        let Some(recorded) = recorded else {
-            return;
+        let recorded = match recorded {
+            None => return false,
+            Some(Ok(recorded)) => recorded,
+            Some(Err(error)) => {
+                log_executor_event(
+                    "native conversation outcome could not be saved",
+                    &[("task_id", id.clone()), ("error", error.to_string())],
+                );
+                let message =
+                    "The reply could not be saved. Review the conversation before retrying.";
+                let failure = wegent_protocol::chat_errors::error_info(None, Some(message));
+                let _ = sink
+                    .send(builder.envelope(
+                        "response.failed",
+                        json!({
+                            "error":{"message":message,"code":failure["code"]},
+                            "error_info":failure,
+                        }),
+                    ))
+                    .await;
+                self.finish_local_shell_task(id, sink.execution_id, "failed");
+                return false;
+            }
         };
-        if recorded.is_none() && (sink.requires_task_link || sink.runtime == "acp") {
+        if recorded.is_none()
+            && (sink.requires_task_link || sink.runtime == "acp" || claude_session.is_some())
+        {
             self.finish_local_task_execution(id, sink.execution_id);
-            return;
+            return false;
         }
         if recorded.is_some()
             && matches!(&outcome, ExecutionOutcome::Completed {content} if !content.trim().is_empty())
@@ -691,7 +920,7 @@ impl RuntimeWorkRpcHandler {
                     .await;
             }
             self.finish_local_task_execution(id, sink.execution_id);
-            return;
+            return true;
         }
         if sink.runtime == "claude_code"
             && matches!(outcome, ExecutionOutcome::Completed { .. })
@@ -718,6 +947,7 @@ impl RuntimeWorkRpcHandler {
         if settled {
             settlement.deliver(self, id, request);
         }
+        settled
     }
 
     fn emit_claude_runtime_event(

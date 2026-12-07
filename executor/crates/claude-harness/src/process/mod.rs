@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     env, fs,
     future::Future,
     io::Write,
@@ -47,6 +47,7 @@ use wegent_subprocess::{decode_output, run_prepared_command, GroupedChild};
 pub use wegent_subprocess::{hide_windows_console, spawn_program_parts};
 
 mod claude_resume;
+mod journal;
 mod manager;
 mod protected_claude;
 pub use manager::ManagerOperations;
@@ -62,6 +63,17 @@ const DEFAULT_STREAM_REASONING_CHUNK_CHARS: usize = 4_096;
 const MAX_DEFERRED_MCP_RETRIES: usize = 2;
 const MAX_API_ERROR_RETRIES: usize = 3;
 const STDERR_PREVIEW_MAX_CHARS: usize = 500;
+
+fn valid_native_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
 
 #[derive(Clone, Default)]
 struct NoopEventSink;
@@ -242,6 +254,9 @@ impl AgentEngine for StreamProcessEngine {
         let client_version = self.client_version;
         let manager = self.manager.clone();
         Box::pin(async move {
+            if request.claude_edit.is_some() {
+                return invalid_claude_edit();
+            }
             let runner = FollowUpCommandRunner::<NoopEventSink>::Silent {
                 environment: Arc::clone(&environment),
             };
@@ -260,7 +275,7 @@ impl AgentEngine for StreamProcessEngine {
                 claude_resume::run(&request, spec, timeout_seconds, &runner).await;
             match outcome {
                 CommandOutcome::Success { stdout } => {
-                    let summary = collect_claude_stream_summary(&stdout);
+                    let summary = claude_launch_summary(&request, &stdout, None);
                     if let Some(session_id) = &summary.session_id {
                         agent_session::save_session_id(&request, session_id);
                     }
@@ -294,8 +309,8 @@ impl AgentEngine for StreamProcessEngine {
                     let stderr_text = decode_output(stderr.clone().into_bytes());
                     let stdout_text = decode_output(stdout.clone().into_bytes());
                     if is_stale_claude_session_failure(&stderr_text, &stdout_text) {
-                        if wegent_native_home::instance_home::request_home(&request).is_some() {
-                            return isolated_session_restore_failure();
+                        if let Some(failure) = claude_session_restore_failure(&request) {
+                            return failure;
                         }
                         agent_session::delete_saved_session_files(&request);
                         let retry_spec = claude_spec_without_resume(&spec);
@@ -303,7 +318,7 @@ impl AgentEngine for StreamProcessEngine {
                             .await
                         {
                             CommandOutcome::Success { stdout } => {
-                                let summary = collect_claude_stream_summary(&stdout);
+                                let summary = claude_launch_summary(&request, &stdout, None);
                                 if let Some(session_id) = &summary.session_id {
                                     agent_session::save_session_id(&request, session_id);
                                 }
@@ -343,6 +358,9 @@ impl AgentEngine for StreamProcessEngine {
         let client_version = self.client_version;
         let manager = self.manager.clone();
         Box::pin(async move {
+            if manager.is_some() && request.claude_edit.is_some() {
+                return invalid_claude_edit();
+            }
             let runner = FollowUpCommandRunner::Streaming {
                 environment: Arc::clone(&environment),
                 sink: sink.clone(),
@@ -362,14 +380,24 @@ impl AgentEngine for StreamProcessEngine {
                 )
                 .await;
             }
-            let (spec, outcome) =
-                claude_resume::run(&request, spec, timeout_seconds, &runner).await;
+            let journal = journal::TurnJournal::before_launch(&spec, &request).await;
+            let (spec, outcome) = if request.claude_edit.is_some() {
+                let Some(launch) = claude_resume::edit_launch_spec(&spec, &request).await else {
+                    return invalid_claude_edit();
+                };
+                // The one-shot fork flags must never reach retries or tool-result resumes.
+                (spec, runner.run(launch, timeout_seconds).await)
+            } else {
+                claude_resume::run(&request, spec, timeout_seconds, &runner).await
+            };
             match outcome {
                 CommandOutcome::Success { stdout } => {
-                    let summary = collect_claude_stream_summary(&stdout);
-                    if let Some(session_id) = &summary.session_id {
+                    let summary = claude_launch_summary(&request, &stdout, None);
+                    if let Some(session_id) = summary.session_id.as_ref().filter(|_| request.claude_edit.is_none()) {
                         agent_session::save_session_id(&request, session_id);
+                        sink.native_session_observed(session_id);
                     }
+                    record_native_journal(journal, &request, &summary, &sink).await;
                     let follow_up_runner = FollowUpCommandRunner::Streaming {
                         environment: Arc::clone(&environment),
                         sink,
@@ -404,8 +432,8 @@ impl AgentEngine for StreamProcessEngine {
                     let stderr_text = decode_output(stderr.clone().into_bytes());
                     let stdout_text = decode_output(stdout.clone().into_bytes());
                     if is_stale_claude_session_failure(&stderr_text, &stdout_text) {
-                        if wegent_native_home::instance_home::request_home(&request).is_some() {
-                            return isolated_session_restore_failure();
+                        if let Some(failure) = claude_session_restore_failure(&request) {
+                            return failure;
                         }
                         agent_session::delete_saved_session_files(&request);
                         let retry_spec = claude_spec_without_resume(&spec);
@@ -419,9 +447,10 @@ impl AgentEngine for StreamProcessEngine {
                         };
                         match runner.run(retry_spec, timeout_seconds).await {
                             CommandOutcome::Success { stdout } => {
-                                let summary = collect_claude_stream_summary(&stdout);
+                                let summary = claude_launch_summary(&request, &stdout, None);
                                 if let Some(session_id) = &summary.session_id {
                                     agent_session::save_session_id(&request, session_id);
+                                    sink.native_session_observed(session_id);
                                 }
                                 let summary = handle_retryable_api_errors(
                                     spec.clone(),
@@ -465,6 +494,40 @@ impl AgentEngine for StreamProcessEngine {
     }
 }
 
+fn invalid_claude_edit() -> ExecutionOutcome {
+    ExecutionOutcome::Failed {
+        message: "The original Claude turn could not be verified for editing.".into(),
+    }
+}
+
+async fn record_native_journal(
+    journal: Option<journal::TurnJournal>,
+    request: &ExecutionRequest,
+    summary: &crate::stream::ClaudeStreamSummary,
+    sink: &impl EventSink,
+) {
+    let (Some(journal), Some(session)) = (journal, summary.session_id.clone()) else {
+        return;
+    };
+    if summary.retryable_api_error || !matches!(
+        &summary.outcome,
+        ExecutionOutcome::Completed { .. } | ExecutionOutcome::WaitingForUserInput { .. }
+    ) {
+        return;
+    }
+    let user = request.claude_input_id.as_ref().filter(|id| {
+        summary.user_message_id.as_ref() == Some(*id)
+            && summary.deferred_tool_use.is_none()
+            && matches!(&summary.outcome, ExecutionOutcome::Completed { .. })
+    }).cloned();
+    let memory = summary.auto_memory_path.as_ref().map(PathBuf::from);
+    let observation =
+        tokio::task::spawn_blocking(move || journal.observe(session, memory, user)).await;
+    if let Ok(Some(observation)) = observation {
+        sink.claude_journal_observed(observation);
+    }
+}
+
 async fn handle_retryable_api_errors(
     base_spec: CommandSpec,
     request: &ExecutionRequest,
@@ -489,7 +552,7 @@ async fn handle_retryable_api_errors(
         );
         match runner.run(retry_spec, timeout_seconds).await {
             CommandOutcome::Success { stdout } => {
-                summary = collect_claude_stream_summary(&stdout);
+                summary = claude_launch_summary(request, &stdout, Some(&session_id));
                 if let Some(session_id) = &summary.session_id {
                     agent_session::save_session_id(request, session_id);
                 }
@@ -500,6 +563,8 @@ async fn handle_retryable_api_errors(
                         message: failure_message(stderr.into_bytes(), stdout.into_bytes()),
                     },
                     session_id: Some(session_id),
+                    user_message_id: None,
+                    auto_memory_path: None,
                     deferred_tool_use: None,
                     stop_reason: None,
                     usage: Value::Null,
@@ -569,7 +634,7 @@ async fn handle_deferred_mcp_loop(
             log_executor_event("draining stale answered interactive form defer", &fields);
             match runner.run(base_spec.clone(), timeout_seconds).await {
                 CommandOutcome::Success { stdout } => {
-                    summary = collect_claude_stream_summary(&stdout);
+                    summary = claude_launch_summary(&request, &stdout, summary.session_id.as_deref());
                     if let Some(session_id) = &summary.session_id {
                         agent_session::save_session_id(&request, session_id);
                     }
@@ -646,7 +711,7 @@ async fn handle_deferred_mcp_loop(
                 );
                 match runner.run(retry_spec, timeout_seconds).await {
                     CommandOutcome::Success { stdout } => {
-                        summary = collect_claude_stream_summary(&stdout);
+                        summary = claude_launch_summary(&request, &stdout, Some(&session_id));
                         if let Some(session_id) = &summary.session_id {
                             agent_session::save_session_id(&request, session_id);
                         }
@@ -715,14 +780,47 @@ fn claude_spec_without_resume(base_spec: &CommandSpec) -> CommandSpec {
     spec
 }
 
-/// Check whether the process failure is caused by a missing Claude session.
-///
-/// Claude Code exits with `No conversation found with session ID` when `--resume`
-/// references a session that does not exist in the current sandbox.
-fn isolated_session_restore_failure() -> ExecutionOutcome {
-    ExecutionOutcome::Failed {
-        message: "The isolated Bot's existing Claude session could not be restored; its session marker was preserved and no new conversation was started".to_owned(),
+fn claude_launch_summary(
+    request: &ExecutionRequest,
+    stdout: &str,
+    follow_up_session: Option<&str>,
+) -> crate::stream::ClaudeStreamSummary {
+    let bound = request.claude_edit.as_ref()
+        .map(|edit| edit.target_session_id.as_str())
+        .or(request.bound_claude_session_id.as_deref())
+        .or(follow_up_session.filter(|_| request.new_session));
+    let mut summary = if request.new_session || bound.is_some() {
+        crate::stream::collect_with_root_session(stdout)
+    } else {
+        collect_claude_stream_summary(stdout)
+    };
+    if let Some(bound) = bound {
+        let confirmed = summary.session_id.as_deref() == Some(bound);
+        let diagnostic_without_session = summary.session_id.is_none()
+            && matches!(&summary.outcome, ExecutionOutcome::Failed { .. })
+            && !summary.retryable_api_error
+            && summary.deferred_tool_use.is_none();
+        if !confirmed && !diagnostic_without_session {
+            summary.outcome = ExecutionOutcome::Failed {
+                message: "Claude Code did not confirm the saved conversation session".into(),
+            };
+            summary.session_id = None;
+            summary.deferred_tool_use = None;
+            summary.retryable_api_error = false;
+        }
     }
+    summary
+}
+
+fn claude_session_restore_failure(request: &ExecutionRequest) -> Option<ExecutionOutcome> {
+    if wegent_native_home::instance_home::request_home(request).is_some() {
+        return Some(ExecutionOutcome::Failed {
+            message: "The isolated Bot's existing Claude session could not be restored; its session marker was preserved and no new conversation was started".to_owned(),
+        });
+    }
+    request.bound_claude_session_id.as_ref().map(|_| ExecutionOutcome::Failed {
+        message: "Claude Code could not restore this conversation's saved session".to_owned(),
+    })
 }
 
 fn is_stale_claude_session_failure(stderr: &str, stdout: &str) -> bool {

@@ -57,8 +57,8 @@ export const conversationMessages: Record<
     "conversation.request_user_input.url_summary":
       "已响应浏览器授权请求；授权结果由连接器确认。",
     "conversation.workbench.context_compaction_incomplete": "上下文压缩未完成",
-    "conversation.workbench.context_compaction_completed": "上下文已自动压缩",
-    "conversation.workbench.context_compaction_running": "正在自动压缩上下文",
+    "conversation.workbench.context_compaction_completed": "上下文已压缩",
+    "conversation.workbench.context_compaction_running": "正在压缩上下文",
     "conversation.workbench.scroll_to_bottom": "下拉到底",
     "conversation.workbench.loading_conversation": "正在加载会话...",
     "conversation.workbench.empty_conversation_title": "开始新的对话",

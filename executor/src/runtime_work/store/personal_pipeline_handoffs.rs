@@ -80,7 +80,9 @@ mod tests {
                     101,
                     None,
                     |task| task.runtime_handle[KEY]["stage"] == 1,
+                    |_| {},
                 )
+                .unwrap()
                 .is_none());
             assert!(store
                 .record_shell_outcome_if(
@@ -90,7 +92,9 @@ mod tests {
                     102,
                     None,
                     |task| task.runtime_handle[KEY]["stage"] == 2,
+                    |_| {},
                 )
+                .unwrap()
                 .is_some());
             assert_eq!(store.get_task("work").unwrap().updated_at, 102);
         }

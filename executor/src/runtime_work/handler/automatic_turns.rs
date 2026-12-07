@@ -442,6 +442,7 @@ mod tests {
         request.extra.insert("user_id".into(), json!(7));
         apply_runtime_payload_metadata(&mut request, &payload);
         SpawnTurnRequest {
+            claude_edit: None,
             scoped_followup: None,
             platform_command: None,
             task_kind: None,

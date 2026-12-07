@@ -3300,6 +3300,9 @@ name = "wegent-claude-harness"
 version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
+ "libc",
+ "same-file",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

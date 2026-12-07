@@ -24,6 +24,8 @@ const OMITTED_IMAGE_DATA: &str = "[binary image data omitted]";
 pub struct ClaudeStreamSummary {
     pub outcome: ExecutionOutcome,
     pub session_id: Option<String>,
+    pub(crate) user_message_id: Option<String>,
+    pub(crate) auto_memory_path: Option<String>,
     pub deferred_tool_use: Option<DeferredToolUse>,
     pub stop_reason: Option<String>,
     pub usage: Value,
@@ -289,6 +291,14 @@ pub(crate) fn extract_claude_result_error(output: &str) -> Option<String> {
 }
 
 pub fn collect_claude_stream_summary(output: &str) -> ClaudeStreamSummary {
+    collect_stream_summary(output, false)
+}
+
+pub(crate) fn collect_with_root_session(output: &str) -> ClaudeStreamSummary {
+    collect_stream_summary(output, true)
+}
+
+fn collect_stream_summary(output: &str, require_root_session: bool) -> ClaudeStreamSummary {
     let mut current_assistant_text = String::new();
     let mut final_text = String::new();
     let mut terminal_outcome = None;
@@ -298,6 +308,8 @@ pub fn collect_claude_stream_summary(output: &str) -> ClaudeStreamSummary {
     // only fall back to Failed when no authoritative result ever arrives.
     let mut pending_error: Option<String> = None;
     let mut session_id = None;
+    let mut user_message_id = None;
+    let mut auto_memory_path = None;
     let mut deferred_tool_use = None;
     let mut stop_reason = None;
     let mut usage = Value::Null;
@@ -317,6 +329,8 @@ pub fn collect_claude_stream_summary(output: &str) -> ClaudeStreamSummary {
                         message: error.failure_message(),
                     },
                     session_id,
+                    user_message_id: None,
+                    auto_memory_path: None,
                     deferred_tool_use,
                     stop_reason,
                     usage,
@@ -327,14 +341,39 @@ pub fn collect_claude_stream_summary(output: &str) -> ClaudeStreamSummary {
             continue;
         };
         let line = line.trim();
-        retryable_api_error |= contains_retryable_api_error(line);
         if value.get("type").and_then(Value::as_str).is_some() {
             saw_claude_message = true;
         }
-        if let Some(value) = value.get("session_id").and_then(Value::as_str) {
-            let value = value.trim();
-            if !value.is_empty() {
-                session_id = Some(value.to_owned());
+        let result = value["type"] == "result";
+        let child = is_child_agent_event(&value);
+        if require_root_session && child && result {
+            continue;
+        }
+        if !require_root_session || !child {
+            retryable_api_error |= contains_retryable_api_error(line);
+        }
+        let root_init = !child && value["type"] == "system" && value["subtype"] == "init";
+        let root_receipt = !child && (result || root_init);
+        if let Some(id) = value["session_id"].as_str().map(str::trim)
+            .filter(|id| !id.is_empty() && (!require_root_session || root_receipt))
+        {
+            if require_root_session && session_id.as_deref().is_some_and(|observed| observed != id) {
+                return ClaudeStreamSummary {
+                    outcome: ExecutionOutcome::Failed {
+                        message: "Claude Code reported conflicting session identities".into(),
+                    },
+                    session_id: None,
+                    user_message_id: None,
+                    auto_memory_path: None,
+                    deferred_tool_use: None,
+                    stop_reason: None,
+                    usage: Value::Null,
+                    retryable_api_error: false,
+                };
+            }
+            session_id = Some(id.to_owned());
+            if root_init {
+                auto_memory_path = value["memory_paths"]["auto"].as_str().map(str::to_owned);
             }
         }
         async_tasks.observe(&value);
@@ -345,6 +384,8 @@ pub fn collect_claude_stream_summary(output: &str) -> ClaudeStreamSummary {
                 return ClaudeStreamSummary {
                     outcome: ExecutionOutcome::Failed { message },
                     session_id,
+                    user_message_id: None,
+                    auto_memory_path: None,
                     deferred_tool_use,
                     stop_reason,
                     usage,
@@ -360,6 +401,8 @@ pub fn collect_claude_stream_summary(output: &str) -> ClaudeStreamSummary {
                     stop_reason: "tool_deferred".to_owned(),
                 },
                 session_id,
+                user_message_id: None,
+                auto_memory_path: None,
                 deferred_tool_use,
                 stop_reason,
                 usage,
@@ -371,6 +414,9 @@ pub fn collect_claude_stream_summary(output: &str) -> ClaudeStreamSummary {
         }
         if value.get("type").and_then(Value::as_str) == Some("result") {
             saw_result_message = true;
+            if !child && value["subtype"] == "success" {
+                user_message_id = value["user_message_uuid"].as_str().map(str::to_owned);
+            }
             if let Some(reason) = value
                 .get("stop_reason")
                 .and_then(Value::as_str)
@@ -396,6 +442,8 @@ pub fn collect_claude_stream_summary(output: &str) -> ClaudeStreamSummary {
                     return ClaudeStreamSummary {
                         outcome,
                         session_id,
+                        user_message_id: None,
+                        auto_memory_path: None,
                         deferred_tool_use,
                         stop_reason,
                         usage,
@@ -459,6 +507,8 @@ pub fn collect_claude_stream_summary(output: &str) -> ClaudeStreamSummary {
     ClaudeStreamSummary {
         outcome,
         session_id,
+        user_message_id,
+        auto_memory_path,
         deferred_tool_use,
         stop_reason,
         usage,
@@ -879,15 +929,15 @@ fn is_claude_assistant_message(value: &Value) -> bool {
         .unwrap_or(true)
 }
 
-fn is_child_agent_event(value: &Value) -> bool {
+pub(crate) fn is_child_agent_event(value: &Value) -> bool {
     parent_tool_use_id(value).is_some()
 }
 
 fn parent_tool_use_id(value: &Value) -> Option<String> {
     value
         .get("parent_tool_use_id")
-        .or_else(|| value.get("parentToolUseId"))
         .and_then(Value::as_str)
+        .or_else(|| value.get("parentToolUseId").and_then(Value::as_str))
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)

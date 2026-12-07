@@ -2690,7 +2690,10 @@ export function createRuntimeWorkApiFromIpc(
       return request('runtime.tasks.send', payload, localDeviceId)
     },
     async rollbackRuntimeTask(data: RuntimeRollbackRequest): Promise<RuntimeSendResponse> {
-      if (!usesCodexHistory(data.address)) {
+      if (
+        !usesCodexHistory(data.address) &&
+        runtimeForLocalAddress(data.address) !== 'claude_code'
+      ) {
         return requestWithLocalDevice('runtime.tasks.rollback', {
           ...data,
           taskId: data.address.taskId,

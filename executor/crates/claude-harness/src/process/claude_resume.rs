@@ -39,6 +39,46 @@ pub(super) async fn run<S: EventSink>(
     (retry_spec, outcome)
 }
 
+pub(super) async fn edit_launch_spec(
+    base: &CommandSpec,
+    request: &ExecutionRequest,
+) -> Option<CommandSpec> {
+    use crate::protocol::ClaudeEditBoundary;
+
+    let edit = request.claude_edit.as_ref()?;
+    let source = request.bound_claude_session_id.as_deref()?;
+    let user = request.claude_input_id.as_deref()?;
+    if request.new_session
+        || has_isolated_native_home(request)
+        || request.stand_in_task_permissions.is_some()
+        || request.extra.contains_key("interactive_form_answer")
+        || source == edit.target_session_id
+        || user == edit.replaced_user_id
+        || ![source, &edit.target_session_id, &edit.replaced_user_id, user]
+            .into_iter().all(super::valid_native_uuid)
+    {
+        return None;
+    }
+
+    let spec = super::claude_spec_without_resume(base)
+        .arg("--session-id")
+        .arg(&edit.target_session_id);
+    match &edit.boundary {
+        ClaudeEditBoundary::First { user_offset, journal_end } => {
+            super::journal::first_source_matches(base, request, *user_offset, *journal_end)
+                .await.then_some(spec)
+        }
+        ClaudeEditBoundary::After { parent_id } if super::valid_native_uuid(parent_id) => {
+            Some(spec
+                .arg("--resume").arg(source)
+                .arg("--fork-session")
+                .arg("--resume-session-at").arg(parent_id)
+                .arg("--resume-drops-turn").arg(&edit.replaced_user_id))
+        }
+        ClaudeEditBoundary::After { .. } => None,
+    }
+}
+
 fn is_missing_selected_session(spec: &CommandSpec, outcome: &CommandOutcome) -> bool {
     let CommandOutcome::Failure {
         stderr,

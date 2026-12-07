@@ -692,6 +692,34 @@ impl RuntimeWorkRpcHandler {
                 .as_deref()
                 .or(after_cursor.as_deref())
                 .is_some_and(super::transcript_search::is_cached_search_cursor);
+        if historical_link.is_none() && bounded_native && limit.is_some() {
+            let revision_candidates =
+                super::transcript_read_link::revision_reconciliation_ids(&payload)?;
+            if let Some(response) = self.read_bounded_claude_transcript(
+                &local_task_id,
+                runtime_session_id_from_payload(&payload).as_deref(),
+                limit,
+                before_cursor.as_deref(),
+                after_cursor.as_deref(),
+                revision_candidates.as_deref(),
+            )? {
+                let running = response["running"] == true;
+                log_runtime_transcript_finished(RuntimeTranscriptLog {
+                    started_at,
+                    local_task_id: &local_task_id,
+                    thread_id: response["threadId"].as_str().unwrap_or_default(),
+                    source: "sqlite_visible_transcript",
+                    refresh,
+                    running_hint: running,
+                    limit,
+                    before_cursor: before_cursor.as_deref(),
+                    after_cursor: after_cursor.as_deref(),
+                    message_count: response["messages"].as_array().map_or(0, Vec::len),
+                    running,
+                });
+                return Ok(response);
+            }
+        }
         let historical_session = historical_link.is_some();
         let (local_link, bounded_native_page) = if let Some(link) = historical_link {
             (Some(link), false)
@@ -719,10 +747,17 @@ impl RuntimeWorkRpcHandler {
         let local_execution_running = self.is_active_local_task(&local_task_id);
         if let (Some(link), Some(cursor)) = (
             local_link.as_ref(),
-            before_cursor.as_deref().or(after_cursor.as_deref()),
+            before_cursor
+                .as_deref()
+                .or(after_cursor.as_deref())
+                .filter(|cursor| super::transcript_search::is_cached_search_cursor(cursor)),
         ) {
+            let revision_sources = self.store.shell_revision_sources(link).map_err(|error| {
+                AppIpcError::new("runtime_storage_unavailable", error.to_string())
+            })?;
             if let Some(response) = super::transcript_search::cached_search_match_response(
                 link,
+                &revision_sources,
                 cursor,
                 limit,
                 local_execution_running,
@@ -736,6 +771,24 @@ impl RuntimeWorkRpcHandler {
                 .as_ref()
                 .is_some_and(RuntimeTaskLink::has_platform_history);
         if navigation_only {
+            if let Some(link) = local_link.as_ref().filter(|link| {
+                !direct_thread_override
+                    && link.runtime == "claude_code"
+                    && !link.ephemeral
+                    && !platform_history
+            }) {
+                let mut messages = self.claude_cached_messages(link, true);
+                let mut superseded = superseded_transcript_turn_ids(&link.runtime_handle);
+                superseded.extend(self.store.shell_revision_sources(link).map_err(|error| {
+                    AppIpcError::new("runtime_storage_unavailable", error.to_string())
+                })?);
+                retain_visible_transcript_turns(&mut messages, &superseded);
+                return Ok(transcript_navigation_response(
+                    local_task_id,
+                    link.workspace_path.clone(),
+                    transcript_turn_navigation(&messages),
+                ));
+            }
             if let Some(link) = local_link.as_ref().filter(|link| {
                 link.ephemeral
                     || platform_history
@@ -884,6 +937,9 @@ impl RuntimeWorkRpcHandler {
             });
             return Ok(cached_transcript_response(
                 link,
+                self.store.shell_revision_sources(link).map_err(|error| {
+                    AppIpcError::new("runtime_storage_unavailable", error.to_string())
+                })?,
                 messages,
                 None,
                 local_execution_running,
@@ -1049,6 +1105,9 @@ impl RuntimeWorkRpcHandler {
                 });
                 return Ok(cached_transcript_response(
                     link,
+                    self.store.shell_revision_sources(link).map_err(|error| {
+                        AppIpcError::new("runtime_storage_unavailable", error.to_string())
+                    })?,
                     messages,
                     None,
                     local_execution_running,

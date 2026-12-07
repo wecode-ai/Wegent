@@ -354,7 +354,8 @@ where
     let mut async_tasks = ClaudeAsyncTaskTracker::default();
     let mut diagnostics = stream_diagnostics::ClaudeStreamDiagnostics::new();
     let mut partial_messages = ClaudePartialMessages::default();
-    let dispatcher = StreamingEventDispatcher::new(sink);
+    let mut completed_compactions = BTreeSet::new();
+    let dispatcher = StreamingEventDispatcher::new(sink.clone());
     while let Ok(Some(line)) = lines.next_line().await {
         line_number += 1;
         // Catalog responses may contain full MCP transport configurations. Keep
@@ -403,9 +404,29 @@ where
             permission.observe(&value);
         }
         if let Some(session) = &session {
-            session.observe(&value);
+            if let Some(id) = session.observe(&value) {
+                sink.claude_session_started(id);
+            }
         }
         diagnostics.observe(&value, &task_id, &subtask_id);
+        if value["type"] == "system" && value["subtype"] == "compact_boundary" {
+            match value["uuid"].as_str() {
+                Some(id)
+                    if !crate::stream::is_child_agent_event(&value)
+                        && valid_native_uuid(id)
+                        && completed_compactions.insert(id.to_owned()) =>
+                {
+                    output_text_state.finish_segment();
+                    dispatcher.send(
+                        builder.response_context_compaction_completed(id),
+                        "streaming context compaction callback failed",
+                        task_fields(&task_id, &subtask_id),
+                    );
+                }
+                _ => {}
+            }
+            continue;
+        }
         let value = match partial_messages.normalize(value) {
             Ok(Some(value)) => value,
             Ok(None) => continue,

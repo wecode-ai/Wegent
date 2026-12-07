@@ -1520,7 +1520,8 @@ impl RuntimeWorkRpcHandler {
             })?;
         }
         let _guard = guard;
-        self.send_message_with_activity_checks(payload, context).await
+        self.send_message_with_activity_checks(payload, context)
+            .await
     }
 
     pub(super) async fn send_message_from_owner(
@@ -2513,6 +2514,7 @@ impl RuntimeWorkRpcHandler {
                     .is_some_and(Value::is_string),
         };
         let turn = SpawnTurnRequest {
+            claude_edit: None,
             // A verified retry already restored its origin and advanced only the attempt.
             // Rebinding at admission would replace it with the preceding attempt.
             scoped_followup,
@@ -2763,20 +2765,30 @@ impl RuntimeWorkRpcHandler {
         false
     }
 
-    pub(super) async fn rollback_task(&self, payload: Value) -> Result<Value, AppIpcError> {
+    pub(super) async fn rollback_task(&self, mut payload: Value) -> Result<Value, AppIpcError> {
         let requested_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         let gate = self.task_send_gate(&requested_task_id);
         let _guard = gate.lock().await;
         let existing_link = self.task_link_from_payload(&payload, false).await?;
-        require_codex_task_action(&existing_link, "Editing a previous turn")?;
+        let claude = is_claude_runtime(&existing_link.runtime);
+        if claude {
+            let client_id = string_field(&payload, "clientUserMessageId")
+                .filter(|id| !id.is_empty() && id.len() <= 251)
+                .ok_or_else(|| {
+                    AppIpcError::new("bad_request", "Editing requires a client message identity")
+                })?;
+            payload["commandId"] = json!(format!("edit:{client_id}"));
+        } else {
+            require_codex_task_action(&existing_link, "Editing a previous turn")?;
+        }
         let local_task_id = existing_link.local_task_id.clone();
-        if self.is_busy_local_task(&existing_link.local_task_id) {
+        if !claude && self.is_busy_local_task(&existing_link.local_task_id) {
             return Ok(json!({
                 "success": false,
                 "accepted": false,
                 "taskId": local_task_id,
-                "runtime": "codex",
+                "runtime": existing_link.runtime,
                 "error": "runtime task is already running",
                 "code": "bad_request",
             }));
@@ -2802,18 +2814,23 @@ impl RuntimeWorkRpcHandler {
         if !workspace_path.is_empty() {
             request.project_workspace_path = Some(workspace_path.clone());
         }
-        let Some(thread_id) = runtime_session_id_from_payload(&payload)
-            .or_else(|| runtime_session_id_from_link(&existing_link))
-        else {
-            return Ok(task_goal_missing_session(&existing_link));
-        };
-
         let requested_source_turn_id = retry_source_turn_id(&payload).ok_or_else(|| {
             AppIpcError::new(
                 "bad_request",
                 "retrySourceTurnId is required to edit the last message",
             )
         })?;
+        if claude {
+            return self
+                .schedule_claude_edit(&existing_link, request, &payload, requested_source_turn_id)
+                .await;
+        }
+        let Some(thread_id) = runtime_session_id_from_payload(&payload)
+            .or_else(|| runtime_session_id_from_link(&existing_link))
+        else {
+            return Ok(task_goal_missing_session(&existing_link));
+        };
+
         let source_turn_id = resolve_codex_turn_id(&existing_link, &requested_source_turn_id)
             .unwrap_or(requested_source_turn_id);
         let old_client_message_id =
@@ -2899,6 +2916,7 @@ impl RuntimeWorkRpcHandler {
         };
         self.schedule_turn(
             SpawnTurnRequest {
+                claude_edit: None,
                 scoped_followup: None,
                 platform_command: None,
                 task_kind: None,

@@ -317,6 +317,23 @@ impl ResponsesEventBuilder {
         )
     }
 
+    pub fn response_context_compaction_completed(&self, id: &str) -> EventEnvelope {
+        self.envelope(
+            "response.block.created",
+            json!({
+                "type": "response.block.created",
+                "block": {
+                    "id": id,
+                    "type": "tool",
+                    "tool_use_id": id,
+                    "tool_name": "context_compaction",
+                    "status": "done",
+                    "timestamp": current_epoch_millis()
+                }
+            }),
+        )
+    }
+
     pub fn response_subagent_block_created(
         &self,
         tool_use_id: &str,

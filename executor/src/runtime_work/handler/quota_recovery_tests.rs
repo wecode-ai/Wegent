@@ -127,6 +127,7 @@ impl Drop for ProviderHold {
 
 fn queued_wait(task: &str, deadline: i64) -> SpawnTurnRequest {
     let mut turn = SpawnTurnRequest {
+        claude_edit: None,
         scoped_followup: None,
         platform_command: None,
         task_kind: None,

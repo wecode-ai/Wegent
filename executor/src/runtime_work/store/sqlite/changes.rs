@@ -98,8 +98,11 @@ fn collect_plans(db: &Connection, generation: u64) -> io::Result<(TaskPlans, boo
     let mut plans = TaskPlans::new();
     let mut metadata_changed = false;
     let mut query = db.prepare_cached(
-        "SELECT c.task_ids, c.metadata_changed, t.clear_messages, t.message_ordinal, t.presentation_ordinal
-         FROM runtime_work_changes c LEFT JOIN runtime_work_turn_changes t ON t.generation = c.generation
+        "SELECT c.task_ids, c.metadata_changed, t.clear_messages, t.message_ordinal, t.presentation_ordinal,
+                r.generation IS NOT NULL
+         FROM runtime_work_changes c
+         LEFT JOIN runtime_work_turn_changes t ON t.generation = c.generation
+         LEFT JOIN runtime_work_turn_revisions r ON r.generation = c.generation
          WHERE c.generation > ?1 ORDER BY c.generation",
     ).map_err(io::Error::other)?;
     let mut rows = query.query([generation]).map_err(io::Error::other)?;
@@ -121,6 +124,7 @@ fn collect_plans(db: &Connection, generation: u64) -> io::Result<(TaskPlans, boo
                     clear,
                     row.get(3).map_err(io::Error::other)?,
                     row.get(4).map_err(io::Error::other)?,
+                    row.get(5).map_err(io::Error::other)?,
                 );
             }
         } else {
@@ -134,10 +138,15 @@ fn collect_plans(db: &Connection, generation: u64) -> io::Result<(TaskPlans, boo
 }
 
 impl TurnChanges {
-    fn record(&mut self, clear: bool, message: Option<usize>, presentation: Option<usize>) {
+    fn record(
+        &mut self, clear: bool, message: Option<usize>, presentation: Option<usize>, replacement: bool,
+    ) {
         if clear {
             self.clear_messages = true;
             self.messages.clear();
+        }
+        if replacement {
+            self.messages.extend(message.and_then(|ordinal| ordinal.checked_sub(1)));
         }
         self.messages.extend(message);
         self.presentations.extend(presentation);

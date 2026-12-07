@@ -344,6 +344,11 @@ function DesktopWorkbenchConversationSurface({
           }
         : undefined,
   })
+  const showSequenceDuringApproval =
+    sequenceTask?.runtime === 'acp' &&
+    Boolean(messageSequenceTarget?.queue?.snapshot.steps.length) &&
+    (pendingRequestUserInput?.interactionKind === 'approval' ||
+      pendingRequestUserInput?.questions?.[0]?.id === '__mcp_approval')
 
   const { messages: paneMessages, transcript } = paneSession
   const hasTask = currentRuntimeTask !== null
@@ -524,7 +529,19 @@ function DesktopWorkbenchConversationSurface({
                 onLoadSearchContext={paneSession.loadSearchContext}
                 onReleaseSearchPage={paneSession.releaseSearchPage}
                 loadingMoreBefore={paneSession.transcriptLoadingMoreBefore}
-                turnNavigation={paneSession.turnNavigation}
+                turnNavigation={
+                  currentRuntimeTask?.runtime === 'claude_code' &&
+                  paneSession.turnNavigation.length === 0
+                    ? undefined
+                    : paneSession.turnNavigation
+                }
+                onRequestTurnNavigation={
+                  currentRuntimeTask?.runtime === 'claude_code' &&
+                  paneSession.transcriptHasMoreBefore &&
+                  paneSession.turnNavigation.length === 0
+                    ? paneSession.loadTurnNavigation
+                    : undefined
+                }
                 loadedTranscriptRanges={paneSession.loadedTranscriptRanges}
                 autoScrollSuspended={!paneVisible || !workbenchVisible}
                 onLoadMoreBefore={paneSession.loadMoreTranscriptBefore}
@@ -665,6 +682,7 @@ function DesktopWorkbenchConversationSurface({
                               <RequestUserInputComposer
                                 payload={pendingRequestUserInput}
                                 source={currentRuntimeTask}
+                                showComposerWhilePending={showSequenceDuringApproval}
                                 questionContext={
                                   <ConversationEventContext
                                     integrated
@@ -748,7 +766,7 @@ function DesktopWorkbenchConversationSurface({
                                 }
                               >
                                 <>
-                                  {supervisor && (
+                                  {!showSequenceDuringApproval && supervisor && (
                                     <SupervisorSuggestionCards
                                       suggestions={supervisor.suggestions}
                                       onAccept={suggestion =>
@@ -769,6 +787,7 @@ function DesktopWorkbenchConversationSurface({
                                     onDraftEdit={paneSession.onDraftEdit}
                                     onSubmit={submitPaneInput}
                                     messageSequenceTarget={messageSequenceTarget}
+                                    sequenceQueueOnly={showSequenceDuringApproval}
                                     disabled={composerDisabled || !paneVisible || !workbenchVisible}
                                     showPluginPicker={!hasConversation}
                                     submitDisabled={paneSession.status.isSubmitting}

@@ -61,6 +61,7 @@ impl SpawnTurnRequest {
     }
     pub(super) fn new(local_task_id: String, runtime: String, request: ExecutionRequest) -> Self {
         Self {
+            claude_edit: None,
             scoped_followup: None,
             platform_command: None,
             task_kind: None,

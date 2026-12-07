@@ -10,6 +10,8 @@ use super::*;
 mod changes;
 mod collaboration_rounds;
 mod native_restore;
+mod presentation_eligibility;
+mod visible_transcript;
 pub(super) use changes::{DatabaseChanges, TaskRowChange};
 
 fn codex_native_turn<'a>(
@@ -185,6 +187,33 @@ const PORTABLE_TURNS_SCHEMA: &str = "
             ON UPDATE CASCADE ON DELETE CASCADE
     ) STRICT, WITHOUT ROWID;
 ";
+const TURN_REVISIONS_TABLE: &str = "runtime_work_turn_revisions";
+const TURN_REVISIONS_SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS runtime_work_turn_revisions (
+        task_id TEXT NOT NULL,
+        source_turn_id TEXT NOT NULL,
+        replacement_turn_id TEXT NOT NULL,
+        generation INTEGER NOT NULL UNIQUE,
+        PRIMARY KEY(task_id, source_turn_id),
+        UNIQUE(task_id, replacement_turn_id),
+        FOREIGN KEY(task_id, source_turn_id) REFERENCES runtime_work_portable_turns(task_id, turn_id)
+            ON UPDATE CASCADE ON DELETE CASCADE,
+        FOREIGN KEY(task_id, replacement_turn_id) REFERENCES runtime_work_portable_turns(task_id, turn_id)
+            ON UPDATE CASCADE ON DELETE CASCADE,
+        CHECK(source_turn_id <> replacement_turn_id)
+    ) STRICT, WITHOUT ROWID;
+    CREATE TRIGGER IF NOT EXISTS runtime_work_revision_protect_messages
+    BEFORE DELETE ON runtime_work_messages
+    WHEN EXISTS (SELECT 1 FROM runtime_work_tasks WHERE task_id = OLD.task_id)
+      AND (EXISTS (SELECT 1 FROM runtime_work_turn_revisions
+                   WHERE task_id = OLD.task_id AND source_turn_id = OLD.turn_id)
+       OR EXISTS (SELECT 1 FROM runtime_work_turn_revisions
+                   WHERE task_id = OLD.task_id AND replacement_turn_id = OLD.turn_id))
+    BEGIN
+      SELECT RAISE(ABORT, 'Cannot remove the history of a revised turn');
+    END;
+";
+
 const PORTABLE_TURN_QUERY: &str = "
     SELECT turns.status, turns.assistant_text
     FROM runtime_work_tasks AS tasks
@@ -247,8 +276,14 @@ pub(super) struct TaskDatabase {
     connection: Connection,
 }
 
+pub(super) struct TurnRevision<'a> {
+    pub(super) source_turn_id: &'a str,
+    pub(super) user: &'a Value,
+}
+
 pub(super) struct IncrementalWrite<'a> {
     pub(super) turn: Option<(&'a str, &'a str, &'a Value)>,
+    pub(super) revision: Option<TurnRevision<'a>>,
     pub(super) presentation: Option<(&'a Value, usize)>,
     pub(super) clear_messages: bool,
     pub(super) role_receipt: Option<&'a str>,
@@ -283,6 +318,9 @@ impl TaskDatabase {
             .map_err(io::Error::other)?;
         tx.execute_batch(PORTABLE_TURNS_SCHEMA)
             .map_err(io::Error::other)?;
+        tx.execute_batch(TURN_REVISIONS_SCHEMA)
+            .map_err(io::Error::other)?;
+        visible_transcript::ensure(&tx)?;
         portable_sync_feed::ensure(&tx)?;
         if !table_exists(&tx, ROLE_RECEIPTS_TABLE)? {
             ensure_role_receipts(&tx)?;
@@ -377,6 +415,13 @@ impl TaskDatabase {
                 .execute_batch(PORTABLE_TURNS_SCHEMA)
                 .map_err(io::Error::other)?;
         }
+        if !table_exists(&database.connection, TURN_REVISIONS_TABLE)? {
+            database
+                .connection
+                .execute_batch(TURN_REVISIONS_SCHEMA)
+                .map_err(io::Error::other)?;
+        }
+        visible_transcript::migrate(&mut database.connection)?;
         if !table_exists(&database.connection, "runtime_work_native_restores")? {
             database
                 .connection
@@ -870,6 +915,7 @@ impl TaskDatabase {
     ) -> io::Result<Option<Option<usize>>> {
         let IncrementalWrite {
             turn,
+            revision,
             presentation,
             clear_messages,
             role_receipt,
@@ -884,6 +930,16 @@ impl TaskDatabase {
         {
             return Err(io::Error::other(
                 "Runtime work task metadata contains a transcript",
+            ));
+        }
+        if revision.is_some()
+            && (clear_messages
+                || turn.is_none()
+                || !matches!(terminal_status, Some(PortableTurnStatus::Completed)))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "A revision requires a completed replacement turn",
             ));
         }
         let id = &metadata.local_task_id;
@@ -907,6 +963,26 @@ impl TaskDatabase {
                 "Runtime work data changed on another writer",
             ));
         }
+        let tail = turn.map(|_| last_message(&tx, id)).transpose()?.flatten();
+        if let Some(revision) = &revision {
+            let Some((ordinal, Some(last_turn))) = &tail else {
+                return Ok(None);
+            };
+            if last_turn != revision.source_turn_id
+                || !completed_terminal_at(&tx, id, revision.source_turn_id, *ordinal)?
+            {
+                return Ok(None);
+            }
+            let user_id = revision.user["id"].as_str().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Revision user message requires an id",
+                )
+            })?;
+            if !register_message_operation(&tx, id, user_id)? {
+                return Ok(None);
+            }
+        }
         let inserted_receipt = role_receipt
             .map(|receipt| write_role_receipt(&tx, id, receipt))
             .transpose()?
@@ -915,12 +991,7 @@ impl TaskDatabase {
             return Ok(Some(None));
         }
         if let Some((operation, _, _)) = turn {
-            let inserted = tx.execute(
-                "INSERT INTO runtime_work_message_operations(task_id, operation_id) VALUES (?1, ?2)
-                 ON CONFLICT(task_id, operation_id) DO NOTHING",
-                params![id, operation],
-            ).map_err(io::Error::other)?;
-            if inserted == 0 {
+            if !register_message_operation(&tx, id, operation)? {
                 return Ok(None);
             }
         }
@@ -946,25 +1017,21 @@ impl TaskDatabase {
                 .map_err(io::Error::other)?;
         }
         let message_ordinal = if let Some((_, turn_id, message)) = turn {
-            let previous: Option<i64> = tx.query_row(
-                "SELECT ordinal FROM runtime_work_messages WHERE task_id = ?1 ORDER BY ordinal DESC LIMIT 1",
-                [id], |row| row.get(0),
-            ).optional().map_err(io::Error::other)?;
-            let ordinal = previous
-                .unwrap_or(-1)
-                .checked_add(1)
-                .ok_or_else(|| io::Error::other("Runtime work transcript ordinal exhausted"))?;
-            tx.execute(
-                "INSERT INTO runtime_work_messages(task_id, ordinal, turn_id, payload) VALUES (?1, ?2, ?3, ?4)",
-                params![id, ordinal, turn_id, serde_json::to_vec(message)?],
-            ).map_err(io::Error::other)?;
+            let previous = tail.filter(|_| !clear_messages).map(|(ordinal, _)| ordinal);
+            let mut ordinal = next_message_ordinal(previous)?;
+            if let Some(revision) = &revision {
+                visible_transcript::retire_turn(&tx, id, revision.source_turn_id)?;
+                insert_message(&tx, id, ordinal, Some(turn_id), revision.user)?;
+                ordinal = next_message_ordinal(Some(ordinal))?;
+            }
+            insert_message(&tx, id, ordinal, Some(turn_id), message)?;
             if let Some(status) = terminal_status {
                 let status = match status {
                     PortableTurnStatus::Completed => "completed",
                     PortableTurnStatus::Failed => "failed",
                     PortableTurnStatus::Cancelled => "cancelled",
                 };
-                tx.execute(
+                let terminal_added = tx.execute(
                     "INSERT INTO runtime_work_portable_turns(task_id, turn_id, message_ordinal, status, assistant_text)
                      VALUES (?1, ?2, ?3, ?4, ?5)
                      ON CONFLICT(task_id, turn_id) DO NOTHING",
@@ -973,7 +1040,23 @@ impl TaskDatabase {
                 let native_turn = (status == "completed")
                     .then(|| codex_native_turn(metadata, turn_id, message))
                     .flatten();
-                portable_sync_feed::record(&tx, id, turn_id, native_turn)?;
+                if revision.is_some() {
+                    if terminal_added == 0 {
+                        return Ok(None);
+                    }
+                    portable_sync_feed::retire_lineage(&tx, id)?;
+                } else {
+                    portable_sync_feed::record(&tx, id, turn_id, native_turn)?;
+                }
+            }
+            if let Some(revision) = &revision {
+                tx.execute(
+                    "INSERT INTO runtime_work_turn_revisions
+                     (task_id, source_turn_id, replacement_turn_id, generation)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![id, revision.source_turn_id, turn_id, generation],
+                )
+                .map_err(io::Error::other)?;
             }
             Some(ordinal)
         } else {
@@ -999,6 +1082,30 @@ impl TaskDatabase {
         tx.commit().map_err(io::Error::other)?;
         *expected_generation = generation;
         Ok(Some(presentation_index))
+    }
+
+    pub(super) fn shell_turn_replacement(
+        &self,
+        task: &str,
+        turn: &str,
+    ) -> io::Result<Option<String>> {
+        self.connection
+            .query_row(
+                "SELECT replacement_turn_id FROM runtime_work_turn_revisions
+             WHERE task_id = ?1 AND source_turn_id = ?2",
+                params![task, turn],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(io::Error::other)
+    }
+
+    pub(super) fn shell_revision_sources(
+        &self,
+        task: &str,
+        visible_through: &str,
+    ) -> io::Result<Vec<String>> {
+        shell_revision_sources(&self.connection, task, visible_through, None)
     }
 
     pub(super) fn portable_feed_page(
@@ -1103,6 +1210,70 @@ fn read_task_row(db: &Connection, id: &str) -> io::Result<Option<PersistedRuntim
     Ok(Some(task))
 }
 
+fn shell_revision_sources(
+    db: &Connection,
+    task: &str,
+    visible_through: &str,
+    candidates: Option<&[String]>,
+) -> io::Result<Vec<String>> {
+    if let Some(candidates) = candidates {
+        return reconcile_shell_revision_sources(db, task, visible_through, candidates);
+    }
+    let mut query = db
+        .prepare_cached(
+            "SELECT source_turn_id FROM runtime_work_turn_revisions WHERE task_id = ?1
+         AND generation <= (SELECT generation FROM runtime_work_turn_revisions
+             WHERE task_id = ?1 AND replacement_turn_id = ?2)",
+        )
+        .map_err(io::Error::other)?;
+    let rows = query
+        .query_map(params![task, visible_through], |row| row.get(0))
+        .map_err(io::Error::other)?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(io::Error::other)
+}
+
+fn reconcile_shell_revision_sources(
+    db: &Connection,
+    task: &str,
+    visible_through: &str,
+    candidates: &[String],
+) -> io::Result<Vec<String>> {
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let through = db
+        .query_row(
+            "SELECT generation FROM runtime_work_turn_revisions
+             WHERE task_id = ?1 AND replacement_turn_id = ?2",
+            params![task, visible_through],
+            |row| row.get::<_, u64>(0),
+        )
+        .optional()
+        .map_err(io::Error::other)?;
+    let Some(through) = through else {
+        return Ok(Vec::new());
+    };
+    let mut query = db
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM runtime_work_turn_revisions
+             WHERE task_id = ?1 AND source_turn_id = ?2 AND generation <= ?3)",
+        )
+        .map_err(io::Error::other)?;
+    let mut sources = Vec::new();
+    for candidate in candidates {
+        if query
+            .query_row(params![task, candidate, through], |row| {
+                row.get::<_, bool>(0)
+            })
+            .map_err(io::Error::other)?
+        {
+            sources.push(candidate.clone());
+        }
+    }
+    Ok(sources)
+}
+
 fn read_task_metadata(
     db: &Connection,
     id: &str,
@@ -1129,6 +1300,61 @@ fn record_change(
         "INSERT INTO runtime_work_changes(generation, task_ids, metadata_changed) VALUES (?1, ?2, ?3)",
         params![generation, serde_json::to_vec(ids)?, metadata_changed],
     ).map_err(io::Error::other)?;
+    Ok(())
+}
+
+fn register_message_operation(db: &Connection, id: &str, operation: &str) -> io::Result<bool> {
+    db.execute(
+        "INSERT INTO runtime_work_message_operations(task_id, operation_id) VALUES (?1, ?2)
+         ON CONFLICT(task_id, operation_id) DO NOTHING",
+        params![id, operation],
+    )
+    .map(|inserted| inserted == 1)
+    .map_err(io::Error::other)
+}
+
+fn last_message(db: &Connection, id: &str) -> io::Result<Option<(i64, Option<String>)>> {
+    db.query_row(
+        "SELECT ordinal, turn_id FROM runtime_work_messages WHERE task_id = ?1
+         ORDER BY ordinal DESC LIMIT 1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+    .map_err(io::Error::other)
+}
+
+fn completed_terminal_at(db: &Connection, id: &str, turn: &str, ordinal: i64) -> io::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM runtime_work_portable_turns
+         WHERE task_id = ?1 AND turn_id = ?2 AND message_ordinal = ?3 AND status = 'completed')",
+        params![id, turn, ordinal],
+        |row| row.get(0),
+    )
+    .map_err(io::Error::other)
+}
+
+fn next_message_ordinal(previous: Option<i64>) -> io::Result<i64> {
+    previous
+        .unwrap_or(-1)
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("Runtime work transcript ordinal exhausted"))
+}
+
+fn insert_message(
+    db: &Connection,
+    id: &str,
+    ordinal: i64,
+    turn: Option<&str>,
+    message: &Value,
+) -> io::Result<()> {
+    db.prepare_cached(
+        "INSERT INTO runtime_work_messages(task_id, ordinal, turn_id, payload)
+         VALUES (?1, ?2, ?3, ?4)",
+    )
+    .map_err(io::Error::other)?
+    .execute(params![id, ordinal, turn, serde_json::to_vec(message)?])
+    .map_err(io::Error::other)?;
     Ok(())
 }
 

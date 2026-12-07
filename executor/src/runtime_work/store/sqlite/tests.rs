@@ -338,6 +338,7 @@ fn imports_the_old_file_then_commits_task_and_turn_rows_atomically() {
     });
     let write = |operation, turn, terminal_status| IncrementalWrite {
         turn: Some((operation, turn, &added)),
+        revision: None,
         presentation: None,
         clear_messages: false,
         role_receipt: None,
@@ -730,4 +731,192 @@ fn public_catalog_hides_native_restore_through_reopen_and_other_writer() {
         .device_catalog_address_is_public("ordinary", None)
         .is_err());
     assert!(reader.list_public_catalog_task_summaries(|_| true).is_err());
+}
+
+#[test]
+fn visible_transcript_positions_survive_revision_rollback_and_backfill() {
+    let root = tempfile::tempdir().unwrap();
+    let legacy = root.path().join("index.json");
+    let path = root.path().join("index.sqlite");
+    let payload = serde_json::json!({"version":1,"tasks":{
+        "task":{"local_task_id":"task","runtime":"claude_code","runtime_handle":{"messages":[
+            {"id":"prefix","role":"assistant"},
+            {"id":"original","role":"user","turnId":"source"},
+            {"id":"intervening","role":"assistant"}
+        ]}}
+    }});
+    fs::write(&legacy, serde_json::to_vec(&payload).unwrap()).unwrap();
+    let mut db = TaskDatabase::open(&path, &legacy).unwrap();
+    let mut metadata = db.task("task").unwrap().unwrap();
+    metadata
+        .runtime_handle
+        .as_object_mut()
+        .unwrap()
+        .remove("messages");
+    let source = serde_json::json!({"id":"source-reply","role":"assistant","turnId":"source","content":"original"});
+    let replacement = serde_json::json!({"id":"replacement-reply","role":"assistant","turnId":"replacement","content":"edited"});
+    let user = serde_json::json!({"id":"replacement-user","role":"user","turnId":"replacement"});
+    let write = |operation, turn, message, revision| IncrementalWrite {
+        turn: Some((operation, turn, message)),
+        revision,
+        presentation: None,
+        clear_messages: false,
+        role_receipt: None,
+        terminal_status: Some(PortableTurnStatus::Completed),
+        changed: true,
+    };
+    let mut generation = db.generation().unwrap();
+    db.record_turn(
+        &mut generation,
+        &metadata,
+        write("source-reply", "source", &source, None),
+    )
+    .unwrap()
+    .unwrap();
+    let visible_ids = |db: &TaskDatabase| {
+        let page = db
+            .visible_transcript_page("task", None, |total| 1..total)
+            .unwrap()
+            .unwrap();
+        assert_eq!(page.task.local_task_id, "task");
+        assert_eq!(page.total, 4);
+        assert_eq!(page.range, 1..4);
+        page.messages
+            .into_iter()
+            .map(|message| message["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let revise = |db: &mut TaskDatabase, generation: &mut u64| {
+        db.record_turn(
+            generation,
+            &metadata,
+            write(
+                "replacement-reply",
+                "replacement",
+                &replacement,
+                Some(TurnRevision {
+                    source_turn_id: "source",
+                    user: &user,
+                }),
+            ),
+        )
+    };
+    db.connection
+        .execute_batch(
+            "CREATE TRIGGER reject_visible_revision BEFORE INSERT ON runtime_work_turn_changes
+         BEGIN SELECT RAISE(ABORT, 'commit failure'); END;",
+        )
+        .unwrap();
+    assert!(revise(&mut db, &mut generation).is_err());
+    assert_eq!(
+        visible_ids(&db),
+        ["original", "intervening", "source-reply"]
+    );
+    db.connection
+        .execute_batch("DROP TRIGGER reject_visible_revision")
+        .unwrap();
+    revise(&mut db, &mut generation).unwrap().unwrap();
+    assert_eq!(
+        visible_ids(&db),
+        ["intervening", "replacement-user", "replacement-reply"]
+    );
+    assert_eq!(
+        db.portable_turn("task", "source").unwrap().unwrap()["text"],
+        "original"
+    );
+    assert_eq!(
+        db.task("task").unwrap().unwrap().runtime_handle["messages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
+
+    db.connection
+        .execute_batch(
+            "DROP TRIGGER runtime_work_visible_messages_append;
+         DROP TABLE runtime_work_visible_messages;",
+        )
+        .unwrap();
+    drop(db);
+    let migrated = TaskDatabase::open_migrated(&path).unwrap().unwrap();
+    assert_eq!(
+        visible_ids(&migrated),
+        ["intervening", "replacement-user", "replacement-reply"]
+    );
+}
+
+#[test]
+fn presentation_exceptions_backfill_and_follow_message_writes() {
+    let root = tempfile::tempdir().unwrap();
+    let legacy = root.path().join("index.json");
+    let path = root.path().join("index.sqlite");
+    let presentation = serde_json::json!({
+        "clientUserMessageId": "prompt", "ensureVisible": "\tYES\u{a0}", "content": "Prompt"
+    });
+    let payload = serde_json::json!({"version":1,"tasks":{
+        "task":{"local_task_id":"task","runtime":"claude_code","runtime_handle":{
+            "messages":[{"role":"assistant"}],"userMessagePresentations":[presentation]
+        }}
+    }});
+    fs::write(&legacy, serde_json::to_vec(&payload).unwrap()).unwrap();
+    let db = TaskDatabase::open(&path, &legacy).unwrap();
+    let projections = |db: &TaskDatabase| {
+        db.visible_transcript_page("task", None, |total| 0..total)
+            .unwrap()
+            .unwrap()
+            .projections
+    };
+    assert_eq!(projections(&db), None);
+    // Recreate the schema from before exception indexing without discarding the
+    // stored messages, presentations, or visible positions.
+    db.connection
+        .execute_batch(
+            "DROP TRIGGER runtime_work_presentation_exceptions_message_INSERT;
+             DROP TRIGGER runtime_work_presentation_exceptions_message_DELETE;
+             DROP TRIGGER runtime_work_presentation_exceptions_message_UPDATE;
+             DROP TRIGGER runtime_work_presentation_exceptions_presentation_INSERT;
+             DROP TRIGGER runtime_work_presentation_exceptions_presentation_DELETE;
+             DROP TRIGGER runtime_work_presentation_exceptions_presentation_UPDATE;
+             DROP INDEX runtime_work_presentations_unindexed_ids;
+             DROP INDEX runtime_work_presentations_requiring_message;
+             DROP TABLE runtime_work_presentation_exceptions;",
+        )
+        .unwrap();
+    drop(db);
+    let mut db = TaskDatabase::open_migrated(&path).unwrap().unwrap();
+    assert_eq!(projections(&db), None);
+    assert!(db.has_user_message_presentation("task", "prompt").unwrap());
+
+    let legacy_message = serde_json::json!({
+        "role": "user", "clientUserMessageId": 0, "client_user_message_id": "\tprompt\u{a0}"
+    });
+    let duplicate = serde_json::json!({"role":"user","clientUserMessageId":"prompt"});
+    insert_message(&db.connection, "task", 1, None, &legacy_message).unwrap();
+    assert_eq!(projections(&db), Some(vec![presentation]));
+    let tx = db.connection.transaction().unwrap();
+    insert_message(&tx, "task", 2, None, &duplicate).unwrap();
+    assert!(presentation_eligibility::has_exceptions(&tx, "task").unwrap());
+    tx.rollback().unwrap();
+    assert!(projections(&db).is_some());
+
+    insert_message(&db.connection, "task", 2, None, &duplicate).unwrap();
+    assert_eq!(projections(&db), None);
+    db.connection
+        .execute("DELETE FROM runtime_work_messages WHERE ordinal = 2", [])
+        .unwrap();
+    assert!(projections(&db).is_some());
+    db.connection
+        .execute("DELETE FROM runtime_work_messages WHERE ordinal = 1", [])
+        .unwrap();
+    assert_eq!(projections(&db), None);
+    assert!(db.has_user_message_presentation("task", "prompt").unwrap());
+
+    upsert_presentation(
+        &db.connection,
+        "task",
+        &serde_json::json!({"clientUserMessageId":"prompt","ensureVisible":false}),
+    )
+    .unwrap();
+    assert_eq!(projections(&db), Some(vec![]));
 }

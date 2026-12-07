@@ -229,7 +229,7 @@ impl RuntimeWorkRpcHandler {
                     };
                     let blocks = sink.finish_transcript();
                     handler
-                        .finish_shell_outcome(&sink, &builder, outcome, blocks, &completion)
+                        .finish_shell_outcome(&sink, &builder, outcome, blocks, &completion, None)
                         .await;
                     if let Some(gate) = startup.as_ref() {
                         gate.finish();

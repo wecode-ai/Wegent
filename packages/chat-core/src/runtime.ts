@@ -183,6 +183,8 @@ export type RuntimeTranscriptTurnItem = { position?: number | null } & (
 export interface RuntimeTranscriptRequest extends RuntimeTaskAddress {
   /** Query acceptance independently of which history bodies are loaded. */
   reconcileClientUserMessageIds?: string[];
+  /** Scope superseded turn IDs to the cached turns of a paginating viewer. */
+  reconcileSupersededTurnIds?: string[];
   limit?: number;
   beforeCursor?: string | null;
   afterCursor?: string | null;

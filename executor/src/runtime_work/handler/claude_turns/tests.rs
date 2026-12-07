@@ -39,6 +39,44 @@ fn private_discussion_context_follows_claude_source_turn_without_hiding_stream()
     }
 }
 
+#[test]
+fn claude_binding_requires_local_owner_and_bot() {
+    let (handler, _) = super::super::tests::isolated_runtime_work_handler("bound-claude-session");
+    let session = "21133dc0-f181-411a-86a8-06a4a7bd9d96";
+    let mut link = RuntimeTaskLink::new_pending_with_runtime(
+        "local-task".into(), String::new(), String::new(), "claude_code"
+    );
+    link.runtime_handle["executorSession"] = json!({
+        "agent":"ClaudeCode", "sessionId":session, "runtimeTaskId":"local-task", "botId":"0"
+    });
+    handler.upsert_local_task(link);
+    let mut request: ExecutionRequest = serde_json::from_value(json!({
+        "task_id":"local-task",
+        "bot":[{"shell_type":"ClaudeCode","id":0}],
+        "bound_claude_session_id":"caller-supplied",
+        "inherited_sessions":[{"agent":"ClaudeCode","sessionId":"untrusted","botId":"0"}]
+    })).unwrap();
+    assert!(request.bound_claude_session_id.is_none());
+    handler.bind_owned_claude_session("local-task", &mut request).unwrap();
+    assert_eq!(request.bound_claude_session_id.as_deref(), Some(session));
+    request.new_session = true;
+    handler.bind_owned_claude_session("local-task", &mut request).unwrap();
+    assert!(request.bound_claude_session_id.is_none());
+    request.new_session = false;
+    request.bot[0]["id"] = json!(5);
+    assert!(handler.bind_owned_claude_session("local-task", &mut request).is_err());
+    assert!(request.bound_claude_session_id.is_none());
+    request.bot[0]["id"] = json!(0);
+    request.extra.insert("personalPipelineTurn".into(), json!(["spoofed", 0]));
+    assert!(handler.bind_owned_claude_session("local-task", &mut request).is_err());
+    request.extra.remove("personalPipelineTurn");
+    handler.store.update_task_metadata("local-task", |link| {
+        link.runtime_handle["executorSession"]["runtimeTaskId"] = json!("other-task");
+    });
+    handler.bind_owned_claude_session("local-task", &mut request).unwrap();
+    assert!(request.bound_claude_session_id.is_none());
+}
+
 struct EnvGuard {
     key: &'static str,
     previous: Option<String>,
@@ -1028,6 +1066,7 @@ async fn terminal_claude_transcript_closes_approval_before_its_waiter_drops() {
             outcome,
             blocks,
             &completion,
+            None,
         )
         .await;
     assert!(!handler.is_current_local_task_execution(task, execution_id));
@@ -1045,6 +1084,65 @@ async fn terminal_claude_transcript_closes_approval_before_its_waiter_drops() {
             .unwrap()["accepted"],
         false
     );
+}
+
+#[tokio::test]
+async fn claude_atomic_outcome_reports_failed_storage_without_publishing_success() {
+    let task = "work";
+    let (mut handler, root) =
+        super::super::tests::isolated_runtime_work_handler("atomic-claude-outcome-failure");
+    let database = root.join("tasks.sqlite");
+    let index = root.join("index.json");
+    handler.store = RuntimeWorkStore::open_device(index.clone(), &database, true);
+    let (events, mut receiver) = broadcast::channel(32);
+    handler.event_tx = Some(events);
+    let mut link = RuntimeTaskLink::new_pending_with_runtime(
+        task.into(), ".".into(), "Task".into(), "claude_code",
+    );
+    link.runtime_handle["executorSession"] = json!({"sessionId":"original"});
+    handler.upsert_local_task(link);
+
+    let db = rusqlite::Connection::open(&database).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_reply BEFORE INSERT ON runtime_work_messages
+         BEGIN SELECT RAISE(ABORT, 'fixture rejected reply'); END;",
+    ).unwrap();
+    let (cancel, _cancel_rx) = oneshot::channel();
+    let (_stopped, stop) = oneshot::channel();
+    let execution = handler.start_local_task_execution(task.into(), cancel, stop);
+    let request = ExecutionRequest {
+        task_id: task.into(),
+        subtask_id: "turn".into(),
+        ..Default::default()
+    };
+    let sink = ShellRuntimeEventSink::new(handler.clone(), "claude_code", task.into(), execution, request);
+    let completion = ScheduledTurnGuard::new(handler.clone(), task.into(), execution, None, None);
+    assert!(!handler.finish_shell_outcome(
+        &sink,
+        &ResponsesEventBuilder::new(task, "turn", ""),
+        ExecutionOutcome::Completed { content: "native reply".into() },
+        Vec::new(),
+        &completion,
+        Some(ClaudeTurnSession {
+            session: json!({"agent":"ClaudeCode","sessionId":"replacement"}),
+            protected: false,
+        }),
+    ).await);
+
+    let mut terminal = Vec::new();
+    while let Ok(event) = receiver.try_recv() {
+        let kind = event["event"].as_str();
+        if matches!(kind, Some("response.completed" | "response.failed")) {
+            terminal.push(event);
+        }
+    }
+    assert_eq!(terminal.len(), 1);
+    assert_eq!(terminal[0]["event"], "response.failed");
+    let reopened = RuntimeWorkStore::open_device(index, &database, false);
+    let restored = reopened.get_task(task).unwrap();
+    assert_eq!(restored.runtime_handle["executorSession"]["sessionId"], "original");
+    assert!(restored.runtime_handle["messages"].is_null());
+    assert_eq!(reopened.portable_turn(task, "turn").unwrap().unwrap()["status"], "not_committed");
 }
 
 async fn settle_project_stage(
@@ -1074,6 +1172,7 @@ async fn settle_project_stage(
             outcome,
             vec![],
             &completion,
+            None,
         )
         .await;
 }

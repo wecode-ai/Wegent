@@ -15,6 +15,7 @@ fn assert_preparation_terminal_state(cancelled: bool) {
         handler.mark_deferred_worktree_cancelled("task");
     } else {
         let turn = SpawnTurnRequest {
+            claude_edit: None,
             scoped_followup: None,
             platform_command: None,
             task_kind: None,

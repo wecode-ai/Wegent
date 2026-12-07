@@ -1236,6 +1236,7 @@ mod tests {
         apply_runtime_payload_metadata(&mut accepted_request, &normalized_delivery);
         let command = super::super::command_journal::RuntimeCommand::from_turn(
             &SpawnTurnRequest {
+                claude_edit: None,
                 scoped_followup: None,
                 platform_command: None,
                 task_kind: None,

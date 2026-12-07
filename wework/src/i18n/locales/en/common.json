@@ -1620,6 +1620,7 @@
     "close_menu": "Close menu",
     "add_context": "Add context",
     "compact_context": "Compact",
+    "compact_context_not_ready": "Send a message before compacting this conversation.",
     "compact_context_prompt": "Compact context?",
     "compact_context_hint": "Compress the long conversation into shorter context.",
     "take_photo": "Take photo",

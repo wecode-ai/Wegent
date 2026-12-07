@@ -560,13 +560,27 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const currentRuntimeTaskSupportsGoal = Boolean(
     paneContext.currentRuntimeTask && currentRuntimeSupportsGoal && activeDeviceSupportsGoal
   )
-  const canEditLastUserMessage = Boolean(
-    paneContext.currentRuntimeTask &&
-    currentRuntimeUsesCodex &&
-    activeDeviceSupportsGoal &&
-    activeDevice?.device_type !== 'app' &&
-    !paneContext.paneSession.status.isBusy
+  const nativeSession = paneContext.runtimeTaskSummary?.runtimeHandle?.executorSession as
+    | { runtimeTaskId?: string; lastUserInput?: { turnId?: string } }
+    | undefined
+  const editableClaudeTurnId =
+    paneContext.currentRuntimeTask?.runtime === 'claude_code' &&
+    nativeSession?.runtimeTaskId === paneContext.currentRuntimeTask.taskId
+      ? nativeSession.lastUserInput?.turnId
+      : undefined
+  const canEditClaudeMessage = useCallback(
+    (message: { turnId?: string | null; subtaskId?: string | null }) =>
+      editableClaudeTurnId === (message.turnId ?? message.subtaskId),
+    [editableClaudeTurnId]
   )
+  const canEditLastUserMessage =
+    Boolean(
+      paneContext.currentRuntimeTask &&
+      activeDeviceSupportsGoal &&
+      activeDevice?.device_type !== 'app' &&
+      !paneContext.paneSession.status.isBusy
+    ) &&
+    (currentRuntimeUsesCodex || (Boolean(editableClaudeTurnId) && canEditClaudeMessage))
   const { activeNewChatLauncher } = harnessActions
   const activeNewChatRuntime =
     activeNewChatLauncher === 'conversation' ? conversationTool?.runtime : activeNewChatLauncher

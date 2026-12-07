@@ -5,6 +5,8 @@ import {
 } from "./runtime-turns";
 import type {
   RuntimeName,
+  RuntimeTaskAddress,
+  RuntimeTranscriptRequest,
   RuntimeContextUsage,
   RuntimeTurnNavigationItem,
   RuntimeTranscriptResponse,
@@ -17,6 +19,23 @@ import {
   runtimeMessagesToWorkbenchMessages,
   runtimeTranscriptTurnsToConversationTurns,
 } from "./runtime-transcript";
+const MAX_SUPERSEDED_TURN_CANDIDATES = 256;
+
+export function supersededTurnReconciliationOptions(
+  address: RuntimeTaskAddress,
+  options: Pick<RuntimeTranscriptRequest, "beforeCursor" | "afterCursor" | "refresh">,
+  turns: readonly RuntimeConversationTurn[],
+): Pick<RuntimeTranscriptRequest, "reconcileSupersededTurnIds"> {
+  const cursor = options.beforeCursor ?? options.afterCursor;
+  if (
+    address.runtime !== "claude_code" ||
+    options.refresh ||
+    !cursor?.startsWith("offset:") ||
+    turns.length > MAX_SUPERSEDED_TURN_CANDIDATES
+  ) return {};
+  return { reconcileSupersededTurnIds: turns.flatMap(turn => turn.id ? [turn.id] : []) };
+}
+
 export interface LoadedTranscriptRange {
   start: number;
   end: number;

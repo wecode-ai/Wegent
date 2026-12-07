@@ -150,7 +150,7 @@ impl ProtectedClaudeLaunch {
         if !model_path
             .is_some_and(|value| value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit()))
             || loopback_path(&self.broker_url) != Some(BROKER_PATH)
-            || !valid_session(&self.broker_bearer)
+            || !valid_native_uuid(&self.broker_bearer)
         {
             return Err(invalid(
                 "Expected the scoped local model and command broker endpoints",
@@ -165,7 +165,7 @@ impl ProtectedClaudeLaunch {
             || self
                 .native_session
                 .as_deref()
-                .is_some_and(|id| !valid_session(id))
+                .is_some_and(|id| !valid_native_uuid(id))
         {
             return Err(invalid("Invalid protected Claude model or native session"));
         }
@@ -218,17 +218,6 @@ fn loopback_path(url: &str) -> Option<&str> {
         return None;
     }
     (port.parse::<u16>().ok()? != 0).then(|| &url[url.len() - path.len() - 1..])
-}
-
-pub(super) fn valid_session(value: &str) -> bool {
-    value.len() == 36
-        && value.bytes().enumerate().all(|(index, byte)| {
-            if matches!(index, 8 | 13 | 18 | 23) {
-                byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
-            }
-        })
 }
 
 fn invalid(message: &'static str) -> io::Error {

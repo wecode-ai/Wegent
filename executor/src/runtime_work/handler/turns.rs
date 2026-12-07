@@ -1270,6 +1270,7 @@ impl RuntimeWorkRpcHandler {
                 .and_then(|link| link.thread_id)
         });
         let persisted_turn = SpawnTurnRequest {
+            claude_edit: None,
             scoped_followup: None,
             platform_command: None,
             task_kind: None,
@@ -2720,9 +2721,10 @@ impl RuntimeWorkRpcHandler {
         // Earlier queue records did not persist the account required by an already-bound grant.
         let queued_grant_account = turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT).cloned();
         self.bind_saved_task_grant_account(&mut turn, false);
-        let protected_automatic = turn.request.extra.contains_key(
-            super::super::stand_in_task_permissions::TASK_PERMISSION_REVISION,
-        );
+        let protected_automatic = turn
+            .request
+            .extra
+            .contains_key(super::super::stand_in_task_permissions::TASK_PERMISSION_REVISION);
         if (protected_automatic
             || queued_grant_account
                 .as_ref()
@@ -2999,6 +3001,7 @@ impl RuntimeWorkRpcHandler {
                     has_task_link,
                     permission_revision,
                     delivered_policy,
+                    turn.claude_edit,
                 );
             }
             name => {
@@ -3022,6 +3025,7 @@ impl RuntimeWorkRpcHandler {
             .as_ref()
             .is_some_and(|payload| payload[super::control::connection_events::OWNER_INPUT] == true);
         let SpawnTurnRequest {
+            claude_edit: _,
             scoped_followup,
             platform_command: _,
             task_kind: _,

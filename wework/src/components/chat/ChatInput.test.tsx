@@ -24,6 +24,7 @@ import * as runtimeEnvironment from '@/lib/runtime-environment'
 import { SELECTED_TEXT_DRAG_TYPE } from '@/lib/selected-text-drag'
 import { WORKSPACE_PATH_DRAG_TYPE } from '@/lib/workspace-path-transfer'
 import { installDshUiTestContributions } from '@/test/setup.dom'
+import { setComposerValue } from '@/test/composer'
 import type { Attachment, RuntimeGoal, UnifiedModel } from '@/types/api'
 import type { GuidanceWorkbenchMessage, QueuedWorkbenchMessage } from '@/types/workbench'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -1014,6 +1015,55 @@ describe('ChatInput', () => {
     expect(confirmOldSession).toHaveBeenCalledWith(model)
     expect(confirmNewSession).not.toHaveBeenCalled()
     expect(setSelectedModel).toHaveBeenCalledWith(model)
+  })
+
+  test('edits a pending sequence step while approval owns the ordinary composer', async () => {
+    const change = vi.fn().mockResolvedValue(undefined)
+    const submit = vi.fn()
+    const delivered = { id: 'first', content: 'Request access', mode: 'normal' as const }
+    const pending = { id: 'second', content: 'Continue after approval', mode: 'normal' as const }
+    const props = {
+      value: 'Unsent ordinary draft',
+      onChange: vi.fn(),
+      onSubmit: submit,
+      disabled: false,
+      variant: 'desktop' as const,
+      messageSequenceTarget: {
+        scope: 'test-task',
+        draftOwner: createScopedDraftStore(),
+        submit: vi.fn(),
+        queue: {
+          snapshot: {
+            taskId: 'test-task',
+            revision: 4,
+            steps: [delivered, pending],
+            started: true,
+            headDelivered: true,
+            stopReason: null,
+          },
+          change,
+        },
+      },
+    }
+    const { rerender } = render(<ChatInput {...props} sequenceQueueOnly />)
+
+    expect(screen.getByTestId('composer-message-sequence-queue')).toHaveTextContent(pending.content)
+    expect(screen.queryByTestId('conversation-queue-row-first')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('chat-message-input')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('queue-more-button-second'))
+    await userEvent.click(screen.getByTestId('queue-edit-button-second'))
+    const editor = screen.getByTestId('pending-sequence-message-input')
+    expect(editor).toHaveValue(pending.content)
+    setComposerValue(editor, 'Continue with the revised instructions')
+    await userEvent.click(screen.getByTestId('save-pending-sequence-message'))
+    expect(change).toHaveBeenCalledWith(
+      { action: 'edit', step: { ...pending, content: 'Continue with the revised instructions' } },
+      4
+    )
+    expect(submit).not.toHaveBeenCalled()
+
+    rerender(<ChatInput {...props} />)
+    expect(screen.getByTestId('chat-message-input')).toHaveValue(props.value)
   })
 
   test('renders queued messages and guidance controls above the composer', async () => {

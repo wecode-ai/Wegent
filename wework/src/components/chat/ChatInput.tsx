@@ -53,6 +53,7 @@ import { ComposerErrorBanner } from '@wegent/collaboration/composer'
 import { PluginTrialSelectionContext } from '@wegent/collaboration/composer/PluginTrialSelectionContext'
 import { PluginTrialTemplateStrip } from '@wegent/collaboration/composer/PluginTrialTemplateStrip'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
+import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import type { ProjectWorkBarProps } from '@wegent/collaboration/controls/ProjectWorkBar'
 import type {
   ModelSelectorCloseReason,
@@ -89,6 +90,7 @@ import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
 export type ProjectCreateMode = 'scratch' | 'existing' | 'git'
 
 export type ChatInputHandle = ComposerTextareaHandle
+const emptyConversationQueue = { queuedMessages: [], guidanceMessages: [] }
 
 export interface ProjectChatControls {
   scopeKey?: string
@@ -218,6 +220,7 @@ export interface ChatInputProps {
   projectPhrases?: QuickPhrase[]
   onSelectQuickPhraseGroup?: (group: QuickPhraseGroup) => void
   messageSequenceTarget?: ComposerMessageSequenceTarget
+  sequenceQueueOnly?: boolean
   projectChat?: ProjectChatControls
   projectWork?: ProjectWorkControls
   conversationMentionSource?: {
@@ -373,6 +376,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     projectPhrases,
     onSelectQuickPhraseGroup,
     messageSequenceTarget,
+    sequenceQueueOnly = false,
     projectChat,
     projectWork,
     showProjectWorkBar = true,
@@ -473,6 +477,11 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   )
 
   const composerRef = useRef<ComposerTextareaHandle>(null)
+  const sequenceEditContainer = useRef<HTMLDivElement>(null)
+  useFocusRequest(sequenceEditContainer, activeQueuedEdit?.step.id, {
+    enabled: sequenceQueueOnly && Boolean(activeQueuedEdit),
+    selector: '[data-testid="pending-sequence-message-input"]',
+  })
 
   useImperativeHandle(
     ref,
@@ -734,7 +743,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       void saveSequenceStep((valueOverride ?? activeQueuedEdit.value).trim())
       return
     }
-    if (unsupportedPermission || messageSequence?.draftOpen) return
+    if (sequenceQueueOnly || unsupportedPermission || messageSequence?.draftOpen) return
     const submittedValue = (valueOverride ?? value).trim()
     if (queuePaused && queuedMessages.length > 0 && submittedValue) {
       setPendingQueuedSend({ valueOverride, options })
@@ -862,15 +871,67 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     variant === 'desktop' ? (
       <ComposerMessageSequenceQueue
         key={controls.scopeKey}
-        conversation={queue}
+        conversation={sequenceQueueOnly ? emptyConversationQueue : queue}
         sequence={messageSequenceTarget?.queue}
         positions={sequencePositions}
-        admission={messageSequence?.pending}
+        admission={sequenceQueueOnly ? undefined : messageSequence?.pending}
         onEditStep={editSequenceStep}
       />
     ) : (
       <ConversationQueuePanel {...queue} />
     )
+  const sequenceEditContext = activeQueuedEdit && (
+    <div className="px-2">
+      <div className="flex items-center justify-between gap-2 text-sm text-text-secondary">
+        <span>{t('workbench.message_sequence_edit_pending')}</span>
+        <Button
+          data-testid="cancel-sequence-composer-edit"
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={activeQueuedEdit.saving}
+          onClick={() => setQueuedEdit(null)}
+        >
+          {t('workbench.cancel', 'Cancel')}
+        </Button>
+      </div>
+      <ComposerErrorBanner error={activeQueuedEdit.error} />
+    </div>
+  )
+  if (sequenceQueueOnly) {
+    return (
+      <>
+        {queuePanel}
+        {activeQueuedEdit && (
+          <div ref={sequenceEditContainer}>
+            <ProjectChatComposer
+              {...composerProps}
+              ref={composerRef}
+              inputTestId="pending-sequence-message-input"
+              submitButtonTestId="save-pending-sequence-message"
+              inputLeadingContext={sequenceEditContext}
+              showPluginPicker={false}
+              showExecutionTools={false}
+              showModelSelector={false}
+              showWorkspaceMenu={false}
+              isStreaming={false}
+              models={[]}
+              selectedModel={null}
+              selectedModelOptions={{}}
+              attachments={[]}
+              uploadingFiles={controls.uploadingFiles}
+              attachmentErrors={controls.errors}
+              isModelSelectionReady
+              onSelectModel={() => {}}
+              onSelectModelOption={() => {}}
+              onFileSelect={() => {}}
+              onRemoveAttachment={() => {}}
+            />
+          </div>
+        )}
+      </>
+    )
+  }
   const queueResumeDialog = pendingQueuedSend ? (
     <QueueResumeDialog
       t={tChat}
@@ -1053,22 +1114,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
               activeQueuedEdit ? (
                 <div className="w-full min-w-0 space-y-1">
                   {inputLeadingContext}
-                  <div className="px-2">
-                    <div className="flex items-center justify-between gap-2 text-sm text-text-secondary">
-                      <span>{t('workbench.message_sequence_edit_pending')}</span>
-                      <Button
-                        data-testid="cancel-sequence-composer-edit"
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        disabled={activeQueuedEdit.saving}
-                        onClick={() => setQueuedEdit(null)}
-                      >
-                        {t('workbench.cancel', 'Cancel')}
-                      </Button>
-                    </div>
-                    <ComposerErrorBanner error={activeQueuedEdit.error} />
-                  </div>
+                  {sequenceEditContext}
                 </div>
               ) : messageSequence?.panel || messageSequence?.cancelFailedAdmission ? (
                 <div className="w-full min-w-0 space-y-1">

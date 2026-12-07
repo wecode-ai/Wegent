@@ -653,6 +653,7 @@ impl RuntimeWorkRpcHandler {
         );
         let ephemeral = runtime_task_uses_ephemeral_codex_thread(link);
         self.spawn_turn(SpawnTurnRequest {
+            claude_edit: None,
             scoped_followup: None,
             platform_command: None,
             task_kind: None,

@@ -4,6 +4,9 @@ export const assistantErrorMessages: Record<
 > = {
   "zh-CN": {
     "conversation.assistant_error.details": "错误详情",
+    "conversation.assistant_error.edit_failed.title": "消息编辑失败",
+    "conversation.assistant_error.edit_failed.description": "原消息和回复已保留。",
+    "conversation.assistant_error.edit_failed.edit_again": "重新编辑",
     "conversation.assistant_error.git_access.title": "Git 仓库访问失败",
     "conversation.assistant_error.git_access.credentials-required":
       "{{domain}} 需要目标设备上的 Git 凭据。请在设置 → 集成 → Git 账户配置对应域；本机执行请配置本机 Git 或 SSH 后重试。",
@@ -174,6 +177,10 @@ export const assistantErrorMessages: Record<
       "请求未能完成。你可以稍后重试。",
   },
   en: {
+    "conversation.assistant_error.edit_failed.title": "Message edit failed",
+    "conversation.assistant_error.edit_failed.description":
+      "The original message and reply are still available.",
+    "conversation.assistant_error.edit_failed.edit_again": "Edit again",
     "conversation.assistant_error.details": "Error details",
     "conversation.assistant_error.git_access.title":
       "Git repository access failed",
