@@ -409,7 +409,9 @@ export async function waitForEndpointAuthentication(
   let lastError: unknown
   while (!signal.aborted) {
     try {
-      const socket = await connectExecutorSocket(endpoint, token, () => undefined, signal)
+      // A connected peer that never replies must not consume the entire startup deadline.
+      const probeSignal = AbortSignal.any([signal, AbortSignal.timeout(3_000)])
+      const socket = await connectExecutorSocket(endpoint, token, () => undefined, probeSignal)
       socket.end()
       return
     } catch (error) {

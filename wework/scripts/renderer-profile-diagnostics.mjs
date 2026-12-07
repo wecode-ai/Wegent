@@ -377,7 +377,7 @@ export async function resolveRendererLongFrames(log, origin, samples) {
   )
 }
 
-function rendererAssets(origin, includeBundle = true) {
+function rendererAssets(origin) {
   const assets = new Map()
   return async source => {
     if (!/^[\w.-]+\.js$/.test(source)) return null
@@ -390,7 +390,7 @@ function rendererAssets(origin, includeBundle = true) {
     if (!assets.has(source))
       assets.set(
         source,
-        Promise.all([includeBundle ? read('') : null, read('.map')])
+        Promise.all([read(''), read('.map')])
           .then(([bundle, map]) => ({ bundle, map: new SourceMap(JSON.parse(map)) }))
           .catch(() => null)
       )
@@ -398,8 +398,9 @@ function rendererAssets(origin, includeBundle = true) {
   }
 }
 
-export async function resolveRendererSingleTaskHotspots(report, origin) {
+export function resolveRendererSingleTaskHotspots(report, bundleMaps) {
   const { singleTaskWindowUs: window, traceEvents } = report
+  if (!window) return []
   const rendererThreads = new Set(
     traceEvents
       .filter(event => event.name === 'thread_name' && event.args.name === 'CrRendererMain')
@@ -428,20 +429,18 @@ export async function resolveRendererSingleTaskHotspots(report, origin) {
     location.calls++
     locations.set(key, location)
   }
-  const asset = rendererAssets(origin, false)
-  return Promise.all(
-    [...locations.values()]
-      .sort((a, b) => b.cpuUs - a.cpuUs)
-      .slice(0, 8)
-      .map(async location => {
-        const files = await asset(location.bundle)
-        const entry = files?.map.findEntry(location.line - 1, location.column - 1)
-        return {
-          ...location,
-          originalSource: entry?.originalSource,
-          originalLine: entry?.originalLine,
-          originalColumn: entry?.originalColumn,
-        }
-      })
-  )
+  return [...locations.values()]
+    .sort((a, b) => b.cpuUs - a.cpuUs)
+    .slice(0, 8)
+    .map(location => {
+      const entry = bundleMaps
+        .get(location.bundle)
+        ?.findEntry(location.line - 1, location.column - 1)
+      return {
+        ...location,
+        originalSource: entry?.originalSource || undefined,
+        originalLine: entry?.originalLine,
+        originalColumn: entry?.originalColumn,
+      }
+    })
 }

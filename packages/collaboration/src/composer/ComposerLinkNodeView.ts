@@ -4,16 +4,20 @@ import { TextSelection } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import {
   createComposerLinkElement,
+  type ComposerLinkEditRange,
   type ComposerLinkPayload,
 } from "./composerLinks";
-import { serializeComposerLinkNode } from "./composerProseMirrorModel";
-import { serializedOffsetFromPosition } from "./composerMarkdownSerializer";
+import {
+  isPositionInTableCell,
+  serializeComposerLinkNode,
+  serializedOffsetFromPosition,
+} from "./composerMarkdownSerializer";
 
 export interface ComposerLinkNodeViewCallbacks {
   onEditLink?: (
     payload: ComposerLinkPayload,
     anchor?: HTMLElement,
-    range?: { start: number; end: number },
+    range?: ComposerLinkEditRange,
   ) => void;
 }
 
@@ -121,7 +125,13 @@ function computeSerializedRange(
   view: EditorView,
   position: number,
   node: ProseMirrorNode,
-): { start: number; end: number } {
-  const start = serializedOffsetFromPosition(view.state.doc, position);
-  return { start, end: start + serializeComposerLinkNode(node).length };
+): ComposerLinkEditRange {
+  const doc = view.state.doc;
+  const inCell = isPositionInTableCell(doc, position);
+  const start = serializedOffsetFromPosition(doc, position);
+  return {
+    start,
+    end: start + serializeComposerLinkNode(node, { inCell }).length,
+    inCell,
+  };
 }
