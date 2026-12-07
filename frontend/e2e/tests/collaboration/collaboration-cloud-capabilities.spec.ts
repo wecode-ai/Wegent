@@ -578,8 +578,12 @@ test.describe('Collaboration cloud capabilities', () => {
         'Cloud E2E persistent comment'
       )
 
-      await page.getByTestId('cloud-todo-detail-description').click()
-      await page.getByTestId('cloud-todo-attachment-input').setInputFiles({
+      await page.getByTestId('issue-add-content').click()
+      const [picker] = await Promise.all([
+        page.waitForEvent('filechooser', { timeout: 7000 }),
+        page.getByTestId('issue-add-attachment').click(),
+      ])
+      await picker.setFiles({
         name: `issue-${suffix}.txt`,
         mimeType: 'text/plain',
         buffer: Buffer.from('shared issue attachment evidence'),

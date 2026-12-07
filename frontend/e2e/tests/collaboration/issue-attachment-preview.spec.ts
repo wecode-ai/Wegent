@@ -62,8 +62,6 @@ test('uploads, reopens and removes a Chinese-named Issue image with decoded prev
     await page.getByTestId('cloud-todo-detail-title').click()
     await expect(page.getByTestId('cloud-todo-detail-title')).toBeEditable()
 
-    await page.getByTestId('cloud-todo-detail-description').click()
-
     // Observe the real thumbnail request, rather than accepting an upload badge.
     const contentResponse = page.waitForResponse(response =>
       /\/loop-item-attachments\/[^/]+\/content$/.test(new URL(response.url()).pathname)
@@ -73,7 +71,12 @@ test('uploads, reopens and removes a Chinese-named Issue image with decoded prev
         response.request().method() === 'POST' &&
         new URL(response.url()).pathname.endsWith(`/loop-items/${issue.id}/attachments`)
     )
-    await page.getByTestId('cloud-todo-attachment-input').setInputFiles({
+    await page.getByTestId('issue-add-content').click()
+    const [picker] = await Promise.all([
+      page.waitForEvent('filechooser', { timeout: 7000 }),
+      page.getByTestId('issue-add-attachment').click(),
+    ])
+    await picker.setFiles({
       name: filename,
       mimeType: 'image/png',
       buffer: imageBytes,

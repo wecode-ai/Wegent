@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import '@testing-library/jest-dom'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
 
@@ -23,9 +23,17 @@ function writeComposer(testId: string, value: string) {
   })
 }
 
-async function openIssueProperties() {
-  await userEvent.click(screen.getByTestId('cloud-todo-more-properties'))
-  expect(await screen.findByTestId('cloud-todo-more-properties-popover')).toBeInTheDocument()
+async function openIssueContentMenu() {
+  await userEvent.click(screen.getByTestId('issue-add-content'))
+  return within(await screen.findByTestId('issue-add-content-menu'))
+}
+
+async function addIssueAttachment(file: File) {
+  const menu = await openIssueContentMenu()
+  await userEvent.click(menu.getByTestId('issue-add-attachment'))
+  const picker = screen.getByTestId('issue-add-attachment-file')
+  expect(picker).toBeEnabled()
+  fireEvent.change(picker, { target: { files: [file] } })
 }
 
 async function openIssueScheduleRange() {
@@ -696,7 +704,6 @@ describe('shared IssueDetail', () => {
     fireEvent.change(screen.getByTestId('cloud-todo-detail-description'), {
       target: { value: '新描述' },
     })
-    await openIssueProperties()
     await userEvent.click(screen.getByTestId('cloud-todo-detail-priority'))
     await userEvent.click(await screen.findByRole('option', { name: '高' }))
     await waitFor(() =>
@@ -788,13 +795,9 @@ describe('shared IssueDetail', () => {
     const emptyIssue = { ...issue, description: '' }
     renderDetail(api, { issue: emptyIssue, allIssues: [emptyIssue] })
     expect(screen.getByTestId('cloud-todo-detail-description')).toBeInTheDocument()
-    expect(screen.queryByTestId('cloud-todo-attachment-input')).not.toBeInTheDocument()
-    await userEvent.click(screen.getByTestId('cloud-todo-detail-description'))
-    expect(screen.getByTestId('cloud-todo-detail-title')).not.toHaveAttribute('readonly')
-    expect(screen.getByTestId('cloud-todo-attachment-input')).toBeEnabled()
-    fireEvent.change(screen.getByTestId('cloud-todo-attachment-input'), {
-      target: { files: [new File(['race'], uploaded.display_name, { type: 'text/plain' })] },
-    })
+    expect(screen.queryByTestId('cloud-todo-attachment-footer')).not.toBeInTheDocument()
+    await addIssueAttachment(new File(['race'], uploaded.display_name, { type: 'text/plain' }))
+    expect(screen.getByTestId('cloud-todo-detail-description')).toHaveAttribute('readonly')
 
     expect(await screen.findByText(uploaded.display_name)).toBeVisible()
     await act(async () => {
@@ -843,10 +846,7 @@ describe('shared IssueDetail', () => {
     const { rerender } = renderDetail(api)
 
     await waitFor(() => expect(list).toHaveBeenCalledTimes(1))
-    fireEvent.click(screen.getByTestId('cloud-todo-detail-description'))
-    fireEvent.change(screen.getByTestId('cloud-todo-attachment-input'), {
-      target: { files: [new File(['race'], uploaded.display_name, { type: 'text/plain' })] },
-    })
+    await addIssueAttachment(new File(['race'], uploaded.display_name, { type: 'text/plain' }))
     await waitFor(() => expect(upload).toHaveBeenCalledTimes(1))
 
     rerender(detailView(api, { issue: { ...issue, version: issue.version + 1 } }))
@@ -898,10 +898,7 @@ describe('shared IssueDetail', () => {
     })
     const { rerender } = renderDetail(api)
 
-    fireEvent.click(screen.getByTestId('cloud-todo-detail-description'))
-    fireEvent.change(screen.getByTestId('cloud-todo-attachment-input'), {
-      target: { files: [new File(['race'], uploaded.display_name, { type: 'text/plain' })] },
-    })
+    await addIssueAttachment(new File(['race'], uploaded.display_name, { type: 'text/plain' }))
     await waitFor(() => expect(upload).toHaveBeenCalledTimes(1))
 
     await act(async () => {
@@ -912,8 +909,7 @@ describe('shared IssueDetail', () => {
         })
       )
     })
-    fireEvent.click(screen.getByTestId('cloud-todo-detail-description'))
-    expect(screen.getByTestId('cloud-todo-attachment-input')).not.toBeDisabled()
+    expect(screen.getByTestId('issue-add-attachment-file')).toBeEnabled()
 
     await act(async () => {
       resolveUpload(uploaded)
@@ -1158,10 +1154,12 @@ describe('shared IssueDetail', () => {
     expect(screen.getByTestId('cloud-todo-detail-title')).toHaveAttribute('readonly')
     expect(screen.getByTestId('cloud-todo-detail-description')).toHaveAttribute('readonly')
     expect(screen.getByTestId('cloud-todo-detail-status')).toBeDisabled()
-    await openIssueProperties()
+    const menu = await openIssueContentMenu()
+    expect(menu.getByTestId('cloud-todo-detail-parent')).toBeDisabled()
+    expect(menu.queryByTestId('issue-add-attachment')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('issue-add-attachment-file')).not.toBeInTheDocument()
     expect(screen.getByTestId('cloud-todo-detail-priority')).toBeDisabled()
     expect(screen.getByTestId('cloud-todo-detail-assignee')).toBeEnabled()
-    expect(screen.getByTestId('cloud-todo-detail-parent')).toBeDisabled()
     expect(screen.getByRole('button', { name: '时间范围' })).toBeDisabled()
     expect(screen.queryByTestId('cloud-todo-detail-tag-input')).not.toBeInTheDocument()
     expect(screen.queryByTestId('cloud-todo-detail-tag-tag-remove-只读')).not.toBeInTheDocument()
@@ -1266,7 +1264,6 @@ describe('shared IssueDetail', () => {
 
     renderDetail(api, { issue: dateOnlyIssue, allIssues: [dateOnlyIssue] })
 
-    await openIssueProperties()
     await openIssueScheduleRange()
     expect(screen.getByTestId('cloud-todo-detail-due-date')).toHaveValue('2026-09-12T00:00')
     await userEvent.click(screen.getByTestId('cloud-todo-detail-title'))
@@ -1296,7 +1293,6 @@ describe('shared IssueDetail', () => {
 
     renderDetail(api, { issue: timestampIssue, allIssues: [timestampIssue] })
 
-    await openIssueProperties()
     await openIssueScheduleRange()
     expect(screen.getByTestId('cloud-todo-detail-due-date')).toHaveValue(
       dueDateTimeLocalFromSource(timestampIssue.due_at)
@@ -1378,7 +1374,6 @@ describe('shared IssueDetail', () => {
       const remove = jest.fn().mockReturnValue(pending)
       const api = createApi({ collaborators: { list, add, remove } })
       const view = renderDetail(api, { members: [member] })
-      await openIssueProperties()
       if (operation === 'add') {
         fireEvent.click(screen.getByTestId('cloud-todo-add-collaborator'))
         fireEvent.change(screen.getByTestId('cloud-todo-collaborator-select'), {
@@ -1505,7 +1500,6 @@ describe('shared IssueDetail', () => {
     expect(open).not.toHaveBeenCalled()
     fireEvent.click(screen.getByTestId('browser-attachment-preview-close'))
 
-    await openIssueProperties()
     expect(await screen.findByTitle('张三')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('cloud-todo-add-collaborator'))
     fireEvent.change(screen.getByTestId('cloud-todo-collaborator-select'), {
