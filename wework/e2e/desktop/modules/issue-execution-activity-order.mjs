@@ -30,11 +30,16 @@ export async function verifyExecutionActivityOrder(control, scope, phase, timeou
     assert.ok(at, `Missing timeline timestamp for ${selector}`)
     const time = Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(at) ? at : `${at}Z`)
     assert.ok(Number.isFinite(time), `Invalid timeline timestamp: ${at}`)
-    return time
+    const fraction = /\.\d{3}(\d+)/.exec(at)?.[1] ?? ''
+    return { time, fraction }
   }
+  const statusAt = await timestamp(`${status} time[datetime]`, 'datetime')
+  const activityAt = await timestamp(activity, 'data-activity-at')
+  const precision = Math.max(statusAt.fraction.length, activityAt.fraction.length)
   assert.ok(
-    (await timestamp(`${status} time[datetime]`, 'datetime')) <=
-      (await timestamp(activity, 'data-activity-at')),
+    statusAt.time < activityAt.time ||
+      (statusAt.time === activityAt.time &&
+        statusAt.fraction.padEnd(precision, '0') <= activityAt.fraction.padEnd(precision, '0')),
     `The ${phase} execution activity appeared before its status transition`
   )
 }

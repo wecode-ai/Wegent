@@ -248,3 +248,12 @@
     justify-items: start;
   }
 }
+
+.desktop-issue-tag-field .task-detail-tag-editor[data-read-only] {
+  flex-wrap: wrap;
+}
+
+.desktop-issue-tag-field .task-detail-tag-editor[data-read-only] > [data-tag-edit-item] > span {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}

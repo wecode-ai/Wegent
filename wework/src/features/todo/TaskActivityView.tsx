@@ -92,7 +92,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     executionDetail,
     flashedCommentId,
     revealedCommentId,
-    revealedUnreadId,
+    unreadReveal,
     humanDispatchForCard,
     issueTimeline,
     latestAssignment,
@@ -634,8 +634,9 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                             count: (card.displayReplies ?? card.replies).length,
                           }),
                           onOpen: checkVisibleRead,
+                          revealRevision:
+                            unreadReveal?.id === rootId ? unreadReveal.revision : undefined,
                           reveal:
-                            revealedUnreadId === rootId ||
                             replyTarget?.root.messageId === rootId ||
                             (Boolean(revealedCommentId) &&
                               card.replies.some(reply => reply.messageId === revealedCommentId)),

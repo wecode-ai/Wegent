@@ -142,6 +142,7 @@ export function TagEditor({
     >
       <span
         ref={containerRef}
+        data-read-only={propertyChip && disabled ? true : undefined}
         className={cn(
           'task-detail-tag-editor relative flex min-w-0 flex-wrap items-center gap-1.5',
           compact

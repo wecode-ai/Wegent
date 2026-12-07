@@ -20,14 +20,17 @@ function discussionMetadata(message: Message) {
   return value
 }
 
+function discussionGroups(): Record<DiscussionMode, Discussion[]> {
+  return { all: [], mentions: [], unread: [] }
+}
+
 export function indexIssueDiscussion(
   activities: readonly IssueActivity[],
   ownIds: ReadonlySet<string>,
-  readSequence: number,
-  selectedAuthor: string
+  readSequence: number
 ) {
-  const groups: Record<DiscussionMode, Discussion[]> = { all: [], mentions: [], unread: [] }
-  const filtered: Record<DiscussionMode, Discussion[]> = { all: [], mentions: [], unread: [] }
+  const groups = discussionGroups()
+  const byAuthor = new Map<string, ReturnType<typeof discussionGroups>>()
   const history: IssueActivity[] = []
   const authors = new Map<string, string>()
   let unreadMessageCount = 0
@@ -38,13 +41,13 @@ export function indexIssueDiscussion(
       continue
     }
 
-    let matchesAuthor = false
+    const participants = new Set<string>()
     let mentionsMe = false
     let hasUnread = false
     const inspect = (message: Message) => {
       const metadata = discussionMetadata(message)
       authors.set(metadata.sender, message.sender.name)
-      matchesAuthor ||= metadata.sender === selectedAuthor
+      participants.add(metadata.sender)
       mentionsMe ||= metadata.mentionedUsers.some(id => ownIds.has(id))
       if (
         message.sequenceNumber > readSequence &&
@@ -60,17 +63,19 @@ export function indexIssueDiscussion(
     groups.all.push(activity)
     if (mentionsMe) groups.mentions.push(activity)
     if (hasUnread) groups.unread.push(activity)
-    if (matchesAuthor) {
+    for (const author of participants) {
+      const filtered = byAuthor.get(author) ?? discussionGroups()
       filtered.all.push(activity)
       if (mentionsMe) filtered.mentions.push(activity)
       if (hasUnread) filtered.unread.push(activity)
+      byAuthor.set(author, filtered)
     }
   }
 
   return {
     groups,
     authors,
-    filtered: selectedAuthor ? filtered : groups,
+    byAuthor,
     unreadMessageCount,
     history: history.reverse(),
   }

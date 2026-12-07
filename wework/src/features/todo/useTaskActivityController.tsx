@@ -454,7 +454,8 @@ export function useTaskActivityController({
   const [openedReadSequence] = useState(
     () => task.activity_read_sequence ?? (task.is_unread ? 0 : Infinity)
   )
-  const [revealedUnreadId, setRevealedUnreadId] = useState<string | null>(null)
+  const [unreadReveal, setUnreadReveal] = useState<{ id: string; revision: number } | null>(null)
+  const revealedUnreadId = unreadReveal?.id
   const { listRef, followCard, scrollTaskCommentsToBottom, revealCardBottom, checkVisibleRead } =
     useIssueActivityScroll({
       messages: threadMessages,
@@ -466,7 +467,7 @@ export function useTaskActivityController({
       // A visible visit must still acknowledge them through the shared read API.
       unreadRevision: visibleContentRevision,
       readRequestKey: focusedCommentRequestKey,
-      visibilityRevision: `${expandedActivityScope ?? ''}:${revealedUnreadId ?? ''}`,
+      visibilityRevision: `${expandedActivityScope ?? ''}:${unreadReveal?.revision ?? ''}`,
       onReadSequence:
         issueTimeline && projectDeliveryApi && discussionFilter === 'all' && !discussionAuthor
           ? markActivityRead
@@ -557,22 +558,17 @@ export function useTaskActivityController({
         ? indexIssueDiscussion(
             activityEntries,
             new Set([chatCurrentUserId, currentUserId].filter(id => id != null).map(String)),
-            openedReadSequence,
-            discussionAuthor
+            openedReadSequence
           )
         : null,
-    [
-      activityEntries,
-      chatCurrentUserId,
-      currentUserId,
-      openedReadSequence,
-      separateHistory,
-      discussionAuthor,
-    ]
+    [activityEntries, chatCurrentUserId, currentUserId, openedReadSequence, separateHistory]
   )
   const discussionGroups = discussionIndex?.groups
+  const selectedDiscussion = discussionAuthor
+    ? discussionIndex?.byAuthor.get(discussionAuthor)
+    : discussionGroups
   const discussionEntries = separateHistory
-    ? (discussionIndex?.filtered[discussionFilter] ?? EMPTY_ACTIVITY_ENTRIES)
+    ? (selectedDiscussion?.[discussionFilter] ?? EMPTY_ACTIVITY_ENTRIES)
     : activityEntries
   const discussion = {
     entries: discussionEntries,
@@ -602,7 +598,11 @@ export function useTaskActivityController({
     ]
   )
   const firstUnread = discussionGroups?.unread[0]
-  const revealFirstUnread = () => setRevealedUnreadId(firstUnread?.card.root.messageId ?? null)
+  const revealFirstUnread = () => {
+    if (!firstUnread) return
+    const id = firstUnread.card.root.messageId
+    setUnreadReveal(previous => ({ id, revision: (previous?.revision ?? 0) + 1 }))
+  }
   const visibleActivity = useMemo(() => {
     if (
       !firstUnread ||
@@ -1047,7 +1047,7 @@ export function useTaskActivityController({
     executionDetail,
     flashedCommentId,
     revealedCommentId: notificationCommentId ?? focusedCommentId,
-    revealedUnreadId,
+    unreadReveal,
     humanDispatchForCard,
     issueTimeline,
     latestAssignment,

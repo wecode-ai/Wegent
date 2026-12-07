@@ -158,7 +158,7 @@ export function IssueActivityThread({
   eventLabel?: string;
   eventTestId?: string;
   repliesTestId?: string;
-  replyDisclosure?: { label: string; reveal?: boolean; onOpen?: () => void };
+  replyDisclosure?: { label: string; reveal?: boolean; revealRevision?: number; onOpen?: () => void };
   cardAttributes?: HTMLAttributes<HTMLElement> & {
     "data-testid"?: string;
     "data-activity-at"?: string;
@@ -166,12 +166,12 @@ export function IssueActivityThread({
 }) {
   const replies = thread.displayReplies ?? thread.replies;
   const rootId = thread.root.messageId;
-  const revealReplies = Boolean(replyDisclosure?.reveal);
-  const [previousReveal, setPreviousReveal] = useState(revealReplies);
-  const [repliesOpen, setRepliesOpen] = useState(revealReplies);
-  if (previousReveal !== revealReplies) {
-    setPreviousReveal(revealReplies);
-    if (revealReplies) setRepliesOpen(true);
+  const revealRequest = replyDisclosure?.revealRevision ?? Boolean(replyDisclosure?.reveal);
+  const [previousReveal, setPreviousReveal] = useState(revealRequest);
+  const [repliesOpen, setRepliesOpen] = useState(Boolean(revealRequest));
+  if (previousReveal !== revealRequest) {
+    setPreviousReveal(revealRequest);
+    if (revealRequest) setRepliesOpen(true);
   }
   const replyRows =
     replies.length > 0 ? (
