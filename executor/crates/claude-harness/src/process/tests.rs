@@ -151,7 +151,6 @@ fn failure_message_prefers_terminal_result_over_stderr_warning() {
     );
 }
 
-
 #[test]
 fn a_bound_claude_followup_rejects_conflicting_root_receipts() {
     let id = "21133dc0-f181-411a-86a8-06a4a7bd9d96";
@@ -178,7 +177,10 @@ fn a_bound_claude_followup_rejects_conflicting_root_receipts() {
     );
     let summary = claude_launch_summary(&request, &matching, None);
     assert_eq!(summary.session_id.as_deref(), Some(id));
-    assert!(matches!(summary.outcome, ExecutionOutcome::Completed { .. }));
+    assert!(matches!(
+        summary.outcome,
+        ExecutionOutcome::Completed { .. }
+    ));
     assert!(!summary.retryable_api_error);
 }
 
@@ -196,17 +198,32 @@ async fn edit_fork_arguments_are_used_once_and_root_receipts_must_match_the_targ
         claude_edit: Some(ClaudeEditFork {
             target_session_id: target.into(),
             replaced_user_id: old_user.into(),
-            boundary: ClaudeEditBoundary::After { parent_id: prefix.into() },
+            boundary: ClaudeEditBoundary::After {
+                parent_id: prefix.into(),
+            },
         }),
         ..Default::default()
     };
-    let base = CommandSpec::new("claude").arg("-p").arg("--resume").arg(source);
-    let launch = claude_resume::edit_launch_spec(&base, &request).await.unwrap();
+    let base = CommandSpec::new("claude")
+        .arg("-p")
+        .arg("--resume")
+        .arg(source);
+    let launch = claude_resume::edit_launch_spec(&base, &request)
+        .await
+        .unwrap();
     assert_eq!(
         launch.args(),
         [
-            "-p", "--session-id", target, "--resume", source, "--fork-session",
-            "--resume-session-at", prefix, "--resume-drops-turn", old_user,
+            "-p",
+            "--session-id",
+            target,
+            "--resume",
+            source,
+            "--fork-session",
+            "--resume-session-at",
+            prefix,
+            "--resume-drops-turn",
+            old_user,
         ],
     );
     for query in [
@@ -215,12 +232,20 @@ async fn edit_fork_arguments_are_used_once_and_root_receipts_must_match_the_targ
     ] {
         let next = claude_follow_up_resume_spec(&base, target, query);
         assert_eq!(
-            next.args().windows(2).find(|args| args[0] == "--resume").unwrap()[1],
+            next.args()
+                .windows(2)
+                .find(|args| args[0] == "--resume")
+                .unwrap()[1],
             target,
         );
         assert!(!next.args().iter().any(|arg| arg == "--session-id"));
         assert!(!next.args().iter().any(|arg| {
-            ["--fork-session", "--resume-session-at", "--resume-drops-turn"].contains(&arg.as_str())
+            [
+                "--fork-session",
+                "--resume-session-at",
+                "--resume-drops-turn",
+            ]
+            .contains(&arg.as_str())
         }));
     }
     let wrong = json!({"type":"result","subtype":"success","session_id":source});
@@ -229,6 +254,9 @@ async fn edit_fork_arguments_are_used_once_and_root_receipts_must_match_the_targ
     assert!(summary.session_id.is_none());
     let right = json!({"type":"result","subtype":"success","session_id":target});
     let summary = claude_launch_summary(&request, &right.to_string(), Some(source));
-    assert!(matches!(summary.outcome, ExecutionOutcome::Completed { .. }));
+    assert!(matches!(
+        summary.outcome,
+        ExecutionOutcome::Completed { .. }
+    ));
     assert_eq!(summary.session_id.as_deref(), Some(target));
 }

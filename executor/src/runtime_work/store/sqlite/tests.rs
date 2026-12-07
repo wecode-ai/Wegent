@@ -46,7 +46,10 @@ fn guarded_upsert_writes_task_rows_without_replacing_collection_metadata() {
     same_revision.updated_at = persisted.updated_at + 1;
     let unchanged = owner.try_upsert_task(same_revision).unwrap();
     assert_eq!(unchanged.snapshot_revision, persisted.snapshot_revision);
-    assert_eq!(peer.get_task("allowed").unwrap().updated_at, persisted.updated_at);
+    assert_eq!(
+        peer.get_task("allowed").unwrap().updated_at,
+        persisted.updated_at
+    );
 }
 
 #[test]

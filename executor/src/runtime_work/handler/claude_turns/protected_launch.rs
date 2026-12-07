@@ -9,7 +9,8 @@ use wegent_claude_harness::process::{ProtectedClaudeLaunch, ProtectedClaudeOutco
 use super::super::stand_in_role_delegation::automatic_role_binding_matches;
 use super::*;
 
-pub(in crate::runtime_work::handler) const PROTECTED_CLAUDE_SESSION: &str = "protectedClaudeSession";
+pub(in crate::runtime_work::handler) const PROTECTED_CLAUDE_SESSION: &str =
+    "protectedClaudeSession";
 const PROTECTED_TIMEOUT_SECONDS: u64 = 24 * 60 * 60;
 
 struct ProtectedLaunchState {
@@ -310,23 +311,31 @@ mod tests {
             ShellRuntimeEventSink::new(handler.clone(), "claude_code", "task".into(), 1, request);
         sink.requires_task_link = true;
         sink.permission_revision = Some(revision);
-        assert!(handler.validate_automatic_role_launch("task", &sink.request, sink.permission_revision).is_ok());
+        assert!(handler
+            .validate_automatic_role_launch("task", &sink.request, sink.permission_revision)
+            .is_ok());
         sink.request.extra.get_mut("standInDelegation").unwrap()["attempt"] = json!(1);
         sink.request
             .extra
             .insert("runtime_command_id".into(), json!("task:retry:1"));
-        assert!(handler.validate_automatic_role_launch("task", &sink.request, sink.permission_revision).is_err());
+        assert!(handler
+            .validate_automatic_role_launch("task", &sink.request, sink.permission_revision)
+            .is_err());
         sink.request.extra.get_mut("standInDelegation").unwrap()["attempt"] = json!(0);
         sink.request
             .extra
             .insert("runtime_command_id".into(), json!("task:create"));
         sink.permission_revision = Some(uuid::Uuid::new_v4());
-        assert!(handler.validate_automatic_role_launch("task", &sink.request, sink.permission_revision).is_err());
+        assert!(handler
+            .validate_automatic_role_launch("task", &sink.request, sink.permission_revision)
+            .is_err());
         sink.permission_revision = Some(revision);
         store
             .request_stand_in_role_cancellation(0, &handler.device_id, "parent", "root", None)
             .unwrap();
-        assert!(handler.validate_automatic_role_launch("task", &sink.request, sink.permission_revision).is_err());
+        assert!(handler
+            .validate_automatic_role_launch("task", &sink.request, sink.permission_revision)
+            .is_err());
     }
 
     #[test]

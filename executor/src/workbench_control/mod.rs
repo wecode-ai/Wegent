@@ -475,7 +475,10 @@ mod tests {
             (json!({"type":"stand_in_identity"}), None),
             (json!({"type":"connection_work"}), Some("type")),
             (json!({"type":"dingtalk_work"}), Some("type")),
-            (json!({"type":"project_automation","projectStore":"local","executionId":1}), Some("type")),
+            (
+                json!({"type":"project_automation","projectStore":"local","executionId":1}),
+                Some("type"),
+            ),
             (json!({"dispatchRole":"executor"}), Some("dispatchRole")),
             (json!({"dispatch_role":"manager"}), Some("dispatch_role")),
             (json!({"dispatchId":"delegated"}), Some("dispatchId")),

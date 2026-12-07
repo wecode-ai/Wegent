@@ -101,9 +101,9 @@ impl RuntimeWorkRpcHandler {
                     .extra
                     .get("standInDelegation")
                     .is_some_and(|delegation| delegation["roleDelegation"].is_object())
-                && !request.extra.contains_key(
-                    super::super::stand_in_task_permissions::TASK_PERMISSION_REVISION,
-                )
+                && !request
+                    .extra
+                    .contains_key(super::super::stand_in_task_permissions::TASK_PERMISSION_REVISION)
             {
                 return Err(AppIpcError::new(
                     "protected_role_permission_refresh_required",
@@ -216,13 +216,18 @@ impl RuntimeWorkRpcHandler {
                         ExecutionOutcome::Failed { message }
                             if message == crate::agents::AUTOMATIC_INPUT_WAITING_FOR_HUMAN =>
                         {
-                            match handler.defer_automatic_input(&id, &request, execution_id).await {
+                            match handler
+                                .defer_automatic_input(&id, &request, execution_id)
+                                .await
+                            {
                                 Ok(true) => {
                                     completion.transfer();
                                     return;
                                 }
                                 Ok(false) => ExecutionOutcome::Failed { message },
-                                Err(error) => ExecutionOutcome::Failed { message: error.message },
+                                Err(error) => ExecutionOutcome::Failed {
+                                    message: error.message,
+                                },
                             }
                         }
                         outcome => outcome,
@@ -438,7 +443,9 @@ impl RuntimeWorkRpcHandler {
             if let Err(error) =
                 self.validate_automatic_role_launch(id, &request, sink.permission_revision())
             {
-                return ExecutionOutcome::Failed { message: error.message };
+                return ExecutionOutcome::Failed {
+                    message: error.message,
+                };
             }
             if let Some(admit) = self.automatic_input_admission(id, &request) {
                 if let Err(message) = admit() {
@@ -1072,10 +1079,15 @@ mod policy_tests {
         request.extra.extend([
             ("useSavedStandInTaskPermissions".into(), json!(true)),
             ("savedRoleGrantAccount".into(), account),
-            ("taskPermissionRevision".into(), json!(uuid::Uuid::nil().to_string())),
+            (
+                "taskPermissionRevision".into(),
+                json!(uuid::Uuid::nil().to_string()),
+            ),
         ]);
         assert!(protected_turn(&link, &request).is_none());
-        request.extra.insert("taskPermissionRevision".into(), json!(revision.to_string()));
+        request
+            .extra
+            .insert("taskPermissionRevision".into(), json!(revision.to_string()));
         assert!(protected_turn(&link, &request).is_some());
         request.extra.get_mut("standInDelegation").unwrap()["sourceMessageId"] = json!("external");
         assert!(protected_turn(&link, &request).is_none());
@@ -1096,9 +1108,13 @@ mod policy_tests {
             "userId":7,"sourceTaskId":"parent","standInId":"writer",
             "roleDelegation":{"root":"root","ancestors":["parent"]},
         });
-        let delegation = json!({"userId":7,"sourceTaskId":"parent","roleDelegation":origin["roleDelegation"]});
+        let delegation =
+            json!({"userId":7,"sourceTaskId":"parent","roleDelegation":origin["roleDelegation"]});
         let mut link = RuntimeTaskLink::new_pending_with_runtime(
-            "task".into(), "/tmp".into(), "Role".into(), "acp",
+            "task".into(),
+            "/tmp".into(),
+            "Role".into(),
+            "acp",
         );
         link.runtime_handle = json!({
             "origin":origin, "providerInstanceId":protected::OPENCODE, "providerRevision":"revision",
@@ -1106,7 +1122,9 @@ mod policy_tests {
             CLOUD_MODEL_KEY:{"name":"model","type":"public","namespace":"default","resource_user_id":0},
         });
         crate::runtime_work::stand_in_task_permissions::save_task_permissions(
-            &mut link, StandInTaskPermissions::default(), uuid::Uuid::new_v4(),
+            &mut link,
+            StandInTaskPermissions::default(),
+            uuid::Uuid::new_v4(),
         );
         handler.store.upsert_task(link);
         let mut request = ExecutionRequest::default();
@@ -1120,11 +1138,22 @@ mod policy_tests {
             ("runtime_command_input".into(), json!({"message":"Draft"})),
         ]);
         let turn = SpawnTurnRequest::new("task".into(), "acp".into(), request);
-        handler.persist_turn_queue(std::collections::VecDeque::from([turn]), None, &[]).await.unwrap();
-        let restored = super::super::turns::read_runtime_turn_state(handler.turn_queue_path.as_ref())
-            .unwrap().commands.into_values().next().unwrap().turn;
-        let error = handler.prepare_acp_shell(restored, None, false, false)
-            .err().expect("a restored turn cannot inherit a new revision");
+        handler
+            .persist_turn_queue(std::collections::VecDeque::from([turn]), None, &[])
+            .await
+            .unwrap();
+        let restored =
+            super::super::turns::read_runtime_turn_state(handler.turn_queue_path.as_ref())
+                .unwrap()
+                .commands
+                .into_values()
+                .next()
+                .unwrap()
+                .turn;
+        let error = handler
+            .prepare_acp_shell(restored, None, false, false)
+            .err()
+            .expect("a restored turn cannot inherit a new revision");
         assert_eq!(error.code, "protected_role_permission_refresh_required");
     }
 

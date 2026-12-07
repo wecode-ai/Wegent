@@ -139,14 +139,19 @@ fn collect_plans(db: &Connection, generation: u64) -> io::Result<(TaskPlans, boo
 
 impl TurnChanges {
     fn record(
-        &mut self, clear: bool, message: Option<usize>, presentation: Option<usize>, replacement: bool,
+        &mut self,
+        clear: bool,
+        message: Option<usize>,
+        presentation: Option<usize>,
+        replacement: bool,
     ) {
         if clear {
             self.clear_messages = true;
             self.messages.clear();
         }
         if replacement {
-            self.messages.extend(message.and_then(|ordinal| ordinal.checked_sub(1)));
+            self.messages
+                .extend(message.and_then(|ordinal| ordinal.checked_sub(1)));
         }
         self.messages.extend(message);
         self.presentations.extend(presentation);

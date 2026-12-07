@@ -90,8 +90,7 @@ impl StandInPermissionAdmission {
                     && cfg!(target_os = "macos")
                     && is_claude_runtime(&turn.runtime)
                     && turn.request.extra.get("origin").is_some_and(|origin| {
-                        origin["type"] == "stand_in_task"
-                            && origin["roleDelegation"].is_object()
+                        origin["type"] == "stand_in_task" && origin["roleDelegation"].is_object()
                     });
                 if protected_schedule
                     || protected_role

@@ -967,7 +967,9 @@ mod tests {
         let details = {
             let connection = store.connection().unwrap();
             let mut explain = connection
-                .prepare(&format!("EXPLAIN QUERY PLAN {ROLE_REQUESTS_FOR_CONVERSATION_SQL}"))
+                .prepare(&format!(
+                    "EXPLAIN QUERY PLAN {ROLE_REQUESTS_FOR_CONVERSATION_SQL}"
+                ))
                 .unwrap();
             let rows = explain
                 .query_map(params![7, "desktop", "original-conversation"], |row| {
@@ -978,7 +980,8 @@ mod tests {
         };
         assert_eq!(details.len(), 1, "{details:?}");
         assert!(
-            details[0].contains("SEARCH loop_items USING INDEX ix_stand_in_role_request_conversation"),
+            details[0]
+                .contains("SEARCH loop_items USING INDEX ix_stand_in_role_request_conversation"),
             "{details:?}"
         );
         let branches = store

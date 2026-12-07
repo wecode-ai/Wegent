@@ -54,8 +54,14 @@ pub(super) async fn edit_launch_spec(
         || request.extra.contains_key("interactive_form_answer")
         || source == edit.target_session_id
         || user == edit.replaced_user_id
-        || ![source, &edit.target_session_id, &edit.replaced_user_id, user]
-            .into_iter().all(super::valid_native_uuid)
+        || ![
+            source,
+            &edit.target_session_id,
+            &edit.replaced_user_id,
+            user,
+        ]
+        .into_iter()
+        .all(super::valid_native_uuid)
     {
         return None;
     }
@@ -64,17 +70,21 @@ pub(super) async fn edit_launch_spec(
         .arg("--session-id")
         .arg(&edit.target_session_id);
     match &edit.boundary {
-        ClaudeEditBoundary::First { user_offset, journal_end } => {
-            super::journal::first_source_matches(base, request, *user_offset, *journal_end)
-                .await.then_some(spec)
-        }
-        ClaudeEditBoundary::After { parent_id } if super::valid_native_uuid(parent_id) => {
-            Some(spec
-                .arg("--resume").arg(source)
+        ClaudeEditBoundary::First {
+            user_offset,
+            journal_end,
+        } => super::journal::first_source_matches(base, request, *user_offset, *journal_end)
+            .await
+            .then_some(spec),
+        ClaudeEditBoundary::After { parent_id } if super::valid_native_uuid(parent_id) => Some(
+            spec.arg("--resume")
+                .arg(source)
                 .arg("--fork-session")
-                .arg("--resume-session-at").arg(parent_id)
-                .arg("--resume-drops-turn").arg(&edit.replaced_user_id))
-        }
+                .arg("--resume-session-at")
+                .arg(parent_id)
+                .arg("--resume-drops-turn")
+                .arg(&edit.replaced_user_id),
+        ),
         ClaudeEditBoundary::After { .. } => None,
     }
 }

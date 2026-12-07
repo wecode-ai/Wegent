@@ -247,7 +247,8 @@ pub(super) fn retire_lineage(tx: &Transaction<'_>, task_id: &str) -> io::Result<
     tx.execute(
         "UPDATE runtime_work_portable_lineage SET tainted = 1 WHERE task_id = ?1",
         [task_id],
-    ).map_err(io::Error::other)?;
+    )
+    .map_err(io::Error::other)?;
     Ok(())
 }
 

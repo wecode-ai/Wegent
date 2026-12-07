@@ -165,7 +165,10 @@ impl RuntimeWorkRpcHandler {
             use std::cmp::Reverse;
             return ids
                 .iter()
-                .filter_map(|id| self.store.read_task(id, RuntimeTaskLink::context_search_summary))
+                .filter_map(|id| {
+                    self.store
+                        .read_task(id, RuntimeTaskLink::context_search_summary)
+                })
                 .filter(|link| {
                     after.is_none_or(|(at, id)| {
                         (Reverse(link.updated_at), link.local_task_id.as_str()) > (Reverse(at), id)
@@ -193,7 +196,8 @@ impl RuntimeWorkRpcHandler {
                 BATCH_SIZE + 1,
             )
         } else {
-            self.store.history_search_batch(identity.user, after, BATCH_SIZE + 1)
+            self.store
+                .history_search_batch(identity.user, after, BATCH_SIZE + 1)
         };
         let resume = if batch.len() > BATCH_SIZE {
             batch.pop();
@@ -541,7 +545,8 @@ impl RuntimeWorkRpcHandler {
         identity: &StandInMcpIdentity,
         requested: &Value,
     ) -> Result<Value, AppIpcError> {
-        self.authorize_source_work(identity, requested).map(|(source, _)| source)
+        self.authorize_source_work(identity, requested)
+            .map(|(source, _)| source)
     }
 
     pub(super) fn authorize_source_work(
@@ -1358,11 +1363,15 @@ mod tests {
 
         let mut malformed = worker;
         malformed.runtime_handle["origin"]["roleDelegation"]["root"] = Value::Null;
-        malformed.runtime_handle["executionRequest"]["standInDelegation"]["roleDelegation"]["root"] =
-            Value::Null;
+        malformed.runtime_handle["executionRequest"]["standInDelegation"]["roleDelegation"]
+            ["root"] = Value::Null;
         handler.upsert_local_task(malformed);
         assert_eq!(
-            handler.conversation_scope(&identity, &store).err().unwrap().code,
+            handler
+                .conversation_scope(&identity, &store)
+                .err()
+                .unwrap()
+                .code,
             "permission_denied"
         );
     }

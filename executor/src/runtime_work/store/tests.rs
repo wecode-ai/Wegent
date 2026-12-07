@@ -1170,7 +1170,10 @@ fn claude_atomic_outcome_commits_session_and_reply_together() {
     let store = RuntimeWorkStore::open_device(index.clone(), &database, true);
     assert!(!store.uses_legacy_storage());
     let mut task = RuntimeTaskLink::new_pending_with_runtime(
-        "task".into(), ".".into(), "Task".into(), "claude_code",
+        "task".into(),
+        ".".into(),
+        "Task".into(),
+        "claude_code",
     );
     task.runtime_handle["executorSession"] = json!({"sessionId":"original"});
     store.upsert_task(task);
@@ -1179,13 +1182,18 @@ fn claude_atomic_outcome_commits_session_and_reply_together() {
     let generation = || {
         db.query_row("SELECT generation FROM runtime_work_import", [], |row| {
             row.get::<_, u64>(0)
-        }).unwrap()
+        })
+        .unwrap()
     };
     let before = generation();
     let reply = json!({"id":"task:assistant:reply","role":"assistant","turnId":"reply"});
     let write = |session| {
         store.record_shell_outcome_if(
-            "task", "reply", reply.clone(), 101, Some(PortableTurnStatus::Completed),
+            "task",
+            "reply",
+            reply.clone(),
+            101,
+            Some(PortableTurnStatus::Completed),
             |_| true,
             |task| {
                 assert!(task.runtime_handle.get("messages").is_none());
@@ -1197,11 +1205,15 @@ fn claude_atomic_outcome_commits_session_and_reply_together() {
         db.execute_batch(&format!(
             "CREATE TRIGGER reject_outcome BEFORE INSERT ON {table}
              BEGIN SELECT RAISE(ABORT, 'fixture rejected outcome write'); END;"
-        )).unwrap();
+        ))
+        .unwrap();
         assert!(write("uncommitted").is_err());
         assert_eq!(generation(), before);
         let unchanged = peer.get_task("task").unwrap();
-        assert_eq!(unchanged.runtime_handle["executorSession"]["sessionId"], "original");
+        assert_eq!(
+            unchanged.runtime_handle["executorSession"]["sessionId"],
+            "original"
+        );
         assert!(unchanged.runtime_handle["messages"].is_null());
         assert_eq!(
             peer.portable_turn("task", "reply").unwrap().unwrap()["status"],
@@ -1213,7 +1225,10 @@ fn claude_atomic_outcome_commits_session_and_reply_together() {
     assert!(write("confirmed").unwrap().is_some());
     assert_eq!(generation(), before + 1);
     let committed = peer.get_task("task").unwrap();
-    assert_eq!(committed.runtime_handle["executorSession"]["sessionId"], "confirmed");
+    assert_eq!(
+        committed.runtime_handle["executorSession"]["sessionId"],
+        "confirmed"
+    );
     assert_eq!(committed.runtime_handle["messages"], json!([reply]));
     assert_eq!(
         peer.portable_turn("task", "reply").unwrap().unwrap()["status"],
@@ -1224,7 +1239,10 @@ fn claude_atomic_outcome_commits_session_and_reply_together() {
     assert_eq!(generation(), before + 1);
     let reopened = RuntimeWorkStore::open_device(index, &database, false);
     let restored = reopened.get_task("task").unwrap();
-    assert_eq!(restored.runtime_handle["executorSession"]["sessionId"], "confirmed");
+    assert_eq!(
+        restored.runtime_handle["executorSession"]["sessionId"],
+        "confirmed"
+    );
     assert_eq!(restored.runtime_handle["messages"], json!([reply]));
 }
 
@@ -1432,12 +1450,17 @@ fn claude_turn_revision_commits_both_messages_binding_and_relation_without_rewri
     let database = home.path().join("tasks.sqlite");
     let store = RuntimeWorkStore::open_device(index.clone(), &database, true);
     let mut task = RuntimeTaskLink::new_pending_with_runtime(
-        "task".into(), ".".into(), "Task".into(), "claude_code",
+        "task".into(),
+        ".".into(),
+        "Task".into(),
+        "claude_code",
     );
-    let binding = |session, turn| json!({
-        "agent":"ClaudeCode", "runtimeTaskId":"task", "sessionId":session,
-        "lastUserInput":{"turnId":turn},
-    });
+    let binding = |session, turn| {
+        json!({
+            "agent":"ClaudeCode", "runtimeTaskId":"task", "sessionId":session,
+            "lastUserInput":{"turnId":turn},
+        })
+    };
     task.runtime_handle["executorSession"] = binding("source-native", "source");
     store.upsert_task(task);
     let lagging = RuntimeWorkStore::open_device(index.clone(), &database, false);
@@ -1450,52 +1473,90 @@ fn claude_turn_revision_commits_both_messages_binding_and_relation_without_rewri
          INSERT INTO runtime_work_sync_initial_turns VALUES ('task', 'source');
          INSERT INTO runtime_work_sync_turn_provenance VALUES ('task');
          INSERT INTO runtime_work_portable_lineage VALUES ('task', 'source-native', 0);",
-    ).unwrap();
-    let message = |id, role, turn, content| json!({
-        "id":id, "role":role, "turnId":turn, "content":content,
-    });
+    )
+    .unwrap();
+    let message = |id, role, turn, content| {
+        json!({
+            "id":id, "role":role, "turnId":turn, "content":content,
+        })
+    };
     let old_user = message("user-original", "user", "source", "original question");
     let old_reply = message("reply-original", "assistant", "source", "original reply");
-    assert!(store.record_shell_message("task", "source", Some(old_user.clone()), None, |_| {}).is_some());
-    assert!(store.record_shell_outcome(
-        "task", "source", old_reply.clone(), 100, Some(PortableTurnStatus::Completed),
-    ).is_some());
+    assert!(store
+        .record_shell_message("task", "source", Some(old_user.clone()), None, |_| {})
+        .is_some());
+    assert!(store
+        .record_shell_outcome(
+            "task",
+            "source",
+            old_reply.clone(),
+            100,
+            Some(PortableTurnStatus::Completed),
+        )
+        .is_some());
     let peer = RuntimeWorkStore::open_device(index.clone(), &database, false);
     let before = serde_json::to_value(peer.portable_feed_page("account", None).unwrap()).unwrap();
     assert_eq!(before["items"].as_array().unwrap().len(), 1);
     let receipt_id = before["items"][0]["receiptId"].as_str().unwrap();
     let cursor = serde_json::from_value(before["nextCursor"].clone()).unwrap();
-    let generation = || db.query_row(
-        "SELECT generation FROM runtime_work_import", [], |row| row.get::<_, u64>(0),
-    ).unwrap();
+    let generation = || {
+        db.query_row("SELECT generation FROM runtime_work_import", [], |row| {
+            row.get::<_, u64>(0)
+        })
+        .unwrap()
+    };
     let base = generation();
     let mut cached = RuntimeWorkIndex::default();
     cached.replace_task(peer.get_task("task").unwrap());
 
     let new_user = message("user-revision", "user", "replacement", "edited question");
-    let new_reply = message("reply-revision", "assistant", "replacement", "replacement reply");
-    let commit = |original_session| store.record_shell_turn_revision("task", ShellTurnRevision {
-        source_turn_id:"source",
-        source_session_id:original_session,
-        replacement_turn_id:"replacement",
-        replacement_session:binding("replacement-native", "replacement"),
-        user:new_user.clone(),
-        reply:new_reply.clone(),
-        presentation:Some(json!({"clientUserMessageId":"user-revision","turnId":"replacement"})),
-        timestamp:102,
-    });
+    let new_reply = message(
+        "reply-revision",
+        "assistant",
+        "replacement",
+        "replacement reply",
+    );
+    let commit = |original_session| {
+        store.record_shell_turn_revision(
+            "task",
+            ShellTurnRevision {
+                source_turn_id: "source",
+                source_session_id: original_session,
+                replacement_turn_id: "replacement",
+                replacement_session: binding("replacement-native", "replacement"),
+                user: new_user.clone(),
+                reply: new_reply.clone(),
+                presentation: Some(
+                    json!({"clientUserMessageId":"user-revision","turnId":"replacement"}),
+                ),
+                timestamp: 102,
+            },
+        )
+    };
     assert_eq!(commit("foreign-native").unwrap(), None);
     assert_eq!(generation(), base);
     for table in ["runtime_work_turn_revisions", "runtime_work_turn_changes"] {
         db.execute_batch(&format!(
             "CREATE TRIGGER reject_revision BEFORE INSERT ON {table}
              BEGIN SELECT RAISE(ABORT, 'fixture denied revision'); END;"
-        )).unwrap();
+        ))
+        .unwrap();
         assert!(commit("source-native").is_err());
         assert_eq!(generation(), base);
-        assert_eq!(peer.get_task("task").unwrap().runtime_handle["messages"], json!([old_user, old_reply]));
+        assert_eq!(
+            peer.get_task("task").unwrap().runtime_handle["messages"],
+            json!([old_user, old_reply])
+        );
         assert_eq!(peer.shell_turn_replacement("task", "source").unwrap(), None);
-        assert_eq!(db.query_row("SELECT tainted FROM runtime_work_portable_lineage", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(
+            db.query_row(
+                "SELECT tainted FROM runtime_work_portable_lineage",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
         db.execute_batch("DROP TRIGGER reject_revision").unwrap();
     }
 
@@ -1503,7 +1564,9 @@ fn claude_turn_revision_commits_both_messages_binding_and_relation_without_rewri
     assert_eq!(generation(), base + 1);
     assert_eq!(commit("source-native").unwrap(), None);
     assert_eq!(generation(), base + 1);
-    let delta_db = sqlite::TaskDatabase::open_migrated(&database).unwrap().unwrap();
+    let delta_db = sqlite::TaskDatabase::open_migrated(&database)
+        .unwrap()
+        .unwrap();
     let delta = delta_db.read_changes(base, &cached).unwrap().unwrap();
     assert_eq!(delta.generation, base + 1);
     assert_eq!(delta.tasks.len(), 1);
@@ -1514,25 +1577,57 @@ fn claude_turn_revision_commits_both_messages_binding_and_relation_without_rewri
     let reopened = RuntimeWorkStore::open_device(index, &database, false);
     for reader in [&store, &peer, &lagging, &reopened] {
         let handle = reader.get_task("task").unwrap().runtime_handle;
-        assert_eq!(handle["executorSession"], binding("replacement-native", "replacement"));
+        assert_eq!(
+            handle["executorSession"],
+            binding("replacement-native", "replacement")
+        );
         assert_eq!(handle["lastTurnId"], "replacement");
-        assert_eq!(handle["messages"], json!([old_user, old_reply, new_user, new_reply]));
-        assert_eq!(handle["userMessagePresentations"][0]["turnId"], "replacement");
-        assert_eq!(reader.shell_turn_replacement("task", "source").unwrap().as_deref(), Some("replacement"));
-        let continued = serde_json::to_value(
-            reader.portable_feed_page("account", Some(&cursor)).unwrap(),
-        ).unwrap();
+        assert_eq!(
+            handle["messages"],
+            json!([old_user, old_reply, new_user, new_reply])
+        );
+        assert_eq!(
+            handle["userMessagePresentations"][0]["turnId"],
+            "replacement"
+        );
+        assert_eq!(
+            reader
+                .shell_turn_replacement("task", "source")
+                .unwrap()
+                .as_deref(),
+            Some("replacement")
+        );
+        let continued =
+            serde_json::to_value(reader.portable_feed_page("account", Some(&cursor)).unwrap())
+                .unwrap();
         assert_eq!(continued["resetRequired"], false);
         assert_eq!(continued["items"], json!([]));
         assert_eq!(continued["nextCursor"], before["nextCursor"]);
         let receipt = serde_json::to_value(
-            reader.read_portable_feed_turn("account", receipt_id).unwrap().unwrap(),
-        ).unwrap();
+            reader
+                .read_portable_feed_turn("account", receipt_id)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(receipt["userText"], "original question");
         assert_eq!(receipt["assistantText"], "original reply");
     }
-    assert_eq!(db.query_row("SELECT tainted FROM runtime_work_portable_lineage", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
-    assert!(db.execute("DELETE FROM runtime_work_messages WHERE task_id = 'task'", []).is_err());
+    assert_eq!(
+        db.query_row(
+            "SELECT tainted FROM runtime_work_portable_lineage",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    assert!(db
+        .execute(
+            "DELETE FROM runtime_work_messages WHERE task_id = 'task'",
+            []
+        )
+        .is_err());
     assert!(store.delete_task("task").is_some());
     assert_eq!(peer.shell_turn_replacement("task", "source").unwrap(), None);
 }
@@ -1546,37 +1641,60 @@ fn claude_turn_revision_rejects_a_source_with_newer_transcript_rows() {
     let database = home.path().join("tasks.sqlite");
     let store = RuntimeWorkStore::open_device(index, &database, true);
     let mut task = RuntimeTaskLink::new_pending_with_runtime(
-        "task".into(), ".".into(), "Task".into(), "claude_code",
+        "task".into(),
+        ".".into(),
+        "Task".into(),
+        "claude_code",
     );
     task.runtime_handle["executorSession"] = json!({
         "agent":"ClaudeCode","runtimeTaskId":"task","sessionId":"source-native",
         "lastUserInput":{"turnId":"source"},
     });
     store.upsert_task(task);
-    assert!(store.record_shell_outcome(
-        "task", "source", json!({"id":"reply-old","role":"assistant","turnId":"source"}),
-        100, Some(PortableTurnStatus::Completed),
-    ).is_some());
-    assert!(store.record_shell_message(
-        "task", "later", Some(json!({"id":"later-user","role":"user","turnId":"later"})), None, |_| {},
-    ).is_some());
+    assert!(store
+        .record_shell_outcome(
+            "task",
+            "source",
+            json!({"id":"reply-old","role":"assistant","turnId":"source"}),
+            100,
+            Some(PortableTurnStatus::Completed),
+        )
+        .is_some());
+    assert!(store
+        .record_shell_message(
+            "task",
+            "later",
+            Some(json!({"id":"later-user","role":"user","turnId":"later"})),
+            None,
+            |_| {},
+        )
+        .is_some());
 
-    let edit = store.record_shell_turn_revision("task", ShellTurnRevision {
-        source_turn_id:"source",
-        source_session_id:"source-native",
-        replacement_turn_id:"replacement",
-        replacement_session:json!({
-            "agent":"ClaudeCode","runtimeTaskId":"task","sessionId":"replacement-native",
-            "lastUserInput":{"turnId":"replacement"},
-        }),
-        user:json!({"id":"user-revision","role":"user","turnId":"replacement"}),
-        reply:json!({"id":"reply-revision","role":"assistant","turnId":"replacement"}),
-        presentation:None,
-        timestamp:101,
-    });
+    let edit = store.record_shell_turn_revision(
+        "task",
+        ShellTurnRevision {
+            source_turn_id: "source",
+            source_session_id: "source-native",
+            replacement_turn_id: "replacement",
+            replacement_session: json!({
+                "agent":"ClaudeCode","runtimeTaskId":"task","sessionId":"replacement-native",
+                "lastUserInput":{"turnId":"replacement"},
+            }),
+            user: json!({"id":"user-revision","role":"user","turnId":"replacement"}),
+            reply: json!({"id":"reply-revision","role":"assistant","turnId":"replacement"}),
+            presentation: None,
+            timestamp: 101,
+        },
+    );
     assert_eq!(edit.unwrap(), None);
-    assert_eq!(store.shell_turn_replacement("task", "source").unwrap(), None);
+    assert_eq!(
+        store.shell_turn_replacement("task", "source").unwrap(),
+        None
+    );
     let task = store.get_task("task").unwrap();
-    assert_eq!(task.runtime_handle["executorSession"]["sessionId"], "source-native");
+    assert_eq!(
+        task.runtime_handle["executorSession"]["sessionId"],
+        "source-native"
+    );
     assert_eq!(task.runtime_handle["messages"].as_array().unwrap().len(), 2);
 }

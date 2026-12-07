@@ -354,10 +354,13 @@ fn collect_stream_summary(output: &str, require_root_session: bool) -> ClaudeStr
         }
         let root_init = !child && value["type"] == "system" && value["subtype"] == "init";
         let root_receipt = !child && (result || root_init);
-        if let Some(id) = value["session_id"].as_str().map(str::trim)
+        if let Some(id) = value["session_id"]
+            .as_str()
+            .map(str::trim)
             .filter(|id| !id.is_empty() && (!require_root_session || root_receipt))
         {
-            if require_root_session && session_id.as_deref().is_some_and(|observed| observed != id) {
+            if require_root_session && session_id.as_deref().is_some_and(|observed| observed != id)
+            {
                 return ClaudeStreamSummary {
                     outcome: ExecutionOutcome::Failed {
                         message: "Claude Code reported conflicting session identities".into(),

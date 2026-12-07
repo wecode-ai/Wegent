@@ -222,7 +222,9 @@ pub(super) fn creation_acp_provider(payload: &Value) -> Result<Option<&str>, App
     .flatten();
     let first = instances.next();
     if first.is_some_and(|first| instances.any(|other| other != first)) {
-        return Err(creation_error("Conflicting ACP provider instance selections"));
+        return Err(creation_error(
+            "Conflicting ACP provider instance selections",
+        ));
     }
     Ok(first)
 }

@@ -20,14 +20,19 @@ pub fn load_saved_session_id(request: &ExecutionRequest) -> Option<String> {
         return None;
     }
 
-    request.bound_claude_session_id.clone()
+    request
+        .bound_claude_session_id
+        .clone()
         .or_else(|| read_session_file(request))
         .or_else(|| seed_inherited_session(request))
 }
 
 pub fn save_session_id(request: &ExecutionRequest, session_id: &str) {
     if request.claude_edit.is_none()
-        && request.bound_claude_session_id.as_deref().is_none_or(|bound| bound == session_id)
+        && request
+            .bound_claude_session_id
+            .as_deref()
+            .is_none_or(|bound| bound == session_id)
     {
         save_runtime_session(request, CLAUDE_SESSION_MARKER, session_id);
     }
@@ -62,7 +67,9 @@ pub fn resumed_session_id(request: &ExecutionRequest) -> Option<String> {
         return None;
     }
     match request.resolved_agent_kind() {
-        AgentKind::ClaudeCode => request.bound_claude_session_id.clone()
+        AgentKind::ClaudeCode => request
+            .bound_claude_session_id
+            .clone()
             .or_else(|| read_session_file(request))
             .or_else(|| inherited_session_id(request)),
         AgentKind::CodeX => read_runtime_session(request, CODEX_THREAD_MARKER)
@@ -121,10 +128,7 @@ fn seed_inherited_session(request: &ExecutionRequest) -> Option<String> {
 }
 
 /// Ordinary native bindings must match the same Bot (including chat without a Bot).
-pub fn claude_session_for_bound_bot(
-    request: &ExecutionRequest,
-    binding: &Value,
-) -> Option<String> {
+pub fn claude_session_for_bound_bot(request: &ExecutionRequest, binding: &Value) -> Option<String> {
     if binding["agent"] != "ClaudeCode" {
         return None;
     }

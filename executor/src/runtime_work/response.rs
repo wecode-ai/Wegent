@@ -525,7 +525,11 @@ impl RuntimeTaskLink {
         let request = &self.runtime_handle["executionRequest"];
         let identity = ["user_id", "standInDelegation", "standInSourceBindings"]
             .into_iter()
-            .filter_map(|key| request.get(key).map(|value| (key.to_owned(), value.clone())))
+            .filter_map(|key| {
+                request
+                    .get(key)
+                    .map(|value| (key.to_owned(), value.clone()))
+            })
             .collect();
         handle.insert("executionRequest".into(), Value::Object(identity));
         self.with_runtime_handle(Value::Object(handle))

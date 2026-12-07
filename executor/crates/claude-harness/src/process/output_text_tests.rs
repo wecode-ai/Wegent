@@ -133,10 +133,12 @@ async fn native_compaction_emits_only_the_completed_root_boundary() {
         "parentToolUseId":"child"
     });
     let invalid = json!({"type":"system","subtype":"compact_boundary","uuid":"invalid"});
-    let text = |content| json!({
-        "type":"assistant",
-        "message":{"content":[{"type":"text","text":content}]}
-    });
+    let text = |content| {
+        json!({
+            "type":"assistant",
+            "message":{"content":[{"type":"text","text":content}]}
+        })
+    };
     let stdout = [
         text("before"),
         child,

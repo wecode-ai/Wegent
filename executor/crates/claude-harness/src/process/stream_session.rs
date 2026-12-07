@@ -26,13 +26,14 @@ enum SessionTarget {
 
 impl SessionRecorder {
     pub(super) fn new(request: &ExecutionRequest) -> Self {
-        let request =
-            (request.resolved_agent_kind() == AgentKind::ClaudeCode && request.claude_edit.is_none()).then(|| ExecutionRequest {
-                task_id: request.task_id.clone(),
-                bot: request.bot.clone(),
-                bound_claude_session_id: request.bound_claude_session_id.clone(),
-                ..ExecutionRequest::default()
-            });
+        let request = (request.resolved_agent_kind() == AgentKind::ClaudeCode
+            && request.claude_edit.is_none())
+        .then(|| ExecutionRequest {
+            task_id: request.task_id.clone(),
+            bot: request.bot.clone(),
+            bound_claude_session_id: request.bound_claude_session_id.clone(),
+            ..ExecutionRequest::default()
+        });
         Self {
             target: Arc::new(Mutex::new(
                 request.map(Box::new).map(SessionTarget::Ordinary),
@@ -73,9 +74,7 @@ impl SessionRecorder {
                 agent_session::save_session_id(request, id);
                 Some(id)
             }
-            Some(SessionTarget::Protected(observed))
-                if super::valid_native_uuid(id) =>
-            {
+            Some(SessionTarget::Protected(observed)) if super::valid_native_uuid(id) => {
                 observed
                     .lock()
                     .unwrap()

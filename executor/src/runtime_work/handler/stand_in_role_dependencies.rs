@@ -801,11 +801,17 @@ mod tests {
             super::super::tests::isolated_runtime_work_handler("native-role-followup");
         let intent = json!({"followupRequestId":"followup"});
         for (runtime, native_field) in [
-            ("claude_code", super::super::claude_turns::PROTECTED_CLAUDE_SESSION),
+            (
+                "claude_code",
+                super::super::claude_turns::PROTECTED_CLAUDE_SESSION,
+            ),
             ("acp", super::super::acp_turns::PROTECTED_SESSION_KEY),
         ] {
             let mut link = RuntimeTaskLink::new_pending_with_runtime(
-                "role".into(), "/tmp".into(), "Protected role".into(), runtime,
+                "role".into(),
+                "/tmp".into(),
+                "Protected role".into(),
+                runtime,
             );
             link.status = "done".into();
             link.completed_at = Some(1);
@@ -814,16 +820,21 @@ mod tests {
                 "executorSession":{"sessionId":"ordinary-session"}
             });
             if runtime == "acp" {
-                link.runtime_handle[super::super::acp_turns::CLOUD_MODEL_KEY] = json!({"name":"model"});
+                link.runtime_handle[super::super::acp_turns::CLOUD_MODEL_KEY] =
+                    json!({"name":"model"});
             }
             assert_eq!(
-                handler.validate_role_attempt_state(Some(&link), &intent, 0, 1, false)
-                    .unwrap_err().code,
+                handler
+                    .validate_role_attempt_state(Some(&link), &intent, 0, 1, false)
+                    .unwrap_err()
+                    .code,
                 "conflict",
             );
             link.runtime_handle[native_field] = json!("protected-session");
             assert!(link.thread_id.is_none());
-            handler.validate_role_attempt_state(Some(&link), &intent, 0, 1, false).unwrap();
+            handler
+                .validate_role_attempt_state(Some(&link), &intent, 0, 1, false)
+                .unwrap();
         }
     }
 

@@ -163,7 +163,12 @@ impl RuntimeWorkStore {
             .role_children
             .recent_ids_after(&RoleChildKey::new(user, device, root, parent), after)
             .take(limit)
-            .filter_map(|id| index.tasks.get(id).map(RuntimeTaskLink::context_search_summary))
+            .filter_map(|id| {
+                index
+                    .tasks
+                    .get(id)
+                    .map(RuntimeTaskLink::context_search_summary)
+            })
             .collect()
     }
 

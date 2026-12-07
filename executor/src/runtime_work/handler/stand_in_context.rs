@@ -1,10 +1,10 @@
 //! Cross-conversation recall reuses authorized, bounded native history reads.
 use super::{stand_in_history::ContextSearchCandidate, *};
+use crate::task_runtime::mcp::StandInMcpIdentity;
 use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
 };
-use crate::task_runtime::mcp::StandInMcpIdentity;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -53,7 +53,10 @@ fn scan_cipher() -> Result<&'static Aes256Gcm, AppIpcError> {
 
 impl SearchCursor {
     fn scan_aad(&self) -> String {
-        format!("wework-context-scan-v1:{}:{}", self.binding, self.after_task)
+        format!(
+            "wework-context-scan-v1:{}:{}",
+            self.binding, self.after_task
+        )
     }
 
     fn scan_position(&self) -> Result<Option<(i64, String)>, AppIpcError> {
@@ -71,7 +74,9 @@ impl SearchCursor {
                 },
             )
             .map_err(|_| invalid())?;
-        serde_json::from_slice(&plain).map(Some).map_err(|_| invalid())
+        serde_json::from_slice(&plain)
+            .map(Some)
+            .map_err(|_| invalid())
     }
 
     fn continue_scan(&mut self, updated_at: i64, task_id: String) -> Result<(), AppIpcError> {
@@ -195,20 +200,29 @@ impl RuntimeWorkRpcHandler {
             let after = scanned
                 .as_ref()
                 .map(|(updated_at, id)| (*updated_at, id.as_str()))
-                .or_else(|| anchor.as_ref().map(|link| (link.updated_at, link.local_task_id.as_str())));
+                .or_else(|| {
+                    anchor
+                        .as_ref()
+                        .map(|link| (link.updated_at, link.local_task_id.as_str()))
+                });
             match self.next_context_search_candidate(identity, &scope, &store, after) {
                 ContextSearchCandidate::Found(link) => {
                     cursor.scan_after = None;
                     link
                 }
-                ContextSearchCandidate::Continue { updated_at, task_id } => {
+                ContextSearchCandidate::Continue {
+                    updated_at,
+                    task_id,
+                } => {
                     cursor.continue_scan(updated_at, task_id)?;
                     return Ok(search_page(Vec::new(), &cursor, cursor.incomplete));
                 }
                 ContextSearchCandidate::Exhausted => {
-                    return Ok(json!({"items":[],"nextCursor":null,"coverage":"local_conversations",
+                    return Ok(
+                        json!({"items":[],"nextCursor":null,"coverage":"local_conversations",
                         "complete":!cursor.incomplete,"traversalComplete":true,
-                        "sourceContentMayBeIncomplete":cursor.incomplete}));
+                        "sourceContentMayBeIncomplete":cursor.incomplete}),
+                    );
                 }
             }
         };
@@ -549,7 +563,9 @@ mod tests {
             });
         }
         add(&handler, "z-visible", 7, evidence);
-        let first = search(&handler, &identity, json!({"query":"release"})).await.unwrap();
+        let first = search(&handler, &identity, json!({"query":"release"}))
+            .await
+            .unwrap();
         assert_eq!(first["items"][0]["taskId"], "a-visible");
         let partial = search(&handler, &identity, json!({"cursor":first["nextCursor"]}))
             .await
@@ -558,23 +574,31 @@ mod tests {
         assert_eq!(partial["complete"], false);
         assert_eq!(partial["traversalComplete"], false);
         let args = json!({"cursor":partial["nextCursor"]});
-        let bytes = URL_SAFE_NO_PAD.decode(args["cursor"].as_str().unwrap()).unwrap();
+        let bytes = URL_SAFE_NO_PAD
+            .decode(args["cursor"].as_str().unwrap())
+            .unwrap();
         let decoded = String::from_utf8(bytes).unwrap();
         assert!(decoded.contains("a-visible"));
         assert!(!decoded.contains("restricted-"));
         let mut tampered: Value = serde_json::from_str(&decoded).unwrap();
-        let mut opaque = URL_SAFE_NO_PAD.decode(tampered["scan_after"].as_str().unwrap()).unwrap();
+        let mut opaque = URL_SAFE_NO_PAD
+            .decode(tampered["scan_after"].as_str().unwrap())
+            .unwrap();
         opaque[0] ^= 1;
         tampered["scan_after"] = json!(URL_SAFE_NO_PAD.encode(opaque));
         assert!(search(
             &handler,
             &identity,
             json!({"cursor":URL_SAFE_NO_PAD.encode(serde_json::to_vec(&tampered).unwrap())}),
-        ).await.is_err());
+        )
+        .await
+        .is_err());
 
         let page = search(&handler, &identity, args.clone()).await.unwrap();
         assert_eq!(page["items"][0]["taskId"], "z-visible");
-        handler.store.update_task("a-visible", |link| link.ephemeral = true);
+        handler
+            .store
+            .update_task("a-visible", |link| link.ephemeral = true);
         assert_eq!(
             search(&handler, &identity, args).await.unwrap_err().code,
             "bad_request"

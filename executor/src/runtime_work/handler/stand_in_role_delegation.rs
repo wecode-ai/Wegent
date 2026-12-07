@@ -96,7 +96,10 @@ fn matches_saved_role_delegation(task: &RuntimeTaskLink, request: &ExecutionRequ
         && crate::runtime_work::util::cloud_project_id(request).is_none()
 }
 
-pub(super) fn automatic_role_binding_matches(task: &RuntimeTaskLink, request: &ExecutionRequest) -> bool {
+pub(super) fn automatic_role_binding_matches(
+    task: &RuntimeTaskLink,
+    request: &ExecutionRequest,
+) -> bool {
     use super::turns::StandInPermissionSource;
     use crate::runtime_work::stand_in_task_permissions::{
         task_permission_revision, TASK_PERMISSION_REVISION,
@@ -121,9 +124,7 @@ pub(super) fn automatic_role_binding_matches(task: &RuntimeTaskLink, request: &E
             .and_then(|delegation| delegation.get("readSources"))
             .is_none_or(|sources| sources.as_array().is_some_and(Vec::is_empty))
         && task.runtime_handle.get("standInTaskPermissionsAccount")
-            == request
-                .extra
-                .get(super::turns::SAVED_TASK_GRANT_ACCOUNT)
+            == request.extra.get(super::turns::SAVED_TASK_GRANT_ACCOUNT)
         && (task.runtime_handle["origin"]["userId"] == 0
             || request
                 .extra
@@ -154,13 +155,13 @@ impl RuntimeWorkRpcHandler {
         use super::stand_in_tasks::role_attempt_command;
         use crate::runtime_work::stand_in_task_permissions::task_permission_revision;
 
-        let delegation = request
-            .extra
-            .get("standInDelegation")
-            .ok_or_else(denied)?;
+        let delegation = request.extra.get("standInDelegation").ok_or_else(denied)?;
         let user = delegation["userId"].as_i64().ok_or_else(denied)?;
         let attempt = delegation["attempt"].as_u64().unwrap_or_default();
-        if request.extra.get("runtime_command_id").and_then(Value::as_str)
+        if request
+            .extra
+            .get("runtime_command_id")
+            .and_then(Value::as_str)
             != Some(role_attempt_command(task, attempt).as_str())
         {
             return Err(denied());

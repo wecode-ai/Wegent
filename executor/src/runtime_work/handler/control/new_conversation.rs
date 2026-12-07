@@ -169,7 +169,9 @@ impl RuntimeWorkRpcHandler {
         let source = self
             .store
             .read_task(&context.task_id, RuntimeTaskLink::shell_execution_snapshot)
-            .ok_or_else(|| AppIpcError::new("not_found", "Calling conversation no longer exists"))?;
+            .ok_or_else(|| {
+                AppIpcError::new("not_found", "Calling conversation no longer exists")
+            })?;
         let mut intent = args.get("options").cloned().unwrap_or(json!({}));
         let explicit_model =
             intent.get("modelSelection").is_some() || intent.get("modelId").is_some();
@@ -191,13 +193,8 @@ impl RuntimeWorkRpcHandler {
             && provider.is_none_or(|provider| source_provider == Some(provider));
         let default_selection = if !inherit_model && !explicit_model {
             Some(
-                self.control_default_model_selection(
-                    context,
-                    &device,
-                    &runtime,
-                    provider,
-                )
-                .await?,
+                self.control_default_model_selection(context, &device, &runtime, provider)
+                    .await?,
             )
         } else {
             None

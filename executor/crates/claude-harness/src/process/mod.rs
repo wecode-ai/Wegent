@@ -393,7 +393,11 @@ impl AgentEngine for StreamProcessEngine {
             match outcome {
                 CommandOutcome::Success { stdout } => {
                     let summary = claude_launch_summary(&request, &stdout, None);
-                    if let Some(session_id) = summary.session_id.as_ref().filter(|_| request.claude_edit.is_none()) {
+                    if let Some(session_id) = summary
+                        .session_id
+                        .as_ref()
+                        .filter(|_| request.claude_edit.is_none())
+                    {
                         agent_session::save_session_id(&request, session_id);
                         sink.native_session_observed(session_id);
                     }
@@ -509,17 +513,23 @@ async fn record_native_journal(
     let (Some(journal), Some(session)) = (journal, summary.session_id.clone()) else {
         return;
     };
-    if summary.retryable_api_error || !matches!(
-        &summary.outcome,
-        ExecutionOutcome::Completed { .. } | ExecutionOutcome::WaitingForUserInput { .. }
-    ) {
+    if summary.retryable_api_error
+        || !matches!(
+            &summary.outcome,
+            ExecutionOutcome::Completed { .. } | ExecutionOutcome::WaitingForUserInput { .. }
+        )
+    {
         return;
     }
-    let user = request.claude_input_id.as_ref().filter(|id| {
-        summary.user_message_id.as_ref() == Some(*id)
-            && summary.deferred_tool_use.is_none()
-            && matches!(&summary.outcome, ExecutionOutcome::Completed { .. })
-    }).cloned();
+    let user = request
+        .claude_input_id
+        .as_ref()
+        .filter(|id| {
+            summary.user_message_id.as_ref() == Some(*id)
+                && summary.deferred_tool_use.is_none()
+                && matches!(&summary.outcome, ExecutionOutcome::Completed { .. })
+        })
+        .cloned();
     let memory = summary.auto_memory_path.as_ref().map(PathBuf::from);
     let observation =
         tokio::task::spawn_blocking(move || journal.observe(session, memory, user)).await;
@@ -634,7 +644,8 @@ async fn handle_deferred_mcp_loop(
             log_executor_event("draining stale answered interactive form defer", &fields);
             match runner.run(base_spec.clone(), timeout_seconds).await {
                 CommandOutcome::Success { stdout } => {
-                    summary = claude_launch_summary(&request, &stdout, summary.session_id.as_deref());
+                    summary =
+                        claude_launch_summary(&request, &stdout, summary.session_id.as_deref());
                     if let Some(session_id) = &summary.session_id {
                         agent_session::save_session_id(&request, session_id);
                     }
@@ -785,7 +796,9 @@ fn claude_launch_summary(
     stdout: &str,
     follow_up_session: Option<&str>,
 ) -> crate::stream::ClaudeStreamSummary {
-    let bound = request.claude_edit.as_ref()
+    let bound = request
+        .claude_edit
+        .as_ref()
         .map(|edit| edit.target_session_id.as_str())
         .or(request.bound_claude_session_id.as_deref())
         .or(follow_up_session.filter(|_| request.new_session));
@@ -818,9 +831,12 @@ fn claude_session_restore_failure(request: &ExecutionRequest) -> Option<Executio
             message: "The isolated Bot's existing Claude session could not be restored; its session marker was preserved and no new conversation was started".to_owned(),
         });
     }
-    request.bound_claude_session_id.as_ref().map(|_| ExecutionOutcome::Failed {
-        message: "Claude Code could not restore this conversation's saved session".to_owned(),
-    })
+    request
+        .bound_claude_session_id
+        .as_ref()
+        .map(|_| ExecutionOutcome::Failed {
+            message: "Claude Code could not restore this conversation's saved session".to_owned(),
+        })
 }
 
 fn is_stale_claude_session_failure(stderr: &str, stdout: &str) -> bool {
