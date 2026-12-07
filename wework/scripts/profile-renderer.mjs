@@ -92,6 +92,7 @@ const measuredToolBatch = 2
 const concurrentClockTask = '05'
 const measuredReasoningTasks = new Set(['01', '02', '03'])
 const measuredReasoningPieces = 25
+const localProfileUserId = 0
 const limits = {
   idleCpuPercent: 3,
   singleTaskCpuPercent: 15,
@@ -1024,7 +1025,7 @@ async function measureConcurrentTasks({
       executionRequest: {
         task_id: taskId,
         subtask_id: taskId + '-first-turn',
-        user_id: 9001,
+        user_id: localProfileUserId,
         prompt,
         new_session: true,
         origin: {
@@ -1172,10 +1173,6 @@ async function measureConcurrentTasks({
 }
 
 async function preparePendingIssues(control, rpc, timeoutMs) {
-  const profileResponse = await fetch(new URL('/api/users/me', control.url))
-  assert.ok(profileResponse.ok)
-  const { id: userId } = await profileResponse.json()
-  assert.ok(Number.isInteger(userId) && userId > 0)
   const project = await rpc('projects.create', { name: 'Renderer profile project' })
   const issues = []
   for (let offset = 0; offset < projectIssueCount; offset += 8) {
@@ -1187,7 +1184,7 @@ async function preparePendingIssues(control, rpc, timeoutMs) {
           project_id: project.id,
           todo: {
             title: `Renderer profile issue ${position + 1}`,
-            assignee_user_id: userId,
+            assignee_user_id: localProfileUserId,
             status: open ? 'inbox' : 'completed',
           },
         })
@@ -1261,6 +1258,14 @@ export function createDesktopScenario({
   const countReasoningDelta = () => reasoningDeltasSent++
   const measuredBatches = new Map()
   return {
+    // The model fixture serves local turns. Seeding it as a Backend starts cloud polling
+    // and reconnect timers even though this scenario provides no cloud service.
+    appEnvironment: {
+      WEWORK_E2E_CLOUD_BACKEND_URL: '',
+      VITE_WEWORK_E2E_CLOUD_BACKEND_URL: '',
+      WEWORK_E2E_CLOUD_TOKEN: '',
+      VITE_WEWORK_E2E_CLOUD_TOKEN: '',
+    },
     async prepareApp() {
       const runtimeWork = join(executorHome, 'runtime-work')
       await mkdir(runtimeWork, { recursive: true })
@@ -1453,6 +1458,12 @@ export function createDesktopScenario({
         .flatMap(workspace => workspace.tasks)
         .filter(task => task.taskId.startsWith('renderer-profile-saved-')).length
       assert.equal(savedTaskCount, persistedTaskCount, 'The profile must load the saved tasks')
+      const backend = await requestExecutor(control, 'executor.backend.status', {}, uiTimeoutMs)
+      assert.equal(
+        backend.configured,
+        false,
+        'The local performance fixture must not configure a Backend'
+      )
       if (onlyExecutor) {
         await control.command('fill', composer, { value: warmupPrompt })
         await control.command('clickWhenEnabled', pane + ' [data-testid="send-message-button"]', {
