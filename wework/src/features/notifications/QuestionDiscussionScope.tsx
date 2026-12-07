@@ -1,5 +1,6 @@
 import { RequestUserInputCard } from '@/components/chat/RequestUserInputCard'
 import { requestUserInputQuestionTarget } from '@/components/layout/requestUserInputOverlay'
+import { RightWorkspacePanelOpenContext } from '@/components/layout/workspace-panels/rightWorkspacePanelContext'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
@@ -129,6 +130,7 @@ function QuestionDiscussionPanel({
   onClose(): void
 }) {
   const store = useContext(QuestionDiscussionStoreContext)!
+  const { open: panelOpen, slideOpen: panelSlideOpen } = useContext(RightWorkspacePanelOpenContext)
   const { create, update } = store
   const { t } = useTranslation('common')
   const { loadRuntimeTranscriptForPane, createTemporaryRuntimeTask } = useWorkbenchPaneContext()
@@ -157,7 +159,8 @@ function QuestionDiscussionPanel({
   const [checking, setChecking] = useState(false)
   const panelRef = useRef<HTMLDivElement>(null)
   const closeCurrentTab = useStableEvent(onClose)
-  useFocusRequest(panelRef, undefined, { enabled: open, preventScroll: true })
+  const focusable = open && panelOpen && panelSlideOpen
+  useFocusRequest(panelRef, undefined, { enabled: focusable, preventScroll: true })
   const [initialAddress] = useState(session.address)
   const checkingRef = useRef(false)
   const onAddressChange = useCallback(
