@@ -4,7 +4,12 @@ use crate::runtime_work::codex_global_state::{CodexGlobalProject, CodexGlobalPro
 pub(in crate::runtime_work::handler) fn is_stand_in_local_project(
     project: &CodexGlobalProject,
 ) -> bool {
-    project.remote_host_id.is_none() && Path::new(&project.workspace_path).is_dir()
+    project.remote_host_id.is_none()
+        && (Path::new(&project.workspace_path).is_dir()
+            || project
+                .roots
+                .iter()
+                .any(|root| !root.trim().is_empty() && Path::new(root.trim()).is_dir()))
 }
 
 pub(in crate::runtime_work::handler) fn stand_in_role_remote_workspace_summary(
@@ -41,21 +46,30 @@ pub(in crate::runtime_work::handler) fn stand_in_role_workspace_summary(
         .filter(|value| !value.is_empty());
     let key = workspace["projectKey"].as_str().unwrap_or_default();
     let project = index.project_for_key(key)?;
-    if !is_stand_in_local_project(project) {
+    if project.remote_host_id.is_some() {
         return None;
     }
-    let roots = available_project_roots(project);
+    let roots = available_project_roots(project, execution_mode);
+    if roots.is_empty() {
+        return None;
+    }
+    let primary_key = crate::runtime_work::worktrees::association_path_key(&project.workspace_path);
+    let primary_root = roots
+        .iter()
+        .find(|root| crate::runtime_work::worktrees::association_path_key(root) == primary_key)
+        .cloned();
     Some(json!({
         "projectName": project.name,
         "executionMode": execution_mode,
         "branch": branch,
-        "primaryRoot": project.workspace_path,
+        "primaryRoot": primary_root,
         "roots": roots,
         "selectionSupported": true
     }))
 }
 
-fn available_project_roots(project: &CodexGlobalProject) -> Vec<String> {
+fn available_project_roots(project: &CodexGlobalProject, execution_mode: &str) -> Vec<String> {
+    let require_git = execution_mode == "git_worktree";
     let mut roots: Vec<String> = Vec::new();
     let mut seen_keys = std::collections::HashSet::new();
     let source = if project.roots.is_empty() {
@@ -68,12 +82,21 @@ fn available_project_roots(project: &CodexGlobalProject) -> Vec<String> {
         if trimmed.is_empty() || !Path::new(trimmed).is_dir() {
             continue;
         }
+        if require_git && !crate::runtime_work::worktrees::is_git_repository(Path::new(trimmed)) {
+            continue;
+        }
         let key = crate::runtime_work::worktrees::association_path_key(trimmed);
         if seen_keys.insert(key) {
             roots.push(trimmed.to_owned());
         }
     }
-    if roots.is_empty() && Path::new(&project.workspace_path).is_dir() {
+    if roots.is_empty()
+        && Path::new(&project.workspace_path).is_dir()
+        && (!require_git
+            || crate::runtime_work::worktrees::is_git_repository(Path::new(
+                &project.workspace_path,
+            )))
+    {
         roots.push(project.workspace_path.clone());
     }
     roots
@@ -203,9 +226,30 @@ fn default_project_repositories(
     execution_mode: &str,
     default_branch: Option<String>,
 ) -> Result<Vec<SelectedStandInRepository>, AppIpcError> {
+    let primary = project.workspace_path.trim();
+    if execution_mode == "git_worktree" {
+        if primary.is_empty() || !Path::new(primary).is_dir() {
+            return Err(AppIpcError::new(
+                "workspace_unavailable",
+                "Choose an available directory in the selected local project",
+            ));
+        }
+        if !crate::runtime_work::worktrees::is_git_repository(Path::new(primary)) {
+            return Err(AppIpcError::new(
+                "workspace_not_git",
+                "Worktrees require a Git repository",
+            ));
+        }
+        // In git_worktree mode, default to the primary repository only so single-repo
+        // turns do not eagerly create unused worktrees for every sibling repository.
+        // Callers select another repository or multiple repositories via `repositories`.
+        return Ok(vec![SelectedStandInRepository {
+            path: primary.to_owned(),
+            branch: default_branch,
+        }]);
+    }
     let mut ordered_roots: Vec<String> = Vec::new();
     let mut seen_keys = std::collections::HashSet::new();
-    let primary = project.workspace_path.trim();
     if !primary.is_empty() && Path::new(primary).is_dir() {
         seen_keys.insert(crate::runtime_work::worktrees::association_path_key(
             primary,
@@ -228,25 +272,10 @@ fn default_project_repositories(
             "Choose an available directory in the selected local project",
         ));
     }
-    if execution_mode != "git_worktree" {
-        return Ok(ordered_roots
-            .into_iter()
-            .map(|path| SelectedStandInRepository { path, branch: None })
-            .collect());
-    }
-    if !crate::runtime_work::worktrees::is_git_repository(Path::new(&ordered_roots[0])) {
-        return Err(AppIpcError::new(
-            "workspace_not_git",
-            "Worktrees require a Git repository",
-        ));
-    }
-    // In git_worktree mode, default to the primary repository only so single-repo
-    // turns do not eagerly create unused worktrees for every sibling repository.
-    // Callers select another repository or multiple repositories via `repositories`.
-    Ok(vec![SelectedStandInRepository {
-        path: ordered_roots[0].clone(),
-        branch: default_branch,
-    }])
+    Ok(ordered_roots
+        .into_iter()
+        .map(|path| SelectedStandInRepository { path, branch: None })
+        .collect())
 }
 
 fn resolve_selected_repositories(
@@ -384,7 +413,7 @@ pub(super) fn apply_stand_in_workspace(
             "The selected local project is unavailable on this Executor",
         )
     })?;
-    if !is_stand_in_local_project(project) {
+    if project.remote_host_id.is_some() {
         return Err(AppIpcError::new(
             "workspace_unavailable",
             "Choose an available directory in the selected local project",

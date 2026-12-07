@@ -740,8 +740,8 @@ fn role_workspace_summary_and_remote_intent_validation_contract() {
     let codex_home = temp.path().join("codex");
     let repo_a = temp.path().join("repo-a");
     let repo_b = temp.path().join("repo-b");
-    fs::create_dir_all(&repo_a).unwrap();
-    fs::create_dir_all(&repo_b).unwrap();
+    init_repo(&repo_a, "develop", &[("a.txt", "a\n")]);
+    init_repo(&repo_b, "main", &[("b.txt", "b\n")]);
     write_codex_local_project(
         &codex_home,
         "dual-proj",
@@ -962,5 +962,220 @@ fn role_delegation_operation_lists_local_roots_and_rejects_repositories_on_conti
             .await
             .unwrap_err();
         assert_eq!(err.code, "bad_request");
+    });
+}
+
+#[test]
+fn stand_in_workspace_summary_filters_non_git_roots_and_allows_secondary_when_primary_missing() {
+    let _lock = crate::test_env::lock();
+    let temp = tempfile::tempdir().unwrap();
+    let missing_primary = temp.path().join("missing-primary");
+    let repo_b = temp.path().join("repo-b");
+    let docs_dir = temp.path().join("docs");
+    init_repo(&repo_b, "main", &[("README.md", "b\n")]);
+    fs::create_dir_all(&docs_dir).unwrap();
+
+    let codex_home = temp.path().join("codex-home");
+    let project_key = "proj-partial";
+    write_codex_local_project(
+        &codex_home,
+        project_key,
+        "Partial Project",
+        &[&missing_primary, &repo_b, &docs_dir],
+    );
+    let executor_home = temp.path().join("executor-home");
+    let _codex = ScalarEnv::set("CODEX_HOME", codex_home.to_str().unwrap());
+    let _exec = ScalarEnv::set("WEGENT_EXECUTOR_HOME", executor_home.to_str().unwrap());
+
+    let index = CodexGlobalProjectIndex::load();
+    let git_role = json!({
+        "id": "dev",
+        "workspace": {"projectKey": project_key, "executionMode": "git_worktree"}
+    });
+    let summary =
+        super::super::stand_in_workspace::stand_in_role_workspace_summary(&git_role, &index, true)
+            .expect("valid secondary git root must keep summary available");
+    assert_eq!(summary["roots"], json!([repo_b.display().to_string()]));
+    assert!(summary["primaryRoot"].is_null());
+
+    // current_workspace still advertises non-Git docs directory.
+    let local_role = json!({
+        "id": "writer",
+        "workspace": {"projectKey": project_key, "executionMode": "current_workspace"}
+    });
+    let local_summary = super::super::stand_in_workspace::stand_in_role_workspace_summary(
+        &local_role,
+        &index,
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        local_summary["roots"],
+        json!([repo_b.display().to_string(), docs_dir.display().to_string()])
+    );
+
+    // Explicit selection of secondary repo B succeeds even when primary A is missing.
+    let mut explicit_payload = json!({});
+    let explicit_config = json!({
+        "workspace": {
+            "projectKey": project_key,
+            "executionMode": "git_worktree",
+            "repositories": [{"path": repo_b.display().to_string(), "branch": "main"}]
+        }
+    });
+    super::super::stand_in_workspace::apply_stand_in_workspace(
+        &mut explicit_payload,
+        &explicit_config,
+    )
+    .unwrap();
+    assert_eq!(
+        explicit_payload["workspacePath"],
+        repo_b.display().to_string()
+    );
+
+    // Default omitted selection still requires primary A.
+    let mut default_payload = json!({});
+    let default_config = json!({
+        "workspace": {"projectKey": project_key, "executionMode": "git_worktree"}
+    });
+    let err = super::super::stand_in_workspace::apply_stand_in_workspace(
+        &mut default_payload,
+        &default_config,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "workspace_unavailable");
+}
+
+#[test]
+fn case_colliding_repository_names_receive_distinct_worktree_targets() {
+    let _lock = crate::test_env::lock();
+    let temp = tempfile::tempdir().unwrap();
+    let repo_upper = temp.path().join("upper").join("Repo");
+    let repo_lower = temp.path().join("lower").join("repo");
+    init_repo(&repo_upper, "main", &[("README.md", "upper\n")]);
+    init_repo(&repo_lower, "main", &[("README.md", "lower\n")]);
+
+    let (handler, root) = isolated_runtime_work_handler("case-collision");
+    let worktree_root = temp.path().join("worktrees");
+    handler
+        .worktrees
+        .update_settings(WorktreeSettingsPatch {
+            worktree_root: Some(worktree_root.display().to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let (planned, _extra) = plan_task_worktrees_blocking(
+        &handler.worktrees,
+        "task-case",
+        &repo_upper.display().to_string(),
+        Some("main"),
+        &[
+            repo_upper.display().to_string(),
+            repo_lower.display().to_string(),
+        ],
+        &[],
+        true,
+    )
+    .unwrap();
+    assert_eq!(planned.managed_worktree_paths.len(), 2);
+    let names: Vec<String> = planned
+        .managed_worktree_paths
+        .iter()
+        .map(|path| {
+            Path::new(path)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_lowercase()
+        })
+        .collect();
+    assert_ne!(
+        names[0], names[1],
+        "case-colliding repo names must allocate distinct targets: {names:?}"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn archived_cleanup_preserves_secondary_worktree_referenced_by_active_task() {
+    let _lock = crate::test_env::lock();
+    let temp = tempfile::tempdir().unwrap();
+    let repo_a = temp.path().join("repo-a");
+    let repo_b = temp.path().join("repo-b");
+    init_repo(&repo_a, "main", &[("README.md", "a\n")]);
+    init_repo(&repo_b, "main", &[("README.md", "b\n")]);
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (handler, root) = isolated_runtime_work_handler("shared-archive-cleanup");
+        let worktree_root = temp.path().join("worktrees");
+        handler
+            .worktrees
+            .update_settings(WorktreeSettingsPatch {
+                worktree_root: Some(worktree_root.display().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let (planned, extra) = plan_task_worktrees_blocking(
+            &handler.worktrees,
+            "task-archived",
+            &repo_a.display().to_string(),
+            Some("main"),
+            &[repo_a.display().to_string(), repo_b.display().to_string()],
+            &[],
+            true,
+        )
+        .unwrap();
+        let mut archived = RuntimeTaskLink::new_pending(
+            "task-archived".into(),
+            planned.primary_scoped_path.clone(),
+            "Archived Dual".into(),
+        );
+        archived.status = "archived".into();
+        archived.runtime_workspace_roots =
+            vec![repo_a.display().to_string(), repo_b.display().to_string()];
+        archived.managed_worktree_paths = planned.managed_worktree_paths.clone();
+        handler.upsert_local_task(archived);
+
+        let mut turn = worktree_turn(
+            "task-archived",
+            &planned.primary_scoped_path,
+            vec![repo_a.display().to_string(), repo_b.display().to_string()],
+            extra,
+        );
+        handler.prepare_deferred_worktree(&mut turn).await.unwrap();
+        let wt_a = planned.managed_worktree_paths[0].clone();
+        let wt_b = planned.managed_worktree_paths[1].clone();
+
+        // Active task shares secondary worktree wt_b.
+        let mut active = RuntimeTaskLink::new_pending(
+            "task-active".into(),
+            wt_b.clone(),
+            "Active Sharing B".into(),
+        );
+        active.managed_worktree_paths = vec![wt_b.clone()];
+        handler.upsert_local_task(active);
+
+        let summary = handler
+            .cleanup_archived_conversations(json!({
+                "items": [{"taskId": "task-archived", "workspacePath": wt_a}]
+            }))
+            .await
+            .unwrap();
+        assert_eq!(summary["success"], true);
+        assert!(
+            !Path::new(&wt_a).exists(),
+            "unshared primary worktree must be deleted"
+        );
+        assert!(
+            Path::new(&wt_b).is_dir(),
+            "shared secondary worktree must be preserved"
+        );
+        let _ = fs::remove_dir_all(root);
     });
 }

@@ -1,19 +1,9 @@
-fn cleanup_task_files_preview(worktrees: &WorktreeManager, link: &RuntimeTaskLink) -> Value {
-    cleanup_task_files_response(worktrees, link, false, true, true)
-}
-fn cleanup_task_files_response(
+fn cleanup_task_files_preview_for_worktrees(
     worktrees: &WorktreeManager,
     link: &RuntimeTaskLink,
-    delete: bool,
-    measure_bytes: bool,
-    include_worktree: bool,
+    worktree_paths: &[String],
 ) -> Value {
-    let paths = if include_worktree {
-        link.associated_worktree_paths()
-    } else {
-        Vec::new()
-    };
-    cleanup_task_files_response_for_worktrees(worktrees, link, delete, measure_bytes, &paths)
+    cleanup_task_files_response_for_worktrees(worktrees, link, false, true, worktree_paths)
 }
 
 fn cleanup_task_files_response_for_worktrees(
@@ -164,11 +154,19 @@ fn cleanup_targets_for_task_paths(
 ) -> Vec<CleanupTarget> {
     let mut targets = Vec::new();
     let mut seen = HashSet::new();
-    for path in worktree_paths {
+    let normalized_worktree_paths: Vec<String> = worktree_paths
+        .iter()
+        .map(|path| normalize_workspace_path(path))
+        .filter(|path| !path.is_empty())
+        .collect();
+    for path in worktrees.filter_managed_paths(&normalized_worktree_paths) {
         push_cleanup_target(
             &mut targets,
             &mut seen,
-            worktree_cleanup_target(worktrees, path),
+            Some(CleanupTarget {
+                kind: "worktree",
+                path,
+            }),
         );
     }
     push_cleanup_target(
@@ -240,17 +238,6 @@ fn push_cleanup_target(
     if seen.insert(key) {
         targets.push(target);
     }
-}
-
-fn worktree_cleanup_target(worktrees: &WorktreeManager, path: &str) -> Option<CleanupTarget> {
-    let normalized = normalize_workspace_path(path);
-    if !worktrees.is_managed_path(Path::new(&normalized)) {
-        return None;
-    }
-    Some(CleanupTarget {
-        kind: "worktree",
-        path: PathBuf::from(normalized),
-    })
 }
 
 fn standalone_chat_cleanup_target(local_task_id: &str, path: &str) -> Option<CleanupTarget> {

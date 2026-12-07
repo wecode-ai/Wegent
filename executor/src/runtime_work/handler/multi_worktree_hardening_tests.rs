@@ -492,6 +492,8 @@ fn multi_repo_planning_1_8_16_and_shared_project_index_reuse() {
     )
     .unwrap();
     let _codex = ScalarEnv::set("CODEX_HOME", codex_home.to_str().unwrap());
+    let executor_home = temp.path().join("executor-home");
+    let _executor = ScalarEnv::set("WEGENT_EXECUTOR_HOME", executor_home.to_str().unwrap());
 
     let load_started = Instant::now();
     let shared_a = CodexGlobalProjectIndex::load_shared();
@@ -713,7 +715,9 @@ fn deferred_environment_multi_git_repo_plans_and_prepares_both_worktrees() {
                             { "name": "primary", "url": repo_primary.display().to_string(), "path": "primary", "primary": true },
                             { "name": "dep", "url": repo_dep.display().to_string(), "path": "dep", "primary": false }
                         ],
-                        "setupSteps": []
+                        "setupSteps": [
+                            { "command": "printf generated > dep-setup-output.txt", "workingDirectory": "dep" }
+                        ]
                     }
                 }
             }),
@@ -726,17 +730,25 @@ fn deferred_environment_multi_git_repo_plans_and_prepares_both_worktrees() {
 
         handler.prepare_deferred_worktree(&mut turn).await.unwrap();
         assert_eq!(turn.request.runtime_workspace_roots.len(), 2);
-        for (raw, rebased) in raw_roots.iter().zip(turn.request.runtime_workspace_roots.iter()) {
-            assert!(!same_path(raw, rebased), "raw repo {raw} must be rebased to worktree");
-        }
+        assert!(
+            !same_path(&raw_roots[0], &turn.request.runtime_workspace_roots[0]),
+            "primary repo must be rebased to worktree"
+        );
+        assert!(
+            same_path(&raw_roots[1], &turn.request.runtime_workspace_roots[1]),
+            "secondary environment checkout must stay intact to preserve setup outputs"
+        );
         assert!(Path::new(&turn.request.runtime_workspace_roots[0])
             .join("primary.txt")
             .is_file());
         assert!(Path::new(&turn.request.runtime_workspace_roots[1])
             .join("dep.txt")
             .is_file());
+        assert!(Path::new(&turn.request.runtime_workspace_roots[1])
+            .join("dep-setup-output.txt")
+            .is_file());
         let saved = handler.local_task_link(task_id).unwrap();
-        assert_eq!(saved.managed_worktree_paths.len(), 2);
+        assert_eq!(saved.managed_worktree_paths.len(), 1);
 
         fs::remove_dir_all(root).unwrap();
     });

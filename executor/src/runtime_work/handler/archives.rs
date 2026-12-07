@@ -594,7 +594,18 @@ impl RuntimeWorkRpcHandler {
         Ok(self.delete_archived_link(link).await)
     }
 
-    pub(super) async fn delete_archived_link(&self, link: RuntimeTaskLink) -> Value {
+    pub(super) async fn delete_archived_link(&self, mut link: RuntimeTaskLink) -> Value {
+        if let Some(existing) = self.store.read_task(&link.local_task_id, Clone::clone) {
+            if link.managed_worktree_paths.is_empty() && !existing.managed_worktree_paths.is_empty()
+            {
+                link.managed_worktree_paths = existing.managed_worktree_paths;
+            }
+            if link.runtime_workspace_roots.is_empty()
+                && !existing.runtime_workspace_roots.is_empty()
+            {
+                link.runtime_workspace_roots = existing.runtime_workspace_roots;
+            }
+        }
         self.store.upsert_task(link.clone());
         let origin = &link.runtime_handle["origin"];
         if origin["type"] == "stand_in_identity" {
@@ -962,10 +973,11 @@ impl RuntimeWorkRpcHandler {
         let previews = stream::iter(links)
             .map(|link| {
                 let worktrees = self.worktrees.clone();
+                let unshared_paths = self.unshared_worktree_paths_for_link(&link);
                 async move {
                     let fallback = link.clone();
                     tokio::task::spawn_blocking(move || {
-                        cleanup_task_files_preview(&worktrees, &link)
+                        cleanup_task_files_preview_for_worktrees(&worktrees, &link, &unshared_paths)
                     })
                     .await
                     .unwrap_or_else(|error| cleanup_join_error_response(&fallback, error))
@@ -985,10 +997,17 @@ impl RuntimeWorkRpcHandler {
         let results = stream::iter(links)
             .map(|link| {
                 let worktrees = self.worktrees.clone();
+                let unshared_paths = self.unshared_worktree_paths_for_link(&link);
                 async move {
                     let fallback = link.clone();
                     tokio::task::spawn_blocking(move || {
-                        cleanup_task_files_response(&worktrees, &link, true, false, true)
+                        cleanup_task_files_response_for_worktrees(
+                            &worktrees,
+                            &link,
+                            true,
+                            false,
+                            &unshared_paths,
+                        )
                     })
                     .await
                     .unwrap_or_else(|error| cleanup_join_error_response(&fallback, error))
@@ -998,6 +1017,20 @@ impl RuntimeWorkRpcHandler {
             .collect::<Vec<_>>();
         let results = results.await;
         Ok(cleanup_summary_response(results, true))
+    }
+
+    fn unshared_worktree_paths_for_link(&self, link: &RuntimeTaskLink) -> Vec<String> {
+        link.associated_worktree_paths()
+            .into_iter()
+            .filter(|path| {
+                self.store
+                    .workspace_task_summaries(path, |task| {
+                        task.local_task_id != link.local_task_id
+                            && task.references_worktree_path(path)
+                    })
+                    .is_empty()
+            })
+            .collect()
     }
 }
 

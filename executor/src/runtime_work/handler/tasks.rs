@@ -834,14 +834,21 @@ impl RuntimeWorkRpcHandler {
             let worktrees = self.worktrees.clone();
             let plan_source_path = source_workspace_path.clone();
             let plan_worktree_id = local_task_id.clone();
-            let plan_roots = request.runtime_workspace_roots.clone();
+            let selected_roots: Vec<String> =
+                repo_branches.iter().map(|(path, _)| path.clone()).collect();
+            let context_roots = if require_all_git {
+                Vec::new()
+            } else {
+                request.runtime_workspace_roots.clone()
+            };
             let (planned, deferred_extra) = tokio::task::spawn_blocking(move || {
-                super::multi_worktree::plan_task_worktrees_blocking(
+                super::multi_worktree::plan_task_worktrees_with_context_blocking(
                     &worktrees,
                     &plan_worktree_id,
                     &plan_source_path,
                     git_ref.as_deref(),
-                    &plan_roots,
+                    &selected_roots,
+                    &context_roots,
                     &repo_branches,
                     require_all_git,
                 )

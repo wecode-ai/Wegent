@@ -220,15 +220,19 @@ pub(super) fn remove_worktree_turns_after_restart(
         {
             return true;
         }
-        let deferred_worktree = turn
-            .request
-            .extra
-            .contains_key("deferred_worktree_source_path");
+        let deferred_worktree = super::multi_worktree::DEFERRED_WORKTREE_EXTRA_KEYS
+            .iter()
+            .any(|key| turn.request.extra.contains_key(*key));
         let managed_worktree = turn
             .request
             .project_workspace_path
             .as_deref()
-            .is_some_and(|path| worktrees.is_managed_path(Path::new(path)));
+            .is_some_and(|path| worktrees.is_managed_path_or_descendant(Path::new(path)))
+            || turn
+                .request
+                .runtime_workspace_roots
+                .iter()
+                .any(|path| worktrees.is_managed_path_or_descendant(Path::new(path)));
         !deferred_worktree && !managed_worktree
     });
     initial_count - turns.len()
@@ -1547,9 +1551,21 @@ impl RuntimeWorkRpcHandler {
         turn: &mut SpawnTurnRequest,
     ) -> Result<(), AppIpcError> {
         let mut ledger = super::multi_worktree::PreparedWorktreeLedger::default();
-        self.prepare_deferred_worktree_with_ledger(turn, &mut ledger)
-            .await
-            .map(|_| ())
+        let Some(managed_paths) = self
+            .prepare_deferred_worktree_with_ledger(turn, &mut ledger)
+            .await?
+        else {
+            return Ok(());
+        };
+        let primary_path = turn.request.cwd().unwrap_or_default().to_owned();
+        let updated_roots = turn.request.runtime_workspace_roots.clone();
+        self.store.update_task(&turn.local_task_id, |link| {
+            link.workspace_path = primary_path;
+            link.runtime_workspace_roots = updated_roots;
+            link.managed_worktree_paths = managed_paths;
+            link.updated_at = now_ms();
+        });
+        Ok(())
     }
 
     async fn prepare_deferred_worktree_with_ledger(
@@ -1566,15 +1582,6 @@ impl RuntimeWorkRpcHandler {
         else {
             return Ok(None);
         };
-        let primary_path = turn.request.cwd().unwrap_or_default().to_owned();
-        let updated_roots = turn.request.runtime_workspace_roots.clone();
-        let updated_managed = managed_paths.clone();
-        self.store.update_task(&turn.local_task_id, |link| {
-            link.workspace_path = primary_path;
-            link.runtime_workspace_roots = updated_roots;
-            link.managed_worktree_paths = updated_managed;
-            link.updated_at = now_ms();
-        });
         self.schedule_worktree_prune();
         Ok(Some(managed_paths))
     }
@@ -1819,6 +1826,7 @@ impl RuntimeWorkRpcHandler {
                 if let Some(managed) = managed_paths.clone() {
                     link.managed_worktree_paths = managed;
                 }
+                link.updated_at = now_ms();
                 store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
             });
             Ok::<(), AppIpcError>(())

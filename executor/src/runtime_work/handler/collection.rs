@@ -216,7 +216,26 @@ impl RuntimeWorkRpcHandler {
             let local_task_id = runtime_task_id(&item)
                 .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
             let payload_thread_id = runtime_session_id_from_payload(&item);
-            let link = archived_link_from_payload_item(&item, local_task_id, payload_thread_id);
+            let mut link = archived_link_from_payload_item(&item, local_task_id, payload_thread_id);
+            let persisted = self
+                .store
+                .read_task(&link.local_task_id, Clone::clone)
+                .or_else(|| {
+                    runtime_session_id_from_link(&link)
+                        .and_then(|thread_id| self.local_task_by_thread_id(&thread_id))
+                });
+            if let Some(existing) = persisted {
+                if link.managed_worktree_paths.is_empty()
+                    && !existing.managed_worktree_paths.is_empty()
+                {
+                    link.managed_worktree_paths = existing.managed_worktree_paths;
+                }
+                if link.runtime_workspace_roots.is_empty()
+                    && !existing.runtime_workspace_roots.is_empty()
+                {
+                    link.runtime_workspace_roots = existing.runtime_workspace_roots;
+                }
+            }
             if seen.insert(link.local_task_id.clone()) {
                 links.push(link);
             }

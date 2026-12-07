@@ -361,6 +361,9 @@ impl LocalTaskStore {
         }
         row["intent"]["message"] = intent["message"].clone();
         row["intent"]["followupRequestId"] = intent["followupRequestId"].clone();
+        if let Some(saved_intent) = row["intent"].as_object_mut() {
+            saved_intent.remove("repositories");
+        }
         if let Some(owner) = intent.get("followupOwnerRequest") {
             row["intent"]["followupOwnerRequest"] = owner.clone();
         }
@@ -690,5 +693,50 @@ mod tests {
             .continue_stand_in_role_request("B", 7, "root", &review, Some(0))
             .unwrap();
         assert_eq!(second_review["dependencyBounds"], json!({"A":1}));
+    }
+
+    #[test]
+    fn repository_selection_participates_in_replay_fingerprint_and_clears_on_followup() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(dir.path().join("tasks.sqlite")).unwrap();
+        let mut initial = intent("dev", "req-repos-1");
+        initial["repositories"] = json!([
+            {"path": "/tmp/example-a", "branch": "develop"},
+            {"path": "/tmp/example-b", "branch": "main"}
+        ]);
+        store
+            .reserve_stand_in_role_request("T1", 7, "root", &initial, 16)
+            .unwrap();
+
+        // Exact replay succeeds.
+        let replayed = store
+            .reserve_stand_in_role_request("T1", 7, "root", &initial, 16)
+            .unwrap();
+        assert_eq!(replayed["alreadyAccepted"], true);
+
+        // Reordered repositories with same requestId must conflict.
+        let mut reordered = initial.clone();
+        reordered["repositories"] = json!([
+            {"path": "/tmp/example-b", "branch": "main"},
+            {"path": "/tmp/example-a", "branch": "develop"}
+        ]);
+        assert!(matches!(
+            store.reserve_stand_in_role_request("T1", 7, "root", &reordered, 16),
+            Err(TaskRuntimeError::VersionConflict)
+        ));
+
+        // Follow-up without repositories clears the stored initial repositories selection.
+        store
+            .record_stand_in_role_task_address("T1", 7, 0, "mac")
+            .unwrap();
+        let mut followup = initial.clone();
+        followup.as_object_mut().unwrap().remove("repositories");
+        followup["followupRequestId"] = json!("req-repos-2");
+        followup["message"] = json!("Continue work");
+        let (continued, replayed) = store
+            .continue_stand_in_role_request("T1", 7, "root", &followup, Some(0))
+            .unwrap();
+        assert!(!replayed);
+        assert!(continued["intent"].get("repositories").is_none());
     }
 }

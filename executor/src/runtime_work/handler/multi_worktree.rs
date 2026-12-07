@@ -25,6 +25,8 @@ pub(super) const DEFERRED_WORKTREE_REQUIRE_ALL_MAPPED: &str =
     "deferred_worktree_require_all_mapped";
 pub(super) const DEFERRED_WORKTREE_ALLOWED_NON_GIT_ROOTS: &str =
     "deferred_worktree_allowed_non_git_roots";
+pub(super) const DEFERRED_WORKTREE_ALLOWED_CONTEXT_ROOTS: &str =
+    "deferred_worktree_allowed_context_roots";
 
 pub(super) const DEFERRED_WORKTREE_EXTRA_KEYS: &[&str] = &[
     "deferred_worktree_source_path",
@@ -38,6 +40,7 @@ pub(super) const DEFERRED_WORKTREE_EXTRA_KEYS: &[&str] = &[
     DEFERRED_ADDITIONAL_WORKTREES,
     DEFERRED_WORKTREE_REQUIRE_ALL_MAPPED,
     DEFERRED_WORKTREE_ALLOWED_NON_GIT_ROOTS,
+    DEFERRED_WORKTREE_ALLOWED_CONTEXT_ROOTS,
 ];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -134,6 +137,7 @@ struct TakenDeferredWorktrees {
     specs: Vec<DeferredWorktreeSpec>,
     require_all_mapped: bool,
     allowed_non_git_roots: Option<Vec<String>>,
+    allowed_context_roots: Option<Vec<String>>,
 }
 
 pub(super) fn extract_repository_branches(payload: &Value) -> Vec<(String, Option<String>)> {
@@ -180,6 +184,7 @@ fn subpath_string(subpath: &Path) -> String {
     }
 }
 
+#[cfg(test)]
 pub(super) fn plan_task_worktrees_blocking(
     worktrees: &WorktreeManager,
     worktree_id: &str,
@@ -189,6 +194,31 @@ pub(super) fn plan_task_worktrees_blocking(
     repo_branches: &[(String, Option<String>)],
     require_all_git: bool,
 ) -> Result<(PlannedTaskWorktrees, HashMap<String, Value>), AppIpcError> {
+    plan_task_worktrees_with_context_blocking(
+        worktrees,
+        worktree_id,
+        source_workspace_path,
+        primary_branch,
+        runtime_workspace_roots,
+        &[],
+        repo_branches,
+        require_all_git,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn plan_task_worktrees_with_context_blocking(
+    worktrees: &WorktreeManager,
+    worktree_id: &str,
+    source_workspace_path: &str,
+    primary_branch: Option<&str>,
+    selected_roots: &[String],
+    context_roots: &[String],
+    repo_branches: &[(String, Option<String>)],
+    require_all_git: bool,
+) -> Result<(PlannedTaskWorktrees, HashMap<String, Value>), AppIpcError> {
+    let require_selected_git =
+        require_all_git || !repo_branches.is_empty() || !context_roots.is_empty();
     let plan_session = worktrees
         .begin_plan_session(worktree_id)
         .map_err(|error| AppIpcError::new(worktree_error_code(&error), error))?;
@@ -228,10 +258,10 @@ pub(super) fn plan_task_worktrees_blocking(
         git_ref: primary_ref,
     }];
 
-    let mut seen_root_keys = HashSet::with_capacity(runtime_workspace_roots.len() + 1);
+    let mut seen_root_keys = HashSet::with_capacity(selected_roots.len() + context_roots.len() + 1);
     seen_root_keys.insert(primary_key);
     let mut allowed_non_git_roots = Vec::new();
-    for root in runtime_workspace_roots {
+    for root in selected_roots {
         let trimmed = root.trim();
         if trimmed.is_empty() {
             continue;
@@ -249,7 +279,7 @@ pub(super) fn plan_task_worktrees_blocking(
         ) {
             Ok(plan) => plan,
             Err(error)
-                if !require_all_git
+                if !require_selected_git
                     && git_ref.is_none()
                     && worktree_error_code(&error) == "worktree_source_not_git" =>
             {
@@ -285,6 +315,20 @@ pub(super) fn plan_task_worktrees_blocking(
             plan: candidate,
             git_ref,
         });
+    }
+
+    let mut allowed_context_roots = Vec::new();
+    if !require_all_git {
+        for root in context_roots {
+            let trimmed = root.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let root_key = association_path_key(trimmed);
+            if seen_root_keys.insert(root_key) {
+                allowed_context_roots.push(trimmed.to_owned());
+            }
+        }
     }
 
     let managed_worktree_paths: Vec<String> = groups
@@ -323,6 +367,12 @@ pub(super) fn plan_task_worktrees_blocking(
             DEFERRED_WORKTREE_ALLOWED_NON_GIT_ROOTS.to_owned(),
             json!(allowed_non_git_roots),
         );
+        if !allowed_context_roots.is_empty() {
+            extra.insert(
+                DEFERRED_WORKTREE_ALLOWED_CONTEXT_ROOTS.to_owned(),
+                json!(allowed_context_roots),
+            );
+        }
     }
     if !primary.roots[0].subpath.is_empty() {
         extra.insert(
@@ -490,6 +540,18 @@ fn take_deferred_worktree_specs(
             })?,
         ),
     };
+    let allowed_context_roots =
+        match request.extra.remove(DEFERRED_WORKTREE_ALLOWED_CONTEXT_ROOTS) {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(serde_json::from_value::<Vec<String>>(value).map_err(|error| {
+                AppIpcError::new(
+                    "worktree_prepare_failed",
+                    format!(
+                        "Malformed deferred worktree metadata field {DEFERRED_WORKTREE_ALLOWED_CONTEXT_ROOTS}: {error}"
+                    ),
+                )
+            })?),
+        };
 
     let mut primary_roots = vec![DeferredWorktreeRootSpec {
         original_root,
@@ -563,6 +625,7 @@ fn take_deferred_worktree_specs(
         specs,
         require_all_mapped,
         allowed_non_git_roots,
+        allowed_context_roots,
     }))
 }
 
@@ -605,6 +668,7 @@ fn rebase_runtime_workspace_roots(
     managed_path_keys: &HashSet<String>,
     require_all_mapped: bool,
     allowed_non_git_keys: Option<&HashSet<String>>,
+    allowed_context_keys: Option<&HashSet<String>>,
 ) -> Result<Vec<String>, String> {
     let mut updated = Vec::with_capacity(roots.len());
     for root in roots {
@@ -626,14 +690,17 @@ fn rebase_runtime_workspace_roots(
                 "worktree_prepare_failed: Workspace directory {trimmed} was not mapped to a managed worktree"
             ));
         }
-        let allowed_unmapped = match allowed_non_git_keys {
-            Some(allowed) => {
-                allowed.contains(&key)
-                    && Path::new(trimmed).is_dir()
-                    && !is_git_repository(Path::new(trimmed))
-            }
-            None => Path::new(trimmed).is_dir() && !is_git_repository(Path::new(trimmed)),
-        };
+        let allowed_context = allowed_context_keys
+            .is_some_and(|allowed| allowed.contains(&key) && Path::new(trimmed).is_dir());
+        let allowed_unmapped = allowed_context
+            || match allowed_non_git_keys {
+                Some(allowed) => {
+                    allowed.contains(&key)
+                        && Path::new(trimmed).is_dir()
+                        && !is_git_repository(Path::new(trimmed))
+                }
+                None => Path::new(trimmed).is_dir() && !is_git_repository(Path::new(trimmed)),
+            };
         if !allowed_unmapped {
             return Err(format!(
                 "worktree_prepare_failed: Workspace directory {trimmed} was not mapped to a managed worktree"
@@ -776,12 +843,19 @@ pub(super) async fn prepare_deferred_worktrees_with_ledger(
                     .map(|item| association_path_key(&item))
                     .collect()
             });
+        let allowed_context_keys: Option<HashSet<String>> =
+            taken.allowed_context_roots.map(|list| {
+                list.into_iter()
+                    .map(|item| association_path_key(&item))
+                    .collect()
+            });
         let rebased_runtime_roots = match rebase_runtime_workspace_roots(
             &existing_roots,
             &rebased_roots,
             &managed_path_keys,
             taken.require_all_mapped,
             allowed_non_git_keys.as_ref(),
+            allowed_context_keys.as_ref(),
         ) {
             Ok(roots) => roots,
             Err(error) => {

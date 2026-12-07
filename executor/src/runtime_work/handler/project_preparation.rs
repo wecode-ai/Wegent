@@ -156,14 +156,15 @@ impl RuntimeWorkRpcHandler {
             let worktrees = self.worktrees.clone();
             let worktree_id = turn.local_task_id.clone();
             let plan_source = path.clone();
-            let plan_roots = turn.request.runtime_workspace_roots.clone();
-            let (planned, deferred_extra) = tokio::task::spawn_blocking(move || {
-                super::multi_worktree::plan_task_worktrees_blocking(
+            let context_roots = turn.request.runtime_workspace_roots.clone();
+            let (_, deferred_extra) = tokio::task::spawn_blocking(move || {
+                super::multi_worktree::plan_task_worktrees_with_context_blocking(
                     &worktrees,
                     &worktree_id,
                     &plan_source,
                     None,
-                    &plan_roots,
+                    &[],
+                    &context_roots,
                     &[],
                     false,
                 )
@@ -179,10 +180,6 @@ impl RuntimeWorkRpcHandler {
                 turn.request.extra.remove(*key);
             }
             turn.request.extra.extend(deferred_extra);
-            let managed_paths = planned.managed_worktree_paths;
-            self.store.update_task(&turn.local_task_id, |link| {
-                link.managed_worktree_paths = managed_paths;
-            });
         }
         turn.request.extra.remove(DEFERRED_ENVIRONMENT);
         log_executor_event(
