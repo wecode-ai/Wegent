@@ -406,7 +406,8 @@ impl RuntimeWorkRpcHandler {
             .filter(|current| {
                 current.backend_url == connection.backend_url
                     && current.auth_token == connection.auth_token
-                    && current.authenticated_user_id.is_none_or(|id| id == owner)
+                    && (current.authenticated_user_id == connection.authenticated_user_id
+                        || current.authenticated_user_id == Some(owner))
             })
             .ok_or_else(|| AppIpcError::new("cloud_unavailable", "Runtime connection changed"))?;
         let owner_changed = current.authenticated_user_id != Some(owner);
