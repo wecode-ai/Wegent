@@ -23,8 +23,8 @@
 
 .right-panel-var-transition {
   transition:
-    --right-panel-w 400ms cubic-bezier(0.18, 0.95, 0.4, 1),
-    --right-panel-p 400ms cubic-bezier(0.18, 0.95, 0.4, 1);
+    --right-panel-w 360ms cubic-bezier(0.2, 0.72, 0.25, 1),
+    --right-panel-p 360ms cubic-bezier(0.2, 0.72, 0.25, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2261,7 +2261,10 @@ button.plugin-market-card-menu:active {
 }
 
 .sidebar-worklists-viewport[data-show-task-numbers]
-  [data-sidebar-shortcut-task]:not([inert] *, [aria-hidden='true'] *)::before {
+  [data-sidebar-shortcut-task][data-sidebar-shortcut-numbered]:not(
+    [inert] *,
+    [aria-hidden='true'] *
+  )::before {
   counter-increment: sidebar-task;
   content: counter(sidebar-task) / '';
   @apply mr-1.5 shrink-0 rounded bg-muted px-1 text-xs font-medium tabular-nums text-text-secondary;

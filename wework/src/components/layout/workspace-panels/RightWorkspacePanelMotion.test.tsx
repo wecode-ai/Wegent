@@ -159,6 +159,7 @@ test('prepares a closed panel offscreen for two animation frames, preserves clos
 
   rerender(<Panel open twoPhaseReveal closedFlowWidth="320px" />)
   expect(shell.dataset.panelPresent).toBe('true')
+  expect(shell).toHaveAttribute('aria-hidden', 'true')
   expect(shell.style.width).toBe('0px')
   expect(motion.style.width).toBe('400px')
   expect(spacer.style.width).toBe('320px')
@@ -168,12 +169,14 @@ test('prepares a closed panel offscreen for two animation frames, preserves clos
     frames.shift()?.(16)
   })
   expect(shell.style.width).toBe('0px')
+  expect(shell).toHaveAttribute('aria-hidden', 'true')
 
   const enterTransition = new ControlledTransition()
   transition = enterTransition
   act(() => {
     frames.shift()?.(32)
   })
+  expect(shell).toHaveAttribute('aria-hidden', 'false')
   expect(shell.style.width).toBe('400px')
   expect(shell.className).toContain('transition-[width]')
   expect(motion.style.width).toBe('400px')

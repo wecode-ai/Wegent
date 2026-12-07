@@ -1463,10 +1463,12 @@ fn remove_git_worktree(path: &Path) -> Result<(), String> {
 fn remove_git_worktree_registration(common_dir: &Path, path: &Path) -> Result<(), String> {
     ensure_concrete_absolute_path(path, "Worktree path")?;
     let value = path.to_str().ok_or("Invalid worktree path")?;
-    let mut command = git_common_dir_command(common_dir);
-    command.args(["worktree", "remove", "--force", value]);
-    let output = command.output().map_err(|error| error.to_string())?;
-    command_result(output).map(|_| ())
+    cleanup::with_registry_removal_lock(common_dir, || {
+        let mut command = git_common_dir_command(common_dir);
+        command.args(["worktree", "remove", "--force", value]);
+        let output = command.output().map_err(|error| error.to_string())?;
+        command_result(output).map(|_| ())
+    })
 }
 
 fn remove_empty_worktree_container(path: &Path) -> Result<(), String> {

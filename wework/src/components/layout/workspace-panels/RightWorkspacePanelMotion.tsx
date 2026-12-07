@@ -223,11 +223,11 @@ export function RightWorkspacePanelMotion({
           !present && 'invisible pointer-events-none',
           present && open ? 'pointer-events-auto' : 'pointer-events-none',
           showWorkbenchBackground && !expanded ? 'bg-background/20' : 'bg-background',
-          present && !expanded && 'border-l border-border/60'
+          present && !awaitingReveal && !expanded && 'border-l border-border/60'
         )}
         style={{ width: shellWidth }}
-        aria-hidden={!open}
-        inert={!open}
+        aria-hidden={!(open && visualOpen)}
+        inert={!(open && visualOpen)}
       >
         <div
           data-testid="right-workspace-panel-motion"

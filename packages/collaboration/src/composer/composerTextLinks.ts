@@ -3,6 +3,7 @@ import type { Node as PMNode } from "prosemirror-model";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
 import { findComposerMarkdownLinks } from "./composerMarkdownParser";
 import {
+  isPositionInTableCell,
   positionFromSerializedOffset,
   serializeMarkdownDocument,
 } from "./composerMarkdownSerializer";
@@ -72,6 +73,7 @@ export function openComposerTextLink(
     {
       start: link.start,
       end: link.end,
+      inCell: isPositionInTableCell(view.state.doc, link.from),
     },
   );
   return true;
