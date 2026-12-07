@@ -280,7 +280,10 @@ export function AssistantHome({
     }
   }
 
-  const resolveProposal = async (accept: boolean) => {
+  const resolveProposal = async (
+    accept: boolean,
+    options?: { discardPartialTransfer?: boolean }
+  ) => {
     if (
       !selectedProposal ||
       !active ||
@@ -308,6 +311,8 @@ export function AssistantHome({
         accept,
         devices: state.devices,
         onBindPrimaryDevice: onSelectDevice,
+        discardPartialTransfer: options?.discardPartialTransfer,
+        currentPrimaryDeviceId: source.deviceId,
       })
       setSelectedProposalId(null)
       source.refresh()

@@ -227,44 +227,111 @@ function applyDefinitions(
   )
 }
 
-function projectProposalDefinitions(
+function projectPortableSettings(
+  existing: PersonalAssistantDefinitionSettings | undefined,
+  before: StandInIdentity | StandInRole | undefined,
+  next: StandInIdentity | StandInRole | undefined,
+  pick: 'before' | 'next'
+): PersonalAssistantDefinitionSettings | undefined {
+  if (!existing || !before || !next) return existing
+  const beforePortable = assistantPortableSettings(before)
+  const nextPortable = assistantPortableSettings(next)
+  if (!beforePortable || !nextPortable) return existing
+  const chosen = pick === 'before' ? beforePortable : nextPortable
+  const merged: Record<string, unknown> = { ...existing }
+  for (const key of [
+    'enabled',
+    'preferences',
+    'goalMode',
+    'channelTaskPolicy',
+    'collaborationPolicy',
+    'calendarPolicy',
+  ] as const) {
+    if (!dequal(beforePortable[key], nextPortable[key])) {
+      if (chosen[key] === undefined) delete merged[key]
+      else merged[key] = chosen[key]
+    }
+  }
+  return merged as PersonalAssistantDefinitionSettings
+}
+
+function projectProposalDefinitionMap(
   account: PersonalAssistantAccount,
   before: PersonalStandInSettings,
-  next: PersonalStandInSettings
+  next: PersonalStandInSettings,
+  pick: 'before' | 'next'
 ) {
   const definitions = definitionInputs(account)
   const primary = definitions.get('@primary')
-  if (primary && next.primary && before.primary?.prompt !== next.primary.prompt)
-    primary.prompt = next.primary.prompt
+  if (primary && next.primary) {
+    if (before.primary?.prompt !== next.primary.prompt) {
+      primary.prompt = pick === 'before' ? (before.primary?.prompt ?? '') : next.primary.prompt
+    }
+    primary.settings = projectPortableSettings(primary.settings, before.primary, next.primary, pick)
+  }
   const previous = new Map(before.roles.map(role => [role.id, role]))
   const retired = new Set(account.retiredRoleIds)
   for (const role of next.roles) {
     const old = previous.get(role.id)
     previous.delete(role.id)
     const existing = definitions.get(role.id)
-    if ((old && !existing) || (!old && existing)) continue
-    const deviceChanged = Boolean(
-      old ? old.executionDeviceId !== role.executionDeviceId : role.executionDeviceId
-    )
-    if (
-      retired.has(role.id) ||
-      (old?.name === role.name && old.prompt === role.prompt && !deviceChanged)
-    )
+    if (!old) {
+      if (pick === 'before') {
+        definitions.delete(role.id)
+        continue
+      }
+      if (existing || retired.has(role.id)) continue
+      definitions.set(role.id, {
+        roleId: role.id,
+        name: role.name,
+        prompt: role.prompt,
+        executionDeviceId: role.executionDeviceId,
+        taskPermissions: undefined,
+        settings: undefined,
+      })
       continue
+    }
+    if (!existing || retired.has(role.id)) continue
+    const nameChanged = old.name !== role.name
+    const promptChanged = old.prompt !== role.prompt
+    const deviceChanged = old.executionDeviceId !== role.executionDeviceId
+    const nextSettings = projectPortableSettings(existing.settings, old, role, pick)
+    const settingsChanged = !dequal(nextSettings, existing.settings)
+    if (!nameChanged && !promptChanged && !deviceChanged && !settingsChanged) continue
     definitions.set(role.id, {
       roleId: role.id,
-      name: existing && old?.name === role.name ? existing.name : role.name,
-      prompt: existing && old?.prompt === role.prompt ? existing.prompt : role.prompt,
-      executionDeviceId:
-        old && old.executionDeviceId !== role.executionDeviceId
-          ? role.executionDeviceId
-          : (existing?.executionDeviceId ?? role.executionDeviceId),
-      taskPermissions: existing?.taskPermissions,
-      settings: existing?.settings,
+      name: nameChanged ? (pick === 'before' ? old.name : role.name) : existing.name,
+      prompt: promptChanged ? (pick === 'before' ? old.prompt : role.prompt) : existing.prompt,
+      executionDeviceId: deviceChanged
+        ? pick === 'before'
+          ? old.executionDeviceId
+          : role.executionDeviceId
+        : (existing.executionDeviceId ??
+          (pick === 'before' ? old.executionDeviceId : role.executionDeviceId)),
+      taskPermissions: existing.taskPermissions,
+      settings: nextSettings,
     })
   }
-  for (const id of previous.keys()) definitions.delete(id)
+  if (pick === 'next') {
+    for (const id of previous.keys()) definitions.delete(id)
+  }
   return definitions
+}
+
+function projectProposalDefinitions(
+  account: PersonalAssistantAccount,
+  before: PersonalStandInSettings,
+  next: PersonalStandInSettings
+) {
+  return projectProposalDefinitionMap(account, before, next, 'next')
+}
+
+function projectProposalBaseDefinitions(
+  account: PersonalAssistantAccount,
+  before: PersonalStandInSettings,
+  next: PersonalStandInSettings
+) {
+  return projectProposalDefinitionMap(account, before, next, 'before')
 }
 
 function definitionInputs(account: PersonalAssistantAccount) {
@@ -492,10 +559,26 @@ export function personalAssistantDeviceSettings(
         const proposal = await executor.proposal(userId, deviceId, roleId)
         const account = readAccount()
         if (!proposal || !account) return proposal
-        const before = await executor.personalGet(userId, deviceId)
-        const definitions = projectProposalDefinitions(account, before, proposal.settings)
+        const rawBefore =
+          proposal.baseSettings ??
+          proposal.transferRecovery?.originalBefore ??
+          (await executor.personalGet(userId, deviceId))
+        const definitions = projectProposalDefinitions(account, rawBefore, proposal.settings)
+        const baseDefinitions = projectProposalBaseDefinitions(
+          account,
+          rawBefore,
+          proposal.settings
+        )
         return {
           ...proposal,
+          baseSettings: applyDefinitionInputs(
+            rawBefore,
+            account,
+            baseDefinitions,
+            isKnownDevice,
+            false,
+            bindingDevice
+          ),
           settings: applyDefinitionInputs(
             proposal.settings,
             account,

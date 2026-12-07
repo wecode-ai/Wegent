@@ -14,7 +14,7 @@ import {
 import { useMemo, useSyncExternalStore } from 'react'
 import { StandInGhostEvidence } from './StandInGhostEvidence'
 import { StandInProposalDiff } from './StandInProposalDiff'
-import { canResumeStandInProposal } from './resolveStandInProposal'
+import { canResumeStandInProposal, hasUnrevertedTransferWork } from './resolveStandInProposal'
 import {
   hasStandInWorkspaceChange,
   normalizeStandInWorkspace,
@@ -41,7 +41,7 @@ export function StandInProposalCard({
   busy: boolean
   projects: CollaborationProject[]
   currentDeviceId?: string
-  onResolve(accept: boolean): Promise<void>
+  onResolve(accept: boolean, options?: { discardPartialTransfer?: boolean }): Promise<void>
   result?: 'accepted' | 'rejected'
   api?: StandInExecutorApi
   deviceId?: string
@@ -169,6 +169,7 @@ export function StandInProposalCard({
     getIdleResourceSnapshot
   )
   const account = snapshot.data?.items.find(item => item.id === providerId)?.availability
+  const partialApplied = hasUnrevertedTransferWork(proposal.transferRecovery)
   const stale =
     proposal.settings.executionDeviceId === current.executionDeviceId &&
     proposal.settings.version !== current.version &&
@@ -290,7 +291,13 @@ export function StandInProposalCard({
       {!result && (
         <footer className="shrink-0 border-t border-border bg-background px-4 py-3">
           <p className="mt-2 text-xs text-text-muted">
-            {t(stale ? 'standIn.workspace.proposal_stale' : 'standIn.workspace.proposal_help')}
+            {t(
+              stale
+                ? 'standIn.workspace.proposal_stale'
+                : partialApplied
+                  ? 'standIn.workspace.proposal_partial_transfer_help'
+                  : 'standIn.workspace.proposal_help'
+            )}
           </p>
           <div className="mt-3 flex justify-end gap-2">
             <ControlButton
@@ -298,10 +305,16 @@ export function StandInProposalCard({
               type="button"
               data-testid="stand-in-proposal-reject"
               disabled={busy}
-              onClick={() => void onResolve(false)}
+              onClick={() =>
+                void onResolve(false, partialApplied ? { discardPartialTransfer: true } : undefined)
+              }
               className="min-h-8 rounded-md px-3 text-sm hover:bg-muted"
             >
-              {t('standIn.workspace.proposal_reject')}
+              {t(
+                partialApplied
+                  ? 'standIn.workspace.proposal_stop_keep_changes'
+                  : 'standIn.workspace.proposal_reject'
+              )}
             </ControlButton>
             <ControlButton
               variant="primary"
@@ -312,7 +325,11 @@ export function StandInProposalCard({
               onClick={() => void onResolve(true)}
               className="min-h-8 rounded-md bg-text-primary px-3 text-sm text-background disabled:opacity-50"
             >
-              {t('standIn.workspace.proposal_accept')}
+              {t(
+                partialApplied
+                  ? 'standIn.workspace.proposal_resume'
+                  : 'standIn.workspace.proposal_accept'
+              )}
             </ControlButton>
           </div>
         </footer>

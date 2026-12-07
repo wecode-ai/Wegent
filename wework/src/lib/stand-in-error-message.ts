@@ -81,6 +81,8 @@ const LEGACY_ERROR_CODES: Record<string, string> = {
   'Workspace config is invalid': 'workspace_unavailable',
   'Executor identity is unavailable': 'executor_unavailable',
   'local-sidebar-runtime-changed': 'executor_restarted',
+  'Proposal has partially applied cross-device changes; resume it or explicitly dismiss while keeping applied changes':
+    'stand_in_proposal_partial_transfer',
 }
 
 const TRANSPORT_ERROR_CODES: Record<string, string> = {

@@ -550,8 +550,8 @@ export function StandInOverviewPage({
     }
     overview.draftExample(prompt)
   }
-  const applyProposal = async (accept: boolean) => {
-    const outcome = await resolveProposal(accept)
+  const applyProposal = async (accept: boolean, options?: { discardPartialTransfer?: boolean }) => {
+    const outcome = await resolveProposal(accept, options)
     if (!accept || !outcome) return
     if (roleId) {
       const movedCurrent = outcome.movedRoles.find(item => item.id === roleId)

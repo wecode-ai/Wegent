@@ -303,7 +303,10 @@ export function createStandInOverviewSource(initial: {
       if (entryRequest !== undefined) requestNavigation(owner.entryRoute)
     }
   }
-  const resolveProposal = async (accept: boolean) => {
+  const resolveProposal = async (
+    accept: boolean,
+    options?: { discardPartialTransfer?: boolean }
+  ) => {
     const owner = observation
     const proposal = snapshot.proposal
     if (
@@ -326,6 +329,8 @@ export function createStandInOverviewSource(initial: {
         accept,
         devices: owner.devices,
         onBindPrimaryDevice: owner.onBindPrimaryDevice,
+        discardPartialTransfer: options?.discardPartialTransfer,
+        currentPrimaryDeviceId: owner.primaryDeviceId,
       })
       if (operation !== revision || !ownsScope(owner)) return
       settled.add(proposal.id)

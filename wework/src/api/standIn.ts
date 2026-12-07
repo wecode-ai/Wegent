@@ -178,6 +178,55 @@ export interface StandInProposalTransferLease {
   expiresAt: number
 }
 
+export type StandInProposalInFlightStep =
+  | {
+      kind: 'move_role'
+      roleId: string
+      sourceDeviceId: string
+      sourceVersion: number
+      sourceSnapshot: PersonalStandInSettings
+      sourceDeviceSnapshot?: PersonalStandInSettings
+      targetDeviceId: string
+      targetVersion: number
+      migrationSource: string
+      hadPreviousOnSource: boolean
+      sameBackendDevice?: boolean
+      role: StandInRole
+      definitionChange?: Parameters<StandInExecutorApi['personalSave']>[4]
+    }
+  | {
+      kind: 'local_primary'
+      deviceId: string
+      sourceVersion: number
+      sourceSnapshot: PersonalStandInSettings
+      sourceDeviceSnapshot?: PersonalStandInSettings
+      primary: PersonalStandInSettings['primary']
+    }
+  | {
+      kind: 'local_role'
+      deviceId: string
+      sourceVersion: number
+      sourceSnapshot: PersonalStandInSettings
+      sourceDeviceSnapshot?: PersonalStandInSettings
+      roleId: string
+      role: StandInRole
+      hadPrevious: boolean
+    }
+  | {
+      kind: 'remove_local_role'
+      deviceId: string
+      sourceVersion: number
+      sourceSnapshot: PersonalStandInSettings
+      sourceDeviceSnapshot?: PersonalStandInSettings
+      roleId: string
+    }
+  | {
+      kind: 'bind_primary'
+      sourceDeviceId: string
+      targetDeviceId: string
+      cloudDefinitionRevision?: string
+    }
+
 export interface StandInProposalTransferRecovery {
   originalBefore: PersonalStandInSettings
   expectedDeviceVersions: Record<string, number>
@@ -186,6 +235,7 @@ export interface StandInProposalTransferRecovery {
   appliedLocalRoleIds: string[]
   removedLocalRoleIds: string[]
   primaryBound: boolean
+  inFlight?: StandInProposalInFlightStep | null
 }
 
 export interface StandInProposal {
@@ -208,6 +258,7 @@ export interface StandInProposal {
   targetPrimaryDeviceId?: string
   transferLease?: StandInProposalTransferLease | null
   transferRecovery?: StandInProposalTransferRecovery | null
+  baseSettings?: PersonalStandInSettings
   settings: PersonalStandInSettings
   status: 'pending' | 'accepted' | 'rejected'
 }
@@ -215,6 +266,7 @@ export interface StandInProposal {
 export interface StandInProposalResolveOptions {
   skipSettingsSave?: boolean
   leaseId?: string
+  discardPartialTransfer?: boolean
 }
 
 export type StandInProposalTransferAction = 'claim' | 'checkpoint' | 'release'
@@ -644,7 +696,7 @@ export interface StandInExecutorApi {
     proposalId: string,
     action: StandInProposalTransferAction,
     leaseId: string,
-    recovery?: StandInProposalTransferRecovery
+    recovery?: StandInProposalTransferRecovery | null
   ): Promise<StandInProposal>
   notifyAssignment(
     projectId: string,
@@ -1000,6 +1052,7 @@ export function createStandInExecutorApi(
           ...(undoVersion !== undefined ? { undoVersion } : {}),
           ...(options?.skipSettingsSave ? { skipSettingsSave: true } : {}),
           ...(options?.leaseId ? { leaseId: options.leaseId } : {}),
+          ...(options?.discardPartialTransfer ? { discardPartialTransfer: true } : {}),
         },
         deviceId
       )
@@ -1016,6 +1069,7 @@ export function createStandInExecutorApi(
           transferAction: action,
           leaseId,
           ...(recovery ? { recovery } : {}),
+          ...(action === 'release' && recovery === null ? { clearRecovery: true } : {}),
         },
         deviceId
       ),

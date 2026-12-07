@@ -27,6 +27,9 @@ pub(super) fn manual_proposal_on(
         .unwrap_or(Value::Null);
     if proposal.is_object() {
         super::personal_stand_in::migrate_personal_settings(&mut proposal["settings"])?;
+        if proposal["baseSettings"].is_object() {
+            super::personal_stand_in::migrate_personal_settings(&mut proposal["baseSettings"])?;
+        }
     }
     Ok(proposal)
 }
@@ -35,6 +38,7 @@ pub(super) fn manual_proposal_on(
 pub struct ProposalResolveOptions {
     pub skip_settings_save: bool,
     pub lease_id: Option<String>,
+    pub discard_partial_transfer: bool,
 }
 
 const PROPOSAL_TRANSFER_LEASE_MS: i64 = 120_000;
@@ -59,6 +63,34 @@ fn has_transfer_recovery(proposal: &Value) -> bool {
     proposal
         .get("transferRecovery")
         .is_some_and(Value::is_object)
+}
+
+fn has_unreverted_transfer_work(proposal: &Value) -> bool {
+    let Some(recovery) = proposal.get("transferRecovery").and_then(Value::as_object) else {
+        return false;
+    };
+    if !recovery.contains_key("expectedDeviceVersions") {
+        return true;
+    }
+    let non_empty_object = |key: &str| {
+        recovery
+            .get(key)
+            .and_then(Value::as_object)
+            .is_some_and(|map| !map.is_empty())
+    };
+    let non_empty_array = |key: &str| {
+        recovery
+            .get(key)
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty())
+    };
+    let is_true = |key: &str| recovery.get(key).and_then(Value::as_bool) == Some(true);
+    non_empty_object("movedRoles")
+        || is_true("appliedPrimary")
+        || non_empty_array("appliedLocalRoleIds")
+        || non_empty_array("removedLocalRoleIds")
+        || is_true("primaryBound")
+        || recovery.get("inFlight").is_some_and(Value::is_object)
 }
 
 fn clear_transfer_state(proposal: &mut Value) {
@@ -457,7 +489,7 @@ impl LocalTaskStore {
             continuation
         };
         let created_at = now();
-        let mut proposal = json!({"createdAt":created_at,"id":Uuid::new_v4().to_string(),"userId":user,"roleId":role,"summary":summary,"settings":settings,"status":"pending","continuation":effective_continuation});
+        let mut proposal = json!({"createdAt":created_at,"id":Uuid::new_v4().to_string(),"userId":user,"roleId":role,"summary":summary,"baseSettings":previous,"settings":settings,"status":"pending","continuation":effective_continuation});
         if let Some(target_device) = target_primary_device_id {
             proposal["targetPrimaryDeviceId"] = json!(target_device);
         }
@@ -527,9 +559,16 @@ impl LocalTaskStore {
         let current_ms = now_millis();
         let active_lease = active_transfer_lease(&proposal, current_ms);
         if !accept {
-            if active_lease.is_some() {
+            if let Some(holder) = active_lease {
+                if options.lease_id.as_deref() != Some(holder) {
+                    return Err(TaskRuntimeError::Invalid(
+                        "Proposal is currently being applied".into(),
+                    ));
+                }
+            }
+            if has_unreverted_transfer_work(&proposal) && !options.discard_partial_transfer {
                 return Err(TaskRuntimeError::Invalid(
-                    "Proposal is currently being applied".into(),
+                    "Proposal has partially applied cross-device changes; resume it or explicitly dismiss while keeping applied changes".into(),
                 ));
             }
         } else if options.skip_settings_save {
@@ -675,6 +714,7 @@ impl LocalTaskStore {
         id: &str,
         lease_id: &str,
         recovery: Option<Value>,
+        clear_recovery: bool,
     ) -> Result<Value, TaskRuntimeError> {
         let mut guard = self.connection()?;
         let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -684,7 +724,9 @@ impl LocalTaskStore {
         {
             if let Some(fields) = proposal.as_object_mut() {
                 fields.remove("transferLease");
-                if let Some(recovery) = recovery.filter(Value::is_object) {
+                if clear_recovery {
+                    fields.remove("transferRecovery");
+                } else if let Some(recovery) = recovery.filter(Value::is_object) {
                     fields.insert("transferRecovery".into(), recovery);
                 }
             }
@@ -1379,6 +1421,7 @@ mod tests {
                 ProposalResolveOptions {
                     skip_settings_save: true,
                     lease_id: Some("lease-other".into()),
+                    ..Default::default()
                 },
             )
             .is_err());
@@ -1397,15 +1440,24 @@ mod tests {
             .checkpoint_stand_in_proposal_transfer(7, &id, "lease-1", recovery.clone())
             .unwrap();
         store
-            .release_stand_in_proposal_transfer(7, &id, "lease-1", None)
+            .release_stand_in_proposal_transfer(7, &id, "lease-1", None, false)
             .unwrap();
         drop(store);
 
         let reopened = LocalTaskStore::open(&db_path).unwrap();
         let reloaded = reopened.stand_in_proposal(7, None).unwrap();
         assert_eq!(reloaded["id"], id);
+        assert_eq!(reloaded["baseSettings"], previous);
         assert_eq!(reloaded["transferRecovery"], recovery);
         assert!(reloaded.get("transferLease").is_none());
+        // Plain rejection is blocked while partially applied changes exist, preserving recovery.
+        assert!(reopened
+            .resolve_stand_in_proposal(7, "mac", &id, false, None)
+            .is_err());
+        assert_eq!(
+            reopened.stand_in_proposal(7, None).unwrap()["transferRecovery"],
+            recovery
+        );
         // Unrecovered partial transfer cannot be silently overwritten by a replacement proposal.
         assert!(reopened
             .propose_stand_in_profile_with_target_device(
@@ -1435,10 +1487,151 @@ mod tests {
                 ProposalResolveOptions {
                     skip_settings_save: true,
                     lease_id: Some("lease-2".into()),
+                    ..Default::default()
                 },
             )
             .unwrap();
         assert!(reopened.stand_in_proposal(7, None).unwrap().is_null());
+
+        // Explicit discardPartialTransfer dismisses a partially applied proposal while preserving
+        // already applied changes, whereas a compensated-only recovery allows plain rejection.
+        let partial = reopened
+            .propose_stand_in_profile_with_target_device(
+                7,
+                "mac",
+                None,
+                "Partial move",
+                StandInProfileDraft::Edit(previous.clone()),
+                None,
+                Some("cloud-1"),
+            )
+            .unwrap();
+        let partial_id = partial["id"].as_str().unwrap().to_string();
+        reopened
+            .claim_stand_in_proposal_transfer(7, "mac", &partial_id, "lease-partial")
+            .unwrap();
+        reopened
+            .checkpoint_stand_in_proposal_transfer(
+                7,
+                &partial_id,
+                "lease-partial",
+                json!({
+                    "originalBefore": previous,
+                    "expectedDeviceVersions": { "mac": 4 },
+                    "movedRoles": { "knowledge": { "id": "knowledge", "executionDeviceId": "cloud-1" } },
+                    "appliedPrimary": false,
+                    "appliedLocalRoleIds": [],
+                    "removedLocalRoleIds": [],
+                    "primaryBound": false
+                }),
+            )
+            .unwrap();
+        reopened
+            .release_stand_in_proposal_transfer(7, &partial_id, "lease-partial", None, false)
+            .unwrap();
+        assert!(reopened
+            .resolve_stand_in_proposal(7, "mac", &partial_id, false, None)
+            .is_err());
+        reopened
+            .resolve_stand_in_proposal_with_options(
+                7,
+                "mac",
+                &partial_id,
+                false,
+                None,
+                None,
+                ProposalResolveOptions {
+                    discard_partial_transfer: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(reopened.stand_in_proposal(7, None).unwrap().is_null());
+
+        let compensated = reopened
+            .propose_stand_in_profile_with_target_device(
+                7,
+                "mac",
+                None,
+                "Compensated move",
+                StandInProfileDraft::Edit(previous.clone()),
+                None,
+                Some("cloud-1"),
+            )
+            .unwrap();
+        let compensated_id = compensated["id"].as_str().unwrap().to_string();
+        reopened
+            .claim_stand_in_proposal_transfer(7, "mac", &compensated_id, "lease-comp")
+            .unwrap();
+        reopened
+            .checkpoint_stand_in_proposal_transfer(
+                7,
+                &compensated_id,
+                "lease-comp",
+                json!({
+                    "originalBefore": previous,
+                    "expectedDeviceVersions": { "mac": 5 },
+                    "movedRoles": {},
+                    "appliedPrimary": false,
+                    "appliedLocalRoleIds": [],
+                    "removedLocalRoleIds": [],
+                    "primaryBound": false
+                }),
+            )
+            .unwrap();
+        reopened
+            .release_stand_in_proposal_transfer(7, &compensated_id, "lease-comp", None, false)
+            .unwrap();
+        // Plain rejection succeeds when no partial changes remain uncompensated.
+        reopened
+            .resolve_stand_in_proposal(7, "mac", &compensated_id, false, None)
+            .unwrap();
+        assert!(reopened.stand_in_proposal(7, None).unwrap().is_null());
+
+        // Release with clear_recovery removes an in-flight checkpoint that never mutated any device.
+        let clean = reopened
+            .propose_stand_in_profile_with_target_device(
+                7,
+                "mac",
+                None,
+                "Clean pre-commit abort",
+                StandInProfileDraft::Edit(previous.clone()),
+                None,
+                Some("cloud-1"),
+            )
+            .unwrap();
+        let clean_id = clean["id"].as_str().unwrap().to_string();
+        reopened
+            .claim_stand_in_proposal_transfer(7, "mac", &clean_id, "lease-clean")
+            .unwrap();
+        reopened
+            .checkpoint_stand_in_proposal_transfer(
+                7,
+                &clean_id,
+                "lease-clean",
+                json!({
+                    "originalBefore": previous,
+                    "expectedDeviceVersions": { "mac": 1 },
+                    "movedRoles": {},
+                    "appliedPrimary": false,
+                    "appliedLocalRoleIds": [],
+                    "removedLocalRoleIds": [],
+                    "primaryBound": false,
+                    "inFlight": { "kind": "bind_primary", "sourceDeviceId": "mac", "targetDeviceId": "cloud-1" }
+                }),
+            )
+            .unwrap();
+        reopened
+            .release_stand_in_proposal_transfer(7, &clean_id, "lease-clean", None, true)
+            .unwrap();
+        assert!(reopened
+            .stand_in_proposal(7, None)
+            .unwrap()
+            .get("transferRecovery")
+            .is_none());
+        reopened
+            .resolve_stand_in_proposal(7, "mac", &clean_id, false, None)
+            .unwrap();
 
         // A proposal replaced before claim fails claim immediately.
         let p = reopened

@@ -2,13 +2,40 @@ import type { PersonalStandInSettings, StandInRole } from '@/api/personalStandIn
 import type {
   StandInExecutorApi,
   StandInProposal,
-  StandInProposalTransferRecovery,
+  StandInProposalInFlightStep,
 } from '@/api/standIn'
 import { findWorkbenchDevice } from '@/lib/workbench-device'
 import type { DeviceInfo } from '@/types/api'
 import { dequal } from 'dequal'
 import { saveStandInRoleDevice } from './saveStandInRoleDevice'
 import { checkTargetConnectionProviders } from './standInConnectionTransfer'
+import {
+  assertExpectedVersion,
+  canResumeStandInProposal,
+  hasPortableSettingsChange,
+  hasProposalIdentityChanges,
+  hasUnrevertedTransferWork,
+  hydrateRecovery,
+  mergeThreeWayLocalIdentity,
+  mergeThreeWayMovedRole,
+  partialTransferDiscardRequiredError,
+  sameDevice,
+  serializeRecovery,
+  stripDeviceSpecificFields,
+  stripWriterIdentity,
+  versionConflictError,
+  type ActiveTransferRecovery,
+} from './standInProposalMerge'
+import {
+  clearUncommittedLocalInFlight,
+  persistInFlightIntent,
+  persistRecoveryCheckpoint,
+  reconcileFailedMoveRole,
+  reconcileInFlightStep,
+  type RecoveryLifecycleState,
+} from './standInProposalRecovery'
+
+export { canResumeStandInProposal, hasUnrevertedTransferWork }
 
 export interface StandInProposalResolution {
   saved: PersonalStandInSettings
@@ -26,169 +53,6 @@ interface ResolvedMoveOrigin {
   source: PersonalStandInSettings
   previous?: StandInRole
   role: StandInRole
-}
-
-interface ActiveTransferRecovery {
-  originalBefore: PersonalStandInSettings
-  expectedDeviceVersions: Map<string, number>
-  movedRoles: Map<string, StandInRole>
-  appliedPrimary: boolean
-  appliedLocalRoleIds: Set<string>
-  removedLocalRoleIds: Set<string>
-  primaryBound: boolean
-}
-
-const DEVICE_BOUND_ROLE_FIELDS = ['model', 'modelOptions', 'workspace', 'taskPermissions'] as const
-
-const REMOTE_PRESERVED_ROLE_FIELDS = new Set<string>([
-  'id',
-  'version',
-  'teamRef',
-  'migrationSource',
-  'previousExecutionDevices',
-  'selfLearningEnabled',
-  'selfLearningModel',
-  'reviewModel',
-  ...DEVICE_BOUND_ROLE_FIELDS,
-])
-
-function hydrateRecovery(raw: StandInProposalTransferRecovery): ActiveTransferRecovery {
-  return {
-    originalBefore: structuredClone(raw.originalBefore),
-    expectedDeviceVersions: new Map(Object.entries(raw.expectedDeviceVersions)),
-    movedRoles: new Map(Object.entries(raw.movedRoles)),
-    appliedPrimary: Boolean(raw.appliedPrimary),
-    appliedLocalRoleIds: new Set(raw.appliedLocalRoleIds),
-    removedLocalRoleIds: new Set(raw.removedLocalRoleIds),
-    primaryBound: Boolean(raw.primaryBound),
-  }
-}
-
-function serializeRecovery(state: ActiveTransferRecovery): StandInProposalTransferRecovery {
-  return {
-    originalBefore: state.originalBefore,
-    expectedDeviceVersions: Object.fromEntries(state.expectedDeviceVersions),
-    movedRoles: Object.fromEntries(state.movedRoles),
-    appliedPrimary: state.appliedPrimary,
-    appliedLocalRoleIds: [...state.appliedLocalRoleIds],
-    removedLocalRoleIds: [...state.removedLocalRoleIds],
-    primaryBound: state.primaryBound,
-  }
-}
-
-/** Whether a proposal carries durable recovery state matching the current device version. */
-export function canResumeStandInProposal(
-  proposal: Pick<StandInProposal, 'settings' | 'transferRecovery'>,
-  deviceId: string,
-  currentVersion: number
-): boolean {
-  const versions = proposal.transferRecovery?.expectedDeviceVersions
-  if (!versions) return false
-  const expected = versions[deviceId] ?? versions[proposal.settings.executionDeviceId]
-  return expected === currentVersion
-}
-
-function versionConflictError(): Error & { code: 'version_conflict' } {
-  return Object.assign(new Error('The source profile changed'), {
-    code: 'version_conflict' as const,
-  })
-}
-
-function assertExpectedVersion(actual: number, expected: number | undefined): void {
-  if (expected !== undefined && actual !== expected) {
-    throw versionConflictError()
-  }
-}
-
-function sameDevice(a: string, b: string, devices?: readonly DeviceInfo[]): boolean {
-  if (a === b) return true
-  if (!devices?.length) return false
-  const list = [...devices]
-  const first = findWorkbenchDevice(list, a)
-  const second = findWorkbenchDevice(list, b)
-  return Boolean(first && second && first.device_id === second.device_id)
-}
-
-function stripDeviceSpecificFields(role: StandInRole): StandInRole {
-  const next = { ...role }
-  delete next.model
-  delete next.modelOptions
-  delete next.workspace
-  delete next.taskPermissions
-  return next
-}
-
-function stripProfileMetadata(settings: PersonalStandInSettings): Record<string, unknown> {
-  return { ...settings, version: undefined, cloudDefinitionRevision: undefined }
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function normalizeComparable(key: string, value: unknown): unknown {
-  if (key === 'connections' && Array.isArray(value) && value.length === 0) return undefined
-  return value
-}
-
-function mergeThreeWayValue(
-  key: string,
-  remoteValue: unknown,
-  proposedValue: unknown,
-  previousValue: unknown
-): unknown {
-  const normRemote = normalizeComparable(key, remoteValue)
-  const normProposed = normalizeComparable(key, proposedValue)
-  const normPrevious = normalizeComparable(key, previousValue)
-  if (dequal(normProposed, normPrevious)) return remoteValue
-  if (isPlainObject(remoteValue) && isPlainObject(proposedValue) && isPlainObject(previousValue)) {
-    const merged: Record<string, unknown> = { ...remoteValue }
-    const keys = new Set([
-      ...Object.keys(remoteValue),
-      ...Object.keys(proposedValue),
-      ...Object.keys(previousValue),
-    ])
-    for (const childKey of keys) {
-      const next = mergeThreeWayValue(
-        childKey,
-        remoteValue[childKey],
-        proposedValue[childKey],
-        previousValue[childKey]
-      )
-      if (next === undefined) delete merged[childKey]
-      else merged[childKey] = next
-    }
-    return merged
-  }
-  if (!dequal(normRemote, normPrevious) && !dequal(normRemote, normProposed)) {
-    throw versionConflictError()
-  }
-  return proposedValue
-}
-
-function mergeRemoteRole(
-  remoteRole: StandInRole,
-  proposed: StandInRole,
-  previous?: StandInRole
-): StandInRole {
-  const merged: Record<string, unknown> = { ...remoteRole }
-  const remoteRecord = remoteRole as unknown as Record<string, unknown>
-  const proposedRecord = proposed as unknown as Record<string, unknown>
-  const previousRecord = previous as unknown as Record<string, unknown> | undefined
-  const keys = new Set([
-    ...Object.keys(proposedRecord),
-    ...(previousRecord ? Object.keys(previousRecord) : []),
-  ])
-  for (const key of keys) {
-    if (REMOTE_PRESERVED_ROLE_FIELDS.has(key) || key === 'executionDeviceId') continue
-    const next = previousRecord
-      ? mergeThreeWayValue(key, remoteRecord[key], proposedRecord[key], previousRecord[key])
-      : proposedRecord[key]
-    if (next === undefined) delete merged[key]
-    else merged[key] = next
-  }
-  merged.executionDeviceId = proposed.executionDeviceId
-  return stripDeviceSpecificFields(merged as unknown as StandInRole)
 }
 
 function findCrossDeviceRoles(
@@ -225,8 +89,18 @@ async function resolveMoveOrigin(
   devices?: readonly DeviceInfo[]
 ): Promise<ResolvedMoveOrigin> {
   const localPrevious = currentLocal.roles.find(row => row.id === plan.proposed.id)
+  if (plan.previous && !localPrevious) throw versionConflictError()
+  if (!plan.previous && localPrevious) throw versionConflictError()
+
   if (localPrevious && !sameDevice(localPrevious.executionDeviceId, deviceId, devices)) {
     const remoteDevice = localPrevious.executionDeviceId
+    if (
+      plan.previous &&
+      !sameDevice(remoteDevice, plan.previous.executionDeviceId, devices) &&
+      !sameDevice(remoteDevice, plan.proposed.executionDeviceId, devices)
+    ) {
+      throw versionConflictError()
+    }
     // Never swallow a failed remote read and fall back to a stale redirect stub.
     const remoteSource = await api.personalGet(userId, remoteDevice)
     if (expectedDeviceVersions.has(remoteDevice)) {
@@ -235,31 +109,76 @@ async function resolveMoveOrigin(
       expectedDeviceVersions.set(remoteDevice, remoteSource.version)
     }
     const remoteRole = remoteSource.roles.find(row => row.id === plan.proposed.id)
-    if (remoteRole) {
-      return {
-        sourceDevice: remoteDevice,
-        source: remoteSource,
-        previous: remoteRole,
-        role: mergeRemoteRole(remoteRole, plan.proposed, plan.previous),
-      }
+    if (!remoteRole) throw versionConflictError()
+    return {
+      sourceDevice: remoteDevice,
+      source: remoteSource,
+      previous: remoteRole,
+      role: mergeThreeWayMovedRole(remoteRole, plan.proposed, plan.previous, devices),
     }
   }
-  const role = stripDeviceSpecificFields({
-    ...plan.proposed,
-    ...(localPrevious?.teamRef !== undefined && plan.proposed.teamRef === undefined
-      ? { teamRef: localPrevious.teamRef }
-      : {}),
-    ...(localPrevious?.migrationSource ? { migrationSource: localPrevious.migrationSource } : {}),
-  })
-  const resolvedRole: StandInRole =
-    !localPrevious && !role.migrationSource
-      ? { ...role, taskPermissions: { permissionMode: 'full-access' } }
-      : role
+
+  if (localPrevious) {
+    return {
+      sourceDevice: deviceId,
+      source: currentLocal,
+      previous: localPrevious,
+      role: mergeThreeWayMovedRole(localPrevious, plan.proposed, plan.previous, devices),
+    }
+  }
+
+  const role = stripDeviceSpecificFields({ ...plan.proposed })
+  const resolvedRole: StandInRole = !role.migrationSource
+    ? { ...role, taskPermissions: { permissionMode: 'full-access' } }
+    : role
   return {
     sourceDevice: deviceId,
     source: currentLocal,
-    previous: localPrevious,
+    previous: undefined,
     role: resolvedRole,
+  }
+}
+
+function validateRemainingLocalConflicts(
+  baseline: PersonalStandInSettings,
+  proposed: PersonalStandInSettings,
+  liveLocal: PersonalStandInSettings,
+  movedIds: ReadonlySet<string>,
+  recovery?: Pick<
+    ActiveTransferRecovery,
+    'appliedPrimary' | 'appliedLocalRoleIds' | 'removedLocalRoleIds'
+  >
+): void {
+  const baselineById = new Map(baseline.roles.map(role => [role.id, role]))
+  const proposedIds = new Set(proposed.roles.map(role => role.id))
+  const liveById = new Map(liveLocal.roles.map(role => [role.id, role]))
+  if (
+    !recovery?.appliedPrimary &&
+    proposed.primary &&
+    hasProposalIdentityChanges(baseline.primary, proposed.primary)
+  ) {
+    mergeThreeWayLocalIdentity(liveLocal.primary, proposed.primary, baseline.primary)
+  }
+  for (const role of proposed.roles) {
+    if (movedIds.has(role.id) || recovery?.appliedLocalRoleIds.has(role.id)) continue
+    const baseRole = baselineById.get(role.id)
+    if (!hasProposalIdentityChanges(baseRole, role)) continue
+    mergeThreeWayLocalIdentity(liveById.get(role.id), role, baseRole)
+  }
+  for (const baseRole of baseline.roles) {
+    if (recovery?.removedLocalRoleIds.has(baseRole.id) || proposedIds.has(baseRole.id)) {
+      continue
+    }
+    const liveRole = liveById.get(baseRole.id)
+    if (
+      liveRole &&
+      !dequal(
+        stripWriterIdentity(liveRole, { ignoreTaskPermissions: true }),
+        stripWriterIdentity(baseRole, { ignoreTaskPermissions: true })
+      )
+    ) {
+      throw versionConflictError()
+    }
   }
 }
 
@@ -268,12 +187,16 @@ async function preflightCrossDeviceTransfers(
   userId: number,
   deviceId: string,
   currentLocal: PersonalStandInSettings,
+  baseline: PersonalStandInSettings,
+  proposed: PersonalStandInSettings,
+  allCrossDeviceRoles: readonly CrossDeviceRolePlan[],
   pendingRoles: readonly CrossDeviceRolePlan[],
   targetPrimaryDeviceId: string | undefined,
   primaryBound: boolean,
   expectedDeviceVersions: Map<string, number>,
   devices: readonly DeviceInfo[] | undefined,
-  onBindPrimaryDevice: ((targetDeviceId: string) => Promise<void>) | undefined
+  onBindPrimaryDevice: ((targetDeviceId: string) => Promise<void>) | undefined,
+  recovery?: ActiveTransferRecovery
 ): Promise<void> {
   for (const plan of pendingRoles) {
     assertDeviceOnline(devices, plan.proposed.executionDeviceId)
@@ -287,6 +210,11 @@ async function preflightCrossDeviceTransfers(
     }
     await api.personalGet(userId, targetPrimaryDeviceId, { deviceSettingsOnly: true })
   }
+  const movedIds = new Set([
+    ...allCrossDeviceRoles.map(plan => plan.proposed.id),
+    ...(recovery ? recovery.movedRoles.keys() : []),
+  ])
+  validateRemainingLocalConflicts(baseline, proposed, currentLocal, movedIds, recovery)
   for (const plan of pendingRoles) {
     const origin = await resolveMoveOrigin(
       api,
@@ -306,50 +234,6 @@ async function preflightCrossDeviceTransfers(
   }
 }
 
-async function persistRecoveryCheckpoint(
-  api: StandInExecutorApi,
-  userId: number,
-  deviceId: string,
-  proposalId: string,
-  leaseId: string,
-  recovery: ActiveTransferRecovery
-): Promise<void> {
-  await api.proposalTransfer(
-    userId,
-    deviceId,
-    proposalId,
-    'checkpoint',
-    leaseId,
-    serializeRecovery(recovery)
-  )
-}
-
-async function reconcileCompensatedSourceVersion(
-  api: StandInExecutorApi,
-  userId: number,
-  deviceId: string,
-  proposalId: string,
-  leaseId: string,
-  origin: ResolvedMoveOrigin,
-  recovery: ActiveTransferRecovery,
-  markDurable: () => void,
-  cause: unknown
-): Promise<void> {
-  if ((cause as { code?: string } | null)?.code === 'stand_in_role_device_incomplete') return
-  const observed = await api.personalGet(userId, origin.sourceDevice).catch(() => null)
-  if (
-    observed &&
-    observed.version > origin.source.version &&
-    dequal(stripProfileMetadata(observed), stripProfileMetadata(origin.source))
-  ) {
-    recovery.expectedDeviceVersions.set(origin.sourceDevice, observed.version)
-    markDurable()
-    await persistRecoveryCheckpoint(api, userId, deviceId, proposalId, leaseId, recovery).catch(
-      () => {}
-    )
-  }
-}
-
 async function executeCrossDeviceRoleMoves(
   api: StandInExecutorApi,
   userId: number,
@@ -358,7 +242,8 @@ async function executeCrossDeviceRoleMoves(
   leaseId: string,
   pendingRoles: readonly CrossDeviceRolePlan[],
   recovery: ActiveTransferRecovery,
-  markDurable: () => void,
+  lifecycle: RecoveryLifecycleState,
+  movedThisCall: Map<string, StandInRole>,
   devices?: readonly DeviceInfo[]
 ): Promise<void> {
   for (const plan of pendingRoles) {
@@ -373,6 +258,18 @@ async function executeCrossDeviceRoleMoves(
       recovery.expectedDeviceVersions,
       devices
     )
+    const [sourceDeviceSnapshot, targetDeviceSnapshot] = await Promise.all([
+      api.personalGet(userId, origin.sourceDevice, { deviceSettingsOnly: true }),
+      api.personalGet(userId, origin.role.executionDeviceId, { deviceSettingsOnly: true }),
+    ])
+    let sameBackendDevice = false
+    if (targetDeviceSnapshot.executionDeviceId === origin.source.executionDeviceId) {
+      const [sourceIdentity, targetIdentity] = await Promise.all([
+        api.deviceIdentity(origin.sourceDevice),
+        api.deviceIdentity(origin.role.executionDeviceId),
+      ])
+      sameBackendDevice = sourceIdentity.backendDeviceId === targetIdentity.backendDeviceId
+    }
     const draft: PersonalStandInSettings = origin.previous
       ? {
           ...origin.source,
@@ -385,6 +282,41 @@ async function executeCrossDeviceRoleMoves(
     const copyTeam = Boolean(
       origin.previous?.teamRef && origin.previous.prompt !== origin.role.prompt
     )
+    const definitionChange: Parameters<StandInExecutorApi['personalSave']>[4] = {
+      ...(copyTeam ? { copyTeam: true, copyTeamPrompt: true } : {}),
+      ...(origin.previous && hasPortableSettingsChange(origin.previous, origin.role)
+        ? { settingsChanged: true }
+        : {}),
+      kind: origin.previous ? 'update' : 'create',
+      roleId: origin.role.id,
+    }
+    const migrationSource =
+      origin.role.migrationSource ?? JSON.stringify([origin.sourceDevice, userId, origin.role.id])
+    const step: Extract<StandInProposalInFlightStep, { kind: 'move_role' }> = {
+      kind: 'move_role',
+      roleId: origin.role.id,
+      sourceDeviceId: origin.sourceDevice,
+      sourceVersion: origin.source.version,
+      sourceSnapshot: structuredClone(origin.source),
+      sourceDeviceSnapshot: structuredClone(sourceDeviceSnapshot),
+      targetDeviceId: origin.role.executionDeviceId,
+      targetVersion: targetDeviceSnapshot.version,
+      migrationSource,
+      hadPreviousOnSource: Boolean(origin.previous),
+      sameBackendDevice,
+      role: structuredClone(origin.role),
+      definitionChange,
+    }
+    await persistInFlightIntent(
+      api,
+      userId,
+      deviceId,
+      proposalId,
+      leaseId,
+      recovery,
+      lifecycle,
+      step
+    )
     let moved: StandInRole
     try {
       moved = await saveStandInRoleDevice(api, {
@@ -393,38 +325,34 @@ async function executeCrossDeviceRoleMoves(
         source: origin.source,
         draft,
         role: origin.role,
-        definitionChange: {
-          ...(copyTeam ? { copyTeam: true, copyTeamPrompt: true } : {}),
-          kind: origin.previous ? 'update' : 'create',
-          roleId: origin.role.id,
-        },
+        definitionChange,
       })
     } catch (cause) {
-      await reconcileCompensatedSourceVersion(
+      await reconcileFailedMoveRole(
         api,
         userId,
         deviceId,
         proposalId,
         leaseId,
-        origin,
+        step,
         recovery,
-        markDurable,
+        lifecycle,
         cause
       )
       throw cause
     }
     recovery.movedRoles.set(moved.id, moved)
+    movedThisCall.set(moved.id, moved)
     recovery.expectedDeviceVersions.set(origin.sourceDevice, origin.source.version + 1)
     if (
+      !sameBackendDevice &&
       moved.executionDeviceId !== origin.sourceDevice &&
       recovery.expectedDeviceVersions.has(moved.executionDeviceId)
     ) {
-      recovery.expectedDeviceVersions.set(
-        moved.executionDeviceId,
-        recovery.expectedDeviceVersions.get(moved.executionDeviceId)! + 2
-      )
+      recovery.expectedDeviceVersions.set(moved.executionDeviceId, targetDeviceSnapshot.version + 2)
     }
-    markDurable()
+    recovery.inFlight = undefined
+    lifecycle.hasDurableRecovery = true
     await persistRecoveryCheckpoint(api, userId, deviceId, proposalId, leaseId, recovery)
   }
 }
@@ -437,80 +365,279 @@ async function applyRemainingLocalChanges(
   leaseId: string,
   proposed: PersonalStandInSettings,
   recovery: ActiveTransferRecovery,
-  markDurable: () => void
+  lifecycle: RecoveryLifecycleState
 ): Promise<void> {
   const before = recovery.originalBefore
   const beforeById = new Map(before.roles.map(role => [role.id, role]))
+  const proposedIds = new Set(proposed.roles.map(role => role.id))
   const movedIds = new Set(recovery.movedRoles.keys())
-  const primaryChanged = !recovery.appliedPrimary && !dequal(before.primary, proposed.primary)
+  const primaryChanged =
+    !recovery.appliedPrimary &&
+    Boolean(proposed.primary) &&
+    hasProposalIdentityChanges(before.primary, proposed.primary)
   const removedIds = before.roles
-    .filter(
-      role =>
-        !recovery.removedLocalRoleIds.has(role.id) &&
-        !proposed.roles.some(row => row.id === role.id)
-    )
+    .filter(role => !recovery.removedLocalRoleIds.has(role.id) && !proposedIds.has(role.id))
     .map(role => role.id)
   const localChanged = proposed.roles.filter(role => {
     if (movedIds.has(role.id) || recovery.appliedLocalRoleIds.has(role.id)) return false
-    const previous = beforeById.get(role.id)
-    return !dequal({ ...role, version: undefined }, { ...previous, version: undefined })
+    return hasProposalIdentityChanges(beforeById.get(role.id), role)
   })
   if (!primaryChanged && !removedIds.length && !localChanged.length) return
 
   let latest = await api.personalGet(userId, deviceId)
   assertExpectedVersion(latest.version, recovery.expectedDeviceVersions.get(deviceId))
-  if (primaryChanged) {
-    latest = await api.personalSave(
-      userId,
-      { ...latest, primary: proposed.primary },
-      deviceId,
-      undefined,
-      { kind: 'update', roleId: '@primary' }
+  if (primaryChanged && proposed.primary) {
+    const mergedPrimary = mergeThreeWayLocalIdentity(
+      latest.primary,
+      proposed.primary,
+      before.primary
     )
+    const deviceSnapshot = await api.personalGet(userId, deviceId, { deviceSettingsOnly: true })
+    await persistInFlightIntent(api, userId, deviceId, proposalId, leaseId, recovery, lifecycle, {
+      kind: 'local_primary',
+      deviceId,
+      sourceVersion: latest.version,
+      sourceSnapshot: structuredClone(latest),
+      sourceDeviceSnapshot: structuredClone(deviceSnapshot),
+      primary: structuredClone(mergedPrimary),
+    })
+    try {
+      latest = await api.personalSave(
+        userId,
+        { ...latest, primary: mergedPrimary },
+        deviceId,
+        undefined,
+        {
+          kind: 'update',
+          roleId: '@primary',
+          ...(hasPortableSettingsChange(latest.primary, mergedPrimary)
+            ? { settingsChanged: true }
+            : {}),
+        }
+      )
+    } catch (cause) {
+      await clearUncommittedLocalInFlight(
+        api,
+        userId,
+        deviceId,
+        proposalId,
+        leaseId,
+        deviceSnapshot.version,
+        recovery
+      )
+      throw cause
+    }
     recovery.appliedPrimary = true
     recovery.expectedDeviceVersions.set(deviceId, latest.version)
-    markDurable()
+    recovery.inFlight = undefined
+    lifecycle.hasDurableRecovery = true
     await persistRecoveryCheckpoint(api, userId, deviceId, proposalId, leaseId, recovery)
   }
   for (const role of localChanged) {
     assertExpectedVersion(latest.version, recovery.expectedDeviceVersions.get(deviceId))
-    const exists = latest.roles.some(row => row.id === role.id)
+    const baseRole = beforeById.get(role.id)
+    const liveRole = latest.roles.find(row => row.id === role.id)
+    const exists = Boolean(liveRole)
+    const mergedRole = mergeThreeWayLocalIdentity(liveRole, role, baseRole)
     const nextRole: StandInRole =
-      !exists && !role.migrationSource && !role.taskPermissions
-        ? { ...role, taskPermissions: { permissionMode: 'full-access' } }
-        : role
-    latest = await api.personalSave(
-      userId,
-      {
-        ...latest,
-        roles: exists
-          ? latest.roles.map(row => (row.id === role.id ? nextRole : row))
-          : [...latest.roles, nextRole],
-      },
+      !exists && !mergedRole.migrationSource && !mergedRole.taskPermissions
+        ? { ...mergedRole, taskPermissions: { permissionMode: 'full-access' } }
+        : mergedRole
+    const deviceSnapshot = await api.personalGet(userId, deviceId, { deviceSettingsOnly: true })
+    await persistInFlightIntent(api, userId, deviceId, proposalId, leaseId, recovery, lifecycle, {
+      kind: 'local_role',
       deviceId,
-      undefined,
-      { kind: exists ? 'update' : 'create', roleId: role.id }
-    )
+      sourceVersion: latest.version,
+      sourceSnapshot: structuredClone(latest),
+      sourceDeviceSnapshot: structuredClone(deviceSnapshot),
+      roleId: role.id,
+      role: structuredClone(nextRole),
+      hadPrevious: exists,
+    })
+    try {
+      latest = await api.personalSave(
+        userId,
+        {
+          ...latest,
+          roles: exists
+            ? latest.roles.map(row => (row.id === role.id ? nextRole : row))
+            : [...latest.roles, nextRole],
+        },
+        deviceId,
+        undefined,
+        {
+          kind: exists ? 'update' : 'create',
+          roleId: role.id,
+          ...(exists && hasPortableSettingsChange(liveRole, nextRole)
+            ? { settingsChanged: true }
+            : {}),
+        }
+      )
+    } catch (cause) {
+      await clearUncommittedLocalInFlight(
+        api,
+        userId,
+        deviceId,
+        proposalId,
+        leaseId,
+        deviceSnapshot.version,
+        recovery
+      )
+      throw cause
+    }
     recovery.appliedLocalRoleIds.add(role.id)
     recovery.expectedDeviceVersions.set(deviceId, latest.version)
-    markDurable()
+    recovery.inFlight = undefined
+    lifecycle.hasDurableRecovery = true
     await persistRecoveryCheckpoint(api, userId, deviceId, proposalId, leaseId, recovery)
   }
   for (const id of removedIds) {
     assertExpectedVersion(latest.version, recovery.expectedDeviceVersions.get(deviceId))
-    if (latest.roles.some(row => row.id === id)) {
-      latest = await api.personalSave(
-        userId,
-        { ...latest, roles: latest.roles.filter(row => row.id !== id) },
+    const liveRole = latest.roles.find(row => row.id === id)
+    if (liveRole) {
+      const baseRole = beforeById.get(id)
+      if (
+        baseRole &&
+        !dequal(
+          stripWriterIdentity(liveRole, { ignoreTaskPermissions: true }),
+          stripWriterIdentity(baseRole, { ignoreTaskPermissions: true })
+        )
+      ) {
+        throw versionConflictError()
+      }
+      const deviceSnapshot = await api.personalGet(userId, deviceId, { deviceSettingsOnly: true })
+      await persistInFlightIntent(api, userId, deviceId, proposalId, leaseId, recovery, lifecycle, {
+        kind: 'remove_local_role',
         deviceId,
-        undefined,
-        { kind: 'delete', roleId: id }
-      )
+        sourceVersion: latest.version,
+        sourceSnapshot: structuredClone(latest),
+        sourceDeviceSnapshot: structuredClone(deviceSnapshot),
+        roleId: id,
+      })
+      try {
+        latest = await api.personalSave(
+          userId,
+          { ...latest, roles: latest.roles.filter(row => row.id !== id) },
+          deviceId,
+          undefined,
+          { kind: 'delete', roleId: id }
+        )
+      } catch (cause) {
+        await clearUncommittedLocalInFlight(
+          api,
+          userId,
+          deviceId,
+          proposalId,
+          leaseId,
+          deviceSnapshot.version,
+          recovery
+        )
+        throw cause
+      }
       recovery.expectedDeviceVersions.set(deviceId, latest.version)
     }
     recovery.removedLocalRoleIds.add(id)
-    markDurable()
+    recovery.inFlight = undefined
+    lifecycle.hasDurableRecovery = true
     await persistRecoveryCheckpoint(api, userId, deviceId, proposalId, leaseId, recovery)
+  }
+}
+
+async function resolveAuthoritativeMovedRole(
+  api: StandInExecutorApi,
+  userId: number,
+  deviceId: string,
+  settled: PersonalStandInSettings,
+  roleId: string,
+  justMoved: StandInRole | undefined,
+  devices?: readonly DeviceInfo[]
+): Promise<StandInRole | undefined> {
+  const settledRole = settled.roles.find(row => row.id === roleId)
+  const settledRoute = settled.delegationRoutes?.find(row => row.id === roleId)
+  if (justMoved) {
+    if (
+      settledRole &&
+      !sameDevice(settledRole.executionDeviceId, justMoved.executionDeviceId, devices)
+    ) {
+      return settledRole
+    }
+    return settledRole ?? justMoved
+  }
+  let current: string | undefined =
+    settledRole?.executionDeviceId ?? settledRoute?.executionDeviceId
+  if (!current) return undefined
+  let authoritative: StandInRole | undefined = settledRole
+  const visited = new Set<string>()
+  for (let hop = 0; hop < 4 && current && !visited.has(current); hop += 1) {
+    visited.add(current)
+    if (sameDevice(current, deviceId, devices)) return settledRole
+    const remoteProfile: PersonalStandInSettings | null = await api
+      .personalGet(userId, current)
+      .catch(() => null)
+    if (!remoteProfile) return authoritative
+    const remoteRole: StandInRole | undefined = remoteProfile.roles.find(row => row.id === roleId)
+    if (!remoteRole) return undefined
+    authoritative = remoteRole
+    if (sameDevice(remoteRole.executionDeviceId, current, devices)) return remoteRole
+    current = remoteRole.executionDeviceId
+  }
+  return authoritative
+}
+
+async function buildAuthoritativeResolution(
+  api: StandInExecutorApi,
+  userId: number,
+  deviceId: string,
+  settled: PersonalStandInSettings,
+  recovery: ActiveTransferRecovery,
+  movedThisCall: ReadonlyMap<string, StandInRole>,
+  targetPrimaryDeviceId: string | undefined,
+  skippedPrimaryBind: boolean,
+  currentPrimaryDeviceId: string | undefined,
+  devices?: readonly DeviceInfo[]
+): Promise<StandInProposalResolution> {
+  const movedRoles: StandInProposalResolution['movedRoles'] = []
+  const resolvedById = new Map<string, StandInRole>()
+  for (const id of recovery.movedRoles.keys()) {
+    const authoritative = await resolveAuthoritativeMovedRole(
+      api,
+      userId,
+      deviceId,
+      settled,
+      id,
+      movedThisCall.get(id),
+      devices
+    )
+    if (!authoritative) continue
+    resolvedById.set(id, authoritative)
+    movedRoles.push({
+      id,
+      targetDeviceId: authoritative.executionDeviceId,
+      role: authoritative,
+    })
+  }
+  const appliedRoles = settled.roles.map(role => {
+    const authoritative = resolvedById.get(role.id)
+    if (!authoritative) return role
+    return sameDevice(role.executionDeviceId, authoritative.executionDeviceId, devices)
+      ? role
+      : authoritative
+  })
+  const appliedIds = new Set(appliedRoles.map(row => row.id))
+  for (const [id, authoritative] of resolvedById) {
+    if (!appliedIds.has(id)) appliedRoles.push(authoritative)
+  }
+  const authoritativePrimaryTarget =
+    targetPrimaryDeviceId &&
+    skippedPrimaryBind &&
+    currentPrimaryDeviceId &&
+    !sameDevice(currentPrimaryDeviceId, targetPrimaryDeviceId, devices)
+      ? currentPrimaryDeviceId
+      : targetPrimaryDeviceId
+  return {
+    saved: { ...settled, roles: appliedRoles },
+    movedRoles,
+    targetPrimaryDeviceId: authoritativePrimaryTarget,
   }
 }
 
@@ -523,6 +650,8 @@ export async function resolveStandInProposal({
   accept,
   devices,
   onBindPrimaryDevice,
+  discardPartialTransfer,
+  currentPrimaryDeviceId,
 }: {
   api: StandInExecutorApi
   userId: number
@@ -531,16 +660,39 @@ export async function resolveStandInProposal({
   accept: boolean
   devices?: readonly DeviceInfo[]
   onBindPrimaryDevice?: (targetDeviceId: string) => Promise<void>
+  discardPartialTransfer?: boolean
+  currentPrimaryDeviceId?: string
 }): Promise<StandInProposalResolution> {
   if (!accept || proposal.id.startsWith('ghost:')) {
-    const saved = await api.resolveProposal(userId, deviceId, proposal.id, accept)
+    if (!accept && !proposal.id.startsWith('ghost:')) {
+      if (hasUnrevertedTransferWork(proposal.transferRecovery) && !discardPartialTransfer) {
+        throw partialTransferDiscardRequiredError()
+      }
+    }
+    const saved = await api.resolveProposal(
+      userId,
+      deviceId,
+      proposal.id,
+      accept,
+      undefined,
+      !accept && discardPartialTransfer ? { discardPartialTransfer: true } : undefined
+    )
     return { saved, movedRoles: [] }
   }
   const before = await api.personalGet(userId, deviceId)
   const initialRecovery = proposal.transferRecovery
     ? hydrateRecovery(proposal.transferRecovery)
     : undefined
-  const initialBaseline = initialRecovery ? initialRecovery.originalBefore : before
+  if (
+    !initialRecovery &&
+    !proposal.baseSettings &&
+    proposal.settings.cloudDefinitionRevision !== undefined &&
+    before.cloudDefinitionRevision !== undefined &&
+    proposal.settings.cloudDefinitionRevision !== before.cloudDefinitionRevision
+  ) {
+    throw versionConflictError()
+  }
+  const initialBaseline = initialRecovery?.originalBefore ?? proposal.baseSettings ?? before
   const targetPrimaryDeviceId =
     proposal.targetPrimaryDeviceId && !sameDevice(proposal.targetPrimaryDeviceId, deviceId, devices)
       ? proposal.targetPrimaryDeviceId
@@ -552,13 +704,29 @@ export async function resolveStandInProposal({
     devices
   )
   if (!initialCrossDeviceRoles.length && !targetPrimaryDeviceId && !initialRecovery) {
+    if (
+      proposal.baseSettings &&
+      proposal.baseSettings.cloudDefinitionRevision !== undefined &&
+      before.cloudDefinitionRevision !== undefined &&
+      proposal.baseSettings.cloudDefinitionRevision !== before.cloudDefinitionRevision
+    ) {
+      validateRemainingLocalConflicts(initialBaseline, proposal.settings, before, new Set())
+    }
     const saved = await api.resolveProposal(userId, deviceId, proposal.id, true)
     return { saved, movedRoles: [] }
   }
-  const initialExpectedLocalVersion = initialRecovery
-    ? initialRecovery.expectedDeviceVersions.get(deviceId)
-    : proposal.settings.version
-  assertExpectedVersion(before.version, initialExpectedLocalVersion)
+
+  const hasInitialInFlight = Boolean(initialRecovery?.inFlight)
+  if (hasInitialInFlight) {
+    if (!canResumeStandInProposal(proposal, deviceId, before.version)) {
+      throw versionConflictError()
+    }
+  } else {
+    const initialExpectedLocalVersion = initialRecovery
+      ? initialRecovery.expectedDeviceVersions.get(deviceId)
+      : proposal.settings.version
+    assertExpectedVersion(before.version, initialExpectedLocalVersion)
+  }
 
   const preflightVersions = new Map(
     initialRecovery ? initialRecovery.expectedDeviceVersions : [[deviceId, before.version]]
@@ -566,29 +734,50 @@ export async function resolveStandInProposal({
   const initialPendingRoles = initialCrossDeviceRoles.filter(
     plan => !initialRecovery?.movedRoles.has(plan.proposed.id)
   )
-  await preflightCrossDeviceTransfers(
-    api,
-    userId,
-    deviceId,
-    before,
-    initialPendingRoles,
-    targetPrimaryDeviceId,
-    Boolean(initialRecovery?.primaryBound),
-    preflightVersions,
-    devices,
-    onBindPrimaryDevice
-  )
+  if (hasInitialInFlight) {
+    for (const plan of initialPendingRoles) {
+      assertDeviceOnline(devices, plan.proposed.executionDeviceId)
+    }
+    if (targetPrimaryDeviceId && !initialRecovery?.primaryBound) {
+      assertDeviceOnline(devices, targetPrimaryDeviceId)
+      if (!onBindPrimaryDevice) {
+        throw Object.assign(new Error('Primary execution device switching is unavailable'), {
+          code: 'stand_in_unavailable',
+        })
+      }
+    }
+  } else {
+    await preflightCrossDeviceTransfers(
+      api,
+      userId,
+      deviceId,
+      before,
+      initialBaseline,
+      proposal.settings,
+      initialCrossDeviceRoles,
+      initialPendingRoles,
+      targetPrimaryDeviceId,
+      Boolean(initialRecovery?.primaryBound),
+      preflightVersions,
+      devices,
+      onBindPrimaryDevice,
+      initialRecovery
+    )
+  }
 
   const leaseId = crypto.randomUUID()
   const claimed = await api.proposalTransfer(userId, deviceId, proposal.id, 'claim', leaseId)
-  let hasDurableRecovery = Boolean(claimed.transferRecovery)
-  const markDurable = () => {
-    hasDurableRecovery = true
+  const lifecycle: RecoveryLifecycleState = {
+    hasDurableRecovery: Boolean(claimed.transferRecovery),
+    wroteInFlightThisAttempt: false,
+    hasCompensatedBump: Boolean(
+      claimed.transferRecovery && !hasUnrevertedTransferWork(claimed.transferRecovery)
+    ),
   }
   const recovery: ActiveTransferRecovery = claimed.transferRecovery
     ? hydrateRecovery(claimed.transferRecovery)
     : {
-        originalBefore: structuredClone(before),
+        originalBefore: structuredClone(initialBaseline),
         expectedDeviceVersions: new Map(preflightVersions),
         movedRoles: new Map(),
         appliedPrimary: false,
@@ -599,9 +788,25 @@ export async function resolveStandInProposal({
   if (!recovery.expectedDeviceVersions.has(deviceId)) {
     recovery.expectedDeviceVersions.set(deviceId, proposal.settings.version)
   }
+  const skippedPrimaryBind = recovery.primaryBound
+  const movedThisCall = new Map<string, StandInRole>()
 
   let settledOk = false
   try {
+    const hadClaimedInFlight = Boolean(recovery.inFlight)
+    if (recovery.inFlight) {
+      await reconcileInFlightStep(
+        api,
+        userId,
+        deviceId,
+        proposal.id,
+        leaseId,
+        recovery,
+        lifecycle,
+        devices,
+        currentPrimaryDeviceId
+      )
+    }
     const crossDeviceRoles = findCrossDeviceRoles(
       recovery.originalBefore,
       proposal.settings,
@@ -611,6 +816,24 @@ export async function resolveStandInProposal({
     const pendingRoles = crossDeviceRoles.filter(plan => !recovery.movedRoles.has(plan.proposed.id))
     const postClaimLocal = await api.personalGet(userId, deviceId)
     assertExpectedVersion(postClaimLocal.version, recovery.expectedDeviceVersions.get(deviceId))
+    if (hasInitialInFlight || hadClaimedInFlight) {
+      await preflightCrossDeviceTransfers(
+        api,
+        userId,
+        deviceId,
+        postClaimLocal,
+        recovery.originalBefore,
+        proposal.settings,
+        crossDeviceRoles,
+        pendingRoles,
+        targetPrimaryDeviceId,
+        recovery.primaryBound,
+        recovery.expectedDeviceVersions,
+        devices,
+        onBindPrimaryDevice,
+        recovery
+      )
+    }
 
     await executeCrossDeviceRoleMoves(
       api,
@@ -620,7 +843,8 @@ export async function resolveStandInProposal({
       leaseId,
       pendingRoles,
       recovery,
-      markDurable,
+      lifecycle,
+      movedThisCall,
       devices
     )
     await applyRemainingLocalChanges(
@@ -631,14 +855,30 @@ export async function resolveStandInProposal({
       leaseId,
       proposal.settings,
       recovery,
-      markDurable
+      lifecycle
     )
     if (targetPrimaryDeviceId && !recovery.primaryBound && onBindPrimaryDevice) {
       const latestLocal = await api.personalGet(userId, deviceId)
       assertExpectedVersion(latestLocal.version, recovery.expectedDeviceVersions.get(deviceId))
+      await persistInFlightIntent(
+        api,
+        userId,
+        deviceId,
+        proposal.id,
+        leaseId,
+        recovery,
+        lifecycle,
+        {
+          kind: 'bind_primary',
+          sourceDeviceId: deviceId,
+          targetDeviceId: targetPrimaryDeviceId,
+          cloudDefinitionRevision: latestLocal.cloudDefinitionRevision,
+        }
+      )
       await onBindPrimaryDevice(targetPrimaryDeviceId)
       recovery.primaryBound = true
-      markDurable()
+      recovery.inFlight = undefined
+      lifecycle.hasDurableRecovery = true
       await persistRecoveryCheckpoint(api, userId, deviceId, proposal.id, leaseId, recovery)
     }
     const settled = await api.resolveProposal(userId, deviceId, proposal.id, true, undefined, {
@@ -647,31 +887,28 @@ export async function resolveStandInProposal({
     })
     settledOk = true
 
-    const movedRoles = [...recovery.movedRoles.entries()].map(([id, role]) => ({
-      id,
-      targetDeviceId: role.executionDeviceId,
-      role,
-    }))
-    const appliedRoles = settled.roles.map(role => recovery.movedRoles.get(role.id) ?? role)
-    for (const [id, role] of recovery.movedRoles) {
-      if (!appliedRoles.some(row => row.id === id)) appliedRoles.push(role)
-    }
-    return {
-      saved: { ...settled, roles: appliedRoles },
-      movedRoles,
+    return buildAuthoritativeResolution(
+      api,
+      userId,
+      deviceId,
+      settled,
+      recovery,
+      movedThisCall,
       targetPrimaryDeviceId,
-    }
+      skippedPrimaryBind,
+      currentPrimaryDeviceId,
+      devices
+    )
   } finally {
     if (!settledOk) {
+      const keepRecovery = hasUnrevertedTransferWork(recovery) || lifecycle.hasCompensatedBump
+      const releasePayload = keepRecovery
+        ? serializeRecovery(recovery)
+        : lifecycle.wroteInFlightThisAttempt
+          ? null
+          : undefined
       await api
-        .proposalTransfer(
-          userId,
-          deviceId,
-          proposal.id,
-          'release',
-          leaseId,
-          hasDurableRecovery ? serializeRecovery(recovery) : undefined
-        )
+        .proposalTransfer(userId, deviceId, proposal.id, 'release', leaseId, releasePayload)
         .catch(() => {})
     }
   }

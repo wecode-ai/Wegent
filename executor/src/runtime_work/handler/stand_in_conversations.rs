@@ -503,6 +503,7 @@ impl RuntimeWorkRpcHandler {
                             id,
                             lease_id,
                             payload.get("recovery").filter(|v| v.is_object()).cloned(),
+                            payload["clearRecovery"] == true,
                         )
                         .map_err(settings_error),
                     _ => Err(AppIpcError::new(
@@ -512,6 +513,7 @@ impl RuntimeWorkRpcHandler {
                 };
             }
             let skip_settings_save = payload["skipSettingsSave"] == true;
+            let discard_partial_transfer = payload["discardPartialTransfer"] == true;
             let lease_id = payload["leaseId"]
                 .as_str()
                 .filter(|value| !value.trim().is_empty())
@@ -545,6 +547,7 @@ impl RuntimeWorkRpcHandler {
                     wegent_local_task_store::store::ProposalResolveOptions {
                         skip_settings_save,
                         lease_id,
+                        discard_partial_transfer,
                     },
                 )
                 .map_err(settings_error)?;
