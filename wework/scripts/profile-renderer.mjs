@@ -630,7 +630,7 @@ export async function stopRendererThreadTiming(
   repositoryRoot = resolve(fileURLToPath(new URL('../..', import.meta.url))),
   applicationUrl,
   concurrentCpuSamples = null,
-  { componentRenderDiagnostics = null, allocations = null } = {}
+  { componentRenderDiagnostics = null, allocations = null, idleCaretComparison = null } = {}
 ) {
   const rendererOrigin = applicationUrl ? new URL(applicationUrl).origin : undefined
   const state = JSON.parse(await readFile(join(directory, `performance-${target}.json`), 'utf8'))
@@ -705,6 +705,7 @@ export async function stopRendererThreadTiming(
           ...timing,
           concurrentCpuSamples,
           idleCpuWindow: idleCpuWindow ?? null,
+          idleCaretComparison,
           componentRenderDiagnostics,
           allocations,
           functions: summarizeRendererFunctions(trace, rendererPids, profile, maps),
@@ -1602,6 +1603,7 @@ export function createDesktopScenario({
         threadTiming ? 'renderer-performance-timing.json' : 'renderer-performance.json'
       )
       let idleCpuWindow
+      let idleCaretComparison
       let concurrentCpuEvidence = null
       let componentRenderCaptureStarted = false
       const finishRecording = async () => {
@@ -1622,7 +1624,11 @@ export function createDesktopScenario({
               undefined,
               rendererTarget.url,
               concurrentCpuEvidence,
-              { componentRenderDiagnostics, allocations: allocationSampling?.result ?? null }
+              {
+                componentRenderDiagnostics,
+                allocations: allocationSampling?.result ?? null,
+                idleCaretComparison,
+              }
             )
           : await stopPerformanceRecording(client, resultDir, target, reportPath)
         if (threadTiming) {
@@ -1796,16 +1802,6 @@ export function createDesktopScenario({
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
         sampleCpu = () => cpuSnapshot(pids, executorPid)
-        if (capture && threadTiming) {
-          rendererNativeSample = sampleNativeProcess(
-            rendererTarget.pid,
-            25,
-            resultDir,
-            'renderer-single'
-          )
-          if (!(await rendererNativeSample.ready))
-            console.warn('[renderer-profile] Renderer native sample was not ready')
-        }
         await idleGcTrace?.start()
         let idleStart
         let idleStartMetrics
@@ -1856,7 +1852,59 @@ export function createDesktopScenario({
           })()`).catch(error => ({ unavailable: true, error: error.name }))
           : undefined
         const idleMaintenanceEnd = await readStartupMaintenance(control, readCatalogActivity)
+        if (threadTiming && !enforceBudgets) {
+          // This comparison runs in the post-failure capture with the composer still focused.
+          try {
+            const paused = await evaluate(`(async () => {
+            const key = Symbol.for('wework:profile-paused-carets');
+            const animations = document.getAnimations().filter(
+              animation =>
+                animation.animationName === 'local-skill-caret-blink' &&
+                animation.effect?.target?.classList.contains('composer-empty-caret') &&
+                animation.playState === 'running'
+            );
+            globalThis[key] = animations;
+            for (const animation of animations) animation.pause();
+            await Promise.all(animations.map(animation => animation.ready));
+            return animations.length;
+          })()`)
+            if (paused > 0) {
+              const start = await sampleCpu()
+              for (let index = 0; index < idleSamples; index++) {
+                await sampleHeap('idle-caret-paused')
+                await delay(sampleIntervalMs)
+              }
+              const end = await sampleCpu()
+              idleCaretComparison = {
+                paused,
+                baselineCpuPercent: cpuPercent(idleStart, idleEnd),
+                pausedCpuPercent: cpuPercent(start, end),
+                pausedWindow: { start, end },
+              }
+            }
+          } catch (error) {
+            idleCaretComparison = { unavailable: true, error: error.name }
+          } finally {
+            await evaluate(`(() => {
+              const key = Symbol.for('wework:profile-paused-carets');
+              for (const animation of globalThis[key] ?? []) animation.play();
+              delete globalThis[key];
+            })()`).catch(error => {
+              idleCaretComparison = { unavailable: true, restoreError: error.name }
+            })
+          }
+        }
         if (measureProcesses) await sampleProcesses('idle')
+        if (capture && threadTiming) {
+          rendererNativeSample = sampleNativeProcess(
+            rendererTarget.pid,
+            25,
+            resultDir,
+            'renderer-single'
+          )
+          if (!(await rendererNativeSample.ready))
+            console.warn('[renderer-profile] Renderer native sample was not ready')
+        }
         assert.ok(
           await evaluate("PerformanceObserver.supportedEntryTypes.includes('longtask')"),
           'The renderer does not support long-task timing'
