@@ -431,6 +431,7 @@ impl RuntimeWorkRpcHandler {
             ],
         );
         let mut changed = false;
+        let mut goal_recovered = false;
         let updated = self.store.update_task(task_id, |link| {
             if thread_id.is_some() && thread_id != link.thread_id {
                 return;
@@ -524,20 +525,25 @@ impl RuntimeWorkRpcHandler {
             if started {
                 clear_preparation_failure(link);
             }
+            if started
+                && link.goal_status.as_deref() == Some("active")
+                && link.goal_execution_status.as_deref() == Some("needsAttention")
+                && link
+                    .thread_id
+                    .as_deref()
+                    .is_some_and(|thread_id| self.bind_active_goal_thread(task_id, thread_id))
+            {
+                link.goal_execution_status = Some("running".to_owned());
+                goal_recovered = true;
+            }
             project_native_execution(link, &state);
             changed = true;
         });
-        let Some(mut link) = updated.filter(|_| changed) else {
+        let Some(link) = updated.filter(|_| changed) else {
             return;
         };
-        if started
-            && link.goal_status.as_deref() == Some("active")
-            && link.goal_execution_status.as_deref() == Some("needsAttention")
-        {
-            if let Some(thread_id) = link.thread_id.as_deref() {
-                self.record_active_goal_thread(task_id, thread_id);
-                link = self.local_task_link(task_id).unwrap_or(link);
-            }
+        if goal_recovered {
+            self.persist_active_goal_thread(task_id);
         }
         let terminal_snapshot = owned_turn.then(|| link.clone());
         self.publish_native_execution(task_id, request, link);

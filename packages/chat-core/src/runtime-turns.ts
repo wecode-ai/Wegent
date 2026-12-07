@@ -84,11 +84,25 @@ export function hydrateRuntimeConversationTurns(
     return !userIds.some((id) => localUserIds.has(id));
   });
   let observed = mergeRuntimeConversationTurns(local, newSnapshotTurns);
-  const recoveredById = new Map<string, RuntimeConversationTurn>();
+  const recoveredById = new Map<
+    string,
+    { turn: RuntimeConversationTurn; snapshotOutputIds: Set<string> }
+  >();
   if (recoveredStreamingTurnIds.size > 0) {
     for (const turn of observed) {
       if (turn.id && recoveredStreamingTurnIds.has(turn.id)) {
-        recoveredById.set(turn.id, turn);
+        const snapshotOutputIds = new Set<string>();
+        for (const item of turn.items) {
+          if (
+            item.type === "block" &&
+            item.block.type === "tool" &&
+            item.block.toolOutput != null &&
+            item.block.toolOutput !== ""
+          ) {
+            snapshotOutputIds.add(item.id);
+          }
+        }
+        recoveredById.set(turn.id, { turn, snapshotOutputIds });
       }
     }
   }
@@ -103,10 +117,17 @@ export function hydrateRuntimeConversationTurns(
       (action.type === "block_created" || action.type === "block_updated") &&
       action.subtaskId
     ) {
-      const turn = recoveredById.get(action.subtaskId);
-      if (turn) {
-        const [updated] = reduceRuntimeConversationTurns([turn], action);
-        recoveredById.set(action.subtaskId, updated);
+      const recovered = recoveredById.get(action.subtaskId);
+      if (recovered) {
+        // An unpositioned delta cannot be appended to output from a snapshot
+        // that may already include it. Cumulative output updates still apply.
+        const replay =
+          action.type === "block_updated" &&
+          action.updates.toolOutputDelta !== undefined &&
+          recovered.snapshotOutputIds.has(action.blockId)
+            ? { ...action, updates: { ...action.updates, toolOutputDelta: undefined } }
+            : action;
+        [recovered.turn] = reduceRuntimeConversationTurns([recovered.turn], replay);
       }
     }
     if (
@@ -124,7 +145,7 @@ export function hydrateRuntimeConversationTurns(
     }
   }
   if (recoveredById.size > 0) {
-    observed = observed.map((turn) => (turn.id && recoveredById.get(turn.id)) || turn);
+    observed = observed.map((turn) => (turn.id && recoveredById.get(turn.id)?.turn) || turn);
   }
   const observedByTurn = new Map(observed.map((turn) => [turn.id, turn]));
   const classifiedSnapshot = preserveLiveClassifications(
