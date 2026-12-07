@@ -707,6 +707,28 @@ impl RuntimeWorkRpcHandler {
         let kind_was_bound = turn.task_kind.is_some();
         turn.bind_task_kind(&self.store);
         self.bind_saved_task_grant_account(&mut turn, kind_was_bound);
+        use super::super::stand_in_task_permissions::{
+            task_permission_revision, TASK_PERMISSION_REVISION,
+        };
+        turn.request.extra.remove(TASK_PERMISSION_REVISION);
+        if permission_source == StandInPermissionSource::SavedTask
+            && super::automatic_turns::is_automatic_input(&turn.request)
+        {
+            if let Some(revision) = self
+                .store
+                .read_task(&turn.local_task_id, |link| {
+                    (is_claude_runtime(&turn.runtime)
+                        || super::acp_turns::is_protected_opencode_task(link))
+                    .then(|| task_permission_revision(link))
+                    .flatten()
+                })
+                .flatten()
+            {
+                turn.request
+                    .extra
+                    .insert(TASK_PERMISSION_REVISION.into(), json!(revision.to_string()));
+            }
+        }
         let account_pending = if StandInPermissionSource::has_account_scope(&turn.request) {
             match self.validate_saved_task_grant_account(&turn.local_task_id, &turn.request) {
                 Ok(_) => false,
@@ -2698,10 +2720,15 @@ impl RuntimeWorkRpcHandler {
         // Earlier queue records did not persist the account required by an already-bound grant.
         let queued_grant_account = turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT).cloned();
         self.bind_saved_task_grant_account(&mut turn, false);
-        if queued_grant_account.as_ref().is_some_and(|account| {
-            account.get("issueIdentity").is_some()
-                && Some(account) != turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT)
-        }) {
+        let protected_automatic = turn.request.extra.contains_key(
+            super::super::stand_in_task_permissions::TASK_PERMISSION_REVISION,
+        );
+        if (protected_automatic
+            || queued_grant_account
+                .as_ref()
+                .is_some_and(|account| account.get("issueIdentity").is_some()))
+            && queued_grant_account.as_ref() != turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT)
+        {
             self.fail_session_shell_preparation(turn, super::stand_in_role_delegation::denied());
             return None;
         }
@@ -2789,20 +2816,20 @@ impl RuntimeWorkRpcHandler {
         }
         let claude = is_claude_runtime(&turn.runtime);
         let task_policy = self.store.read_task(&turn.local_task_id, |link| {
-            if claude {
-                (
-                    super::super::stand_in_task_permissions::task_permission_state(link).1,
-                    super::super::stand_in_task_permissions::task_permission_revision(link),
-                )
-            } else {
-                (false, None)
+            if !claude {
+                return (true, None);
             }
+            use super::super::stand_in_task_permissions::{
+                task_permission_revision, task_permission_state,
+            };
+            let revision = task_permission_revision(link);
+            let supported = !task_permission_state(link).1
+                || super::claude_turns::supports_protected_turn(&turn.request, revision, link);
+            (supported, revision)
         });
         let has_task_link = task_policy.is_some();
-        let (policy_required, permission_revision) = task_policy.unwrap_or_default();
-        if policy_required
-            && !super::claude_turns::supports_protected_turn(&turn.request, permission_revision)
-        {
+        let (policy_supported, permission_revision) = task_policy.unwrap_or((true, None));
+        if !policy_supported {
             self.fail_session_shell_preparation(
                 turn,
                 AppIpcError::new(

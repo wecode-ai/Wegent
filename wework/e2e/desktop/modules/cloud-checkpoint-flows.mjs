@@ -4,7 +4,10 @@ import { waitForRestoredTranscript } from './transcript-restoration.mjs'
 import { resumeBrowserTaskHistory } from '../scenarios/browser-history-resume-regression.mjs'
 import { waitForCompletedOwnerTaskThread } from './runtime-task-evidence.mjs'
 import { createDesktopScenario as createGoalStateSync } from '../scenarios/goal-state-sync.scenario.mjs'
-import { createGuidanceStory } from '../scenarios/native-guidance.scenario.mjs'
+import {
+  assertLateGuidanceReceipt,
+  createGuidanceStory,
+} from '../scenarios/native-guidance.scenario.mjs'
 import { createDesktopScenario as createArchivedForkCleanup } from '../scenarios/archived-fork-cleanup.scenario.mjs'
 import { createDesktopScenario as createArchivedWorktreeCleanup } from '../scenarios/archived-worktree-cleanup.scenario.mjs'
 import { createGoalResumeRouteStory } from '../scenarios/goal-resume-route.scenario.mjs'
@@ -77,6 +80,7 @@ import {
   verifyActiveGoalIdleUnreadLifecycle,
   verifyBusyTurnGoalHandoff,
   verifyCloudGoalRestartRecoveryLifecycle,
+  verifyGoalRestartRecoveryLifecycle,
   verifyMissingGoalSnapshotReconciliation,
   verifyTaskSupervisorLifecycle,
 } from './goal-flows.mjs'
@@ -166,6 +170,7 @@ async function verifyCloudLateGuidance(cloudEnvironment, address) {
     )
     assert.equal(ack.ok, false)
     assert.equal(ack.error?.code, 'no_active_turn')
+    assertLateGuidanceReceipt(ack.error?.details?.guidanceReceipt, address.taskId)
   })
 }
 
@@ -1220,6 +1225,27 @@ async function verifyCloudCheckpoint({
         executorProcessId: cloudEnvironment.remoteExecutor.pid,
         restartDesktopApp,
       })
+      setPhase('cloud-goal-executor-restart')
+      await withCloudRuntimeRequest(cloudEnvironment, async request => {
+        const rpc = (method, params) => request(method, params, CLOUD_DEVICE_ID)
+        const { maxConcurrentTasks } = await rpc('runtime.settings.get', {})
+        assert.ok(
+          Number.isInteger(maxConcurrentTasks) && maxConcurrentTasks > 0,
+          'The cloud Executor did not report its concurrency limit'
+        )
+        await verifyGoalRestartRecoveryLifecycle({
+          control,
+          composerSelector,
+          newChatSelector,
+          verifyTaskOwner,
+          executorLogPath: remoteExecutorLogPath,
+          readExecutorProcessId: () => cloudEnvironment.remoteExecutor.pid,
+          readRuntimeWork: () => rpc('runtime.tasks.list', {}),
+          setMaxConcurrentTasks: limit => rpc('runtime.settings.update', { maxConcurrentTasks: limit }),
+          restartExecutor: () => cloudEnvironment.restartCloudExecutor({ shutdown: 'forced' }),
+          restoredConcurrencyLimit: maxConcurrentTasks,
+        })
+      })
       setPhase('cloud-stopped-goal-resume-route')
       const story = createGoalResumeRouteStory()
       await withScenario(story, () =>
@@ -1247,6 +1273,7 @@ async function verifyCloudCheckpoint({
       )
       setPhase('cloud-native-continuation-guidance')
       const guidance = createGuidanceStory({
+        resultDir,
         uiTimeoutMs: DEFAULT_STEP_TIMEOUT_MS,
         cloud: {
           codexHome: cloudEnvironment.remoteCodexHome,

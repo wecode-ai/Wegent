@@ -1,15 +1,22 @@
 //! Cross-conversation recall reuses authorized, bounded native history reads.
-use super::*;
+use super::{stand_in_history::ContextSearchCandidate, *};
+use aes_gcm::{
+    aead::{Aead, KeyInit, Payload},
+    Aes256Gcm, Nonce,
+};
 use crate::task_runtime::mcp::StandInMcpIdentity;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::OnceLock;
 
 #[derive(Default, Deserialize, Serialize)]
 struct SearchCursor {
     binding: String,
     query: String,
     after_task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scan_after: Option<String>,
     task: Option<String>,
     before: Option<String>,
     chunks: Vec<String>,
@@ -28,6 +35,61 @@ fn binding(identity: &StandInMcpIdentity, query: &str) -> String {
         "{:x}",
         Sha256::digest(format!("{identity:?}:{query}").as_bytes())
     )
+}
+
+// A scan can stop on a task the caller cannot read. Only the process that
+// produced that position can open it; ordinary previously issued cursors still work.
+fn scan_cipher() -> Result<&'static Aes256Gcm, AppIpcError> {
+    static CIPHER: OnceLock<Option<Aes256Gcm>> = OnceLock::new();
+    CIPHER
+        .get_or_init(|| {
+            let mut key = [0u8; 32];
+            getrandom::fill(&mut key).ok()?;
+            Some(Aes256Gcm::new((&key).into()))
+        })
+        .as_ref()
+        .ok_or_else(invalid)
+}
+
+impl SearchCursor {
+    fn scan_aad(&self) -> String {
+        format!("wework-context-scan-v1:{}:{}", self.binding, self.after_task)
+    }
+
+    fn scan_position(&self) -> Result<Option<(i64, String)>, AppIpcError> {
+        let Some(token) = &self.scan_after else {
+            return Ok(None);
+        };
+        let data = URL_SAFE_NO_PAD.decode(token).map_err(|_| invalid())?;
+        let (nonce, ciphertext) = data.split_at_checked(12).ok_or_else(invalid)?;
+        let plain = scan_cipher()?
+            .decrypt(
+                Nonce::from_slice(nonce),
+                Payload {
+                    msg: ciphertext,
+                    aad: self.scan_aad().as_bytes(),
+                },
+            )
+            .map_err(|_| invalid())?;
+        serde_json::from_slice(&plain).map(Some).map_err(|_| invalid())
+    }
+
+    fn continue_scan(&mut self, updated_at: i64, task_id: String) -> Result<(), AppIpcError> {
+        let mut nonce = [0u8; 12];
+        getrandom::fill(&mut nonce).map_err(|_| invalid())?;
+        let plain = serde_json::to_vec(&(updated_at, task_id)).map_err(|_| invalid())?;
+        let ciphertext = scan_cipher()?
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: &plain,
+                    aad: self.scan_aad().as_bytes(),
+                },
+            )
+            .map_err(|_| invalid())?;
+        self.scan_after = Some(URL_SAFE_NO_PAD.encode([nonce.as_slice(), &ciphertext].concat()));
+        Ok(())
+    }
 }
 
 // CJK bigrams permit natural-language queries without a separate tokenizer service.
@@ -113,11 +175,14 @@ impl RuntimeWorkRpcHandler {
         let scope = self.conversation_scope(identity, &store)?;
         let readable = |id| {
             self.store
-                .read_task(id, RuntimeTaskLink::list_summary)
+                .read_task(id, RuntimeTaskLink::context_search_summary)
                 .filter(|link| self.context_search_visible(link, identity, &scope, &store))
         };
         let original = if let Some(task) = &cursor.task {
-            Some(readable(task).ok_or_else(|| {
+            if cursor.scan_after.is_some() {
+                return Err(invalid());
+            }
+            Box::new(readable(task).ok_or_else(|| {
                 AppIpcError::new("permission_denied", "Context source is no longer readable")
             })?)
         } else {
@@ -126,15 +191,26 @@ impl RuntimeWorkRpcHandler {
             } else {
                 Some(readable(&cursor.after_task).ok_or_else(invalid)?)
             };
-            let after = anchor
+            let scanned = cursor.scan_position()?;
+            let after = scanned
                 .as_ref()
-                .map(|link| (link.updated_at, link.local_task_id.as_str()));
-            self.next_context_search_candidate(identity, &scope, &store, after)
-        };
-        let Some(original) = original else {
-            return Ok(
-                json!({"items":[],"nextCursor":null,"coverage":"local_conversations","complete":!cursor.incomplete,"traversalComplete":true,"sourceContentMayBeIncomplete":cursor.incomplete}),
-            );
+                .map(|(updated_at, id)| (*updated_at, id.as_str()))
+                .or_else(|| anchor.as_ref().map(|link| (link.updated_at, link.local_task_id.as_str())));
+            match self.next_context_search_candidate(identity, &scope, &store, after) {
+                ContextSearchCandidate::Found(link) => {
+                    cursor.scan_after = None;
+                    link
+                }
+                ContextSearchCandidate::Continue { updated_at, task_id } => {
+                    cursor.continue_scan(updated_at, task_id)?;
+                    return Ok(search_page(Vec::new(), &cursor, cursor.incomplete));
+                }
+                ContextSearchCandidate::Exhausted => {
+                    return Ok(json!({"items":[],"nextCursor":null,"coverage":"local_conversations",
+                        "complete":!cursor.incomplete,"traversalComplete":true,
+                        "sourceContentMayBeIncomplete":cursor.incomplete}));
+                }
+            }
         };
         let task = original.local_task_id.clone();
         cursor.task = Some(task.clone());
@@ -147,7 +223,10 @@ impl RuntimeWorkRpcHandler {
             read["beforeCursor"] = json!(value);
         }
         let page = Box::pin(self.read_stand_in_conversations(identity, "read_task", &read)).await?;
-        let current = self.local_task_link(&task).ok_or_else(invalid)?;
+        let current = self
+            .store
+            .read_task(&task, RuntimeTaskLink::context_search_summary)
+            .ok_or_else(invalid)?;
         let scope = self.conversation_scope(identity, &store)?;
         if !self.context_search_visible(&original, identity, &scope, &store)
             || !self.context_search_visible(&current, identity, &scope, &store)
@@ -253,23 +332,22 @@ impl RuntimeWorkRpcHandler {
             }
         }
         // Revalidate every returned source after all awaited reads.
-        let store = LocalTaskStore::open(self.task_store_path.as_ref());
-        let scope = store
-            .as_ref()
+        let access = LocalTaskStore::open(self.task_store_path.as_ref())
             .ok()
-            .and_then(|store| self.conversation_scope(&identity, store).ok());
+            .and_then(|store| {
+                let scope = self.conversation_scope(&identity, &store).ok()?;
+                Some((store, scope))
+            });
         hits.retain(|hit| {
-            let Some(scope) = &scope else {
+            let Some((store, scope)) = &access else {
                 return false;
             };
-            store.as_ref().ok().is_some_and(|store| {
-                self.local_task_link(hit["taskId"].as_str().unwrap_or_default())
-                    .is_some_and(|link| {
-                        self.validate_history_delivery(&identity, &link, store)
-                            .is_ok()
-                            && self.source_visible_for_search(&link, &identity, scope, store)
-                    })
-            })
+            self.store
+                .read_task(
+                    hit["taskId"].as_str().unwrap_or_default(),
+                    RuntimeTaskLink::context_search_summary,
+                )
+                .is_some_and(|link| self.context_search_visible(&link, &identity, scope, store))
         });
         hits.sort_by_key(|hit| std::cmp::Reverse(hit["score"].as_u64().unwrap_or(0)));
         let mut seen = HashSet::new();
@@ -300,7 +378,7 @@ impl RuntimeWorkRpcHandler {
 
 fn search_page(hits: Vec<Value>, cursor: &SearchCursor, incomplete: bool) -> Value {
     json!({"items":hits,"nextCursor":URL_SAFE_NO_PAD.encode(serde_json::to_vec(cursor).unwrap()),
-        "complete":false,"coverage":"local_conversations","sourceContentMayBeIncomplete":incomplete})
+        "complete":false,"traversalComplete":false,"coverage":"local_conversations","sourceContentMayBeIncomplete":incomplete})
 }
 
 #[cfg(test)]
@@ -456,6 +534,51 @@ mod tests {
         handler.store.update_task("a", |link| link.ephemeral = true);
         let error = search(&handler, &identity, args).await.unwrap_err();
         assert_eq!(error.code, "bad_request");
+    }
+
+    #[tokio::test]
+    async fn stand_in_context_skips_a_bounded_invisible_batch_without_exposing_its_anchor() {
+        let (_root, handler, identity) = fixture();
+        let evidence = json!([{"id":"evidence","role":"user","content":"release plan"}]);
+        add(&handler, "a-visible", 7, evidence.clone());
+        for index in 0..70 {
+            let id = format!("restricted-{index:02}");
+            add(&handler, &id, 7, evidence.clone());
+            handler.store.update_task(&id, |link| {
+                link.runtime_handle["origin"]["cloudProjectId"] = json!("ungranted-project");
+            });
+        }
+        add(&handler, "z-visible", 7, evidence);
+        let first = search(&handler, &identity, json!({"query":"release"})).await.unwrap();
+        assert_eq!(first["items"][0]["taskId"], "a-visible");
+        let partial = search(&handler, &identity, json!({"cursor":first["nextCursor"]}))
+            .await
+            .unwrap();
+        assert_eq!(partial["items"], json!([]));
+        assert_eq!(partial["complete"], false);
+        assert_eq!(partial["traversalComplete"], false);
+        let args = json!({"cursor":partial["nextCursor"]});
+        let bytes = URL_SAFE_NO_PAD.decode(args["cursor"].as_str().unwrap()).unwrap();
+        let decoded = String::from_utf8(bytes).unwrap();
+        assert!(decoded.contains("a-visible"));
+        assert!(!decoded.contains("restricted-"));
+        let mut tampered: Value = serde_json::from_str(&decoded).unwrap();
+        let mut opaque = URL_SAFE_NO_PAD.decode(tampered["scan_after"].as_str().unwrap()).unwrap();
+        opaque[0] ^= 1;
+        tampered["scan_after"] = json!(URL_SAFE_NO_PAD.encode(opaque));
+        assert!(search(
+            &handler,
+            &identity,
+            json!({"cursor":URL_SAFE_NO_PAD.encode(serde_json::to_vec(&tampered).unwrap())}),
+        ).await.is_err());
+
+        let page = search(&handler, &identity, args.clone()).await.unwrap();
+        assert_eq!(page["items"][0]["taskId"], "z-visible");
+        handler.store.update_task("a-visible", |link| link.ephemeral = true);
+        assert_eq!(
+            search(&handler, &identity, args).await.unwrap_err().code,
+            "bad_request"
+        );
     }
 
     #[tokio::test]

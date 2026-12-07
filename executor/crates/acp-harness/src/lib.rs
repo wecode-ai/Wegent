@@ -225,6 +225,8 @@ pub enum AcpError {
     InvalidResponse(&'static str),
     #[error("ACP agent rejected {method} (code {code})")]
     Rpc { method: &'static str, code: i64 },
+    #[error("ACP session requires authentication")]
+    AuthenticationRequired,
     #[error("Timed out {0}")]
     Timeout(&'static str),
     #[error("Unsupported ACP protocol version")]
@@ -521,6 +523,12 @@ fn frame_is_request(frame: &Value) -> bool {
 
 fn response(method: &'static str, mut frame: Value) -> Result<Value, AcpError> {
     if let Some(code) = frame["error"]["code"].as_i64() {
+        if matches!(method, "session/new" | "session/resume" | "session/load")
+            && code == -32000
+            && frame["error"]["message"].as_str() == Some("Authentication required")
+        {
+            return Err(AcpError::AuthenticationRequired);
+        }
         return Err(AcpError::Rpc { method, code });
     }
     frame

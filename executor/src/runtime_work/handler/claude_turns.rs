@@ -18,7 +18,9 @@ use crate::{
 };
 
 use super::*;
-pub(super) use protected_launch::{supports_protected_delegation, supports_protected_turn};
+pub(super) use protected_launch::{
+    supports_protected_delegation, supports_protected_turn, PROTECTED_CLAUDE_SESSION,
+};
 
 mod approvals;
 mod hosted_commands;
@@ -131,6 +133,10 @@ impl ShellRuntimeEventSink {
             requires_task_link: false,
             permission_revision: Some(uuid::Uuid::nil()),
         }
+    }
+
+    pub(super) fn permission_revision(&self) -> Option<uuid::Uuid> {
+        self.permission_revision
     }
 
     pub(super) fn with_task_permission_revision(mut self, revision: uuid::Uuid) -> Self {
@@ -292,13 +298,15 @@ impl RuntimeWorkRpcHandler {
             snapshot["ghostVersion"] = Value::Null;
         }
         request.agent_home_runtime_task_id = Some(local_task_id.clone());
-        let backend_connection = if protected && request.extra.contains_key("standInSchedule") {
+        let backend_connection = if protected && super::automatic_turns::is_automatic_input(&request) {
+            self.validate_saved_task_grant_account(&local_task_id, &request)
+        } else if protected && request.extra.contains_key("standInSchedule") {
             self.validate_saved_task_grant_account(&local_task_id, &request)
                 .and_then(|connection| {
                     connection.map(Some).ok_or_else(|| {
                         AppIpcError::new(
                             "permission_denied",
-                            "The scheduled model requires its original backend account",
+                            "The protected model requires its original backend account",
                         )
                     })
                 })
@@ -407,7 +415,10 @@ impl RuntimeWorkRpcHandler {
                         return;
                     }
                     let mut authorization = if protected {
-                        Ok(())
+                        handler.automatic_input_admission(&local_task_id, &request)
+                            .map(|admit| admit())
+                            .transpose()
+                            .map(|_| ())
                     } else if request
                         .extra
                         .get("origin")
@@ -500,6 +511,18 @@ impl RuntimeWorkRpcHandler {
                                 Ok(result) => {
                                     protected_session = result.native_session;
                                     result.outcome
+                                }
+                                Err(message) if message == CODEX_APP_SERVER_TURN_CANCELLED => {
+                                    ExecutionOutcome::Cancelled { message: "cancelled".into() }
+                                }
+                                Err(message) if message == crate::agents::AUTOMATIC_INPUT_WAITING_FOR_HUMAN => {
+                                    if handler.defer_automatic_input(&local_task_id, &request, execution_id)
+                                        .await.is_ok_and(|deferred| deferred)
+                                    {
+                                        completion.transfer();
+                                        return;
+                                    }
+                                    ExecutionOutcome::Failed { message }
                                 }
                                 Err(message) => ExecutionOutcome::Failed { message },
                             },

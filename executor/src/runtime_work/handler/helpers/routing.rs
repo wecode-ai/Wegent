@@ -705,6 +705,7 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
             key.as_str(),
             "additional_skills"
                 | "deferred_project_environment"
+                | "enable_tools"
                 | "additionalSkills"
                 | "cloudProjectId"
                 | "cloud_project_id"
@@ -857,6 +858,7 @@ mod stand_in_request_snapshot_tests {
         };
         let fields = json!({"user_id":7,"runtime_command_id":"command-1", "client_user_message_id":"message-1",
             "conversationContext":"private_discussion",
+            "enable_tools":false,
             "standInReportTo":{"userId":7,"taskId":"stand-in-chat-7-primary"},
             "standInSourceBindings":[{"recordId":"record","source":{"id":"group","profile":"corp","kind":"group"}}]});
         request.extra.extend(fields.as_object().unwrap().clone());

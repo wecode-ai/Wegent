@@ -16,11 +16,19 @@ use std::{
 use tokio::{sync::mpsc, task::JoinSet};
 mod configured_mcp;
 mod protected;
-pub(super) use protected::{CLOUD_MODEL_KEY, OPENCODE as PROTECTED_OPENCODE};
+pub(super) use protected::{
+    CLOUD_MODEL_KEY, OPENCODE as PROTECTED_OPENCODE, SESSION_KEY as PROTECTED_SESSION_KEY,
+};
 
 use wegent_acp_harness::{
     AcpSession, Control, Event, Launch, McpServer, PermissionOption, StdioMcpServer,
 };
+
+pub(super) fn is_protected_opencode_task(task: &RuntimeTaskLink) -> bool {
+    task.runtime == "acp"
+        && task.runtime_handle["providerInstanceId"] == protected::OPENCODE
+        && !task.runtime_handle[CLOUD_MODEL_KEY].is_null()
+}
 
 impl RuntimeWorkRpcHandler {
     pub(super) fn prepare_acp_shell(
@@ -84,6 +92,24 @@ impl RuntimeWorkRpcHandler {
         let id = turn.local_task_id;
         let request = turn.request;
         if protected.is_none() {
+            if instance_id == protected::OPENCODE
+                && saved_policy_required
+                && super::automatic_turns::is_automatic_input(&request)
+                && super::turns::StandInPermissionSource::from_queued_request(&request)
+                    == super::turns::StandInPermissionSource::SavedTask
+                && request
+                    .extra
+                    .get("standInDelegation")
+                    .is_some_and(|delegation| delegation["roleDelegation"].is_object())
+                && !request.extra.contains_key(
+                    super::super::stand_in_task_permissions::TASK_PERMISSION_REVISION,
+                )
+            {
+                return Err(AppIpcError::new(
+                    "protected_role_permission_refresh_required",
+                    "This OpenCode turn was queued without a permission version. Retry the role task to use the current permissions.",
+                ));
+            }
             validate_acp_execution_policy(&request, direct_private_owner, saved_policy_required)?;
         }
         let command = request
@@ -163,7 +189,7 @@ impl RuntimeWorkRpcHandler {
                                         biased;
                                         _ = &mut cancel => return cancelled(),
                                         result = handler.bind_protected_opencode(
-                                            &id, execution_id, &portable_provider.1, protected, &sink, request.new_session,
+                                            &id, execution_id, &portable_provider.1, protected, &sink, &request,
                                         ) => match result {
                                             Ok(bound) => bound,
                                             Err(message) => return ExecutionOutcome::Failed { message },
@@ -185,6 +211,21 @@ impl RuntimeWorkRpcHandler {
                             },
                         },
                         _ = lease.revoked() => provider_revoked(),
+                    };
+                    let outcome = match outcome {
+                        ExecutionOutcome::Failed { message }
+                            if message == crate::agents::AUTOMATIC_INPUT_WAITING_FOR_HUMAN =>
+                        {
+                            match handler.defer_automatic_input(&id, &request, execution_id).await {
+                                Ok(true) => {
+                                    completion.transfer();
+                                    return;
+                                }
+                                Ok(false) => ExecutionOutcome::Failed { message },
+                                Err(error) => ExecutionOutcome::Failed { message: error.message },
+                            }
+                        }
+                        outcome => outcome,
                     };
                     let blocks = sink.finish_transcript();
                     handler
@@ -393,6 +434,22 @@ impl RuntimeWorkRpcHandler {
                 message: "Could not record ACP input provenance".to_owned(),
             };
         }
+        if protected_broker.is_some() && super::automatic_turns::is_automatic_input(&request) {
+            if let Err(error) =
+                self.validate_automatic_role_launch(id, &request, sink.permission_revision())
+            {
+                return ExecutionOutcome::Failed { message: error.message };
+            }
+            if let Some(admit) = self.automatic_input_admission(id, &request) {
+                if let Err(message) = admit() {
+                    return if message == CODEX_APP_SERVER_TURN_CANCELLED {
+                        cancelled()
+                    } else {
+                        ExecutionOutcome::Failed { message }
+                    };
+                }
+            }
+        }
         trace_stage("prompt");
         let mut sequence_started = false;
 
@@ -586,7 +643,7 @@ fn protected_turn(
         || request.extra.contains_key("resource_event_keys")
         || !super::claude_turns::supports_protected_delegation(request, Some(revision))
         || (super::automatic_turns::is_automatic_input(request)
-            && !matches_saved_role_delegation(task, request))
+            && !super::stand_in_role_delegation::automatic_role_binding_matches(task, request))
     {
         return None;
     }
@@ -597,34 +654,6 @@ fn protected_turn(
         )?,
         owner: handle["origin"]["userId"].as_i64()?,
     })
-}
-
-fn matches_saved_role_delegation(task: &RuntimeTaskLink, request: &ExecutionRequest) -> bool {
-    use crate::runtime_work::stand_in_task_permissions::task_permissions;
-
-    let saved_origin = &task.runtime_handle["origin"];
-    let Some(origin) = request.extra.get("origin") else {
-        return false;
-    };
-    let Some(delegation) = request.extra.get("standInDelegation") else {
-        return false;
-    };
-    let role = &saved_origin["roleDelegation"];
-    role.is_object()
-        && task_permissions(task)
-            .is_some_and(|saved| Some(saved) == request.stand_in_task_permissions)
-        && origin["roleDelegation"] == *role
-        && delegation["roleDelegation"] == *role
-        && ["userId", "sourceTaskId"]
-            .into_iter()
-            .all(|key| origin[key] == saved_origin[key] && delegation[key] == saved_origin[key])
-        && origin["deviceId"] == saved_origin["deviceId"]
-        && origin["standInId"] == saved_origin["standInId"]
-        && ["sourceProvider", "workId", "cloudProjectId", "loopItemId"]
-            .into_iter()
-            .all(|key| origin[key].is_null())
-        && delegation["sourceMessageId"].is_null()
-        && crate::runtime_work::util::cloud_project_id(request).is_none()
 }
 
 fn validate_acp_execution_policy(
@@ -679,16 +708,7 @@ pub(super) fn unsupported_acp_policy() -> AppIpcError {
 }
 
 fn acp_failure(error: &wegent_acp_harness::AcpError, antigravity: bool) -> ExecutionOutcome {
-    // Antigravity returns the ACP Authentication Required error on session creation or resume.
-    if antigravity
-        && matches!(
-            error,
-            wegent_acp_harness::AcpError::Rpc {
-                method: "session/new" | "session/resume",
-                code: -32000,
-            }
-        )
-    {
+    if antigravity && matches!(error, wegent_acp_harness::AcpError::AuthenticationRequired) {
         return ExecutionOutcome::Failed {
             message: "Antigravity requires sign-in. Open Wework Settings → Coding tools → Antigravity → Edit to sign in again.".into(),
         };
@@ -1046,6 +1066,16 @@ mod policy_tests {
                 "userId":7, "sourceTaskId":"parent", "roleDelegation":role
             }),
         );
+        assert!(protected_turn(&link, &request).is_none());
+        let account = json!({"controlUserId":7,"controlBackendUrl":"https://original.example"});
+        link.runtime_handle["standInTaskPermissionsAccount"] = account.clone();
+        request.extra.extend([
+            ("useSavedStandInTaskPermissions".into(), json!(true)),
+            ("savedRoleGrantAccount".into(), account),
+            ("taskPermissionRevision".into(), json!(uuid::Uuid::nil().to_string())),
+        ]);
+        assert!(protected_turn(&link, &request).is_none());
+        request.extra.insert("taskPermissionRevision".into(), json!(revision.to_string()));
         assert!(protected_turn(&link, &request).is_some());
         request.extra.get_mut("standInDelegation").unwrap()["sourceMessageId"] = json!("external");
         assert!(protected_turn(&link, &request).is_none());
@@ -1055,6 +1085,47 @@ mod policy_tests {
         request.extra.remove("standInAutomatic");
         link.runtime_handle["providerInstanceId"] = json!("other-acp");
         assert!(protected_turn(&link, &request).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_restored_legacy_protected_opencode_turn_requires_explicit_retry() {
+        let (handler, _root) =
+            super::super::tests::isolated_runtime_work_handler("opencode-legacy-role");
+        let origin = json!({
+            "type":"stand_in_task","initiatedBy":"stand_in","deviceId":handler.device_id,
+            "userId":7,"sourceTaskId":"parent","standInId":"writer",
+            "roleDelegation":{"root":"root","ancestors":["parent"]},
+        });
+        let delegation = json!({"userId":7,"sourceTaskId":"parent","roleDelegation":origin["roleDelegation"]});
+        let mut link = RuntimeTaskLink::new_pending_with_runtime(
+            "task".into(), "/tmp".into(), "Role".into(), "acp",
+        );
+        link.runtime_handle = json!({
+            "origin":origin, "providerInstanceId":protected::OPENCODE, "providerRevision":"revision",
+            "executionRequest":{"user_id":7,"standInDelegation":delegation},
+            CLOUD_MODEL_KEY:{"name":"model","type":"public","namespace":"default","resource_user_id":0},
+        });
+        crate::runtime_work::stand_in_task_permissions::save_task_permissions(
+            &mut link, StandInTaskPermissions::default(), uuid::Uuid::new_v4(),
+        );
+        handler.store.upsert_task(link);
+        let mut request = ExecutionRequest::default();
+        request.extra.extend([
+            ("origin".into(), origin),
+            ("standInDelegation".into(), delegation),
+            ("user_id".into(), json!(7)),
+            ("standInAutomatic".into(), json!(true)),
+            ("useSavedStandInTaskPermissions".into(), json!(true)),
+            ("runtime_command_id".into(), json!("task:create")),
+            ("runtime_command_input".into(), json!({"message":"Draft"})),
+        ]);
+        let turn = SpawnTurnRequest::new("task".into(), "acp".into(), request);
+        handler.persist_turn_queue(std::collections::VecDeque::from([turn]), None, &[]).await.unwrap();
+        let restored = super::super::turns::read_runtime_turn_state(handler.turn_queue_path.as_ref())
+            .unwrap().commands.into_values().next().unwrap().turn;
+        let error = handler.prepare_acp_shell(restored, None, false, false)
+            .err().expect("a restored turn cannot inherit a new revision");
+        assert_eq!(error.code, "protected_role_permission_refresh_required");
     }
 
     #[test]

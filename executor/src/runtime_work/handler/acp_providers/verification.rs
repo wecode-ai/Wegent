@@ -16,13 +16,15 @@ impl RuntimeWorkRpcHandler {
     pub(in crate::runtime_work::handler) async fn check_antigravity_account(
         &self,
     ) -> Result<Value, AppIpcError> {
-        let gate = self.task_send_gate("provider:antigravity:account-verification");
+        let gate =
+            self.task_send_gate_for_canonical_id("provider:antigravity:account-verification");
         let _guard = gate.try_lock().map_err(|_| {
             AppIpcError::new(
                 "auth_busy",
                 "Antigravity account verification is already running",
             )
         })?;
+        let generation = provider_generation(ANTIGRAVITY_ID)?;
         let provider = self.resolve_acp_provider(ANTIGRAVITY_ID)?;
         let directory = tempfile::tempdir().map_err(verification_io_error)?;
         let log_path = directory.path().join("acp.log");
@@ -43,17 +45,23 @@ impl RuntimeWorkRpcHandler {
             )
         })?;
         launch.args.extend(["--log-file".into(), path.into()]);
-        let session = tokio::time::timeout(PROBE_TIMEOUT, AcpSession::launch(&launch, None))
+        let session = match tokio::time::timeout(PROBE_TIMEOUT, AcpSession::launch(&launch, None))
             .await
             .map_err(|_| {
                 AppIpcError::new(
                     "connection_timed_out",
                     "Antigravity account check timed out",
                 )
-            })?
-            .map_err(|_| {
-                AppIpcError::new("connection_failed", "Antigravity account check failed")
-            })?;
+            })? {
+            Ok(session) => Some(session),
+            Err(AcpError::AuthenticationRequired) => None,
+            Err(_) => {
+                return Err(AppIpcError::new(
+                    "connection_failed",
+                    "Antigravity account check failed",
+                ));
+            }
+        };
         let challenge = tokio::task::spawn_blocking(move || read_validation_error(log))
             .await
             .map_err(|_| {
@@ -63,17 +71,28 @@ impl RuntimeWorkRpcHandler {
                 )
             })?
             .map_err(verification_io_error)?;
+        let signed_in = session.is_some();
         drop(session);
-        if self.resolve_acp_provider(ANTIGRAVITY_ID)?.revision() != provider.revision() {
+        if self.resolve_acp_provider(ANTIGRAVITY_ID)?.revision() != provider.revision()
+            || provider_generation(ANTIGRAVITY_ID)? != generation
+        {
             return Err(AppIpcError::new(
                 "configuration_changed",
                 "Antigravity configuration changed during verification",
             ));
         }
-        Ok(match challenge {
-            Some(url) => json!({"status":"verification_required","verificationUrl":url}),
-            None => json!({"status":"no_verification_requested"}),
-        })
+        if let Some(url) = challenge {
+            return Ok(json!({"status":"verification_required","verificationUrl":url}));
+        }
+        if !signed_in {
+            self.persist_acp_provider(
+                &provider,
+                &Discovery::authentication_required(),
+                generation.as_deref(),
+            )?;
+            return Ok(json!({"status":"sign_in_required"}));
+        }
+        Ok(json!({"status":"no_verification_requested"}))
     }
 }
 
@@ -151,6 +170,92 @@ mod tests {
     use super::*;
 
     const VERIFIED: &str = "https://accounts.google.com/v3/signin/continue?continue=https%3A%2F%2Fdevelopers.google.com%2Fgemini-code-assist%2Fauth%2Fauth_success_gemini";
+
+    #[cfg(unix)]
+    #[test]
+    fn expired_antigravity_session_removes_only_its_models_and_keeps_its_profile() {
+        use std::os::unix::fs::PermissionsExt;
+        crate::test_env::run_with_executor_home(async {
+            let directory = tempfile::tempdir().unwrap();
+            let cli = directory.path().join("agy");
+            std::fs::write(
+                &cli,
+                r#"#!/bin/sh
+read -r request
+printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}'
+read -r request
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authentication required"}}'
+"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let handler = RuntimeWorkRpcHandler::new("mac", "unused");
+            let mut provider = AcpProvider::antigravity();
+            provider.executable = cli.to_string_lossy().into_owned();
+            provider.profile_directory = Some("saved-profile".into());
+            let initial = Discovery {
+                models: discovered_models(&[]),
+                ..Discovery::default()
+            };
+            handler
+                .persist_acp_provider(&provider, &initial, None)
+                .unwrap();
+            handler
+                .persist_acp_provider(&AcpProvider::opencode(), &initial, None)
+                .unwrap();
+
+            let (before, models) = read_catalog(false, true).unwrap();
+            assert_eq!(before[0]["available"], true);
+            assert_eq!(models.len(), 2);
+            let discovery = discover(&provider.launch(directory.path().into())).await;
+            assert_eq!(discovery.error.as_deref(), Some("authentication_required"));
+            let generic = Launch::stdio(
+                provider.executable.clone(),
+                Vec::new(),
+                directory.path().into(),
+            );
+            assert_eq!(
+                discover(&generic).await.error.as_deref(),
+                Some("connection_failed")
+            );
+            let update = json!({
+                "id": ANTIGRAVITY_ID,
+                "kind": ANTIGRAVITY_ID,
+                "executable": provider.executable,
+                "workspacePath": directory.path(),
+            });
+            let unavailable = handler.write_acp_provider(update.clone()).await.unwrap();
+            assert_eq!(unavailable["error"], "authentication_required");
+            assert_eq!(read_catalog(false, true).unwrap().1.len(), 1);
+            let generation = provider_generation(ANTIGRAVITY_ID).unwrap();
+            handler
+                .persist_acp_provider(&provider, &initial, generation.as_deref())
+                .unwrap();
+            let cli_script = std::fs::read_to_string(&cli).unwrap();
+            std::fs::write(
+                &cli,
+                cli_script.replace("Authentication required", "Service unavailable"),
+            )
+            .unwrap();
+            let failure = handler.write_acp_provider(update).await.unwrap();
+            assert_eq!(failure["error"], "connection_failed");
+            assert_eq!(read_catalog(false, true).unwrap().1.len(), 2);
+            std::fs::write(&cli, cli_script).unwrap();
+            assert_eq!(
+                handler.check_antigravity_account().await.unwrap(),
+                json!({"status":"sign_in_required"}),
+            );
+
+            let (after, models) = read_catalog(false, true).unwrap();
+            assert_eq!(after[0]["available"], false);
+            assert_eq!(after[0]["error"], "authentication_required");
+            assert_eq!(models.len(), 1);
+            assert_eq!(models[0]["provider"], "acp-opencode");
+            let retained = handler.resolve_acp_provider(ANTIGRAVITY_ID).unwrap();
+            assert_eq!(retained.profile_directory, provider.profile_directory);
+            assert_eq!(retained.revision(), provider.revision());
+        });
+    }
 
     #[test]
     fn requires_the_structured_backend_challenge_and_the_google_redirect() {

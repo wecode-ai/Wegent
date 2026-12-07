@@ -197,7 +197,7 @@ export function createAntigravityAccountSession() {
         if (finish(flow, loginError(code)) && id) void cancelNative(id).catch(() => undefined)
       }
     },
-    async checkAccount() {
+    async checkAccount(signInRequired?: () => void) {
       if (!listeners.size || active || snapshot.phase !== 'idle') return
       const flow: LoginFlow = { opened: false, revision: 0, signedIn: () => undefined }
       active = flow
@@ -208,6 +208,10 @@ export function createAntigravityAccountSession() {
           verificationUrl?: string
         }>(rpc + '.verify_account')
         if (active !== flow) return
+        if (reply.status === 'sign_in_required') {
+          if (finish(flow)) signInRequired?.()
+          return
+        }
         if (reply.status === 'no_verification_requested') {
           finish(flow, null, 'not_requested')
           return

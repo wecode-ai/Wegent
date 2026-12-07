@@ -115,6 +115,35 @@ pub(super) fn allows_ordinary_followup(link: &RuntimeTaskLink) -> bool {
         && !link.runtime_handle["origin"]["roleDelegation"].is_object()
 }
 
+pub(super) fn supports_ordinary_followup_runtime(link: &RuntimeTaskLink) -> bool {
+    if is_codex_runtime(&link.runtime) {
+        return true;
+    }
+    let handle = &link.runtime_handle;
+    let origin = &handle["origin"];
+    let request = &handle["executionRequest"];
+    let delegation = &request["standInDelegation"];
+    // Claude can broker native approvals on the ordinary local path. Saved
+    // task grants and connected-source continuations need a separate admission.
+    link.runtime == "claude_code"
+        && !link.has_platform_history()
+        && !super::super::stand_in_task_permissions::task_permission_state(link).1
+        && !matches!(
+            origin["type"].as_str(),
+            Some("connection_work" | "dingtalk_work" | "issue_dispatch" | "stand_in_schedule")
+        )
+        && origin["workId"].is_null()
+        && request["enable_tools"] != false
+        && ["runtime_permission_profile", "runtimePermissionProfile"]
+            .into_iter()
+            .all(|key| request.get(key).is_none_or(|profile| {
+                profile == CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
+            }))
+        && request.get("standInSourceBindings").is_none()
+        && delegation["sourceMessageId"].is_null()
+        && delegation["readSources"].as_array().is_none_or(Vec::is_empty)
+}
+
 fn stand_in_orchestration_snapshot(link: &RuntimeTaskLink) -> RuntimeTaskLink {
     let mut handle = json!({
         "origin": link.runtime_handle["origin"],
@@ -622,10 +651,10 @@ impl RuntimeWorkRpcHandler {
                 "Task cannot be continued; user input and approvals require the user",
             ));
         }
-        if !is_codex_runtime(&link.runtime) {
+        if !supports_ordinary_followup_runtime(&link) {
             return Err(AppIpcError::new(
                 "confirmation_runtime_unsupported",
-                "Use a Codex task to retain native confirmation controls",
+                "The original execution tool cannot enforce this assistant follow-up policy",
             ));
         }
         self.validate_primary_task_followup(identity.user, &link)
@@ -1479,7 +1508,7 @@ mod operation_tests {
 
     #[tokio::test]
     async fn accepted_followup_is_found_after_restart_without_loading_transcripts() {
-        for sqlite in [false, true] {
+        for (sqlite, runtime) in [(false, "codex"), (true, "codex"), (true, "claude_code")] {
             let root = tempfile::tempdir().unwrap();
             let index = root.path().join("runtime.json");
             let database = root.path().join("tasks.sqlite");
@@ -1495,7 +1524,7 @@ mod operation_tests {
             });
             handler.upsert_local_task(RuntimeTaskLink {
                 local_task_id: "owned".into(),
-                runtime: "codex".into(),
+                runtime: runtime.into(),
                 runtime_handle: json!({"executionRequest":{"user_id":7}}),
                 ..Default::default()
             });
@@ -1524,6 +1553,17 @@ mod operation_tests {
                 coordinator_batch: None,
             };
             let args = json!({"taskId":"owned","message":"Continue","requestId":"retry"});
+            let conversations = handler
+                .stand_in_task_operation(identity.clone(), "list_tasks", json!({}))
+                .await
+                .unwrap();
+            let owned = conversations["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["taskId"] == "owned")
+                .unwrap();
+            assert_eq!(owned["canContinue"], true, "{runtime}");
             let reads = handler.store.full_task_read_count();
             let accepted = handler
                 .stand_in_task_operation(identity.clone(), "continue_task", args.clone())
@@ -1539,6 +1579,45 @@ mod operation_tests {
                 .has_user_message_presentation("primary", "stand-in:primary:retry")
                 .unwrap());
 
+            if is_claude_runtime(runtime) {
+                for (key, value) in [
+                    ("standInDelegation", json!({"readSources":[{"kind":"connection"}]})),
+                    ("enable_tools", json!(false)),
+                    ("runtimePermissionProfile", json!("read-only")),
+                ] {
+                    handler
+                        .store
+                        .update_task_metadata("owned", |task| {
+                            task.runtime_handle["executionRequest"][key] = value.clone();
+                        })
+                        .unwrap();
+                    let listed = handler
+                        .stand_in_task_operation(identity.clone(), "list_tasks", json!({}))
+                        .await
+                        .unwrap();
+                    let owned = listed["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|item| item["taskId"] == "owned")
+                        .unwrap();
+                    assert_eq!(owned["canContinue"], false, "{key}");
+                    let denied = handler
+                        .stand_in_task_operation(identity.clone(), "continue_task", args.clone())
+                        .await
+                        .unwrap_err();
+                    assert_eq!(denied.code, "confirmation_runtime_unsupported", "{key}");
+                    handler
+                        .store
+                        .update_task_metadata("owned", |task| {
+                            task.runtime_handle["executionRequest"]
+                                .as_object_mut()
+                                .unwrap()
+                                .remove(key);
+                        })
+                        .unwrap();
+                }
+            }
             handler
                 .store
                 .update_task_metadata("owned", |task| {

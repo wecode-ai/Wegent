@@ -141,7 +141,13 @@ export function ConversationProvidersSettings() {
               }
         )
         if (!result.available) {
-          if (result.error === 'executable_not_found' && draft.kind === 'opencode') {
+          if (
+            action === 'refresh' &&
+            result.error === 'authentication_required' &&
+            draft.kind === 'antigravity'
+          ) {
+            saved()
+          } else if (result.error === 'executable_not_found' && draft.kind === 'opencode') {
             setFailure('opencode')
           } else if (action === 'refresh') setFailure('refresh')
           else if (result.error === 'executable_not_found') setFailure('executable')
@@ -233,7 +239,7 @@ export function ConversationProvidersSettings() {
                 variant="outline"
                 disabled={saving || signingIn}
                 data-testid="antigravity-verify-account"
-                onClick={() => void login.checkAccount()}
+                onClick={() => void login.checkAccount(saved)}
               >
                 {t('workbench.antigravity_verify_account')}
               </Button>

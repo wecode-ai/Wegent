@@ -203,6 +203,29 @@ async fn cancellation_releases_pending_permission() {
     exercise_prompt("cancel", "cancelled").await;
 }
 
+#[test]
+fn antigravity_sign_in_error_applies_to_opening_and_restoring_a_session() {
+    let failure = |code, message| json!({"error":{"code":code,"message":message}});
+    for method in ["session/new", "session/resume", "session/load"] {
+        assert!(matches!(
+            response(method, failure(-32000, "Authentication required")),
+            Err(AcpError::AuthenticationRequired)
+        ));
+        assert!(matches!(
+            response(method, failure(-32000, "Service unavailable")),
+            Err(AcpError::Rpc { code: -32000, .. })
+        ));
+        assert!(matches!(
+            response(method, failure(-32603, "Authentication required")),
+            Err(AcpError::Rpc { code: -32603, .. })
+        ));
+    }
+    assert!(matches!(
+        response("initialize", failure(-32000, "Authentication required")),
+        Err(AcpError::Rpc { code: -32000, .. })
+    ));
+}
+
 #[tokio::test]
 async fn restore_uses_the_original_native_session() {
     for method in ["resume", "load"] {

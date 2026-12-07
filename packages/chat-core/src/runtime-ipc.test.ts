@@ -128,6 +128,53 @@ describe("createCloudRuntimeIpcClient", () => {
     client.dispose();
   });
 
+  it("preserves the Executor receipt for late Cloud guidance", async () => {
+    const receipt = {
+      success: false,
+      accepted: false,
+      code: "no_active_turn",
+      error: "no active turn to guide",
+      taskId: "task-1",
+      runtime: "codex",
+    };
+    const error = {
+      code: receipt.code,
+      message: receipt.error,
+      retryable: false,
+      details: { guidanceReceipt: receipt },
+    };
+    socket.emit.mockImplementation((_event, _request, acknowledge) => {
+      acknowledge({ ok: false, error });
+    });
+    const client = createCloudRuntimeIpcClient({
+      socketBaseUrl: "https://cloud.example.com",
+      socketPath: "/socket.io",
+      getToken: () => "token",
+    });
+    await expect(
+      client.request(
+        "runtime.tasks.guidance",
+        { taskId: "task-1" },
+        "cloud-device",
+      ),
+    ).resolves.toEqual(receipt);
+
+    error.code = "forbidden";
+    await expect(
+      client.request(
+        "runtime.tasks.guidance",
+        { taskId: "task-1" },
+        "cloud-device",
+      ),
+    ).rejects.toMatchObject({ code: "forbidden" });
+
+    error.code = receipt.code;
+    await expect(
+      client.request("runtime.tasks.list", {}, "cloud-device"),
+    ).rejects.toMatchObject({ code: receipt.code });
+    client.dispose();
+  });
+
   it("assembles transcript chunks through the owning cloud device", async () => {
     const content = Array.from({ length: 18_000 }, (_, index) =>
       createHash("sha256").update(String(index)).digest("hex"),

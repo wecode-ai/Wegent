@@ -40,7 +40,11 @@ impl RoleChildKey {
         }
     }
 
-    pub(super) fn from_task(task: &RuntimeTaskLink) -> Option<Self> {
+    pub(super) fn position(task: &RuntimeTaskLink) -> Option<(Self, i64)> {
+        Some((Self::from_task(task)?, task.updated_at))
+    }
+
+    fn from_task(task: &RuntimeTaskLink) -> Option<Self> {
         let origin = &task.runtime_handle["origin"];
         Some(Self::new(
             origin["userId"].as_i64()?,
@@ -86,31 +90,6 @@ impl RuntimeWorkIndex {
                 .remove(&task.local_task_id)
                 .is_some()
     }
-
-    pub(super) fn update_role_child_task(
-        &mut self,
-        id: &str,
-        previous: Option<RoleChildKey>,
-        current: Option<RoleChildKey>,
-    ) {
-        if previous == current {
-            return;
-        }
-        if let Some(previous) = previous {
-            if let Entry::Occupied(mut entry) = self.role_children.entry(previous) {
-                entry.get_mut().remove(id);
-                if entry.get().is_empty() {
-                    entry.remove();
-                }
-            }
-        }
-        if let Some(current) = current {
-            self.role_children
-                .entry(current)
-                .or_default()
-                .insert(id.to_owned());
-        }
-    }
 }
 
 impl RuntimeWorkStore {
@@ -142,23 +121,21 @@ impl RuntimeWorkStore {
         cursor: &str,
         limit: usize,
     ) -> Vec<RuntimeTaskLink> {
-        use std::ops::Bound::{Excluded, Unbounded};
-
         self.refresh_index_from_disk_if_changed();
         let Ok(index) = self.index.lock() else {
             return Vec::new();
         };
         let mut page: Vec<_> = index
             .role_children
-            .get(&RoleChildKey::new(user, device, root, parent))
-            .into_iter()
-            .flat_map(|ids| ids.range::<str, _>((Excluded(cursor), Unbounded)))
+            .ids_after(&RoleChildKey::new(user, device, root, parent), cursor)
             .take(limit)
             .filter_map(|id| index.tasks.get(id).map(RuntimeTaskLink::list_summary))
             .collect();
         if parent > cursor {
             if let Some(task) = index.tasks.get(parent) {
-                if let Err(position) = page.binary_search_by(|task| task.local_task_id.as_str().cmp(parent)) {
+                if let Err(position) =
+                    page.binary_search_by(|task| task.local_task_id.as_str().cmp(parent))
+                {
                     if position < limit {
                         page.insert(position, task.list_summary());
                         page.truncate(limit);
@@ -167,6 +144,27 @@ impl RuntimeWorkStore {
             }
         }
         page
+    }
+
+    pub(in crate::runtime_work) fn role_history_search_batch(
+        &self,
+        user: i64,
+        device: &str,
+        root: &str,
+        parent: &str,
+        after: Option<(i64, &str)>,
+        limit: usize,
+    ) -> Vec<RuntimeTaskLink> {
+        self.refresh_index_from_disk_if_changed();
+        let Ok(index) = self.index.lock() else {
+            return Vec::new();
+        };
+        index
+            .role_children
+            .recent_ids_after(&RoleChildKey::new(user, device, root, parent), after)
+            .take(limit)
+            .filter_map(|id| index.tasks.get(id).map(RuntimeTaskLink::context_search_summary))
+            .collect()
     }
 
     /// Project only the unarchived children of the requested role parent.
@@ -184,9 +182,7 @@ impl RuntimeWorkStore {
         };
         index
             .role_children
-            .get(&RoleChildKey::new(user, device, root, parent))
-            .into_iter()
-            .flatten()
+            .ids(&RoleChildKey::new(user, device, root, parent))
             .filter_map(|id| index.tasks.get(id))
             .filter(|task| task.status != "archived")
             .filter_map(project)
@@ -206,6 +202,52 @@ mod tests {
                 "executionRequest":{"user_id":user}}),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn delegation_search_follows_recency_within_one_branch_across_updates_and_reload() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("index.json");
+        let sqlite = directory.path().join("tasks.sqlite");
+        let store = RuntimeWorkStore::open_device(path.clone(), &sqlite, true);
+        for (id, root, parent, updated_at) in [
+            ("b", "root", "parent", 2),
+            ("a", "root", "parent", 2),
+            ("other-parent", "root", "other", 5),
+            ("other-root", "other", "parent", 6),
+        ] {
+            let mut task = child(id, 7, "desktop", root, parent);
+            task.updated_at = updated_at;
+            store.try_upsert_task(task).unwrap();
+        }
+        let read = |store: &RuntimeWorkStore, after, limit| {
+            store
+                .role_history_search_batch(7, "desktop", "root", "parent", after, limit)
+                .into_iter()
+                .map(|task| task.local_task_id)
+                .collect::<Vec<_>>()
+        };
+        let reader = RuntimeWorkStore::open_device(path.clone(), &sqlite, false);
+        assert_eq!(read(&reader, None, 1), ["a"]);
+        assert_eq!(read(&reader, Some((2, "a")), 2), ["b"]);
+        store
+            .update_task("b", |task| {
+                task.updated_at = 3;
+                task.title = "Updated child".into();
+            })
+            .unwrap();
+        assert_eq!(read(&reader, None, 2), ["b", "a"]);
+        store
+            .update_task("b", |task| {
+                task.runtime_handle["origin"]["sourceTaskId"] = serde_json::json!("other");
+            })
+            .unwrap();
+        assert_eq!(read(&reader, None, 2), ["a"]);
+
+        let reopened = RuntimeWorkStore::open_device(path, &sqlite, false);
+        assert_eq!(read(&reopened, None, 2), ["a"]);
+        store.delete_task("a").unwrap();
+        assert!(read(&reopened, None, 2).is_empty());
     }
 
     #[test]

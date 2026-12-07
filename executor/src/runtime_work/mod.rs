@@ -58,7 +58,8 @@ pub(crate) mod transcript_work;
 mod util;
 pub(crate) use util::stand_in_requires_confirmation;
 pub(crate) use util::{
-    external_work_git_source, external_work_kind, external_work_policy, ExternalWorkKind,
+    calendar_confirmation, external_work_git_source, external_work_kind, external_work_policy,
+    ExternalWorkKind,
 };
 pub(crate) use util::{normalize_runtime_goal_timestamps, prompt_text};
 mod worktrees;

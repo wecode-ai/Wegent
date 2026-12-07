@@ -149,10 +149,10 @@ struct RuntimeWorkIndex {
     #[serde(skip)]
     workspace_blockers: BTreeMap<String, usize>,
     #[serde(skip)]
-    history_tasks: HistoryTasks,
+    history_tasks: HistoryTasks<i64>,
     workspace_last_unlinked: HashMap<String, i64>,
     #[serde(skip)]
-    role_children: BTreeMap<RoleChildKey, BTreeSet<String>>,
+    role_children: HistoryTasks<RoleChildKey>,
     #[serde(skip)]
     assignment_tasks: BTreeMap<AssignmentTaskKey, BTreeSet<String>>,
     #[serde(skip)]
@@ -315,7 +315,7 @@ impl RuntimeWorkIndex {
     fn replace_task(&mut self, task: RuntimeTaskLink) {
         let id = task.local_task_id.clone();
         let workspace = task_workspace(&task);
-        let role_child = RoleChildKey::from_task(&task);
+        let role_child = RoleChildKey::position(&task);
         let assignment = AssignmentTaskKey::from_task(&task);
         let native_ids = native_task_ids(&task);
         if self.legacy_presentation_ids.is_some() {
@@ -365,9 +365,9 @@ impl RuntimeWorkIndex {
             native_ids,
         );
         self.update_workspace_task(&id, previous.as_ref().map(task_workspace), workspace);
-        self.update_role_child_task(
+        self.role_children.update(
             &id,
-            previous.as_ref().and_then(RoleChildKey::from_task),
+            previous.as_ref().and_then(RoleChildKey::position),
             role_child,
         );
         self.update_assignment_task(
@@ -387,7 +387,8 @@ impl RuntimeWorkIndex {
             presentations.remove(id);
         }
         self.remove_workspace_task(task_workspace(&task), id);
-        self.update_role_child_task(id, RoleChildKey::from_task(&task), None);
+        self.role_children
+            .update(id, RoleChildKey::position(&task), None);
         self.update_assignment_task(id, AssignmentTaskKey::from_task(&task), None);
         self.supervised_tasks.remove(id);
         self.issue_publications.remove(id);
@@ -483,7 +484,7 @@ impl RuntimeWorkIndex {
     fn rebuild_task_indexes(&mut self) {
         self.workspace_tasks.clear();
         self.workspace_blockers.clear();
-        self.role_children.clear();
+        self.role_children = HistoryTasks::default();
         self.assignment_tasks.clear();
         self.history_tasks = HistoryTasks::default();
         self.pending_assignment_states.clear();
@@ -557,12 +558,8 @@ impl RuntimeWorkIndex {
                     .or_default()
                     .insert(id.clone());
             }
-            if let Some(key) = RoleChildKey::from_task(task) {
-                self.role_children
-                    .entry(key)
-                    .or_default()
-                    .insert(id.clone());
-            }
+            self.role_children
+                .update(id, None, RoleChildKey::position(task));
         }
         self.reconstruct_missing_identity_conversations();
     }
@@ -1467,7 +1464,7 @@ impl RuntimeWorkStore {
         };
         index
             .history_tasks
-            .ids_after(user, cursor)
+            .ids_after(&user, cursor)
             .take(limit)
             .filter_map(|id| index.tasks.get(id).map(RuntimeTaskLink::list_summary))
             .collect()
@@ -1485,9 +1482,9 @@ impl RuntimeWorkStore {
         };
         index
             .history_tasks
-            .recent_ids_after(user, after)
+            .recent_ids_after(&user, after)
             .take(limit)
-            .filter_map(|id| index.tasks.get(id).map(RuntimeTaskLink::list_summary))
+            .filter_map(|id| index.tasks.get(id).map(RuntimeTaskLink::context_search_summary))
             .collect()
     }
 
@@ -2982,7 +2979,7 @@ impl RuntimeWorkStore {
         let previous = self.sqlite.is_some().then(|| task.clone());
         let previous_workspace = task_workspace(task);
         let previous_history_position = history_tasks::position(task);
-        let previous_role_child = RoleChildKey::from_task(task);
+        let previous_role_child = RoleChildKey::position(task);
         let previous_assignment = AssignmentTaskKey::from_task(task);
         let previous_pending = assignment_tasks::pending_scope(task);
         let previous_native_ids = native_task_ids(task);
@@ -3026,7 +3023,7 @@ impl RuntimeWorkStore {
         let updated = snapshot(task);
         let workspace = task_workspace(task);
         let history_position = history_tasks::position(task);
-        let role_child = RoleChildKey::from_task(task);
+        let role_child = RoleChildKey::position(task);
         let assignment = AssignmentTaskKey::from_task(task);
         let native_ids = native_task_ids(task);
         let supervised = supervision_enabled(task);
@@ -3058,7 +3055,9 @@ impl RuntimeWorkStore {
         index
             .history_tasks
             .update(local_task_id, previous_history_position, history_position);
-        index.update_role_child_task(local_task_id, previous_role_child, role_child);
+        index
+            .role_children
+            .update(local_task_id, previous_role_child, role_child);
         index.update_assignment_task(local_task_id, previous_assignment, assignment);
         let should_persist = persist && metadata_changed;
         drop(index);

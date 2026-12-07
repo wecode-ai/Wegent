@@ -2377,10 +2377,9 @@ impl RuntimeWorkRpcHandler {
             };
             let settled_through =
                 settles_async_questions.then(|| self.current_async_question_seq(&local_task_id));
-            let permission_source = if (owner_input || role_uses_saved_permissions)
-                && !activity
+            let permission_source = if !activity
                 && !from_event
-                && runtime == "acp"
+                && (role_uses_saved_permissions || (owner_input && runtime == "acp"))
             {
                 StandInPermissionSource::SavedTask
             } else {

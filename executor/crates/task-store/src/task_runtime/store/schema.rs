@@ -311,7 +311,7 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
     Ok(())
 }
 
-pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 43 FROM sqlite_master
+pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 44 FROM sqlite_master
          WHERE (type = 'table' AND name IN (
                     'binding_runtime_observations', 'local_binding_reconciliation', 'local_binding_bootstrap',
                     'project_coordination_clock', 'project_coordination_changes', 'project_router_legacy_seen',
@@ -319,6 +319,7 @@ pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 
             OR (type = 'index' AND name IN (
                     'ix_loop_items_bound_runtime_task', 'ix_loop_items_unfinished_arrangement_user',
                     'ix_coordination_assignment_attempt', 'ix_stand_in_role_request_root', 'ix_stand_in_role_request_parent',
+                    'ix_stand_in_role_request_conversation',
                     'ix_loop_items_git_sent_event', 'ix_issue_feedback_owner', 'ix_exec_item_latest',
                     'ix_loop_items_board_projection', 'ix_loop_items_runner_history', 'ix_exec_runner_device_history',
                     'ix_exec_coordination_review', 'ix_exec_local_queue', 'ix_loop_items_git_uncertain_operation',
@@ -423,6 +424,12 @@ fn ensure_runtime_query_schema(connection: &Connection) -> Result<(), rusqlite::
          CREATE INDEX IF NOT EXISTS ix_stand_in_role_request_parent
             ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.intent.sourceDevice'),
                           json_extract(metadata,'$.intent.sourceTaskId'),created_at DESC,id DESC)
+            WHERE resource_type='stand_in_role_request' AND json_valid(metadata);
+         CREATE INDEX IF NOT EXISTS ix_stand_in_role_request_conversation
+            ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.intent.sourceDevice'),
+                          json_extract(metadata,'$.intent.roleDelegation.ancestors[0]'),
+                          (json_extract(metadata,'$.resultReceipt') IS NULL) DESC,
+                          created_at DESC,id DESC)
             WHERE resource_type='stand_in_role_request' AND json_valid(metadata);
          CREATE INDEX IF NOT EXISTS ix_issue_feedback_owner
             ON loop_items(resource_type,user_id,device_id,status,created_at,id);",

@@ -1,7 +1,6 @@
 //! Owner self-channel requests can start workers without acquiring personal control.
 use super::*;
 use crate::task_runtime::mcp::StandInMcpIdentity;
-use crate::task_runtime::stand_in_projection::project_visible_work;
 use sha2::{Digest, Sha256};
 
 fn denied() -> AppIpcError {
@@ -14,19 +13,12 @@ impl RuntimeWorkRpcHandler {
         identity: &StandInMcpIdentity,
         message: &str,
     ) -> Result<(Value, Value), AppIpcError> {
-        let source = self.authorize_work_source_read(identity, &Value::Null)?;
+        let (source, visible) = self.authorize_source_work(identity, &Value::Null)?;
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
         let settings = store
             .personal_stand_in(identity.user, &self.device_id)
             .map_err(super::stand_in::settings_error)?;
-        let work = store
-            .stand_in_work(identity.user, identity.work.as_deref().ok_or_else(denied)?)
-            .map_err(super::stand_in::settings_error)?;
-        let messages = store
-            .stand_in_messages(identity.user, identity.work.as_deref().ok_or_else(denied)?)
-            .map_err(super::stand_in::settings_error)?;
-        let visible = project_visible_work(&settings, work, messages).ok_or_else(denied)?;
         let record = visible
             .messages
             .iter()

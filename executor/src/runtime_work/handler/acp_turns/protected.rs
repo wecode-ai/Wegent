@@ -8,7 +8,7 @@ use super::*;
 use crate::task_runtime::mcp_http::HostedCommandExecution;
 
 pub(in crate::runtime_work::handler) const CLOUD_MODEL_KEY: &str = "protectedAcpCloudModel";
-pub(super) const SESSION_KEY: &str = "protectedAcpSession";
+pub(in crate::runtime_work::handler) const SESSION_KEY: &str = "protectedAcpSession";
 pub(in crate::runtime_work::handler) const OPENCODE: &str = "acp-opencode";
 pub(super) const COMMAND_SERVER: &str = "wework_hosted_commands";
 
@@ -33,10 +33,19 @@ impl RuntimeWorkRpcHandler {
         provider_revision: &str,
         protected: &ProtectedTurn,
         sink: &ShellRuntimeEventSink,
-        fresh: bool,
+        request: &ExecutionRequest,
     ) -> Result<BoundLaunch, String> {
+        let account = if super::super::automatic_turns::is_automatic_input(request) {
+            Some(
+                self.validate_saved_task_grant_account(task, request)
+                    .map_err(|error| error.message)?
+                    .ok_or("Protected OpenCode requires the original account's cloud model")?,
+            )
+        } else {
+            None
+        };
         let upstream = self
-            .protected_opencode_model_upstream(&protected.cloud_reference, protected.owner)
+            .protected_opencode_model_upstream(&protected.cloud_reference, protected.owner, account)
             .await
             .map_err(|error| error.message)?;
         let gate = self.task_send_gate_for_canonical_id(task);
@@ -59,7 +68,7 @@ impl RuntimeWorkRpcHandler {
                 }
                 Some((
                     link.workspace_path.clone(),
-                    (!fresh)
+                    (!request.new_session)
                         .then(|| string_field(&link.runtime_handle, SESSION_KEY))
                         .flatten(),
                 ))
@@ -106,7 +115,7 @@ impl RuntimeWorkRpcHandler {
             )
             .await?;
         launch.add_http_mcp_server(COMMAND_SERVER, config.url, config.headers);
-        if fresh {
+        if request.new_session {
             self.store
                 .update_task_metadata(task, |link| {
                     if let Some(handle) = link.runtime_handle.as_object_mut() {

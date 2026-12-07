@@ -6676,6 +6676,8 @@
       "protected_opencode_model_choose": "Choose a cloud model",
       "protected_opencode_model_clear": "Clear",
       "task_permissions_help": "Applies to tasks this assistant creates, its connected board Issue conversations, and tasks delegated to it. The execution tool must support the selected permissions.",
+      "manual_tool_review": "Review tool calls manually",
+      "manual_tool_review_help": "Review Shell commands and MCP calls that require approval yourself. AI reviews them by default.",
       "issue_cross_device": "Allow cross-device execution from Issues",
       "issue_cross_device_help": "Let this assistant run Issue conversation tasks on other devices it is authorized to use.",
       "execution_device_help": "New conversations run on the new device. Existing conversations and connection scopes stay on the original device. Set up connection scopes on the new device to receive messages there.",

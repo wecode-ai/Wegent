@@ -7,7 +7,7 @@ use std::{path::PathBuf, time::Duration};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use wegent_acp_harness::{AcpSession, Launch, SessionModel, SessionModelFamily};
+use wegent_acp_harness::{AcpError, AcpSession, Launch, SessionModel, SessionModelFamily};
 
 use super::*;
 
@@ -37,6 +37,19 @@ pub(super) struct Discovery {
     models: Vec<ProviderModel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     provider_model_aliases: Vec<String>,
+}
+
+impl Discovery {
+    fn authentication_required() -> Self {
+        Self {
+            error: Some("authentication_required".into()),
+            ..Self::default()
+        }
+    }
+
+    fn sign_in_required(&self) -> bool {
+        self.error.as_deref() == Some("authentication_required")
+    }
 }
 
 #[derive(Deserialize)]
@@ -191,12 +204,15 @@ impl RuntimeWorkRpcHandler {
             };
             provider.executable = executable.to_string_lossy().into_owned();
         }
-        if provider.kind == ANTIGRAVITY_ID {
-            provider.profile_directory = self
-                .resolve_acp_provider(ANTIGRAVITY_ID)
-                .ok()
-                .and_then(|saved| saved.profile_directory);
-        }
+        let saved_antigravity = if provider.kind == ANTIGRAVITY_ID {
+            let saved = self.resolve_acp_provider(ANTIGRAVITY_ID).ok();
+            provider.profile_directory = saved
+                .as_ref()
+                .and_then(|saved| saved.profile_directory.clone());
+            saved
+        } else {
+            None
+        };
         if input.id.is_some() && provider.kind == "acp" && generation.is_none() {
             return Err(AppIpcError::new(
                 "provider_unavailable",
@@ -212,6 +228,10 @@ impl RuntimeWorkRpcHandler {
         let discovery = discover(&provider.launch(cwd)).await;
         if discovery.error.is_none() {
             self.persist_acp_provider(&provider, &discovery, generation.as_deref())?;
+        } else if let Some(saved) = saved_antigravity
+            .filter(|saved| discovery.sign_in_required() && saved.revision() == provider.revision())
+        {
+            self.persist_acp_provider(&saved, &discovery, generation.as_deref())?;
         }
         Ok(provider.descriptor(&discovery, true))
     }
@@ -280,7 +300,7 @@ pub(super) fn has_configured_provider() -> Result<bool, AppIpcError> {
         .map_err(store_error)?;
     db.busy_timeout(Duration::from_secs(2))
         .map_err(store_error)?;
-    // Only successful discovery snapshots are persisted, and removing a provider deletes its row.
+    // Removing a configured provider deletes its row.
     db.query_row("SELECT EXISTS(SELECT 1 FROM providers)", [], |row| {
         row.get(0)
     })
@@ -521,6 +541,9 @@ pub(super) async fn discover(launch: &Launch) -> Discovery {
                 error: Some("executable_not_found".into()),
                 ..Discovery::default()
             }
+        }
+        Ok(Err(AcpError::AuthenticationRequired)) if launch.is_antigravity() => {
+            Discovery::authentication_required()
         }
         Ok(Err(_)) => Discovery {
             error: Some("connection_failed".into()),

@@ -128,11 +128,15 @@ impl RuntimeWorkRpcHandler {
         &self,
         cloud_reference: &Value,
         owner: i64,
+        saved_account: Option<ConnectionConfig>,
     ) -> Result<local_model_proxy::LocalModelProxyUpstream, AppIpcError> {
         let connection = self
             .backend_connection_snapshot()?
             .filter(|value| !value.backend_url.is_empty() && !value.auth_token.is_empty())
             .ok_or_else(|| cloud_error("Connect to the cloud before using a cloud model"))?;
+        if saved_account.is_some_and(|saved| saved != connection) {
+            return Err(cloud_error("The cloud model connection changed"));
+        }
         if self.connected_runtime_user(&connection).await.ok() != Some(owner) {
             return Err(cloud_error(
                 "The cloud model account no longer matches the task owner",
@@ -628,7 +632,7 @@ mod tests {
         protected_ref["base_url"] = json!("http://untrusted");
         protected_ref["api_key"] = json!("untrusted");
         let upstream = handler
-            .protected_opencode_model_upstream(&protected_ref, 7)
+            .protected_opencode_model_upstream(&protected_ref, 7, None)
             .await
             .unwrap();
         assert_eq!(
@@ -644,12 +648,19 @@ mod tests {
         assert!(upstream.request_url.is_none() && upstream.proxy_url.is_none());
 
         assert!(handler
-            .protected_opencode_model_upstream(&protected_ref, 8)
+            .protected_opencode_model_upstream(&protected_ref, 8, None)
             .await
             .is_err());
+        let mut former = handler.backend_connection_snapshot().unwrap().unwrap();
+        former.backend_url = "http://127.0.0.1:1".into();
+        let error = handler
+            .protected_opencode_model_upstream(&protected_ref, 7, Some(former))
+            .await
+            .expect_err("A saved grant cannot switch to another backend for the same user");
+        assert_eq!(error.message, "The cloud model connection changed");
         protected_ref["resource_user_id"] = json!(30);
         assert!(handler
-            .protected_opencode_model_upstream(&protected_ref, 7)
+            .protected_opencode_model_upstream(&protected_ref, 7, None)
             .await
             .is_err());
         server.abort();

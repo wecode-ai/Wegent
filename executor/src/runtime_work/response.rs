@@ -517,6 +517,20 @@ impl RuntimeTaskLink {
         self.project_list_summary(false)
     }
 
+    pub(super) fn context_search_summary(&self) -> Self {
+        let mut handle = Map::new();
+        if let Some(origin) = self.runtime_handle.get("origin") {
+            handle.insert("origin".into(), origin.clone());
+        }
+        let request = &self.runtime_handle["executionRequest"];
+        let identity = ["user_id", "standInDelegation", "standInSourceBindings"]
+            .into_iter()
+            .filter_map(|key| request.get(key).map(|value| (key.to_owned(), value.clone())))
+            .collect();
+        handle.insert("executionRequest".into(), Value::Object(identity));
+        self.with_runtime_handle(Value::Object(handle))
+    }
+
     pub(super) fn task_list_summary(&self) -> Self {
         self.project_list_summary(true)
     }

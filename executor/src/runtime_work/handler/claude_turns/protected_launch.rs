@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 
 use wegent_claude_harness::process::{ProtectedClaudeLaunch, ProtectedClaudeOutcome};
 
+use super::super::stand_in_role_delegation::automatic_role_binding_matches;
 use super::*;
 
-pub(super) const PROTECTED_CLAUDE_SESSION: &str = "protectedClaudeSession";
+pub(in crate::runtime_work::handler) const PROTECTED_CLAUDE_SESSION: &str = "protectedClaudeSession";
 const PROTECTED_TIMEOUT_SECONDS: u64 = 24 * 60 * 60;
 
 struct ProtectedLaunchState {
@@ -21,21 +22,29 @@ struct ProtectedLaunchState {
 pub(in crate::runtime_work::handler) fn supports_protected_turn(
     request: &ExecutionRequest,
     permission_revision: Option<uuid::Uuid>,
+    task: &RuntimeTaskLink,
 ) -> bool {
-    !super::super::automatic_turns::is_automatic_input(request)
-        && (supports_protected_delegation(request, permission_revision)
-            || (request
+    if super::super::automatic_turns::is_automatic_input(request) {
+        return supports_protected_delegation(request, permission_revision)
+            && request
                 .extra
-                .get("origin")
-                .is_some_and(super::super::stand_in_schedules::protected_schedule_origin)
-                && request
-                    .extra
-                    .get("standInSchedule")
-                    .is_some_and(|schedule| {
-                        schedule["continuation"] == false && schedule["askBeforeAct"] == true
-                    })
-                && super::super::stand_in_arrangements::arrangement_run_command(request).is_some()
-                && supports_protected_policy(request, permission_revision)))
+                .get("standInDelegation")
+                .is_some_and(|delegation| delegation["sourceRoute"].is_null())
+            && automatic_role_binding_matches(task, request);
+    }
+    supports_protected_delegation(request, permission_revision)
+        || (request
+            .extra
+            .get("origin")
+            .is_some_and(super::super::stand_in_schedules::protected_schedule_origin)
+            && request
+                .extra
+                .get("standInSchedule")
+                .is_some_and(|schedule| {
+                    schedule["continuation"] == false && schedule["askBeforeAct"] == true
+                })
+            && super::super::stand_in_arrangements::arrangement_run_command(request).is_some()
+            && supports_protected_policy(request, permission_revision))
 }
 
 pub(in crate::runtime_work::handler) fn supports_protected_delegation(
@@ -116,6 +125,21 @@ impl ShellRuntimeEventSink {
             prompt,
             trusted_system_prompt: self.request.system_prompt.clone(),
         };
+        if super::super::automatic_turns::is_automatic_input(&self.request) {
+            let handler = &self.handler;
+            handler
+                .validate_automatic_role_launch(
+                    &self.local_task_id,
+                    &self.request,
+                    self.permission_revision,
+                )
+                .map_err(|error| error.message)?;
+            if let Some(admit) =
+                handler.automatic_input_admission(&self.local_task_id, &self.request)
+            {
+                admit()?;
+            }
+        }
         let run = protected.run(
             PROTECTED_TIMEOUT_SECONDS,
             self.clone(),
@@ -146,6 +170,8 @@ impl ShellRuntimeEventSink {
         {
             return Err("The protected Claude Code turn ended before launch".into());
         }
+        let automatic = super::super::automatic_turns::is_automatic_input(&self.request);
+
         let (workspace, session) = self
             .handler
             .store
@@ -153,6 +179,7 @@ impl ShellRuntimeEventSink {
                 let origin = crate::runtime_work::util::runtime_origin(&link.runtime_handle)?;
                 if !self.task_approval_authority().allows(Some(link))
                     || origin["deviceId"] != self.handler.device_id
+                    || (automatic && !automatic_role_binding_matches(link, &self.request))
                 {
                     return None;
                 }
@@ -215,6 +242,94 @@ mod tests {
     use crate::runtime_work::stand_in_task_permissions::save_task_permissions;
 
     #[test]
+    fn protected_claude_automatic_launch_requires_the_live_saved_role_attempt() {
+        let (handler, _root) =
+            super::super::super::tests::isolated_runtime_work_handler("protected-claude-role");
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        let role = json!({"root":"root","ancestors":["parent"],"roles":["@primary","specialist"]});
+        let origin = json!({
+            "type":"stand_in_task","initiatedBy":"stand_in","deviceId":handler.device_id,
+            "userId":0,"sourceTaskId":"parent","standInId":"specialist","roleDelegation":role,
+        });
+        let delegation = json!({
+            "userId":0,"sourceTaskId":"parent","roleDelegation":role,"attempt":0
+        });
+        let mut link = RuntimeTaskLink::new_pending_with_runtime(
+            "task".into(),
+            "/tmp".into(),
+            "Protected specialist".into(),
+            "claude_code",
+        );
+        link.runtime_handle = json!({
+            "origin":origin, "executionRequest":{"user_id":0,"standInDelegation":delegation}
+        });
+        let permissions = StandInTaskPermissions::default();
+        let revision = uuid::Uuid::new_v4();
+        save_task_permissions(&mut link, permissions, revision);
+        handler.store.upsert_task(link.clone());
+        let intent = json!({
+            "roleId":"specialist","sourceTaskId":"parent","sourceDevice":handler.device_id,
+            "targetDevice":handler.device_id,"roleDelegation":role,
+        });
+        store
+            .reserve_stand_in_role_request("task", 0, "root", &intent, 16)
+            .unwrap();
+        let mut request = ExecutionRequest {
+            stand_in_task_permissions: Some(permissions),
+            extra: serde_json::Map::from_iter([
+                ("origin".into(), origin),
+                ("standInDelegation".into(), delegation),
+                ("standInAutomatic".into(), json!(true)),
+                ("useSavedStandInTaskPermissions".into(), json!(true)),
+                ("runtime_command_id".into(), json!("task:create")),
+                ("taskPermissionRevision".into(), json!(revision.to_string())),
+            ]),
+            ..Default::default()
+        };
+        use super::super::super::stand_in_task_permissions::StandInPermissionAdmission;
+        use super::super::super::tasks::TaskStartInput;
+        use super::super::super::turns::StandInPermissionSource;
+        let turn = SpawnTurnRequest::new("task".into(), "claude_code".into(), request.clone());
+        for (has_grant, expected) in [
+            (true, StandInPermissionSource::SavedTask),
+            (false, StandInPermissionSource::SourcePolicy),
+        ] {
+            let source = StandInPermissionAdmission::NewTask {
+                input: TaskStartInput::Other,
+                has_grant,
+            };
+            assert!(source.permission_source(&turn) == expected);
+        }
+        assert!(supports_protected_turn(&request, Some(revision), &link));
+        request
+            .extra
+            .insert("resource_event_keys".into(), json!(["source-event"]));
+        assert!(!supports_protected_turn(&request, Some(revision), &link));
+        request.extra.remove("resource_event_keys");
+        let mut sink =
+            ShellRuntimeEventSink::new(handler.clone(), "claude_code", "task".into(), 1, request);
+        sink.requires_task_link = true;
+        sink.permission_revision = Some(revision);
+        assert!(handler.validate_automatic_role_launch("task", &sink.request, sink.permission_revision).is_ok());
+        sink.request.extra.get_mut("standInDelegation").unwrap()["attempt"] = json!(1);
+        sink.request
+            .extra
+            .insert("runtime_command_id".into(), json!("task:retry:1"));
+        assert!(handler.validate_automatic_role_launch("task", &sink.request, sink.permission_revision).is_err());
+        sink.request.extra.get_mut("standInDelegation").unwrap()["attempt"] = json!(0);
+        sink.request
+            .extra
+            .insert("runtime_command_id".into(), json!("task:create"));
+        sink.permission_revision = Some(uuid::Uuid::new_v4());
+        assert!(handler.validate_automatic_role_launch("task", &sink.request, sink.permission_revision).is_err());
+        sink.permission_revision = Some(revision);
+        store
+            .request_stand_in_role_cancellation(0, &handler.device_id, "parent", "root", None)
+            .unwrap();
+        assert!(handler.validate_automatic_role_launch("task", &sink.request, sink.permission_revision).is_err());
+    }
+
+    #[test]
     fn protected_claude_starts_in_a_private_sandbox_and_resumes_its_own_session() {
         crate::test_env::run_with_executor_home(async {
             use std::os::unix::fs::PermissionsExt;
@@ -272,7 +387,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"f
             let permissions = StandInTaskPermissions::default();
             let revision = uuid::Uuid::new_v4();
             save_task_permissions(&mut link, permissions, revision);
-            handler.store.upsert_task(link);
+            handler.store.upsert_task(link.clone());
             let (request, proxy) = prepare_claude_model_proxy(ExecutionRequest {
                 task_id: "task".into(),
                 subtask_id: "turn".into(),
@@ -286,7 +401,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"f
                 ..Default::default()
             })
             .unwrap();
-            assert!(supports_protected_turn(&request, Some(revision)));
+            assert!(supports_protected_turn(&request, Some(revision), &link));
             let proxy = proxy.unwrap();
 
             for _ in 0..2 {

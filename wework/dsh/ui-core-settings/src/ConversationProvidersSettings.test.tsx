@@ -268,3 +268,36 @@ test.each([
     'runtime.runner.acp_provider.auth.verify_account',
   ])
 })
+
+test.each(['antigravity-verify-account', 'conversation-provider-refresh-antigravity'])(
+  '%s reveals the existing sign-in control for a signed-out Antigravity account',
+  async control => {
+    const executor = vi.mocked(requestLocalExecutor).mockReset()
+    const open = vi.mocked(openExternalUrl).mockReset()
+    let available = true
+    executor.mockImplementation(async method => {
+      if (method === 'runtime.runner.acp_provider.list') {
+        return {
+          provider_instances: [
+            { id: 'antigravity', kind: 'antigravity', label: 'Antigravity', available },
+          ],
+        }
+      }
+      if (method === 'runtime.runner.acp_provider.save') {
+        available = false
+        return { available, error: 'authentication_required' }
+      }
+      if (method === 'runtime.runner.acp_provider.auth.verify_account') {
+        available = false
+        return { status: 'sign_in_required' }
+      }
+      throw new Error(method)
+    })
+    const user = userEvent.setup()
+    render(<ConversationProvidersSettings />)
+    await user.click(await screen.findByTestId(control))
+    expect(await screen.findByTestId('antigravity-login')).toBeEnabled()
+    expect(screen.queryByTestId('antigravity-verify-account')).not.toBeInTheDocument()
+    expect(open).not.toHaveBeenCalled()
+  }
+)
