@@ -2261,11 +2261,37 @@ button.plugin-market-card-menu:active {
 }
 
 .sidebar-worklists-viewport[data-show-task-numbers]
-  [data-sidebar-shortcut-task][data-sidebar-shortcut-numbered]:not(
+  [data-sidebar-task-row][data-sidebar-shortcut-numbered-row]:not(
     [inert] *,
     [aria-hidden='true'] *
-  )::before {
+  ) {
   counter-increment: sidebar-task;
+}
+
+/* The shortcut badge overlays the trailing metadata slot instead of inserting
+   inline before the title, so holding the modifier never shifts row content. */
+.sidebar-worklists-viewport[data-show-task-numbers]
+  [data-sidebar-task-row][data-sidebar-shortcut-numbered-row]:not(
+    [inert] *,
+    [aria-hidden='true'] *
+  )::after {
   content: counter(sidebar-task) / '';
-  @apply mr-1.5 shrink-0 rounded bg-muted px-1 text-xs font-medium tabular-nums text-text-secondary;
+  @apply absolute right-2 top-1/2 -translate-y-1/2 rounded bg-muted px-1 text-xs font-medium tabular-nums text-text-secondary;
+}
+
+.sidebar-worklists-viewport[data-show-task-numbers]
+  [data-sidebar-task-row][data-sidebar-shortcut-numbered-row]:not([inert] *, [aria-hidden='true'] *)
+  .runtime-task-row-metadata {
+  visibility: hidden;
+}
+
+/* Hovered or focused rows keep their hover actions and close button clear of
+   the badge; the counter stays on the row so sibling numbering does not move. */
+.sidebar-worklists-viewport[data-show-task-numbers]
+  [data-sidebar-task-row][data-sidebar-shortcut-numbered-row]:is(
+    :hover,
+    :focus-visible,
+    :has(:focus-visible, [data-sidebar-title-actions]:focus-within)
+  )::after {
+  visibility: hidden;
 }

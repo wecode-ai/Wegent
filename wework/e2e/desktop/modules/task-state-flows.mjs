@@ -422,10 +422,10 @@ async function ensureMinimumVisibleShortcutTasks({
 
 async function assertNumberedBoundary({
   control,
-  firstTask,
-  ninthSelector,
+  firstRowSelector,
+  ninthRowSelector,
   numberedTaskSelector,
-  tenthSelector,
+  tenthRowSelector,
 }) {
   assert.equal(
     Number(await control.command('getElementCount', numberedTaskSelector)),
@@ -433,29 +433,33 @@ async function assertNumberedBoundary({
     'Holding the modifier should number only the first nine visible tasks'
   )
   assert.match(
-    await control.command('getComputedStyleValue', firstTask, {
-      target: '::before',
+    await control.command('getComputedStyleValue', firstRowSelector, {
+      target: '::after',
       value: 'content',
     }),
     /counter\(/,
-    'Holding the modifier should display the task position'
+    'Holding the modifier should display the task position on the trailing slot'
   )
   assert.match(
-    await control.command('getComputedStyleValue', ninthSelector, {
-      target: '::before',
+    await control.command('getComputedStyleValue', ninthRowSelector, {
+      target: '::after',
       value: 'content',
     }),
     /counter\(/,
     'Holding the modifier should display a badge on the ninth task'
   )
   assert.equal(
-    await control.command('getComputedStyleValue', tenthSelector, {
-      target: '::before',
+    await control.command('getComputedStyleValue', tenthRowSelector, {
+      target: '::after',
       value: 'content',
     }),
     'none',
     'Holding the modifier should not display a badge on the tenth task'
   )
+}
+
+function taskRowSelectorForButton(buttonTestId) {
+  return `[data-sidebar-task-row]:has(> [data-testid="${buttonTestId}"])`
 }
 
 async function verifySidebarShortcutNumbering({
@@ -495,6 +499,16 @@ async function verifySidebarShortcutNumbering({
   const ninthButtonId = visibleTaskIds[8]
   const ninthSelector = `[data-testid="${ninthButtonId}"]`
   const tenthSelector = `[data-testid="${visibleTaskIds[9]}"]`
+  const firstTitleSelector = `[data-testid="runtime-local-task-title-${buttonId.replace(
+    'runtime-local-task-open-',
+    ''
+  )}"]`
+  const readFirstTitleMetrics = async () => {
+    const metrics = JSON.parse(await control.command('getElementMetrics', firstTitleSelector))
+    assert.ok(metrics[0], 'Expected to find the first task title element')
+    return metrics[0]
+  }
+  const titleMetricsBefore = await readFirstTitleMetrics()
 
   for (const dismiss of ['release', 'blur']) {
     await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
@@ -502,14 +516,40 @@ async function verifySidebarShortcutNumbering({
       await control.command('waitFor', `${viewport}[data-show-task-numbers]`, timeout)
       await assertNumberedBoundary({
         control,
-        firstTask,
-        ninthSelector,
+        firstRowSelector: taskRowSelectorForButton(buttonId),
+        ninthRowSelector: taskRowSelectorForButton(ninthButtonId),
         numberedTaskSelector,
-        tenthSelector,
+        tenthRowSelector: taskRowSelectorForButton(visibleTaskIds[9]),
       })
+      if (dismiss === 'release') {
+        const shown = await readFirstTitleMetrics()
+        assert.equal(
+          shown.left,
+          titleMetricsBefore.left,
+          'Showing shortcut numbers must not shift the task title'
+        )
+        assert.equal(
+          shown.width,
+          titleMetricsBefore.width,
+          'Showing shortcut numbers must not change the task title width'
+        )
+      }
       if (dismiss === 'blur') await control.command('blurMainWindow', 'body')
       else await control.command('nativeKeyUp', composerSelector, { key: primary })
       await control.command('waitFor', `${viewport}:not([data-show-task-numbers])`, timeout)
+      if (dismiss === 'release') {
+        const hidden = await readFirstTitleMetrics()
+        assert.equal(
+          hidden.left,
+          titleMetricsBefore.left,
+          'Hiding shortcut numbers must not move the task title'
+        )
+        assert.equal(
+          hidden.width,
+          titleMetricsBefore.width,
+          'Hiding shortcut numbers must not change the task title width'
+        )
+      }
       assert.equal(
         Number(await control.command('getElementCount', numberedTaskSelector)),
         0,
@@ -542,8 +582,8 @@ async function verifySidebarShortcutNumbering({
     await control.command('waitFor', shiftToastSelector, timeout)
     await control.command('waitFor', `${tenthSelector}[data-sidebar-shortcut-numbered]`, timeout)
     assert.match(
-      await control.command('getComputedStyleValue', tenthSelector, {
-        target: '::before',
+      await control.command('getComputedStyleValue', taskRowSelectorForButton(visibleTaskIds[9]), {
+        target: '::after',
         value: 'content',
       }),
       /counter\(/,
@@ -561,8 +601,8 @@ async function verifySidebarShortcutNumbering({
       timeout
     )
     assert.equal(
-      await control.command('getComputedStyleValue', tenthSelector, {
-        target: '::before',
+      await control.command('getComputedStyleValue', taskRowSelectorForButton(visibleTaskIds[9]), {
+        target: '::after',
         value: 'content',
       }),
       'none',
@@ -603,10 +643,10 @@ async function verifySidebarShortcutNumbering({
       await control.command('waitFor', `${viewport} [data-sidebar-shortcut-numbered]`, timeout)
       await assertNumberedBoundary({
         control,
-        firstTask,
-        ninthSelector,
+        firstRowSelector: taskRowSelectorForButton(buttonId),
+        ninthRowSelector: taskRowSelectorForButton(ninthButtonId),
         numberedTaskSelector,
-        tenthSelector,
+        tenthRowSelector: taskRowSelectorForButton(visibleTaskIds[9]),
       })
     } finally {
       await control.command('nativeKeyUp', composerSelector, { key: primary })

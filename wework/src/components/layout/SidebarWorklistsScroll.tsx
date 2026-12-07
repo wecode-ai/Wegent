@@ -23,9 +23,21 @@ const MAX_SHORTCUT_TASKS = 9
 const SHORTCUT_OBSERVER_ATTRIBUTES = [SHORTCUT_TASK_ATTRIBUTE, 'inert', 'aria-hidden'] as const
 const SHORTCUT_ANCESTOR_ATTRIBUTES = ['inert', 'aria-hidden'] as const
 
+// Row-level mirror of the numbered marker so the badge CSS can match rows with
+// O(1) attribute selectors instead of :has() subtree scans on every modifier press.
+const SHORTCUT_NUMBERED_ROW_ATTRIBUTE = 'data-sidebar-shortcut-numbered-row'
+
+function setNumberedRowAttribute(task: HTMLElement, numbered: boolean) {
+  const row = task.closest('[data-sidebar-task-row]')
+  if (!row) return
+  if (numbered) row.setAttribute(SHORTCUT_NUMBERED_ROW_ATTRIBUTE, '')
+  else row.removeAttribute(SHORTCUT_NUMBERED_ROW_ATTRIBUTE)
+}
+
 function clearNumberedShortcutTasks(previous: HTMLElement[]): HTMLElement[] {
   for (const task of previous) {
     task.removeAttribute(SHORTCUT_NUMBERED_ATTRIBUTE)
+    setNumberedRowAttribute(task, false)
   }
   return []
 }
@@ -59,11 +71,15 @@ function syncNumberedShortcutTasks(
   const next = collectNumberedShortcutTasks(viewport)
   const nextSet = new Set(next)
   for (const task of previous) {
-    if (!nextSet.has(task)) task.removeAttribute(SHORTCUT_NUMBERED_ATTRIBUTE)
+    if (!nextSet.has(task)) {
+      task.removeAttribute(SHORTCUT_NUMBERED_ATTRIBUTE)
+      setNumberedRowAttribute(task, false)
+    }
   }
   for (const task of next) {
     if (!task.hasAttribute(SHORTCUT_NUMBERED_ATTRIBUTE)) {
       task.setAttribute(SHORTCUT_NUMBERED_ATTRIBUTE, '')
+      setNumberedRowAttribute(task, true)
     }
   }
   return next
