@@ -597,8 +597,7 @@
   color: #f87171;
 }
 
-.desktop-issue-reply-disclosure > summary {
-  display: flex;
+.desktop-issue-reply-trigger {
   width: fit-content;
   min-height: var(--issue-control-height);
   align-items: center;
@@ -606,10 +605,6 @@
   color: rgb(var(--color-text-secondary));
   font-size: var(--text-sm);
   cursor: pointer;
-}
-
-.desktop-issue-reply-disclosure > summary::-webkit-details-marker {
-  display: none;
 }
 
 .desktop-issue-reply-avatars {

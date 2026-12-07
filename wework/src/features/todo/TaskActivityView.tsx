@@ -6,6 +6,13 @@ import { useContext, useMemo, useState, type ComponentProps } from 'react'
 import { useScrollRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { SegmentedControl } from '@wegent/collaboration/controls/SegmentedControl'
+import {
+  SelectContent,
+  SelectItem,
+  SelectRoot,
+  SelectTrigger,
+} from '@wegent/collaboration/controls/SelectParts'
+import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { IssueHistorySection } from './IssueHistorySection'
 import { IssueAssignmentReceiptStatus } from './IssueAssignmentReceipts'
 import { IssueHumanRequests } from './IssueHumanRequests'
@@ -342,20 +349,30 @@ function TaskActivityContent(props: TaskActivityViewProps) {
           <div className="flex items-center gap-2">
             {separateHistory && discussion.total > 0 ? (
               <div className="desktop-issue-discussion-filters">
-                <select
-                  className="rounded-md bg-transparent px-1.5 text-xs text-text-secondary"
-                  aria-label={activityTranslate('activity.issue_discussion_author')}
-                  data-testid="issue-discussion-author"
-                  value={discussionAuthor}
-                  onChange={event => setDiscussionAuthor(event.target.value)}
+                <SelectRoot
+                  value={normalizeSelectValue(discussionAuthor)}
+                  onValueChange={author => {
+                    if (author !== null) setDiscussionAuthor(author)
+                  }}
                 >
-                  <option value="">{activityTranslate('activity.issue_discussion_author')}</option>
-                  {[...(discussion.authors ?? [])].map(([key, label]) => (
-                    <option key={key} value={key}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
+                  <SelectTrigger
+                    appearance="plain"
+                    density="dense"
+                    className="px-1.5 text-xs text-text-secondary"
+                    aria-label={activityTranslate('activity.issue_discussion_author')}
+                    data-testid="issue-discussion-author"
+                  />
+                  <SelectContent>
+                    <SelectItem value="">
+                      {activityTranslate('activity.issue_discussion_author')}
+                    </SelectItem>
+                    {[...(discussion.authors ?? [])].map(([key, label]) => (
+                      <SelectItem key={key} value={key}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </SelectRoot>
                 <SegmentedControl
                   className="desktop-issue-discussion-segments"
                   label={activityTranslate('activity.issue_discussion')}
