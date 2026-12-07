@@ -5,10 +5,7 @@ import { DEFAULT_STEP_TIMEOUT_MS, fetchJson, resultDir } from './shared.mjs'
 import { captureVerificationScreenshot } from './workspace-flows.mjs'
 import { cleanupPluginUpgradeFixtures } from './plugin-upgrade-fixture-cleanup.mjs'
 import { until } from './plugin-regression-fixture.mjs'
-import {
-  assertRetainedPluginUnchanged,
-  observedRetainedPluginSync,
-} from './plugin-sync-observer.mjs'
+import { waitForRetainedPluginUnchanged } from './plugin-sync-observer.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
 
 const pluginKey = 'desktop-e2e-upgrade'
@@ -143,17 +140,12 @@ export async function verifyPluginUpgrade({
       'Each concurrent install must synchronize only its affected plugin'
     )
   }
-  const unchanged = (await readCapabilities()).plugins[managedKey]
-  if (unchanged?.plugin_sync_generation > managed.plugin_sync_generation) {
-    // A startup full snapshot can finish after baseline capture. Require its
-    // exact Socket frame and successful ACK before accepting that generation.
-    await until(
-      () => observedRetainedPluginSync(pluginSyncObservation, unchanged, managed, deviceId),
-      sync => Boolean(sync?.acknowledgement),
-      'The retained plugin generation advanced without its exact successful complete-sync ACK'
-    )
-  }
-  assertRetainedPluginUnchanged(unchanged, managed, pluginSyncObservation, deviceId)
+  await waitForRetainedPluginUnchanged(
+    async () => (await readCapabilities()).plugins[managedKey],
+    managed,
+    pluginSyncObservation,
+    deviceId
+  )
   setPhase('plugin-upgrade-from-management')
   const managementPluginId = parallelInstalls[0].plugin.metadata.labels.id
   await request(`/plugins/installed/${managementPluginId}?device_id=${deviceId}`, 'PUT', {

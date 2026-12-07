@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { runInNewContext } from 'node:vm'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { link, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
@@ -113,8 +113,9 @@ test('IPC summaries honor CPU window boundaries, independent completions and str
   const result = summarizeIdleIpcMethods(log, window, true)
   expect(result).toMatchObject({
     ...window,
-    startedByMethod: { 'runtime.tasks.list': 1, other: 1 },
+    startedByMethod: { other: 1 },
     finishedByMethod: { 'executor.health': 1, other: 1 },
+    boundaryUncertainStartedByMethod: { 'executor.health': 1, 'runtime.tasks.list': 1 },
     unknownMethodStarted: 1,
     unknownMethodFinished: 1,
     logTruncated: true,
@@ -130,10 +131,84 @@ test('IPC summaries honor CPU window boundaries, independent completions and str
   try {
     const path = join(directory, 'executor.log')
     await writeFile(path, log + '\n')
-    expect(await readIdleIpcMethods(path, window)).toEqual({ ...result, logTruncated: false })
+    const { logCoverage, ...loaded } = await readIdleIpcMethods(path, window)
+    const managedResult = {
+      ...result,
+      recordCoverage: { ...result.recordCoverage, framing: 'supervisor-chunks' },
+    }
+    expect(loaded).toEqual({ ...managedResult, logTruncated: false })
+    expect(logCoverage).toMatchObject({
+      complete: false,
+      windowStartCovered: false,
+      windowEndCovered: true,
+      segmentsRead: 1,
+    })
     await writeFile(path, 'x'.repeat(16 * 1024 * 1024) + '\n' + log + '\n')
-    expect(await readIdleIpcMethods(path, window)).toEqual(result)
+    const { logCoverage: limitedCoverage, ...limited } = await readIdleIpcMethods(path, window)
+    expect(limited).toEqual(managedResult)
+    expect(limitedCoverage).toMatchObject({ complete: false, bytesRead: 16 * 1024 * 1024 })
     expect((await readIdleIpcMethods(join(directory, 'missing'), window)).unavailable).toBe(true)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('IPC capture reads retained rotation segments under one budget and reports missing coverage', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'renderer-idle-ipc-rotation-'))
+  const path = join(directory, 'executor.log')
+  const window = {
+    startAtUnixMs: Date.parse('2026-12-07T07:35:55.100Z'),
+    endAtUnixMs: Date.parse('2026-12-07T07:35:55.900Z'),
+  }
+  const before = '2026-12-07T07:35:54.000Z [supervisor] ready\n'
+  const request =
+    '2026-12-07T07:35:55.500Z [stdout] 2026-12-07 07:35:55 app IPC request started method=executor.health\n'
+  const after = '2026-12-07T07:35:56.000Z [supervisor] later phase\n'
+  try {
+    await writeFile(path, before + request + after)
+    const active = await readIdleIpcMethods(path, window)
+    expect(active.startedByMethod).toEqual({ 'executor.health': 1 })
+    expect(active.logCoverage).toMatchObject({ complete: true, segmentsRead: 1 })
+    await writeFile(path, after)
+    await writeFile(`${path}.1`, before + request)
+    const rotated = await readIdleIpcMethods(path, window)
+    expect(rotated.startedByMethod).toEqual(active.startedByMethod)
+    expect(rotated.logCoverage).toMatchObject({
+      complete: true,
+      segmentsRead: 2,
+      bytesRead: Buffer.byteLength(before + request + after),
+    })
+    expect(rotated.logTruncated).toBe(false)
+    await rm(`${path}.1`)
+    const missing = await readIdleIpcMethods(path, window)
+    expect(missing.startedByMethod).toEqual({})
+    expect(missing.logCoverage).toMatchObject({
+      complete: false,
+      windowStartCovered: false,
+      windowEndCovered: true,
+      missingSegments: [1, 2, 3],
+    })
+    expect(JSON.stringify(missing)).not.toContain(directory)
+    // Buffered native timestamps do not extend the retained chunk-arrival window backwards.
+    await writeFile(
+      path,
+      '2026-12-07T07:35:56.000Z [stdout] 2026-12-07 07:35:54 app IPC request started method=executor.health\n' +
+        '2026-12-07 07:35:54 app IPC request started method=executor.health\n'
+    )
+    const delayed = await readIdleIpcMethods(path, window)
+    expect(delayed.startedByMethod).toEqual({})
+    expect(delayed.logCoverage).toMatchObject({ complete: false, windowStartCovered: false })
+    // A file moved from active to a retained name during capture must not be read twice.
+    await writeFile(path, request + after)
+    await link(path, `${path}.1`)
+    await writeFile(`${path}.2`, before)
+    const repeatedIdentity = await readIdleIpcMethods(path, window)
+    expect(repeatedIdentity.startedByMethod).toEqual({ 'executor.health': 1 })
+    expect(repeatedIdentity.logCoverage).toMatchObject({
+      complete: false,
+      segmentsRead: 2,
+      changedSegments: [1],
+    })
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
@@ -177,7 +252,7 @@ test('IPC summaries use real supervisor UTC wrappers and retain native fallback 
   expect(JSON.stringify(mixed)).not.toMatch(/private-canary|request_id|response/)
 })
 
-test('IPC summaries pair log formats while preserving repeated starts, finishes and missing IDs', () => {
+test('managed IPC summaries preserve physical records sharing an ID within supervisor chunks', () => {
   const second = new Date(2026, 11, 7, 10, 0, 0).getTime()
   const native = phase =>
     `2026-12-07 10:00:00 app IPC request ${phase} request_id="private-canary" method=runtime.tasks.list params=private-canary`
@@ -185,53 +260,90 @@ test('IPC summaries pair log formats while preserving repeated starts, finishes 
     `${new Date(second + milliseconds).toISOString()} [stdout] ${native(phase)}`
   const noId = '2026-12-07 10:00:00 app IPC request started method=executor.health'
   const log = [
-    native('started'),
     wrapped('started', 200),
     native('started'),
     wrapped('started', 700),
-    native('finished'),
+    native('started'),
     wrapped('finished', 800),
-    noId,
+    native('finished'),
     `${new Date(second + 500).toISOString()} [stderr] ${noId}`,
+    noId,
   ].join('\n')
-  const result = summarizeIdleIpcMethods(log, {
-    startAtUnixMs: second,
-    endAtUnixMs: second + 999,
-  })
-  expect(result.startedByMethod).toEqual({ 'executor.health': 2, 'runtime.tasks.list': 2 })
-  expect(result.finishedByMethod).toEqual({ 'runtime.tasks.list': 1 })
+  const result = summarizeIdleIpcMethods(
+    log,
+    { startAtUnixMs: second, endAtUnixMs: second + 999 },
+    false,
+    { supervisorChunks: true }
+  )
+  expect(result.startedByMethod).toEqual({ 'executor.health': 2, 'runtime.tasks.list': 4 })
+  expect(result.finishedByMethod).toEqual({ 'runtime.tasks.list': 2 })
   expect(result.parseableTimestampCoverage).toMatchObject({
     requestLines: 8,
     parseableRequestLines: 8,
-    nativeRequestLines: 4,
+    nativeRequestLines: 0,
     wrappedRequestLines: 4,
-    unpairableRequestLines: 2,
-    deduplicatedFormatLines: 3,
+    inheritedChunkRequestLines: 4,
   })
   expect(JSON.stringify(result)).not.toMatch(/private-canary|request_id|params/)
 })
 
-test('IPC format pairs use wrapper milliseconds at both CPU window boundaries', () => {
+test('managed IPC summaries inherit one chunk timestamp without guessing split record contents', () => {
   const second = new Date(2026, 11, 7, 10, 0, 0).getTime()
   const native =
     '2026-12-07 10:00:00 app IPC request started request_id=private-canary method=runtime.connections.host'
-  const log = [499, 500, 900, 901].flatMap(milliseconds => [
-    native,
-    `${new Date(second + milliseconds).toISOString()} [stdout] ${native}`,
+  // RotatingLog prefixes each trimmed data chunk, rather than framing its individual records.
+  const serialize = chunks =>
+    chunks
+      .map(([at, text]) => `${new Date(second + at).toISOString()} [stdout] ${text.trimEnd()}\n`)
+      .join('')
+  const summarize = chunks =>
+    summarizeIdleIpcMethods(
+      serialize(chunks),
+      { startAtUnixMs: second + 100, endAtUnixMs: second + 900 },
+      false,
+      { supervisorChunks: true }
+    )
+  const together = summarize([[200, `${native}\n${native}\n`]])
+  const separately = summarize([
+    [200, native + '\n'],
+    [300, native + '\n'],
   ])
-  const result = summarizeIdleIpcMethods(log.join('\n'), {
-    startAtUnixMs: second + 500,
+  expect(together.startedByMethod).toEqual({ 'runtime.connections.host': 2 })
+  expect(separately.startedByMethod).toEqual(together.startedByMethod)
+  expect(together.parseableTimestampCoverage.inheritedChunkRequestLines).toBe(1)
+  expect(separately.parseableTimestampCoverage.inheritedChunkRequestLines).toBe(0)
+  const splitAt = native.indexOf('started') + 3
+  const split = summarize([
+    [200, native.slice(0, splitAt)],
+    [300, native.slice(splitAt)],
+  ])
+  expect(split.startedByMethod).toEqual({})
+  expect(split.recordCoverage).toMatchObject({
+    framing: 'supervisor-chunks',
+    framingGuaranteed: false,
+    countsAreLowerBounds: true,
+    wrapperTimestampMeaning: 'chunk-arrival',
+  })
+  expect(JSON.stringify([together, separately, split])).not.toMatch(/private-canary|request_id/)
+})
+
+test('native-only IPC seconds remain uncertain at CPU window boundaries', () => {
+  const second = new Date(2026, 11, 7, 10, 0, 0).getTime()
+  const native = '2026-12-07 10:00:00 app IPC request started method=executor.health'
+  const log = [
+    native,
+    ...[99, 100, 900, 901].map(at => `${new Date(second + at).toISOString()} [stdout] ${native}`),
+  ].join('\n')
+  const result = summarizeIdleIpcMethods(log, {
+    startAtUnixMs: second + 100,
     endAtUnixMs: second + 900,
   })
-  expect(result.startedByMethod).toEqual({ 'runtime.connections.host': 2 })
-  expect(result.parseableTimestampCoverage.deduplicatedFormatLines).toBe(4)
-  // A coarse native timestamp inside a window cannot override its precise wrapper outside it.
-  const outside = summarizeIdleIpcMethods(log.slice(-2).join('\n'), {
-    startAtUnixMs: second,
-    endAtUnixMs: second + 900,
+  expect(result.startedByMethod).toEqual({ 'executor.health': 2 })
+  expect(result.boundaryUncertainStartedByMethod).toEqual({ 'executor.health': 1 })
+  expect(result.parseableTimestampCoverage).toMatchObject({
+    timestampResolutionMs: 1000,
+    timezone: 'mixed',
   })
-  expect(outside.startedByMethod).toEqual({})
-  expect(JSON.stringify(result)).not.toMatch(/private-canary|request_id/)
 })
 
 test('instant timers do not evict thread names or fixed phase and turn markers', () => {

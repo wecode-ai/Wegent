@@ -43,13 +43,16 @@ pub(super) async fn resolve_online_route(
     user_id: i64,
     device_id: &str,
 ) -> Result<OnlineRouteResolution, FastApiError> {
-    let device =
-        crate::device_identity::resolve_owned_device_alias(&state.mysql, user_id, device_id)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, user_id, "runtime route identity read failed");
-                FastApiError::unhandled()
-            })?;
+    let device = crate::device_identity::resolve_owned_plugin_route_on(
+        &mut &state.mysql,
+        user_id,
+        device_id,
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, user_id, "runtime route identity read failed");
+        FastApiError::unhandled()
+    })?;
     let Some(device) = device else {
         return Ok(OnlineRouteResolution::Unavailable(
             "device not found or access denied",

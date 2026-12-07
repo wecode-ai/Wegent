@@ -16,18 +16,18 @@ import {
   acknowledgedPluginGeneration,
   assertRetainedPluginUnchanged,
   latestPluginSyncRequest,
-  observedRetainedPluginSync,
   observePluginSyncTransport,
+  waitForRetainedPluginUnchanged,
 } from '../modules/plugin-sync-observer.mjs'
 import {
   RECONCILE_ENV,
   MIN_RECONCILE_DELAY_MS,
-  assertReconcileSchedule,
   bindReconcileRuntime,
   scheduledReconcileAt,
   pluginRuntime,
   reconcilePeriodMs,
   settleReconcileBaselines,
+  waitForReconcileSchedule,
 } from '../modules/plugin-reconcile-schedule.mjs'
 import { startRealObjectStorage } from '../modules/real-object-storage.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
@@ -230,41 +230,42 @@ export async function createDesktopScenario({
         baseline.registrationCount,
         'A reconnect replaced the periodic recovery path'
       )
-      const requests = observation.reconciliations.filter(
-        value => value.trigger === 'periodic' && value.at >= target.recoveryStartedAt
-      )
-      assert.ok(requests.length <= 1, 'Recovery issued duplicate reconcile requests')
       const current = await materializedPlugin(home, item.installedId)
       if (
         current?.enabled === false &&
         current.component_states?.[`skill:${item.slug}`] === false
       ) {
-        assert.equal(requests.length, 1, 'Runtime recovered without its production reconcile timer')
-        const request = requests[0]
+        const schedule = await waitForReconcileSchedule(
+          target,
+          () =>
+            observation.reconciliations.find(
+              value => value.trigger === 'periodic' && value.at >= target.recoveryStartedAt
+            ),
+          deadline
+        )
+        const { request } = schedule
         assert.equal(request.reconcile, true)
         assert.equal(request.trigger, 'periodic')
         assert.equal(request.deviceId, deviceRouteId, 'Periodic pull used a stale device route')
-        const schedule = assertReconcileSchedule(target, request)
-        return { current, request, ...schedule }
-      }
-      const unchanged = await materializedPlugin(home, retained.installedId)
-      const sync = observedRetainedPluginSync(
-        observation,
-        unchanged,
-        baseline.retained,
-        deviceRouteId
-      )
-      if (sync && !sync.acknowledgement) {
-        // Manifest publication precedes the real transport ACK. Wait for that
-        // exact ACK instead of rejecting an otherwise valid in-flight snapshot.
-        await until(
-          () =>
-            observedRetainedPluginSync(observation, unchanged, baseline.retained, deviceRouteId),
-          value => Boolean(value?.acknowledgement),
-          'The retained plugin ordering change had no successful complete-sync ACK'
+        assert.equal(
+          observation.reconciliations.filter(
+            value =>
+              value.trigger === 'periodic' &&
+              value.at >= target.recoveryStartedAt &&
+              value.at <= request.completedAt
+          ).length,
+          1,
+          'Recovery issued duplicate reconcile requests for its admitted Runtime tick'
         )
+        return { current, ...schedule }
       }
-      assertRetainedPluginUnchanged(unchanged, baseline.retained, observation, deviceRouteId)
+      await waitForRetainedPluginUnchanged(
+        () => materializedPlugin(home, retained.installedId),
+        baseline.retained,
+        observation,
+        deviceRouteId,
+        Math.min(10_000, Math.max(1, deadline - Date.now()))
+      )
       if (Date.now() - lastProgressAt >= 30_000) {
         lastProgressAt = Date.now()
         console.log(
@@ -373,11 +374,14 @@ export async function createDesktopScenario({
       proxy: cloudProxy,
       observation: cloudObservation,
       runtime: cloudRuntime,
+      registration: readiness.registration,
     }
   }
 
   async function verifyBuiltinRegistration(target) {
-    const registration = target.observation.registrations.at(-1)
+    const registration =
+      target.registration ??
+      target.observation.registrations.find(value => value.acknowledgedAt !== undefined)
     assert.ok(registration, 'Cloud builtin installation requires an observed real registration')
     const deadline = builtinRegistrationDeadline(registration, MIN_RECONCILE_DELAY_MS)
     const progress = {
@@ -565,6 +569,7 @@ export async function createDesktopScenario({
       )
       assert.ok(target.proxy.websockets.size > 0, `${target.kind} bypassed its real fault proxy`)
       const registered = target.observation.registrations.at(-1)
+      const registrationCount = target.observation.registrations.length
       assert.ok(registered, `${target.kind} registration was not observed`)
       assert.equal(registered.runtimeInstanceId, target.device.runtime_instance_id)
       assert.equal(
@@ -592,7 +597,7 @@ export async function createDesktopScenario({
         registeredAt: registered.at,
         periodMs: reconcilePeriodMs(registered.runtimeInstanceId),
         registeredDeviceId: registered.deviceId,
-        registrationCount: target.observation.registrations.length,
+        registrationCount,
         heartbeatCount: target.observation.heartbeats.length,
         retained: target.retainedBefore,
         capturedAt: Date.now(),
@@ -648,15 +653,15 @@ export async function createDesktopScenario({
         missed: target.missed,
       })
     }
-    // Record both lost-delivery boundaries before this potentially slow stop.
-    // Retirement still precedes publication of the newer builtin releases.
-    await retireBuiltinRuntime(remoteTarget, backendCompletion, () =>
-      cloud.stopRemoteDockerExecutorAndWaitOffline()
-    )
+    // Observe the first repair while the third Runtime retires. Both operations
+    // must finish before newer builtin releases may be published.
+    await Promise.all([
+      ...targets.map(target => verifyTargetRecovery(target, item, retained, componentStates)),
+      retireBuiltinRuntime(remoteTarget, backendCompletion, () =>
+        cloud.stopRemoteDockerExecutorAndWaitOffline()
+      ),
+    ])
     assert.equal((await accountPlugin(cloud, item.slug)).spec.enabled, false)
-    await Promise.all(
-      targets.map(target => verifyTargetRecovery(target, item, retained, componentStates))
-    )
     await captureScreenshot(control, 'plugin-periodic-reconcile.png', 'body')
     return { target: targets[0], plugin: retained }
   }
@@ -670,6 +675,9 @@ export async function createDesktopScenario({
         values.some(
           value =>
             value.at >= recovered.request.at &&
+            value.at <= recovered.request.completedAt &&
+            value.pluginIds.includes(String(item.installedId)) &&
+            value.pluginPackages?.[item.installedId]?.enabled === false &&
             value.scope === 'plugins' &&
             value.pluginSync?.complete === true
         ),
@@ -678,6 +686,9 @@ export async function createDesktopScenario({
       values.find(
         value =>
           value.at >= recovered.request.at &&
+          value.at <= recovered.request.completedAt &&
+          value.pluginIds.includes(String(item.installedId)) &&
+          value.pluginPackages?.[item.installedId]?.enabled === false &&
           value.scope === 'plugins' &&
           value.pluginSync?.complete
       )

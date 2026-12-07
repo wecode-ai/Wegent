@@ -158,7 +158,7 @@ export function observeReconcileRuntime(path) {
     phases,
     connections,
     forRegistration(registration) {
-      return [...schedules.values()].findLast(
+      return [...schedules.values()].find(
         value =>
           value.runtime_instance_id === registration.runtimeInstanceId &&
           value.at_ms >= registration.acknowledgedAt

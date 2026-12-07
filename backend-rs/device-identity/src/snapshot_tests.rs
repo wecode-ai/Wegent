@@ -92,3 +92,43 @@ fn snapshot_preserves_alias_precedence_ambiguity_and_owner_boundaries() {
         "unknown aliases are cached too"
     );
 }
+
+#[tokio::test]
+async fn loaded_canonical_cloud_status_is_not_reclassified_by_another_runtime_alias() {
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Cell};
+    let fixture = MysqlRows::start_results(|_| {
+        let row = |id, name: &str, kind: &str, runtime: &str| {
+            vec![
+                ("kinds_user_id", Cell::I64(7)),
+                ("kinds_id", Cell::I64(id)),
+                ("kinds_name", Cell::Text(name.to_owned())),
+                (
+                    "kinds_json",
+                    Cell::Text(json!({"spec":{"deviceType":kind,"deviceId":runtime}}).to_string()),
+                ),
+            ]
+        };
+        let cloud = row(1, "cloud-name", "cloud", "cloud-runtime");
+        (
+            cloud.clone(),
+            vec![cloud, row(2, "local-name", "local", "cloud-name")],
+        )
+    })
+    .await;
+    let mut snapshot = DeviceIdentitySnapshot::load(&fixture.mysql, vec![(7, "cloud-name".into())])
+        .await
+        .unwrap();
+    assert_eq!(
+        snapshot.read_target(7, "cloud-name"),
+        Some(("cloud-name".into(), true))
+    );
+    assert_eq!(
+        snapshot.read_target(7, "cloud-runtime"),
+        Some(("cloud-name".into(), true))
+    );
+    assert_eq!(
+        snapshot.read_target(7, "local-name"),
+        Some(("local-name".into(), false))
+    );
+    assert_eq!(fixture.queries().len(), 1);
+}

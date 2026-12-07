@@ -17,7 +17,9 @@ import {
   observedRetainedPluginSync,
   observePluginHttpTransport,
   observePluginSyncTransport,
+  waitForRetainedPluginUnchanged,
 } from '../e2e/desktop/modules/plugin-sync-observer.mjs'
+import { waitForReconcileSchedule } from '../e2e/desktop/modules/plugin-reconcile-schedule.mjs'
 
 const retainedBaseline = () => ({
   installed_plugin_id: 75,
@@ -59,6 +61,170 @@ test('requires the matching successful ACK after manifest publication', () => {
     assertRetainedPluginUnchanged(current, baseline, observation, 'cloud-device')
   ).not.toThrow()
 })
+
+test.each(['changed', 'new-generation'])(
+  're-reads the current retained entry after a pending ACK: %s',
+  async change => {
+    const baseline = retainedBaseline()
+    let current = { ...baseline, plugin_sync_generation: 32 }
+    const observation = retainedSync()
+    observation.acknowledgements = []
+    let readCount = 0
+    let pendingObserved
+    const pendingPoll = new Promise(resolve => {
+      pendingObserved = resolve
+    })
+    let resumeRead
+    const changedOnDisk = new Promise(resolve => {
+      resumeRead = resolve
+    })
+    const settled = waitForRetainedPluginUnchanged(
+      async () => {
+        if (++readCount === 2) {
+          pendingObserved()
+          await changedOnDisk
+        }
+        return structuredClone(current)
+      },
+      baseline,
+      observation,
+      'cloud-device',
+      1_000
+    )
+    const result = settled.then(
+      value => ({ value }),
+      error => ({ error })
+    )
+    await pendingPoll
+    if (change === 'changed') current = { ...current, enabled: false }
+    else {
+      current = { ...current, plugin_sync_generation: 33 }
+      observation.capabilities.push({
+        ...observation.capabilities[0],
+        id: '6',
+        pluginSync: { version: 2, generation: 33, complete: true },
+      })
+    }
+    // The former generation's ACK cannot approve a later current entry.
+    observation.acknowledgements.push(retainedSync().acknowledgements[0])
+    if (change === 'new-generation')
+      observation.acknowledgements.push({
+        ...observation.capabilities[1],
+        at: 120,
+        success: true,
+      })
+    resumeRead()
+    const completed = await result
+    if (change === 'changed') expect(completed.error?.message).toMatch(/unrelated plugin runtime/)
+    else expect(completed.value).toEqual(current)
+  }
+)
+
+test.each(['phase_started', 'tick', 'worker_released'])(
+  'waits for a delayed matching %s log record without changing the Runtime schedule',
+  async missing => {
+    const directory = await mkdtemp(join(tmpdir(), 'reconcile-delayed-evidence-'))
+    const path = join(directory, 'executor.log')
+    const runtime = observeReconcileRuntime(path)
+    onTestFinished(async () => {
+      await runtime.close()
+      await rm(directory, { recursive: true, force: true })
+    })
+    const start = Date.now() - 180_000
+    const context = { runtime_instance_id: 'runtime', connection_id: 'connection' }
+    const event = (event, elapsed, fields) => ({
+      ...context,
+      event,
+      at_ms: start + elapsed,
+      elapsed_ms: elapsed,
+      ...fields,
+    })
+    const scheduled = event('schedule', 0, {
+      schedule_id: 'schedule',
+      period_ms: 90_000,
+      next_due_ms: start + 90_000,
+      next_due_elapsed_ms: 90_000,
+    })
+    const tick = (number, worker_id) =>
+      event('tick', number * 90_000, {
+        schedule_id: 'schedule',
+        tick: number,
+        period_ms: 90_000,
+        outcome: 'admitted',
+        worker_id,
+        admission_at_ms: start + number * 90_000,
+        admission_elapsed_ms: number * 90_000,
+        due_elapsed_ms: number * 90_000,
+        next_due_ms: start + (number + 1) * 90_000,
+        next_due_elapsed_ms: (number + 1) * 90_000,
+      })
+    const released = event('worker_released', 91_000, { worker_id: 'first' })
+    const admitted = tick(2, 'second')
+    const phase = event('phase_started', 180_000, {
+      worker_id: 'second',
+      sequence_id: 'second',
+      phase: 'account',
+      request_id: 'second-account',
+      timeout_ms: 130_000,
+    })
+    const records = [
+      scheduled,
+      event('worker_admitted', 90_000, { worker_id: 'first' }),
+      event('sequence_started', 90_000, {
+        worker_id: 'first',
+        sequence_id: 'first',
+        trigger: 'periodic',
+      }),
+      tick(1, 'first'),
+      released,
+      event('worker_admitted', 180_000, { worker_id: 'second' }),
+      event('sequence_started', 180_000, {
+        worker_id: 'second',
+        sequence_id: 'second',
+        trigger: 'periodic',
+      }),
+      phase,
+      admitted,
+    ]
+    const delayed = { phase_started: phase, tick: admitted, worker_released: released }[missing]
+    const line = value =>
+      `2026-12-07 16:00:00 plugin_reconcile_diagnostic ${JSON.stringify(value)}\n`
+    await writeFile(
+      path,
+      records
+        .filter(record => record !== delayed)
+        .map(line)
+        .join('')
+    )
+    const target = {
+      kind: 'cloud',
+      runtime,
+      recoveryStartedAt: start + 150_000,
+      baseline: { scheduleId: 'schedule', connectionId: 'connection', periodMs: 90_000 },
+    }
+    const request = {
+      requestIdFingerprint: requestIdHash('second-account'),
+      completedAt: Date.now(),
+      statusCode: 200,
+    }
+    let readCount = 0
+    let observedPending
+    const pendingPoll = new Promise(resolve => {
+      observedPending = resolve
+    })
+    const settled = waitForReconcileSchedule(
+      target,
+      () => {
+        if (++readCount === 2) observedPending()
+        return request
+      },
+      Date.now() + 1_000
+    )
+    await pendingPoll
+    await appendFile(path, line(delayed))
+    expect(await settled).toMatchObject({ request, ticks: 2, elapsedMs: 180_000 })
+  }
+)
 
 test.each([undefined, '27', NaN])('rejects an unverifiable baseline generation: %s', generation => {
   const baseline = { ...retainedBaseline(), plugin_sync_generation: generation }

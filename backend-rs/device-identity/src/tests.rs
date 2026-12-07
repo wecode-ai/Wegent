@@ -33,6 +33,22 @@ fn binding_accepts_cloud_config_route_without_changing_logical_aliases() {
         resolve_device_for_binding(&rows, "cloud-name").map(|row| row.id),
         Some(1)
     );
+    assert_eq!(
+        resolve_device_target(&rows, " cloud-route ", DeviceAliasMode::PluginRoute)
+            .map(|row| row.id),
+        Some(1)
+    );
+    let mut duplicate = rows[0].clone();
+    duplicate.id = 2;
+    duplicate.name = "second-cloud-name".into();
+    assert!(
+        resolve_device_target(
+            &[rows[0].clone(), duplicate],
+            "cloud-route",
+            DeviceAliasMode::PluginRoute
+        )
+        .is_none()
+    );
 }
 
 #[test]
@@ -126,6 +142,7 @@ fn session_aliases_exclude_shared_names_of_distinct_app_installations() {
     let devices = [
         app_device(7, "electron-first"),
         app_device(8, "electron-second"),
+        cloud_config_device(9, "cloud-config-only", "logical-device"),
     ];
     assert_eq!(
         unambiguous_device_identity_ids(&devices, "app-record-7"),
@@ -140,6 +157,10 @@ fn session_aliases_exclude_shared_names_of_distinct_app_installations() {
             unambiguous_device_identity_ids(&devices, ambiguous),
             [ambiguous]
         );
+        assert!(
+            resolve_device_target(&devices, ambiguous, DeviceAliasMode::PluginRoute).is_none(),
+            "an ambiguous logical alias cannot become a cloud connection route"
+        );
     }
 }
 
@@ -152,16 +173,34 @@ fn session_aliases_preserve_the_existing_unique_app_preference() {
             name: "logical-device".to_owned(),
             json: serde_json::json!({"spec": {"deviceType": "local"}}),
         },
+        cloud_config_device(9, "cloud-config-only", "logical-device"),
     ];
     assert_eq!(
         resolve_device_alias(&devices, "logical-device").unwrap().id,
         7
+    );
+    assert_eq!(
+        resolve_device_target(&devices, "logical-device", DeviceAliasMode::PluginRoute)
+            .unwrap()
+            .id,
+        7,
+        "the existing unique App wins even over an exact cloud connection route"
     );
     assert!(
         unambiguous_device_identity_ids(&devices, "app-record-7")
             .iter()
             .any(|alias| alias == "logical-device")
     );
+}
+
+fn cloud_config_device(id: i64, name: &str, route: &str) -> DeviceKindRow {
+    DeviceKindRow {
+        id,
+        name: name.into(),
+        json: serde_json::json!({
+            "spec": {"deviceType": "cloud", "cloudConfig": {"deviceId": route}}
+        }),
+    }
 }
 
 #[test]
@@ -199,6 +238,16 @@ async fn session_aliases_load_only_the_owners_active_default_devices() {
     ] {
         assert!(queries[0].sql.contains(filter));
     }
+    assert!(
+        resolve_owned_plugin_route_on(&mut &mysql, 19, "cloud-route")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let dispatch_queries = mysql.queries();
+    assert_eq!(dispatch_queries.len(), 2);
+    assert_eq!(dispatch_queries[1].sql, queries[0].sql);
+    assert_eq!(dispatch_queries[1].first_integer, Some(19));
 }
 
 #[test]

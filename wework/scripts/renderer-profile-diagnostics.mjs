@@ -529,6 +529,7 @@ const idleIpcMethods = new Set([
   'runtime_tasks.user_context',
 ])
 const maximumIdleIpcLogBytes = 16 * 1024 * 1024
+const retainedIdleIpcLogFiles = 3
 
 function executorLocalTimestamp(text) {
   const parts = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(text)
@@ -549,100 +550,106 @@ function loggedIpcFields(fields) {
   const field = /([a-z_]+)=("(?:\\.|[^"\\])*"|[^\s"]+)(?: |$)/y
   let method = 'other'
   let foundMethod = false
-  let requestId = null
-  let foundRequestId = false
-  let duplicateRequestId = false
   while (field.lastIndex < fields.length) {
     const match = field.exec(fields)
-    if (!match) return { method: 'other', requestIdHash: null }
+    if (!match) return { method: 'other', complete: false }
     const value = match[2]
     if (match[1] === 'method') {
-      if (foundMethod) return { method: 'other', requestIdHash: null }
+      if (foundMethod) return { method: 'other', complete: false }
       foundMethod = true
       const name = value.startsWith('"') ? value.slice(1, -1) : value
       method = idleIpcMethods.has(name) ? name : 'other'
-    } else if (match[1] === 'request_id') {
-      duplicateRequestId ||= foundRequestId
-      foundRequestId = true
-      requestId = value.startsWith('"') ? value.slice(1, -1) : value
     }
   }
+  return { method, complete: foundMethod }
+}
+
+function supervisorLogChunk(line) {
+  const match = /^(\S+) \[(stdout|stderr|supervisor)\] (.*)$/.exec(line)
+  if (!match) return null
+  const parsed = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(match[1])
+    ? Date.parse(match[1])
+    : NaN
+  const atUnixMs =
+    Number.isFinite(parsed) && new Date(parsed).toISOString() === match[1] ? parsed : NaN
+  return { atUnixMs, source: match[2], content: match[3] }
+}
+
+function ipcLogRecord(line, directChunk, inheritedChunk) {
+  const match = /^(\S+(?: \S+)?) app IPC request (started|finished)(?: (.*))?$/.exec(
+    directChunk?.content ?? line
+  )
+  if (!match) return null
+  const chunk = directChunk ?? inheritedChunk
+  const atUnixMs = chunk ? chunk.atUnixMs : executorLocalTimestamp(match[1])
   return {
-    method,
-    requestIdHash:
-      requestId && !duplicateRequestId
-        ? createHash('sha256').update(requestId).digest('hex')
-        : null,
+    ...loggedIpcFields(match[3] ?? ''),
+    atUnixMs,
+    resolutionMs: chunk ? 1 : 1000,
+    phase: match[2],
+    timestampSource: directChunk ? 'wrapped' : inheritedChunk ? 'inheritedChunk' : 'native',
   }
 }
 
-/** Count starts and finishes independently; a completion can belong to an earlier window. */
-export function summarizeIdleIpcMethods(log, { startAtUnixMs, endAtUnixMs }, logTruncated = false) {
+/** Count recognized records independently; chunk framing cannot prove that none were split. */
+export function summarizeIdleIpcMethods(
+  log,
+  { startAtUnixMs, endAtUnixMs },
+  logTruncated = false,
+  { supervisorChunks = false } = {}
+) {
   const started = new Map()
   const finished = new Map()
-  const pairedFormats = new Map()
+  const uncertainStarted = new Map()
+  const uncertainFinished = new Map()
   const coverage = {
     requestLines: 0,
     parseableRequestLines: 0,
     unparseableRequestLines: 0,
     wrappedRequestLines: 0,
+    inheritedChunkRequestLines: 0,
     nativeRequestLines: 0,
-    unpairableRequestLines: 0,
-    deduplicatedFormatLines: 0,
+    incompleteRequestLines: 0,
     timestampResolutionMs: 1000,
     timezone: 'local',
   }
+  let currentChunk = null
   for (const line of log.split('\n')) {
-    const wrapper = /^(\S+) \[(?:stdout|stderr)\] (.*)$/.exec(line)
-    const match = /^(\S+(?: \S+)?) app IPC request (started|finished)(?: (.*))?$/.exec(
-      wrapper?.[2] ?? line
+    const directChunk = supervisorLogChunk(line)
+    if (directChunk) currentChunk = directChunk
+    const inheritedChunk =
+      supervisorChunks && currentChunk?.source !== 'supervisor' ? currentChunk : null
+    const record = ipcLogRecord(
+      line,
+      directChunk,
+      !directChunk && inheritedChunk ? inheritedChunk : null
     )
-    if (!match) continue
+    if (!record) continue
     coverage.requestLines++
-    const atUnixMs = wrapper
-      ? /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(wrapper[1])
-        ? Date.parse(wrapper[1])
-        : NaN
-      : executorLocalTimestamp(match[1])
+    const { atUnixMs, resolutionMs, phase, method } = record
     if (atUnixMs === null || !Number.isFinite(atUnixMs)) {
       coverage.unparseableRequestLines++
       continue
     }
     coverage.parseableRequestLines++
-    if (wrapper) coverage.wrappedRequestLines++
-    else coverage.nativeRequestLines++
-    const inWindow = atUnixMs >= startAtUnixMs && atUnixMs <= endAtUnixMs
-    const { method, requestIdHash } = loggedIpcFields(match[3] ?? '')
-    const phase = match[2]
-    if (!requestIdHash || executorLocalTimestamp(match[1]) === null) {
-      coverage.unpairableRequestLines++
-      const counts = phase === 'started' ? started : finished
-      if (inWindow) counts.set(method, (counts.get(method) ?? 0) + 1)
+    coverage[`${record.timestampSource}RequestLines`]++
+    if (!record.complete) {
+      coverage.incompleteRequestLines++
       continue
     }
-    const key = `${phase}\0${match[1]}\0${method}\0${requestIdHash}`
-    let group = pairedFormats.get(key)
-    if (!group) {
-      group = { phase, method, wrapped: 0, native: 0, wrappedInWindow: 0, nativeInWindow: 0 }
-      pairedFormats.set(key, group)
-    }
-    if (wrapper) {
-      group.wrapped++
-      group.wrappedInWindow += Number(inWindow)
-    } else {
-      group.native++
-      group.nativeInWindow += Number(inWindow)
-    }
+    const lastPossibleAtUnixMs = atUnixMs + resolutionMs - 1
+    if (lastPossibleAtUnixMs < startAtUnixMs || atUnixMs > endAtUnixMs) continue
+    const withinWindow = atUnixMs >= startAtUnixMs && lastPossibleAtUnixMs <= endAtUnixMs
+    const counts = withinWindow
+      ? phase === 'started'
+        ? started
+        : finished
+      : phase === 'started'
+        ? uncertainStarted
+        : uncertainFinished
+    counts.set(method, (counts.get(method) ?? 0) + 1)
   }
-  for (const group of pairedFormats.values()) {
-    const duplicates = Math.min(group.native, group.wrapped)
-    coverage.deduplicatedFormatLines += duplicates
-    // Prefer precise wrapper timestamps while retaining repeated executions in either format.
-    const count = group.wrappedInWindow + Math.max(0, group.nativeInWindow - duplicates)
-    const counts = group.phase === 'started' ? started : finished
-    if (count) counts.set(group.method, (counts.get(group.method) ?? 0) + count)
-  }
-  if (coverage.wrappedRequestLines) {
+  if (coverage.wrappedRequestLines || coverage.inheritedChunkRequestLines) {
     coverage.timestampResolutionMs = coverage.nativeRequestLines ? 1000 : 1
     coverage.timezone = coverage.nativeRequestLines ? 'mixed' : 'UTC'
   }
@@ -651,19 +658,55 @@ export function summarizeIdleIpcMethods(log, { startAtUnixMs, endAtUnixMs }, log
     endAtUnixMs,
     startedByMethod: Object.fromEntries(started),
     finishedByMethod: Object.fromEntries(finished),
+    boundaryUncertainStartedByMethod: Object.fromEntries(uncertainStarted),
+    boundaryUncertainFinishedByMethod: Object.fromEntries(uncertainFinished),
     unknownMethodStarted: started.get('other') ?? 0,
     unknownMethodFinished: finished.get('other') ?? 0,
     logTruncated,
+    recordCoverage: {
+      framing: supervisorChunks ? 'supervisor-chunks' : 'unverified-lines',
+      framingGuaranteed: false,
+      countsAreLowerBounds: true,
+      wrapperTimestampMeaning: 'chunk-arrival',
+    },
     parseableTimestampCoverage: coverage,
   }
 }
 
-export async function readIdleIpcMethods(path, window) {
+function ipcLogTimeBounds(log) {
+  let firstAtUnixMs = Infinity
+  let lastAtUnixMs = -Infinity
+  let firstNativeAtUnixMs = Infinity
+  let lastNativeAtUnixMs = -Infinity
+  let wrapped = false
+  for (const line of log.split('\n')) {
+    const chunk = supervisorLogChunk(line)
+    if (chunk) {
+      wrapped = true
+      if (!Number.isFinite(chunk.atUnixMs)) continue
+      firstAtUnixMs = Math.min(firstAtUnixMs, chunk.atUnixMs)
+      lastAtUnixMs = Math.max(lastAtUnixMs, chunk.atUnixMs)
+    } else {
+      const atUnixMs = executorLocalTimestamp(line.slice(0, 19))
+      if (atUnixMs === null) continue
+      firstNativeAtUnixMs = Math.min(firstNativeAtUnixMs, atUnixMs + 999)
+      lastNativeAtUnixMs = Math.max(lastNativeAtUnixMs, atUnixMs)
+    }
+  }
+  return wrapped
+    ? { firstAtUnixMs, lastAtUnixMs }
+    : { firstAtUnixMs: firstNativeAtUnixMs, lastAtUnixMs: lastNativeAtUnixMs }
+}
+
+async function readIdleIpcLogSegment(path, byteBudget, seen) {
   let file
   try {
     file = await open(path, 'r')
-    const { size } = await file.stat()
-    const bytes = Buffer.alloc(Math.min(size, maximumIdleIpcLogBytes))
+    const before = await file.stat()
+    const identity = `${before.dev}:${before.ino}`
+    if (seen.has(identity)) return { duplicate: true }
+    const { size } = before
+    const bytes = Buffer.alloc(Math.min(size, byteBudget))
     const offset = Math.max(0, size - bytes.length)
     const { bytesRead } = await file.read(bytes, 0, bytes.length, offset)
     let log = bytes.subarray(0, bytesRead).toString('utf8')
@@ -673,14 +716,80 @@ export async function readIdleIpcMethods(path, window) {
     }
     const partialLine = log.length > 0 && !log.endsWith('\n')
     if (partialLine) log = log.slice(0, log.lastIndexOf('\n') + 1)
-    return summarizeIdleIpcMethods(
+    const after = await lstat(path).catch(() => null)
+    return {
       log,
-      window,
-      offset > 0 || bytesRead < bytes.length || partialLine
-    )
-  } catch {
-    return { ...summarizeIdleIpcMethods('', window), unavailable: true }
+      identity,
+      size,
+      bytesRead,
+      truncated: offset > 0 || bytesRead < bytes.length || partialLine,
+      changed: !after || before.ino !== after.ino || before.size !== after.size,
+      bounds: ipcLogTimeBounds(log),
+    }
   } finally {
     await file?.close()
+  }
+}
+
+export async function readIdleIpcMethods(path, window) {
+  const segments = []
+  const selected = []
+  const seen = new Set()
+  const changed = new Set()
+  const coverage = {
+    complete: false,
+    windowStartCovered: false,
+    windowEndCovered: false,
+    segmentsRead: 0,
+    missingSegments: [],
+    changedSegments: [],
+    bytesRead: 0,
+    byteBudget: maximumIdleIpcLogBytes,
+  }
+  let truncated = false
+  for (let index = 0; index <= retainedIdleIpcLogFiles; index++) {
+    const remaining = maximumIdleIpcLogBytes - coverage.bytesRead
+    if (!remaining) break
+    const segmentPath = index ? `${path}.${index}` : path
+    const segment = await readIdleIpcLogSegment(segmentPath, remaining, seen).catch(() => null)
+    if (!segment) {
+      coverage.missingSegments.push(index)
+      continue
+    }
+    if (segment.duplicate) {
+      changed.add(index)
+      continue
+    }
+    seen.add(segment.identity)
+    selected.push({ path: segmentPath, index, identity: segment.identity, size: segment.size })
+    segments.unshift(segment.log)
+    coverage.segmentsRead++
+    coverage.bytesRead += segment.bytesRead
+    truncated ||= segment.truncated
+    if (segment.changed) changed.add(index)
+    coverage.windowStartCovered ||= segment.bounds.firstAtUnixMs <= window.startAtUnixMs
+    coverage.windowEndCovered ||= segment.bounds.lastAtUnixMs >= window.endAtUnixMs
+    if (coverage.windowStartCovered && coverage.windowEndCovered) break
+  }
+  const finalStats = await Promise.all(
+    selected.map(segment => lstat(segment.path).catch(() => null))
+  )
+  for (let index = 0; index < selected.length; index++) {
+    const before = selected[index]
+    const after = finalStats[index]
+    if (!after || before.identity !== `${after.dev}:${after.ino}` || before.size !== after.size)
+      changed.add(before.index)
+  }
+  coverage.changedSegments = [...changed].sort((left, right) => left - right)
+  coverage.complete =
+    coverage.windowStartCovered &&
+    coverage.windowEndCovered &&
+    !truncated &&
+    !coverage.missingSegments.length &&
+    !coverage.changedSegments.length
+  return {
+    ...summarizeIdleIpcMethods(segments.join('\n'), window, truncated, { supervisorChunks: true }),
+    logCoverage: coverage,
+    ...(coverage.segmentsRead ? {} : { unavailable: true }),
   }
 }

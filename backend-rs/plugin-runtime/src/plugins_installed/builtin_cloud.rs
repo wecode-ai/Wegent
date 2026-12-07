@@ -25,6 +25,9 @@ use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 const OFFICIAL_CATALOG: &str = "wework-official";
 
+mod legacy;
+pub(super) use legacy::manual_installations_on as legacy_manual_installations_on;
+
 /// The desktop package manifest is the sole registry of default bundled names.
 pub fn builtin_plugin_names() -> &'static BTreeSet<String> {
     static NAMES: OnceLock<BTreeSet<String>> = OnceLock::new();
@@ -135,8 +138,18 @@ async fn owned_cloud_record<Q: MysqlQuery>(
     device_id: &str,
     record_id: i64,
 ) -> MysqlResult<bool> {
+    read_cloud_record(query, user_id, device_id, record_id, false).await
+}
+
+async fn read_cloud_record<Q: MysqlQuery>(
+    query: &mut Q,
+    user_id: i64,
+    device_id: &str,
+    record_id: i64,
+    lock: bool,
+) -> MysqlResult<bool> {
     let row: Option<crate::device_identity::DeviceKindRow> = query.fetch_optional(
-        "SELECT id AS kinds_id,name AS kinds_name,json AS kinds_json FROM kinds WHERE id=? AND user_id=? AND kind='Device' AND namespace='default' AND is_active=true",
+        format!("SELECT id AS kinds_id,name AS kinds_name,json AS kinds_json FROM kinds WHERE id=? AND user_id=? AND kind='Device' AND namespace='default' AND is_active=true{}",if lock { " FOR UPDATE" } else { "" }),
         (record_id,user_id),
     ).await?;
     Ok(row.is_some_and(|row| {
@@ -199,23 +212,22 @@ async fn load_snapshot<Q: MysqlQuery>(query: &mut Q, user_id: i64) -> MysqlResul
         .into_iter()
         .map(|release| (release.id, release))
         .collect();
+    let history_names = legacy::installation_names();
+    let catalog_names = legacy::catalog_names();
+    let history_marks = vec!["?"; history_names.len()].join(",");
+    let catalog_marks = vec!["?"; catalog_names.len()].join(",");
     let args = std::iter::once(Int(user_id))
-        .chain(
-            names
-                .iter()
-                .map(|name| Str(super::auto_update::kind_name(OFFICIAL_CATALOG, name))),
-        )
+        .chain(history_names.into_iter().map(Str))
+        .chain(catalog_names.into_iter().map(Str))
         .collect::<Vec<_>>();
     let rows: Vec<InstalledKindRow> = query.fetch_all(format!(
-        "SELECT {KIND_COLUMNS} FROM kinds WHERE user_id=? AND kind='InstalledPlugin' AND namespace='default' AND name IN ({marks})"
+        "SELECT {KIND_COLUMNS} FROM kinds WHERE namespace='default' AND ((user_id=? AND kind='InstalledPlugin' AND name IN ({history_marks})) OR (user_id=0 AND kind='PluginMarketplaceItem' AND name IN ({catalog_marks})))"
     ), args).await?;
+    let installations = legacy::installations(&plugins, rows);
     Ok(Snapshot {
         plugins,
         releases,
-        installations: rows
-            .into_iter()
-            .map(|row| (row.name.clone(), row))
-            .collect(),
+        installations,
     })
 }
 
@@ -256,9 +268,10 @@ fn plan(snapshot: &Snapshot) -> MysqlResult<(Vec<Mutation>, ReconcileResponse)> 
         else {
             continue;
         };
-        let name = super::auto_update::kind_name(OFFICIAL_CATALOG, &plugin.slug);
-        let current = snapshot.installations.get(&name);
+        let canonical = super::auto_update::kind_name(OFFICIAL_CATALOG, &plugin.slug);
+        let current = snapshot.installations.get(&canonical);
         let old = current.map(|row| row.json.0.to_value());
+        let name = current.map(|row| row.name.clone()).unwrap_or(canonical);
         if current.is_some_and(|row| !row.is_active)
             || old
                 .as_ref()
@@ -266,6 +279,9 @@ fn plan(snapshot: &Snapshot) -> MysqlResult<(Vec<Mutation>, ReconcileResponse)> 
         {
             continue;
         }
+        let recover_failed = old
+            .as_ref()
+            .is_some_and(|doc| doc["spec"]["installState"] == "failed");
         if let Some(doc) = &old {
             // Do not take over a conflicting installation, or replace a manually selected release.
             if doc["spec"]["pluginId"].as_i64() != Some(plugin.id) {
@@ -273,6 +289,7 @@ fn plan(snapshot: &Snapshot) -> MysqlResult<(Vec<Mutation>, ReconcileResponse)> 
             }
             if (!automatic_release(doc) || doc["spec"]["releaseId"] == release.id)
                 && doc["spec"]["sourcePayload"]["builtinCloud"] == true
+                && !recover_failed
             {
                 continue;
             }
@@ -287,6 +304,11 @@ fn plan(snapshot: &Snapshot) -> MysqlResult<(Vec<Mutation>, ReconcileResponse)> 
                 .expect("an existing installation only needs its server marker")
         };
         document["spec"]["sourcePayload"]["builtinCloud"] = json!(true);
+        document["metadata"]["name"] = json!(name);
+        if recover_failed {
+            document["spec"]["installState"] = json!("installed");
+            document["status"]["state"] = json!("PendingSync");
+        }
         let revision = old
             .as_ref()
             .map(business_revision)
@@ -370,7 +392,8 @@ async fn reconcile<M: Mysql, R: brz_redis::Redis>(
                 let result = async {
                     lease.verify_owned().await?;
                     let mut query = &mut *tx;
-                    if !owned_cloud_record(&mut query, user_id, device_id, device_record_id).await?
+                    if !read_cloud_record(&mut query, user_id, device_id, device_record_id, true)
+                        .await?
                     {
                         return Err(coordination_error("BUILTIN_CLOUD_DEVICE_REQUIRED"));
                     }

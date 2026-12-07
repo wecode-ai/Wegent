@@ -7,9 +7,11 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { until } from '../e2e/desktop/modules/plugin-regression-fixture.mjs'
 import {
   assertReconcileSchedule,
+  bindReconcileRuntime,
   reconcilePeriodMs,
   settleReconcileBaselines,
   settleRetainedPluginBaseline,
+  waitForReconcileSchedule,
 } from '../e2e/desktop/modules/plugin-reconcile-schedule.mjs'
 import {
   assertBuiltinLifecycleSnapshot,
@@ -88,6 +90,7 @@ function timerFixture(periodMs = 90_000, start = 0) {
       period_ms: periodMs,
       outcome,
       worker_id: workerId,
+      admission_at_ms: at,
       admission_elapsed_ms: at - start,
       due_elapsed_ms: prior?.next_due_elapsed_ms ?? schedule.next_due_elapsed_ms,
       next_due_ms: at + periodMs,
@@ -185,7 +188,11 @@ test.each([
     statusCode: 200,
   }
   const request = { trigger: 'registration', at: 131, completedAt: 150, statusCode: 200 }
-  const observation = { writes: [builtin], reconciliations: [request] }
+  const observation = {
+    registrations: [registration],
+    writes: [builtin],
+    reconciliations: [request],
+  }
   expect(completedBuiltinRegistration(observation, registration, 90_000)).toEqual({
     registration,
     builtin,
@@ -213,6 +220,69 @@ test('uses actual Runtime ticks despite variable HTTP arrival latency', () => {
     second.elapsed_ms = elapsed
     expect(() => assertReconcileSchedule(target, request)).toThrow('observed due time')
   }
+})
+
+test('does not credit a later admitted tick when the first eligible tick skipped reconciliation', () => {
+  const target = timerFixture()
+  target.recoveryStartedAt = 60_000
+  target.worker('first', 90_000, 91_000)
+  target.tick(1, 90_000, 'admitted', 'first')
+  target.worker('second', 180_000)
+  target.tick(2, 180_000, 'admitted', 'second')
+  expect(() => assertReconcileSchedule(target, target.request('second', 180_010))).toThrow(
+    'first admitted'
+  )
+})
+
+test('does not substitute a reconnect for the first successful builtin registration', () => {
+  const registration = { at: 100, acknowledgedAt: 120 }
+  const next = { at: 200, acknowledgedAt: 220 }
+  const observation = {
+    registrations: [registration, next],
+    writes: [
+      {
+        path: '/api/plugins/builtin/reconcile',
+        trigger: 'registration',
+        at: 221,
+        completedAt: 230,
+        statusCode: 200,
+      },
+    ],
+    reconciliations: [{ trigger: 'registration', at: 231, completedAt: 250, statusCode: 200 }],
+  }
+  expect(completedBuiltinRegistration(observation, registration, 90_000)).toBeNull()
+  observation.reconciliations.unshift({
+    trigger: 'registration',
+    at: 151,
+    completedAt: 201,
+    statusCode: 200,
+  })
+  observation.writes.unshift({ ...observation.writes[0], at: 121, completedAt: 130 })
+  expect(() => completedBuiltinRegistration(observation, registration, 90_000)).toThrow(
+    'another registration'
+  )
+})
+
+test('rejects a reconnect between registration selection and Runtime schedule binding', async () => {
+  const selected = { acknowledgedAt: 120, runtimeInstanceId: 'runtime' }
+  const target = timerFixture()
+  target.observation = { registrations: [selected, { acknowledgedAt: 220 }] }
+  target.baseline.registrationCount = 1
+  await expect(bindReconcileRuntime(target, selected, 1_000)).rejects.toThrow(
+    'replaced the selected registration'
+  )
+})
+
+test('ignores later healthy timer admissions when validating the captured first repair', () => {
+  const target = timerFixture()
+  target.recoveryStartedAt = 60_000
+  target.worker('first', 90_000, 91_000)
+  target.tick(1, 90_000, 'admitted', 'first')
+  target.worker('healthy', 180_000)
+  target.tick(2, 180_000, 'admitted', 'healthy')
+  expect(assertReconcileSchedule(target, target.request('first', 90_010))).toMatchObject({
+    ticks: 1,
+  })
 })
 
 test.each([

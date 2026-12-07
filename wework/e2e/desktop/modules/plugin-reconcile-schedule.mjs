@@ -29,6 +29,11 @@ export async function bindReconcileRuntime(target, registration, timeoutMs) {
   const schedule = await until(
     async () => {
       await target.runtime.refresh()
+      assert.equal(
+        target.observation.registrations.length,
+        target.baseline.registrationCount,
+        'A reconnect replaced the selected registration before binding its Runtime schedule'
+      )
       return target.runtime.forRegistration(registration)
     },
     Boolean,
@@ -155,7 +160,11 @@ export function assertReconcileSchedule(target, request) {
   )
   assert.ok(admitted, 'Recovery HTTP request has no matching admitted Runtime timer tick')
   const workers = [...target.runtime.workers.values()]
-    .filter(worker => worker.admitted?.connection_id === schedule.connection_id)
+    .filter(
+      worker =>
+        worker.admitted?.connection_id === schedule.connection_id &&
+        worker.admitted.elapsed_ms <= admitted.admission_elapsed_ms
+    )
     .sort((left, right) => left.admitted.elapsed_ms - right.admitted.elapsed_ms)
   const automatic = new Set(
     [...target.runtime.sequences.values()]
@@ -166,11 +175,13 @@ export function assertReconcileSchedule(target, request) {
       )
       .map(value => value.started.worker_id)
   )
-  for (let position = 1; position < workers.length; position += 1)
+  for (let position = 1; position < workers.length; position += 1) {
+    assert.ok(workers[position - 1].released, 'Runtime admission guard release evidence is missing')
     assert.ok(
-      workers[position - 1].released?.elapsed_ms <= workers[position].admitted.elapsed_ms,
+      workers[position - 1].released.elapsed_ms <= workers[position].admitted.elapsed_ms,
       'Runtime reconciliation admission guards overlapped'
     )
+  }
   let index = -1
   let due = schedule.next_due_elapsed_ms
   for (let number = 1; number <= admitted.tick; number += 1) {
@@ -206,13 +217,76 @@ export function assertReconcileSchedule(target, request) {
     } else {
       assert.equal(tick.outcome, 'admitted', 'The Runtime became ineligible instead of reconciling')
       assert.equal(tick.worker_id, worker?.admitted.worker_id)
+      if (tick.admission_at_ms >= target.recoveryStartedAt)
+        assert.equal(
+          tick.worker_id,
+          admitted.worker_id,
+          'Recovery did not come from the first admitted Runtime tick after the lost change'
+        )
     }
   }
+  if (target.recoveryStartedAt !== undefined)
+    assert.ok(
+      admitted.admission_at_ms >= target.recoveryStartedAt,
+      'Recovery used a Runtime tick admitted before the lost change'
+    )
   return {
     ticks: admitted.tick,
     elapsedMs: admitted.elapsed_ms - schedule.elapsed_ms,
     admission: admitted,
   }
+}
+
+// HTTP, manifest publication and diagnostic log writes are independently
+// observed. Await missing records, then compare their actual recorded times.
+export async function waitForReconcileSchedule(target, readRequest, deadline) {
+  let missing = 'periodic HTTP request'
+  const request = await until(
+    async () => {
+      const request = readRequest()
+      await target.runtime.refresh()
+      const phase = target.runtime.phases.get(request?.requestIdFingerprint)
+      const sequence = target.runtime.sequences.get(phase?.started.sequence_id)
+      const schedule = scheduleFor(target)
+      const tick = [...schedule.ticks.values()].find(
+        value => value.worker_id && value.worker_id === sequence?.started.worker_id
+      )
+      missing = !request
+        ? 'periodic HTTP request'
+        : !phase
+          ? 'matching Runtime account phase'
+          : !sequence
+            ? 'matching Runtime sequence'
+            : !tick
+              ? 'matching admitted Runtime timer tick'
+              : null
+      if (missing) return null
+      const workers = [...target.runtime.workers.values()].filter(
+        worker =>
+          worker.admitted?.connection_id === schedule.connection_id &&
+          worker.admitted.elapsed_ms <= tick.admission_elapsed_ms
+      )
+      if (
+        workers.some(worker => worker.admitted.worker_id !== tick.worker_id && !worker.released)
+      ) {
+        missing = 'earlier Runtime admission guard release'
+        return null
+      }
+      if (!request.completedAt) {
+        missing = 'matching periodic HTTP response completion'
+        return null
+      }
+      return request
+    },
+    Boolean,
+    `${target.kind} recovery did not publish its matching Runtime diagnostics before the recovery deadline`,
+    Math.max(1, deadline - Date.now())
+  ).catch(error => {
+    throw new Error(`${error.message}; missing ${missing}`, { cause: error })
+  })
+  assert.ok(Date.now() <= deadline, 'Matching Runtime recovery evidence exceeded its deadline')
+  assert.equal(request.statusCode, 200, 'The first periodic account reconciliation failed')
+  return { request, ...assertReconcileSchedule(target, request) }
 }
 
 // A complete reconciliation advances ordering metadata for all managed plugins.

@@ -25,15 +25,22 @@ export function builtinRegistrationDeadline(registration, windowMs) {
 
 export function completedBuiltinRegistration(observation, registration, windowMs) {
   const deadline = builtinRegistrationDeadline(registration, windowMs)
+  const index = observation.registrations.indexOf(registration)
+  assert.ok(index >= 0, 'Builtin delivery has no selected observed registration')
+  const epochEnd = observation.registrations[index + 1]?.at ?? Infinity
   const request = observation.reconciliations.find(
-    value => value.trigger === 'registration' && value.at >= registration.acknowledgedAt
+    value =>
+      value.trigger === 'registration' &&
+      value.at >= registration.acknowledgedAt &&
+      value.at < epochEnd
   )
   if (!request?.completedAt) return null
   const builtin = observation.writes.find(
     value =>
       value.path === '/api/plugins/builtin/reconcile' &&
       value.trigger === 'registration' &&
-      value.at >= registration.acknowledgedAt
+      value.at >= registration.acknowledgedAt &&
+      value.at < epochEnd
   )
   assert.equal(builtin?.statusCode, 200, 'Automatic builtin registration reconciliation failed')
   assert.ok(
@@ -41,6 +48,7 @@ export function completedBuiltinRegistration(observation, registration, windowMs
     'Account sync preceded committed builtin desired state'
   )
   assert.equal(request.statusCode, 200, 'Automatic registration package sync failed')
+  assert.ok(request.completedAt < epochEnd, 'Builtin delivery crossed into another registration')
   assert.ok(request.completedAt < deadline, 'Builtin registration waited for a periodic timer')
   return { registration, builtin, request, deadline }
 }

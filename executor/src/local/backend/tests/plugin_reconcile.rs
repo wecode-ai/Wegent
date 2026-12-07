@@ -290,8 +290,16 @@ async fn registration_starts_bounded_builtin_reconcile_without_waiting_for_http(
 async fn reconnect_cancels_the_previous_plugin_sequence_before_registration() {
     use axum::{extract::Query, http::StatusCode, routing::post, Json};
 
+    struct HandlerCompleted(Arc<Notify>);
+    impl Drop for HandlerCompleted {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+
     for notify_close in [true, false] {
         let release = Arc::new(Notify::new());
+        let held_handler_completed = Arc::new(Notify::new());
         let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
         let builtin_requests = requests.clone();
         let app = Router::new()
@@ -299,10 +307,17 @@ async fn reconnect_cancels_the_previous_plugin_sequence_before_registration() {
                 "/api/plugins/builtin/reconcile",
                 post({
                     let release = release.clone();
+                    let held_handler_completed = held_handler_completed.clone();
                     move |Json(body): Json<Value>| {
-                        let (requests, release) = (builtin_requests.clone(), release.clone());
+                        let (requests, release, held_handler_completed) = (
+                            builtin_requests.clone(),
+                            release.clone(),
+                            held_handler_completed.clone(),
+                        );
                         async move {
                             let id = body["deviceRecordId"].as_i64().unwrap();
+                            let _completed = (id == 41)
+                                .then(|| HandlerCompleted(held_handler_completed.clone()));
                             requests.send(("builtin", id)).unwrap();
                             if id == 41 {
                                 release.notified().await;
@@ -386,6 +401,15 @@ async fn reconnect_cancels_the_previous_plugin_sequence_before_registration() {
             "old account synchronization must never start"
         );
         release.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), held_handler_completed.notified())
+            .await
+            .expect("the released old builtin handler must finish before observing stale work");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), received.recv())
+                .await
+                .is_err(),
+            "old account synchronization must not start after its builtin response releases"
+        );
         server.abort();
     }
 }

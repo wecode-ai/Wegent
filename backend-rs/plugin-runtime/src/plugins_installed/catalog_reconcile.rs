@@ -544,6 +544,8 @@ where
     if rows.is_empty() {
         return Ok(0);
     }
+    let retained_legacy =
+        super::builtin_cloud::legacy_manual_installations_on(mysql, &rows).await?;
     let mut changed = 0usize;
 
     // Group marketplace installs by their catalog identity, preserving the
@@ -553,6 +555,9 @@ where
     let mut matched_local: Option<PluginRow> = None;
     let mut by_key: Vec<((String, String), Vec<usize>)> = Vec::new();
     for (index, row) in rows.iter().enumerate() {
+        if retained_legacy.contains(&row.id) {
+            continue;
+        }
         let json = row.json.0.to_value();
         if source_type(&json) != Some("marketplace") {
             continue;

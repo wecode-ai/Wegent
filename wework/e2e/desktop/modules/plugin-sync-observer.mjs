@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { isDeepStrictEqual } from 'node:util'
 import { requestIdHash } from './plugin-reconcile-runtime-observer.mjs'
+import { until } from './plugin-regression-fixture.mjs'
 
 // A complete snapshot can begin before baseline capture and finish afterwards.
 // Tie ordering changes to the exact observed generation, never a polling timestamp.
@@ -45,6 +46,34 @@ export function assertRetainedPluginUnchanged(current, baseline, observation, de
       : current,
     baseline,
     'The lost change or reconciliation altered an unrelated plugin runtime'
+  )
+}
+
+export async function waitForRetainedPluginUnchanged(
+  readCurrent,
+  baseline,
+  observation,
+  deviceId,
+  timeoutMs = 10_000
+) {
+  return until(
+    async () => {
+      const current = await readCurrent()
+      const sync = observedRetainedPluginSync(observation, current, baseline, deviceId)
+      if (current?.plugin_sync_generation > baseline.plugin_sync_generation) {
+        assert.deepEqual(
+          { ...current, plugin_sync_generation: baseline.plugin_sync_generation },
+          baseline,
+          'The lost change or reconciliation altered an unrelated plugin runtime'
+        )
+        if (!sync?.acknowledgement) return null
+      }
+      assertRetainedPluginUnchanged(current, baseline, observation, deviceId)
+      return current
+    },
+    Boolean,
+    'The retained plugin generation advanced without its exact successful complete-sync ACK',
+    timeoutMs
   )
 }
 

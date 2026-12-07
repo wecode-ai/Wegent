@@ -105,23 +105,6 @@ impl DeviceIdentitySnapshot {
                 name: row.name,
                 json: row.json,
             };
-            let is_cloud = matches!(
-                device.json["spec"]["deviceType"].as_str(),
-                Some("cloud" | "remote")
-            );
-            snapshot
-                .canonical_ids
-                .insert((row.user_id, canonical_device_id(&device)));
-            let targets = std::iter::once(canonical_device_id(&device)).chain(
-                super::identity_from_device(&device).map(|identity| identity.runtime_device_id),
-            );
-            for target in targets {
-                snapshot
-                    .cloud_targets
-                    .entry((row.user_id, target))
-                    .and_modify(|existing| *existing &= is_cloud)
-                    .or_insert(is_cloud);
-            }
             snapshot
                 .devices_by_user
                 .entry(row.user_id)
@@ -145,15 +128,15 @@ impl DeviceIdentitySnapshot {
             for device in devices {
                 let canonical = canonical_device_id(device);
                 let app = is_app_device(device);
+                let cloud = matches!(
+                    device.json["spec"]["deviceType"].as_str(),
+                    Some("cloud" | "remote")
+                );
                 self.canonical_ids.insert((*owner, canonical.clone()));
                 self.cloud_targets
                     .entry((*owner, canonical.clone()))
-                    .or_insert_with(|| {
-                        matches!(
-                            device.json["spec"]["deviceType"].as_str(),
-                            Some("cloud" | "remote")
-                        )
-                    });
+                    .and_modify(|existing| *existing &= cloud)
+                    .or_insert(cloud);
                 let mut device_aliases = device_identity_ids(device);
                 device_aliases.sort_unstable();
                 device_aliases.dedup();
