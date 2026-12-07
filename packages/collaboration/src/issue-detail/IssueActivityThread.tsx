@@ -5,7 +5,8 @@ import {
 } from "../controls/Collapsible";
 import type { HTMLAttributes, ReactNode } from "react";
 import type { ProjectChatMessage } from "@wegent/chat-core";
-import { IssueActivityCard } from "./IssueActivityPresentation";
+import { formatIssueTimestamp } from "./issueTimestamp";
+import { IssueActivityAvatar, IssueActivityCard } from "./IssueActivityPresentation";
 
 export interface IssueActivityThreadModel<T> {
   root: T;
@@ -146,6 +147,7 @@ export function IssueActivityThread({
   eventLabel,
   eventTestId,
   repliesTestId,
+  replyDisclosure,
   cardAttributes,
 }: {
   thread: IssueActivityThreadModel<ProjectChatMessage>;
@@ -156,10 +158,21 @@ export function IssueActivityThread({
   eventLabel?: string;
   eventTestId?: string;
   repliesTestId?: string;
+  replyDisclosure?: { label: string; reveal?: boolean };
   cardAttributes?: HTMLAttributes<HTMLElement> & { "data-testid"?: string };
 }) {
   const replies = thread.displayReplies ?? thread.replies;
   const rootId = thread.root.messageId;
+  const replyRows = replies.length > 0 ? (
+          <div
+            className="task-detail-comment-replies"
+            data-testid={
+              repliesTestId ?? `cloud-task-activity-replies-${rootId}`
+            }
+          >
+            {replies.map((reply) => renderMessage(reply, false))}
+          </div>
+        ) : null;
   return (
     <div
       className={
@@ -173,16 +186,28 @@ export function IssueActivityThread({
         {...cardAttributes}
       >
         {renderMessage(thread.root, true)}
-        {replies.length > 0 ? (
-          <div
-            className="task-detail-comment-replies"
-            data-testid={
-              repliesTestId ?? `cloud-task-activity-replies-${rootId}`
-            }
-          >
-            {replies.map((reply) => renderMessage(reply, false))}
-          </div>
-        ) : null}
+        {replyDisclosure && replies.length > 0 ? (
+          <details open={replyDisclosure.reveal || undefined} className="desktop-issue-reply-disclosure">
+            <summary data-testid={`issue-thread-show-replies-${rootId}`}>
+              <span className="desktop-issue-reply-avatars" aria-hidden="true">
+                {[...new Map(replies.slice(-4).map(reply => [
+                  reply.sender.type + ':' + reply.sender.id, reply.sender
+                ])).values()].map(sender => (
+                  <IssueActivityAvatar
+                    key={sender.type + ':' + sender.id}
+                    author={sender.name}
+                    agent={sender.type === 'agent'}
+                  />
+                ))}
+              </span>
+              <span>{replyDisclosure.label}</span>
+              <time dateTime={replies[replies.length - 1].createdAt}>
+                {formatIssueTimestamp(replies[replies.length - 1].createdAt)}
+              </time>
+            </summary>
+            {replyRows}
+          </details>
+        ) : replyRows}
         {composer}
       </IssueActivityCard>
       {events ? (

@@ -1,0 +1,246 @@
+.desktop-issue-properties {
+  display: contents;
+}
+
+.desktop-issue-primary-chips {
+  display: flex;
+  flex: 0 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.desktop-issue-primary-chips .task-detail-property-grid {
+  display: contents;
+}
+
+.desktop-issue-primary-chips .desktop-issue-property-chip {
+  display: inline-flex;
+  min-width: 0;
+  min-height: var(--issue-control-height);
+  max-width: min(230px, 100%);
+  align-items: center;
+  box-shadow: inset 0 0 0 1px var(--issue-line);
+  border-radius: 8px;
+  color: rgb(var(--color-text-primary));
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.desktop-issue-primary-chips .desktop-issue-property-chip:first-child {
+  order: -2;
+}
+
+.desktop-issue-primary-chips .desktop-issue-assignee {
+  order: -1;
+}
+
+.desktop-issue-property-chip dt {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.desktop-issue-property-chip dd,
+.desktop-issue-assignee-content {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  font-weight: 400;
+}
+
+.desktop-issue-primary-chips .desktop-issue-property-trigger {
+  display: inline-flex;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: var(--issue-control-height);
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+}
+
+.desktop-issue-property-chip:has(button:enabled:hover, input:enabled:hover) {
+  background: var(--issue-hover);
+}
+
+:where(html:not([data-input-modality='pointer'])) .desktop-issue-property-chip:has(:focus-visible) {
+  outline: 2px solid rgb(var(--color-focus) / 70%);
+  outline-offset: 2px;
+}
+
+.desktop-issue-primary-chips .desktop-issue-property-chip[data-empty] {
+  width: var(--issue-empty-chip-width, auto);
+  justify-content: var(--issue-empty-chip-align, flex-start);
+  box-shadow: none;
+  color: rgb(var(--color-text-secondary));
+}
+
+.desktop-issue-primary-chips
+  .desktop-issue-property-chip[data-empty]
+  .desktop-issue-property-trigger {
+  width: 100%;
+  justify-content: var(--issue-empty-chip-align, flex-start);
+  padding-inline: var(--issue-empty-chip-padding, 8px);
+}
+
+.desktop-issue-property-trigger > svg {
+  flex: none;
+  color: rgb(var(--color-text-secondary));
+}
+
+.desktop-issue-property-chip .desktop-issue-property-label {
+  min-width: 0;
+  overflow: hidden;
+  color: inherit;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desktop-issue-property-chip[data-empty] .desktop-issue-property-label {
+  display: var(--issue-empty-chip-label, inline);
+}
+
+.desktop-issue-assignee-content:has(+ :not(:empty)) .desktop-issue-property-trigger {
+  padding-inline-end: 6px;
+}
+
+.desktop-issue-property-chip [data-testid='issue-assignment-receipts'] {
+  padding-inline-end: 10px;
+  font-size: var(--text-xs);
+}
+
+.issue-assignment-receipt-badge,
+.desktop-issue-property-chip .issue-assignment-receipt-icon {
+  display: none;
+}
+
+.desktop-issue-property-chip .issue-assignment-receipt-badge,
+.desktop-issue-property-chip .desktop-issue-status-duration {
+  display: inline-block;
+  padding-inline: 4px;
+  border-radius: 4px;
+  background: var(--issue-subtle);
+  white-space: nowrap;
+}
+
+.desktop-issue-property-chip [data-testid='issue-assignment-receipts']:empty {
+  position: absolute;
+  padding: 0;
+}
+
+.desktop-issue-primary-chips .desktop-issue-tag-field {
+  position: relative;
+}
+
+.desktop-issue-tag-field .task-detail-tag-editor {
+  position: static;
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+
+.desktop-issue-tag-field .task-detail-tag-editor > [data-tag-edit-item] {
+  gap: 2px;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+}
+
+.desktop-issue-tag-field .task-detail-tag-editor > [data-tag-edit-item] > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desktop-issue-tag-field:not(:focus-within)
+  :is([data-tag-edit-item='overflow'], [data-tag-edit-item] button),
+.desktop-issue-tag-field:focus-within .desktop-issue-tag-overflow {
+  display: none;
+}
+
+.desktop-issue-tag-field:focus-within .task-detail-tag-editor {
+  flex-wrap: wrap;
+}
+
+.desktop-issue-tag-field .task-detail-tag-editor input {
+  field-sizing: content;
+  width: auto;
+  min-width: 0;
+  min-height: var(--issue-control-height);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font: inherit;
+}
+
+.desktop-issue-tag-field
+  .task-detail-tag-editor:not(:focus-within):has(> [data-tag-edit-item])
+  input {
+  width: 1ch;
+}
+
+.desktop-issue-property-chip[data-empty] .desktop-issue-tag-field:not(:focus-within) input {
+  position: var(--issue-empty-tag-position, static);
+  inset: 0;
+  width: var(--issue-empty-tag-input-width, auto);
+  cursor: var(--issue-empty-tag-cursor, text);
+  color: inherit;
+}
+
+.desktop-issue-property-chip[data-empty]
+  .desktop-issue-tag-field:not(:focus-within)
+  input::placeholder {
+  color: var(--issue-empty-tag-placeholder, currentColor);
+}
+
+.desktop-issue-tag-field:focus-within {
+  padding-inline: 8px;
+}
+
+.desktop-issue-property-chip[data-empty]:focus-within:has(.desktop-issue-tag-field) {
+  width: auto;
+}
+
+.desktop-issue-primary-chips[data-compact-empty] {
+  --issue-empty-chip-width: var(--issue-control-height);
+  --issue-empty-chip-align: center;
+  --issue-empty-chip-padding: 0;
+  --issue-empty-chip-label: none;
+  --issue-empty-tag-position: absolute;
+  --issue-empty-tag-input-width: 100%;
+  --issue-empty-tag-cursor: pointer;
+  --issue-empty-tag-placeholder: transparent;
+}
+
+@container desktop-issue (width <= 600px) {
+  .desktop-issue-primary-chips {
+    --issue-empty-chip-width: var(--issue-control-height);
+    --issue-empty-chip-align: center;
+    --issue-empty-chip-padding: 0;
+    --issue-empty-chip-label: none;
+    --issue-empty-tag-position: absolute;
+    --issue-empty-tag-input-width: 100%;
+    --issue-empty-tag-cursor: pointer;
+    --issue-empty-tag-placeholder: transparent;
+  }
+}
+
+@media (max-width: 767px) {
+  .desktop-issue-primary-chips {
+    --issue-control-height: 44px;
+  }
+}

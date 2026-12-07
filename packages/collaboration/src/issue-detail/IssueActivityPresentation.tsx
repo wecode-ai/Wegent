@@ -38,6 +38,18 @@ export function IssueActivityCard(props: HTMLAttributes<HTMLElement>) {
   return <article {...props} className="task-detail-comment-card" />
 }
 
+export function IssueHistoryTimestamp({ at, className }: { at: string; className?: string }) {
+  const timestamp = formatIssueTimestamp(at)
+  return (
+    <time dateTime={at} aria-label={timestamp} title={timestamp} className={className}>
+      <span className="issue-history-time-full">{timestamp}</span>
+      <span className="issue-history-date-short" aria-hidden="true">
+        {timestamp.split(' ')[0]}
+      </span>
+    </time>
+  )
+}
+
 export function IssueCreatedActivity({
   author,
   createdAt,
@@ -52,9 +64,7 @@ export function IssueCreatedActivity({
       <span className="task-detail-timeline-marker" aria-hidden="true" />
       <div className="task-detail-timeline-system-content text-xs text-text-primary">
         <span className="font-medium">{author}</span> {translate('activity.issue_created')}
-        <time dateTime={createdAt} className="ml-2 text-text-secondary">
-          {formatIssueTimestamp(createdAt)}
-        </time>
+        <IssueHistoryTimestamp at={createdAt} className="ml-2 text-text-secondary" />
       </div>
     </div>
   )

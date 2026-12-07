@@ -51,6 +51,11 @@ export function IssueActivityFeed({
   emptyDescription,
   error,
   tools,
+  history,
+  discussion = false,
+  discussionTotal = count,
+  discussionUnread = 0,
+  beforeComposer,
   composer,
   children,
 }: {
@@ -64,6 +69,11 @@ export function IssueActivityFeed({
   emptyDescription: string;
   error?: string | null;
   tools?: ReactNode;
+  history?: ReactNode;
+  discussion?: boolean;
+  discussionTotal?: number;
+  discussionUnread?: number;
+  beforeComposer?: ReactNode;
   composer: ReactNode;
   children: ReactNode;
 }) {
@@ -80,12 +90,14 @@ export function IssueActivityFeed({
         !compact && "pt-2",
       )}
     >
+      {beforeComposer}
       {composer}
     </footer>
   );
   return (
     <>
       <section
+        hidden={discussion && discussionTotal === 0 && !loading && !error}
         data-testid={testId}
         className={cn(
           rail && "flex h-full min-h-0 flex-col max-md:block",
@@ -115,16 +127,21 @@ export function IssueActivityFeed({
                 compact ? "text-base" : "text-sm",
               )}
             >
-              {t("activity.task_activity_title")}
+              {t(discussion ? "activity.issue_discussion" : "activity.task_activity_title")}
             </span>
           </span>
-          {compact && count > 0 ? (
+          {compact && (discussion ? discussionTotal : count) > 0 ? (
             <span className="text-sm text-text-secondary">
-              {t("activity.task_activity_count", undefined, { count })}
+              {t("activity.task_activity_count", undefined, { count: discussion ? discussionTotal : count })}
+            </span>
+          ) : null}
+          {discussion && discussionUnread > 0 ? (
+            <span className="shrink-0 text-xs text-focus">
+              {t("activity.issue_discussion_unread_count", undefined, { count: discussionUnread })}
             </span>
           ) : null}
           <span className="flex-1" />
-          {compact ? (
+          {compact && !discussion ? (
             <span className="task-detail-activity-order flex items-center gap-1 rounded-md px-2 py-1 text-xs text-text-secondary">
               <ArrowDownUp className="h-3.5 w-3.5" />
               {t("activity.task_activity_chronological")}
@@ -142,7 +159,20 @@ export function IssueActivityFeed({
           )}
         >
           {error ? <p role="alert">{error}</p> : null}
-          {loading ? (
+          {loading && discussion ? (
+            <div role="status" className="space-y-5">
+              <span className="sr-only">{t("activity.project_chat_loading")}</span>
+              {[0, 1].map(row => (
+                <div key={row} className="flex items-start gap-2.5">
+                  <div className="desktop-issue-skeleton size-6 rounded-full" />
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="desktop-issue-skeleton h-3 w-24" />
+                    <div className="desktop-issue-skeleton h-4 w-10/12" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : loading ? (
             <div
               role="status"
               className="flex min-h-48 items-center justify-center text-sm text-text-secondary"
@@ -150,6 +180,8 @@ export function IssueActivityFeed({
               <CompositedSpinner className="mr-2 h-4 w-4" />
               {t("activity.project_chat_loading")}
             </div>
+          ) : count === 0 && discussion ? (
+            <p className="py-6 text-center text-sm text-text-secondary">{t("activity.issue_discussion_no_match")}</p>
           ) : count === 0 ? (
             <div className="flex min-h-48 flex-col items-center justify-center text-center">
               <MessageSquareText className="h-8 w-8 text-text-secondary" />
@@ -166,6 +198,7 @@ export function IssueActivityFeed({
         </div>
         {!linear ? composerFooter : null}
       </section>
+      {history}
       {linear ? composerFooter : null}
     </>
   );

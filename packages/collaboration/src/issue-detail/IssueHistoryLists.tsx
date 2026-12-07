@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ArrowRight } from "lucide-react";
-import { formatIssueTimestamp } from "./issueTimestamp";
+import { IssueHistoryTimestamp } from "./IssueActivityPresentation";
 import type { ComponentProps } from "react";
 import {
   localizeStandardStatusName,
@@ -114,7 +114,7 @@ export function IssueAssignmentHistoryList({
         </div>
         <p className="mt-0.5 text-xs text-text-secondary">
           {labels.actions[entry.redeliver ? "redeliver" : entry.action]} ·{" "}
-          {formatIssueTimestamp(entry.at)}
+          <IssueHistoryTimestamp at={entry.at} />
         </p>
       </div>
     );
@@ -179,7 +179,7 @@ export function IssueStatusHistoryList({
         </div>
         <p className="mt-0.5 text-xs text-text-secondary">
           {isAccept ? labels.accept : labels.action(entry.trigger)} ·{" "}
-          {formatIssueTimestamp(entry.at)}
+          <IssueHistoryTimestamp at={entry.at} />
         </p>
       </div>
     );

@@ -338,6 +338,7 @@ export type TodoEditorProps = {
   onClose: () => void
   onEscape?: () => void
   presentation?: 'modal' | 'workspace-panel' | 'embedded'
+  desktopIssueLayout?: boolean
   workspacePanelFill?: boolean
   readFirst?: boolean
   showPanelControls?: boolean

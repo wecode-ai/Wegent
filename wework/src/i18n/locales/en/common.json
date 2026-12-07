@@ -4756,6 +4756,11 @@
     "source_unavailable": "The source conversation is unavailable. Existing messages can still be kept or removed."
   },
   "todo": {
+    "aitable_fields": "Table fields",
+    "aitable_refresh_from_source": "Refresh from DingTalk",
+    "aitable_record_source": "From DingTalk AI Table",
+    "aitable_refreshing": "Refreshing",
+    "aitable_loaded": "Synced",
     "dispatch": {
       "queued": "Assistant queued",
       "waiting_device": "Waiting for a device",
@@ -4773,6 +4778,7 @@
     "create_child_issue": "Create child Issue",
     "send_and_create_child": "Send and create child Issue",
     "child_created_from_comment": "Created a child Issue from this comment: {{title}}",
+    "assignment_read_short": "Read",
     "assignment_human_read": "Read by recipient",
     "assignment_stand_in_received": "Received by stand-in",
     "assignment_unread": "Unread",

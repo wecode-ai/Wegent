@@ -21,6 +21,7 @@ export function IssueActivityTimelineRows({
   expandLabel,
   onExpand,
   renderComment,
+  renderBeforeComment,
   renderAssignmentDetails,
 }: {
   rows: readonly IssueActivityRow[]
@@ -30,6 +31,7 @@ export function IssueActivityTimelineRows({
   expandLabel: (count: number) => string
   onExpand: () => void
   renderComment: (card: CommentActivity['card']) => ReactNode
+  renderBeforeComment?: (card: CommentActivity['card']) => ReactNode
   renderAssignmentDetails?: (activity: AssignmentActivity) => ReactNode
 }) {
   const statusLabels = issueStatusHistoryLabels(translate)
@@ -88,7 +90,10 @@ export function IssueActivityTimelineRows({
             )
           case 'comment':
             return (
-              <Fragment key={activity.card.root.messageId}>{renderComment(activity.card)}</Fragment>
+              <Fragment key={activity.card.root.messageId}>
+                {renderBeforeComment?.(activity.card)}
+                {renderComment(activity.card)}
+              </Fragment>
             )
         }
       })}

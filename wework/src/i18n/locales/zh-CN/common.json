@@ -4746,6 +4746,11 @@
     "source_unavailable": "来源会话不可用，已收录的内容仍可保留或移除。"
   },
   "todo": {
+    "aitable_fields": "表格字段",
+    "aitable_refresh_from_source": "从钉钉刷新",
+    "aitable_record_source": "来自钉钉 AI 表格",
+    "aitable_refreshing": "正在刷新",
+    "aitable_loaded": "已同步",
     "dispatch": {
       "queued": "助理排队中",
       "waiting_device": "等待设备上线",
@@ -4763,6 +4768,7 @@
     "create_child_issue": "创建子事项",
     "send_and_create_child": "发送并创建子事项",
     "child_created_from_comment": "已根据这条评论创建子事项：{{title}}",
+    "assignment_read_short": "已读",
     "assignment_human_read": "本人已读",
     "assignment_stand_in_received": "助理已接收",
     "assignment_unread": "未读",

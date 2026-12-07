@@ -354,7 +354,11 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   const detailScrollRef = useRef<HTMLDivElement>(null)
   const personalTaskActionRef = useRef<HTMLButtonElement>(null)
   const canPinPersonalTaskAction = Boolean(
-    workspacePanel && item && props.onCreateTask && extensions?.renderPersonalTaskAction
+    workspacePanel &&
+    !props.desktopIssueLayout &&
+    item &&
+    props.onCreateTask &&
+    extensions?.renderPersonalTaskAction
   )
 
   const personalTaskGeometry = useElementGeometry(
@@ -477,14 +481,21 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   const excludedParentIds = item ? descendantIds(allItems, item.id) : new Set<string>()
   if (item) excludedParentIds.add(item.id)
   const parentOptions = allItems.filter(candidate => !excludedParentIds.has(candidate.id))
-  const childItems = item
-    ? [
-        ...new Map([...commentChildren, ...allItems].map(child => [child.id, child])).values(),
-      ].filter(
-        candidate =>
-          candidate.parent_id === item.id && candidate.cloud_project_id === item.cloud_project_id
-      )
-    : []
+  const childIssueId = item?.id
+  const childIssueProjectId = item?.cloud_project_id
+  const childItems = useMemo(
+    () =>
+      childIssueId
+        ? [
+            ...new Map([...commentChildren, ...allItems].map(child => [child.id, child])).values(),
+          ].filter(
+            candidate =>
+              candidate.parent_id === childIssueId &&
+              candidate.cloud_project_id === childIssueProjectId
+          )
+        : [],
+    [allItems, commentChildren, childIssueId, childIssueProjectId]
+  )
   const itemHasActiveTask = item ? (extensions?.isExecutionActive?.(item) ?? false) : false
   const displayedTasks = props.showCurrentTaskOnly
     ? itemHasActiveTask
@@ -768,6 +779,11 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     if (event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return
     if (event.key === 'Escape' && !createModal) {
       event.stopPropagation()
+      if (props.desktopIssueLayout && editingContent && !savingDescription) {
+        event.preventDefault()
+        cancelContentEditing()
+        return
+      }
       ;(props.onEscape ?? onClose)()
       return
     }

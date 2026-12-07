@@ -23,6 +23,7 @@ interface TagEditorProps {
   draftStore?: TagDraftStore
   disabled?: boolean
   compact?: boolean
+  propertyChip?: boolean
   placeholder?: string
   removeLabel?: (tag: string) => string
   lengthErrorLabel: string
@@ -41,6 +42,7 @@ export function TagEditor({
   draftStore,
   disabled = false,
   compact = false,
+  propertyChip = false,
   placeholder = '添加标签',
   removeLabel = (tag) => `移除标签 ${tag}`,
   lengthErrorLabel,
@@ -77,6 +79,7 @@ export function TagEditor({
       (!normalizedDraft || suggestion.toLowerCase().includes(normalizedDraft)),
   )
   const showSuggestions = open && candidates.length > 0
+  const hiddenTagCount = propertyChip ? Math.max(0, tags.length - 2) : 0
 
   function add(tag: string) {
     if (isTagNameTooLong(tag) || exceedsLimit(tag)) return
@@ -149,10 +152,11 @@ export function TagEditor({
         {compact ? (
           <Tag aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-text-muted" />
         ) : null}
-        {tags.map((tag) => (
+        {tags.map((tag, index) => (
           <span
             key={tag}
             data-testid={`${testIdPrefix}-tag-${tag}`}
+            data-tag-edit-item={propertyChip ? (index < 2 ? 'visible' : 'overflow') : undefined}
             className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs text-text-secondary"
           >
             <span className="min-w-0 break-words whitespace-normal">{tag}</span>
@@ -172,6 +176,12 @@ export function TagEditor({
             )}
           </span>
         ))}
+        {hiddenTagCount > 0 && (
+          <span className="desktop-issue-tag-overflow">+{hiddenTagCount}</span>
+        )}
+        {propertyChip && disabled && tags.length === 0 && (
+          <span className="desktop-issue-property-label">{placeholder}</span>
+        )}
         {!disabled && (
           <ComboboxInput
             ref={inputRef}

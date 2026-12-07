@@ -9,13 +9,23 @@ import {
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { ChevronDown, ChevronRight, ExternalLink, Loader2, Pencil, Sparkles, X } from 'lucide-react'
+import {
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  Loader2,
+  Pencil,
+  RefreshCw,
+  Sparkles,
+  X,
+} from 'lucide-react'
 import { useMemo, useState, useSyncExternalStore } from 'react'
 
 import type { AITableApi, AITableField } from '@/api/aitable'
 import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
 import { cn } from '@/lib/utils'
 import { track } from '@/telemetry/client'
+import { useTranslation } from '@/hooks/useTranslation'
 
 const READONLY_TYPES = new Set([
   'formula',
@@ -344,6 +354,7 @@ export function AITableTaskFields({
   project: CloudProject
   item: CloudLoopItem
 }) {
+  const { t } = useTranslation('common')
   const [moreOpen, setMoreOpen] = useState(false)
   const recordId = item.id.split(':').at(-1) ?? ''
   const resource = useMemo(
@@ -430,7 +441,36 @@ export function AITableTaskFields({
     }
   }
 
-  if (error) return <p className="mt-5 text-sm text-destructive">{error}</p>
+  const refreshing = snapshot.status === 'loading'
+  const refreshLabel = t('todo.aitable_refresh_from_source', '从钉钉刷新')
+  const refresh = (
+    <ControlButton
+      variant="unstyled"
+      type="button"
+      data-testid="aitable-detail-refresh"
+      aria-label={refreshLabel}
+      title={refreshLabel}
+      disabled={refreshing}
+      onClick={() => void resource.reload()}
+      className="grid size-11 place-items-center rounded-md text-text-secondary hover:bg-muted md:size-7"
+    >
+      <RefreshCw
+        size={15}
+        aria-hidden="true"
+        className={cn(refreshing && 'motion-safe:animate-spin')}
+      />
+    </ControlButton>
+  )
+  if (error) {
+    return (
+      <div className="mt-5 flex items-center justify-between gap-2 text-sm">
+        <p role="alert" className="text-destructive">
+          {error}
+        </p>
+        {refresh}
+      </div>
+    )
+  }
   if (!record) {
     return (
       <div className="mt-5 flex items-center gap-2 text-sm text-text-muted">
@@ -440,7 +480,17 @@ export function AITableTaskFields({
   }
 
   return (
-    <section className="mt-5" data-testid="aitable-task-fields">
+    <section className="mt-7" data-testid="aitable-task-fields">
+      <header className="flex flex-wrap items-center gap-x-2 gap-y-1 pb-2 text-xs text-text-secondary">
+        <h2 className="font-medium">{t('todo.aitable_fields', '表格字段')}</h2>
+        <span className="ml-auto">
+          {t('todo.aitable_record_source', '来自钉钉 AI 表格')} ·
+          {refreshing
+            ? t('todo.aitable_refreshing', '正在刷新')
+            : t('todo.aitable_loaded', '已同步')}
+        </span>
+        {refresh}
+      </header>
       {layout.content.length > 0 ? (
         <div data-testid="aitable-detail-content-blocks">
           {layout.content.map(field => (
@@ -457,11 +507,10 @@ export function AITableTaskFields({
 
       {layout.properties.length > 0 ? (
         <section
-          className="mt-6 border-t border-border pt-4"
           data-testid="aitable-detail-properties"
+          aria-label={t('todo.aitable_fields', '表格字段')}
         >
-          <h3 className="mb-1 text-sm font-medium">记录属性</h3>
-          <div className="grid gap-x-8 md:grid-cols-2">
+          <div className="grid">
             {layout.properties.map(field => (
               <PropertyItem
                 key={field.id}
