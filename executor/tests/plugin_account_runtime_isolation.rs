@@ -131,6 +131,10 @@ impl LocalBackendTransport for Transport {
                     .push((event.into(), slug.into()));
                 json!({"success":true,"state":"unavailable"})
             }
+            "plugin.auth.recovery" => {
+                assert_eq!(payload["action"], "pending");
+                json!({"success":true,"requests":[],"next_cursor":null})
+            }
             _ => panic!("unexpected operation: {event}"),
         };
         Box::pin(async move { Ok(response) })
