@@ -110,6 +110,18 @@ fn bind_personal_runtime_token(payload: &mut Value, token: &str) {
 }
 
 impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
+    fn bind_device_role_relay(
+        &self,
+        backend: String,
+        relay: std::sync::Weak<wegent_execution_contracts::ipc::DeviceRoleRelay>,
+    ) {
+        *self
+            .device_role_relay
+            .lock()
+            .expect("device role relay lock") =
+            Some(crate::runtime_work::reader::DeviceRoleConnection { backend, relay });
+    }
+
     fn backend_connection_changed(&self) {
         self.quota_wake.notify_one();
     }
