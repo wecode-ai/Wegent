@@ -30,7 +30,7 @@ export function IssueActivityTimelineRows({
   translate: CollaborationTranslate
   expandLabel: (count: number) => string
   onExpand: () => void
-  renderComment: (card: CommentActivity['card']) => ReactNode
+  renderComment: (card: CommentActivity['card'], at: string) => ReactNode
   renderBeforeComment?: (card: CommentActivity['card']) => ReactNode
   renderAssignmentDetails?: (activity: AssignmentActivity) => ReactNode
 }) {
@@ -92,7 +92,7 @@ export function IssueActivityTimelineRows({
             return (
               <Fragment key={activity.card.root.messageId}>
                 {renderBeforeComment?.(activity.card)}
-                {renderComment(activity.card)}
+                {renderComment(activity.card, activity.at)}
               </Fragment>
             )
         }

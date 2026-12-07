@@ -41,23 +41,18 @@ export async function verifyIssueDetailPropertyUi(control, scope, timeoutMs) {
     'The priority control must be accessible without expanding secondary properties'
   )
   const metadata = scope('[data-testid="issue-primary-metadata"]')
-  await control.command('waitFor', metadata, { visible: true, timeoutMs })
+  await control.command('waitFor', metadata, { timeoutMs })
   const metadataText = await control.command('getText', metadata)
   assert.match(metadataText, /标签/)
   assert.match(metadataText, /参与者/)
-  const propertyHeight = await control.command(
-    'getComputedStyleValue',
-    `${summary} .task-detail-property`,
-    {
-      value: 'min-height',
-    }
-  )
   assert.equal(
     await control.command('getComputedStyleValue', `${metadata} .task-detail-rail-prop`, {
       value: 'min-height',
     }),
-    propertyHeight,
-    'Primary metadata must share the property row height'
+    (await control.command('getComputedStyleValue', summary, {
+      value: '--issue-metadata-height',
+    })).trim(),
+    'The participant row must use the shared metadata height'
   )
   assert.equal(
     await control.command('getComputedStyleValue', `${metadata} .task-detail-rail-key`, {

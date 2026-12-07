@@ -502,7 +502,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         await control.command('getElementMetrics', `${CONTENT} .task-detail-workspace-description`)
       )
       const [children] = JSON.parse(
-        await control.command('getElementMetrics', scoped('cloud-todo-children'))
+        await control.command('getElementMetrics', scoped('cloud-todo-toggle-children'))
       )
       assert.ok(
         properties && description && children,

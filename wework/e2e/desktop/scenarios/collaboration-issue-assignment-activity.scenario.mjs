@@ -65,7 +65,12 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
     const title = scoped('[data-testid="cloud-todo-detail-title"]')
     await control.command('waitFor', title, { timeoutMs: uiTimeoutMs })
     assert.equal(await control.command('getValue', title), ISSUE_TITLE)
-    await control.command('waitFor', scoped('[data-testid="cloud-task-status-event-0"]'))
+    await control.command('waitFor', history, { timeoutMs: uiTimeoutMs })
+    const historyToggle = `${history} [data-testid="issue-history-toggle"]`
+    if (Number(await control.command('getElementCount', historyToggle)) > 0) {
+      await openIssueSection(control, historyToggle)
+    }
+    await control.command('waitFor', `${history} [data-testid="cloud-task-status-event-0"]`)
   }
 
   async function verifyAssignments(control, expected, actor = owner.user_name) {

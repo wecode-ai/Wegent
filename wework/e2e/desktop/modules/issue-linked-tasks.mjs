@@ -34,7 +34,8 @@ export async function verifyLinkedTasksScrolling(control, { request, projectId, 
   const section = scoped('[data-testid="cloud-todo-tasks"]')
   const list = `${section} [data-testid="cloud-todo-task-list"]`
   const delivery = scoped('[data-testid="todo-detail-deliveries"]')
-  const countRows = async () => Number(await control.command('getElementCount', `${list} > button`))
+  const rows = `${list} > button[data-testid^="cloud-todo-open-task-conversation-"]`
+  const countRows = async () => Number(await control.command('getElementCount', rows))
   const metrics = async selector =>
     JSON.parse(await control.command('getElementMetrics', selector))[0]
 
@@ -54,7 +55,7 @@ export async function verifyLinkedTasksScrolling(control, { request, projectId, 
 
   await control.command('scrollToBottomAsUser', list)
   const after = await metrics(list)
-  const last = await metrics(`${list} > button:last-child`)
+  const last = (JSON.parse(await control.command('getElementMetrics', rows))).at(-1)
   assert.ok(after.scrollTop > 0, 'The linked task list must scroll')
   assert.equal(after.clientHeight, before.clientHeight)
   assert.ok(last.top >= after.top - 1 && last.bottom <= after.bottom + 1)

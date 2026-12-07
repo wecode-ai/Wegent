@@ -72,7 +72,7 @@
 
 .desktop-issue-detail .task-detail-primary-metadata .task-detail-rail-prop {
   display: flex;
-  min-height: 24px;
+  min-height: var(--issue-metadata-height);
   gap: 6px;
   padding: 0;
 }

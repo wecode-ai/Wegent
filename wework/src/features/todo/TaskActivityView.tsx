@@ -562,7 +562,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                 </div>
               ) : null
             }
-            renderComment={card => {
+            renderComment={(card, at) => {
               const rootId = card.root.messageId
               const role = issueActivityRole(card.root)
               if (
@@ -578,7 +578,11 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                   : undefined
                 const canReply = humanDispatchForCard(card) && onStartHumanTaskFromReply
                 return (
-                  <div key={rootId} data-testid={`cloud-task-activity-card-${rootId}`}>
+                  <div
+                    key={rootId}
+                    data-testid={`cloud-task-activity-card-${rootId}`}
+                    data-activity-at={at}
+                  >
                     <div data-activity-sequence={card.root.sequenceNumber}>
                       <IssueManagerEvent
                         message={card.root}
@@ -620,6 +624,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                 <IssueActivityThread
                   key={rootId}
                   thread={card}
+                  cardAttributes={{ 'data-activity-at': at }}
                   renderMessage={(message, isRoot) => renderActivityMessage(message, { isRoot })}
                   variant={issueTimeline ? 'timeline' : 'card'}
                   replyDisclosure={

@@ -245,7 +245,6 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       })
       const linkedTasks = '[data-testid="cloud-todo-tasks"]'
       const expectTaskActions = async () => {
-        await openIssueLinkedTasks(control, selector => `${activeHome} ${selector}`)
         for (const action of ['issue-link-existing-task', 'cloud-todo-create-task']) {
           await wait(control, `${linkedTasks} [data-testid="${action}"]`, { visible: true })
         }
@@ -326,6 +325,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         '[data-testid="personal-home-stand-in"] [role="tabpanel"]:not([inert]) [data-testid="cloud-todo-detail-content"]',
         { visible: true, text: homeProjectIssue.title }
       )
+      await openIssueLinkedTasks(control, selector => `${activeHome} ${selector}`)
       await expectTaskActions()
       await expectDiscussionActions({ canMove: true })
       await expectTaskComposer()
