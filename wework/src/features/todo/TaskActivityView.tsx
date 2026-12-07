@@ -12,7 +12,6 @@ import {
   SelectRoot,
   SelectTrigger,
 } from '@wegent/collaboration/controls/SelectParts'
-import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { IssueHistorySection } from './IssueHistorySection'
 import { IssueAssignmentReceiptStatus } from './IssueAssignmentReceipts'
 import { IssueHumanRequests } from './IssueHumanRequests'
@@ -139,6 +138,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     threadMessages,
     visibleActivity,
   } = useTaskActivityController(props)
+  const discussionAuthorLabel = activityTranslate('activity.issue_discussion_author')
   const [unreadJumpRequested, setUnreadJumpRequested] = useState(false)
   const showUnreadJump =
     separateHistory &&
@@ -350,7 +350,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
             {separateHistory && discussion.total > 0 ? (
               <div className="desktop-issue-discussion-filters">
                 <SelectRoot
-                  value={normalizeSelectValue(discussionAuthor)}
+                  value={discussionAuthor}
                   onValueChange={author => {
                     if (author !== null) setDiscussionAuthor(author)
                   }}
@@ -359,18 +359,24 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                     appearance="plain"
                     density="dense"
                     className="px-1.5 text-xs text-text-secondary"
-                    aria-label={activityTranslate('activity.issue_discussion_author')}
+                    aria-label={discussionAuthorLabel}
                     data-testid="issue-discussion-author"
-                  />
+                  >
+                    <span className="min-w-0 flex-1 truncate">
+                      {discussion.authors?.get(discussionAuthor) ?? discussionAuthorLabel}
+                    </span>
+                  </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="">
-                      {activityTranslate('activity.issue_discussion_author')}
-                    </SelectItem>
-                    {[...(discussion.authors ?? [])].map(([key, label]) => (
-                      <SelectItem key={key} value={key}>
-                        {label}
-                      </SelectItem>
-                    ))}
+                    {() => (
+                      <>
+                        <SelectItem value="">{discussionAuthorLabel}</SelectItem>
+                        {[...(discussion.authors ?? [])].map(([key, label]) => (
+                          <SelectItem key={key} value={key}>
+                            {label}
+                          </SelectItem>
+                        ))}
+                      </>
+                    )}
                   </SelectContent>
                 </SelectRoot>
                 <SegmentedControl
