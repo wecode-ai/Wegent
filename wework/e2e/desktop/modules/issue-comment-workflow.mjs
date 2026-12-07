@@ -90,9 +90,16 @@ export async function verifyIssueSendModes(control, { scope, load, capture, name
   const primaryLabel = await control.command('getAttribute', primary, { value: 'aria-label' })
   const [buttonBounds] = JSON.parse(await control.command('getElementMetrics', primary))
   const [menuBounds] = JSON.parse(await control.command('getElementMetrics', menu))
+  const gap =
+    Number.parseFloat(
+      await control.command('getComputedStyleValue', group, { value: 'column-gap' })
+    ) || 0
+  const buttonCenter = buttonBounds.top + buttonBounds.height / 2
+  const menuCenter = menuBounds.top + menuBounds.height / 2
   assert.ok(
-    Math.abs(menuBounds.left - buttonBounds.right) <= 1 && menuBounds.top === buttonBounds.top,
-    'The dropdown must touch the right edge of the send button'
+    Math.abs(menuBounds.left - buttonBounds.right - gap) <= 1 &&
+      Math.abs(menuCenter - buttonCenter) <= 1,
+    'The dropdown and send button must share the send group spacing and alignment'
   )
   await capture(control, `${name}-comment.png`)
   await control.command('clickWhenEnabled', primary, { timeoutMs: 5000 })

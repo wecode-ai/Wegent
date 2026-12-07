@@ -4,7 +4,10 @@ import { useWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContext
 import { useTranslation } from '@/hooks/useTranslation'
 import { TransientNotice } from '@/components/common/TransientNotice'
 import { useNotificationTaskSource } from './NotificationTaskSourceContext'
-import { RuntimeInteractionsContext } from './RuntimeInteractionsContext'
+import {
+  PendingCommandApprovalContext,
+  RuntimeInteractionsContext,
+} from './RuntimeInteractionsContext'
 import { NOTIFICATION_PREFERENCES_CHANGED_EVENT } from './notificationPreferences'
 import { QuestionDiscussionProvider } from './QuestionDiscussionProvider'
 import { useInteractionDrafts } from './useInteractionDrafts'
@@ -89,7 +92,9 @@ export function RuntimeInteractionsProvider({
   useDOMEvent('window', NOTIFICATION_PREFERENCES_CHANGED_EVENT, store.refreshPreferences)
   return (
     <RuntimeInteractionsContext.Provider value={value}>
-      <QuestionDiscussionProvider accountKey={accountKey}>{children}</QuestionDiscussionProvider>
+      <PendingCommandApprovalContext.Provider value={snapshot.value.pendingCommandApproval}>
+        <QuestionDiscussionProvider accountKey={accountKey}>{children}</QuestionDiscussionProvider>
+      </PendingCommandApprovalContext.Provider>
       <TransientNotice
         message={snapshot.replyNotice}
         tone="success"

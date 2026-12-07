@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict'
+import { openIssueSection } from './issue-linked-tasks.mjs'
 
-export async function verifyIssueCreator(control, scope, expectedName, timeoutMs) {
+export async function verifyIssueCreator(
+  control,
+  scope,
+  expectedName,
+  timeoutMs,
+  { expandedProperties = true } = {}
+) {
+  const properties = scope('[data-testid="cloud-todo-more-properties"]')
+  if (expandedProperties) await openIssueSection(control, properties)
+  const creatorRow = '[data-testid="cloud-todo-detail-creator"]'
   const creator = scope(
-    '[data-testid="issue-primary-metadata"] [data-testid="cloud-todo-detail-creator"]'
+    expandedProperties ? `[data-testid="cloud-todo-current-assignment"] ${creatorRow}` : creatorRow
   )
   await control.command('waitFor', creator, { visible: true, text: expectedName, timeoutMs })
   assert.equal(await control.command('getText', `${creator} .task-detail-rail-key`), '创建人')
@@ -10,6 +20,7 @@ export async function verifyIssueCreator(control, scope, expectedName, timeoutMs
     await control.command('getText', `${creator} .task-detail-rail-value-content`),
     expectedName
   )
+  if (expandedProperties) await control.command('clickWhenEnabled', properties, { timeoutMs })
 }
 
 export async function verifyIssueDetailPropertyUi(control, scope, timeoutMs) {
@@ -18,7 +29,7 @@ export async function verifyIssueDetailPropertyUi(control, scope, timeoutMs) {
   const { text: summaryText } = JSON.parse(await control.command('snapshot', summary))
   const propertyGrid = `${summary} [data-testid="issue-property-grid"]`
   const propertyLabels = `${propertyGrid} dt`
-  const expectedLabels = ['状态', '优先级', '负责人', '里程碑', '时间范围']
+  const expectedLabels = ['状态', '优先级', '负责人', '时间范围', '里程碑']
   assert.equal(
     Number(await control.command('getElementCount', propertyLabels)),
     expectedLabels.length,
@@ -37,23 +48,20 @@ export async function verifyIssueDetailPropertyUi(control, scope, timeoutMs) {
     'The priority control must be accessible without expanding secondary properties'
   )
   const metadata = scope('[data-testid="issue-primary-metadata"]')
-  await control.command('waitFor', metadata, { visible: true, timeoutMs })
+  await control.command('waitFor', metadata, { timeoutMs })
   const metadataText = await control.command('getText', metadata)
   assert.match(metadataText, /标签/)
   assert.match(metadataText, /参与者/)
-  const propertyHeight = await control.command(
-    'getComputedStyleValue',
-    `${summary} .task-detail-property`,
-    {
-      value: 'min-height',
-    }
-  )
   assert.equal(
     await control.command('getComputedStyleValue', `${metadata} .task-detail-rail-prop`, {
       value: 'min-height',
     }),
-    propertyHeight,
-    'Primary metadata must share the property row height'
+    (
+      await control.command('getComputedStyleValue', summary, {
+        value: '--issue-metadata-height',
+      })
+    ).trim(),
+    'The participant row must use the shared metadata height'
   )
   assert.equal(
     await control.command('getComputedStyleValue', `${metadata} .task-detail-rail-key`, {

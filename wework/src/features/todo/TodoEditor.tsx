@@ -4,6 +4,7 @@ import type { CloudLoopItem, CloudProject, LoopItemTaskBinding } from '@/api/del
 import type { createProjectChatAgentApi } from '@/api/projectChatAgents'
 import { AttachmentPreviewContext } from '@/components/chat/AttachmentPreviewContext'
 import { createWeworkDeliverySharedWorkspaceApi } from '@/features/collaboration/weworkSharedWorkspaceApi'
+import { PendingCommandApprovalContext } from '@/features/notifications/RuntimeInteractionsContext'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
@@ -33,8 +34,9 @@ import {
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Send } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react'
 import { AITableTaskFields } from './AITableTaskFields'
+import { IssueTaskApprovalAction, IssueTaskApprovalSummary } from './IssueTaskApprovalSummary'
 import { AssignmentChainPopover } from './AssignmentChainPopover'
 import { CloudFilePreviewDialog } from './CloudFilePreviewDialog'
 import { isLoopItemExecutionActive } from './cloudMyWorkModel'
@@ -131,6 +133,7 @@ export type TodoEditorProps = TodoEditorApiProps & {
   deleteLabel?: string
   existingTaskSource?: ExistingIssueTaskSource
   onCreateTask?: () => void
+  onReviewTaskApproval?: (task: LoopItemTaskBinding) => void
   onOpenTaskConversation?: (task: LoopItemTaskBinding) => void
   onOpenRuntimeTask?: (address: RuntimeTaskAddress) => void
   onOpenChildTask?: (task: CloudLoopItem) => void
@@ -171,6 +174,7 @@ interface PreviewFile {
 
 export function TodoEditor(props: TodoEditorProps) {
   const { t, i18n } = useTranslation('common')
+  const pendingCommandApproval = useContext(PendingCommandApprovalContext)
   const [taskLinkRevision, setTaskLinkRevision] = useState(0)
   const taskOwnerUserId = props.project?.project_store === 'local' ? 0 : props.currentUserId
   const collaboratorEditingSupported = props.project?.project_store !== 'local'
@@ -414,6 +418,30 @@ export function TodoEditor(props: TodoEditorProps) {
   }
 
   const existingTaskSource = props.existingTaskSource
+  const approvalIssueId = props.mode === 'edit' ? props.item.id : undefined
+  const approvalProjectId = props.project ? String(props.project.id) : undefined
+  const approvalStore = props.project?.project_store
+  const approvalProject = useMemo(
+    () =>
+      approvalIssueId && approvalProjectId && approvalStore
+        ? {
+            store: approvalStore,
+            projectId: approvalProjectId,
+            issueId: approvalIssueId,
+          }
+        : undefined,
+    [approvalIssueId, approvalProjectId, approvalStore]
+  )
+  const hasTaskApproval = useCallback(
+    (task: SharedIssueDetailTaskBinding) =>
+      Boolean(
+        pendingCommandApproval?.(
+          { deviceId: task.device_id, taskId: task.task_id },
+          approvalProject
+        )
+      ),
+    [pendingCommandApproval, approvalProject]
+  )
   const commonProps = {
     port,
     extensions,
@@ -471,8 +499,19 @@ export function TodoEditor(props: TodoEditorProps) {
           )
         : undefined,
     onCreateTask: props.onCreateTask,
+    hasTaskApproval,
     onAddAssigneeMember: props.onAddAssigneeMember,
     onAddAssigneeAgent: props.onAddAssigneeAgent,
+    renderTaskApprovalSummary: (task: SharedIssueDetailTaskBinding) => (
+      <IssueTaskApprovalSummary task={task} project={approvalProject} />
+    ),
+    renderTaskApprovalAction: (task: SharedIssueDetailTaskBinding, openTask?: () => void) => (
+      <IssueTaskApprovalAction task={task} project={approvalProject} openTask={openTask} />
+    ),
+    onReviewTaskApproval: props.onReviewTaskApproval
+      ? (task: SharedIssueDetailTaskBinding) =>
+          props.onReviewTaskApproval?.(task as unknown as LoopItemTaskBinding)
+      : undefined,
     onOpenTaskConversation: props.onOpenTaskConversation
       ? (task: SharedIssueDetailTaskBinding) =>
           props.onOpenTaskConversation?.(task as unknown as LoopItemTaskBinding)
@@ -502,6 +541,7 @@ export function TodoEditor(props: TodoEditorProps) {
       <SharedIssueDetailEditor
         {...commonProps}
         mode="edit"
+        desktopIssueLayout
         item={props.item as SharedEditorIssue}
         editable={canEditProjectSpaceIssue({
           ...props.item,
