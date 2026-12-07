@@ -4,7 +4,6 @@
 
 use super::codex_config::optional_proxy_url;
 use super::*;
-use crate::runtime_work::worktrees::same_path;
 use ignore::WalkBuilder;
 
 use crate::server::local_decision_proxy::DECISION_PROXY_PROTOCOL_VERSION;
@@ -642,7 +641,7 @@ impl RuntimeWorkRpcHandler {
         let linked_path = normalize_workspace_path(&path);
         let linked = tokio::task::spawn_blocking(move || {
             store.workspace_task_summaries(&linked_path, |task| {
-                normalize_workspace_path(&task.workspace_path) == linked_path
+                task.references_worktree_path(&linked_path)
             })
         })
         .await
@@ -722,7 +721,7 @@ impl RuntimeWorkRpcHandler {
         let tasks = match archived_workspace {
             Some(path) => self
                 .store
-                .workspace_task_summaries(path, |task| same_path(&task.workspace_path, path)),
+                .workspace_task_summaries(path, |task| task.references_worktree_path(path)),
             None => self.store.list_task_summaries(true),
         };
         if tasks

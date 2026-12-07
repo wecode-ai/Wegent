@@ -8,7 +8,20 @@ fn cleanup_task_files_response(
     measure_bytes: bool,
     include_worktree: bool,
 ) -> Value {
-    let targets = cleanup_targets_for_task(worktrees, link, include_worktree);
+    let paths = include_worktree
+        .then(|| link.associated_worktree_paths())
+        .unwrap_or_default();
+    cleanup_task_files_response_for_worktrees(worktrees, link, delete, measure_bytes, &paths)
+}
+
+fn cleanup_task_files_response_for_worktrees(
+    worktrees: &WorktreeManager,
+    link: &RuntimeTaskLink,
+    delete: bool,
+    measure_bytes: bool,
+    worktree_paths: &[String],
+) -> Value {
+    let targets = cleanup_targets_for_task_paths(worktrees, link, worktree_paths);
     let mut cleaned_count = 0_u64;
     let mut skipped_count = 0_u64;
     let mut error_count = 0_u64;
@@ -128,18 +141,30 @@ struct CleanupTarget {
     path: PathBuf,
 }
 
+#[cfg(test)]
 fn cleanup_targets_for_task(
     worktrees: &WorktreeManager,
     link: &RuntimeTaskLink,
     include_worktree: bool,
 ) -> Vec<CleanupTarget> {
+    let paths = include_worktree
+        .then(|| link.associated_worktree_paths())
+        .unwrap_or_default();
+    cleanup_targets_for_task_paths(worktrees, link, &paths)
+}
+
+fn cleanup_targets_for_task_paths(
+    worktrees: &WorktreeManager,
+    link: &RuntimeTaskLink,
+    worktree_paths: &[String],
+) -> Vec<CleanupTarget> {
     let mut targets = Vec::new();
     let mut seen = HashSet::new();
-    if include_worktree {
+    for path in worktree_paths {
         push_cleanup_target(
             &mut targets,
             &mut seen,
-            worktree_cleanup_target(worktrees, &link.workspace_path),
+            worktree_cleanup_target(worktrees, path),
         );
     }
     push_cleanup_target(
@@ -160,7 +185,9 @@ fn cleanup_targets_for_task(
         &mut seen,
         Some(CleanupTarget {
             kind: "runtime_attachment",
-            path: crate::attachments::legacy_device_runtime_attachment_task_dir(&link.local_task_id),
+            path: crate::attachments::legacy_device_runtime_attachment_task_dir(
+                &link.local_task_id,
+            ),
         }),
     );
     push_cleanup_target(

@@ -276,9 +276,19 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn unarchive_task(&self, payload: Value) -> Result<Value, AppIpcError> {
         let mut link = self.task_link_from_payload(&payload, true).await?;
         let worktrees = self.worktrees.clone();
-        let workspace_path = PathBuf::from(&link.workspace_path);
-        if let Err(error) =
-            run_worktree_restore_blocking(move || worktrees.restore_if_known(&workspace_path)).await
+        let worktree_paths: Vec<PathBuf> = link
+            .associated_worktree_paths()
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        if let Err(error) = run_worktree_restore_blocking(move || {
+            let mut restored_any = false;
+            for path in worktree_paths {
+                restored_any |= worktrees.restore_if_known(&path)?;
+            }
+            Ok(restored_any)
+        })
+        .await
         {
             return Ok(task_action_failure(&link, error));
         }
@@ -709,15 +719,29 @@ impl RuntimeWorkRpcHandler {
     ) -> ArchivedDeleteOutcome {
         let mut errors = Vec::new();
 
-        let has_other_link = self.store.list_task_summaries(true).iter().any(|task| {
-            task.local_task_id != link.local_task_id
-                && normalize_workspace_path(&task.workspace_path)
-                    == normalize_workspace_path(&link.workspace_path)
-        });
+        let unshared_worktree_paths: Vec<String> = link
+            .associated_worktree_paths()
+            .into_iter()
+            .filter(|path| {
+                self.store
+                    .workspace_task_summaries(path, |task| {
+                        task.local_task_id != link.local_task_id
+                            && task.references_worktree_path(path)
+                    })
+                    .is_empty()
+            })
+            .collect();
         let cleanup_link = link.clone();
+        let cleanup_paths = unshared_worktree_paths.clone();
         let worktrees = self.worktrees.clone();
         let cleanup = tokio::task::spawn_blocking(move || {
-            cleanup_task_files_response(&worktrees, &cleanup_link, true, false, !has_other_link)
+            cleanup_task_files_response_for_worktrees(
+                &worktrees,
+                &cleanup_link,
+                true,
+                false,
+                &cleanup_paths,
+            )
         })
         .await
         .unwrap_or_else(|error| {
@@ -812,12 +836,26 @@ impl RuntimeWorkRpcHandler {
             }
         }
 
-        if errors.is_empty() && !has_other_link {
+        if errors.is_empty() && !unshared_worktree_paths.is_empty() {
             let worktrees = self.worktrees.clone();
-            let workspace_path = PathBuf::from(&link.workspace_path);
-            let forgotten =
-                tokio::task::spawn_blocking(move || worktrees.forget_if_known(&workspace_path))
-                    .await;
+            let forget_paths: Vec<PathBuf> = unshared_worktree_paths
+                .into_iter()
+                .map(PathBuf::from)
+                .collect();
+            let forgotten = tokio::task::spawn_blocking(move || {
+                let mut forget_errors = Vec::new();
+                for path in forget_paths {
+                    if let Err(error) = worktrees.forget_if_known(&path) {
+                        forget_errors.push(format!("{}: {error}", path.display()));
+                    }
+                }
+                if forget_errors.is_empty() {
+                    Ok(())
+                } else {
+                    Err(forget_errors.join("; "))
+                }
+            })
+            .await;
             if let Err(error) = forgotten
                 .map_err(|error| error.to_string())
                 .and_then(|result| result.map_err(|error| error.to_string()))

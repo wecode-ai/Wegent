@@ -162,6 +162,7 @@ pub(super) mod lifecycle;
 mod mcp_app_source;
 mod mcp_approval_context;
 mod mcp_apps;
+mod multi_worktree;
 mod notifications;
 mod orphan_archives;
 mod personal_pipeline;
@@ -361,9 +362,13 @@ fn worktree_error_code(error: &str) -> &'static str {
         "worktree_source_missing",
         "worktree_source_not_git",
         "worktree_source_changed",
+        "worktree_source_invalid",
         "worktree_root_unwritable",
         "worktree_git_common_dir_unwritable",
         "worktree_ref_not_found",
+        "worktree_invalid_ref",
+        "worktree_subpath_missing",
+        "worktree_subpath_invalid",
         "worktree_target_conflict",
         "worktree_persistent_storage_unverified",
     ]

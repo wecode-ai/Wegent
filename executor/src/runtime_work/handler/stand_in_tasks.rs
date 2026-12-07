@@ -845,6 +845,15 @@ impl RuntimeWorkRpcHandler {
                 json!({"projectKey":project,"executionMode":"current_workspace"});
         }
         let saved_workspace = if args["followupRequestId"].is_string() {
+            if args
+                .get("repositories")
+                .is_some_and(|value| !value.is_null())
+            {
+                return Err(AppIpcError::new(
+                    "bad_request",
+                    "repositories cannot be changed when continuing an existing delegated task",
+                ));
+            }
             // The role's configured directory may have changed since creation.
             let link = self
                 .local_task_link(id)
@@ -855,6 +864,18 @@ impl RuntimeWorkRpcHandler {
                 .remove("workspace");
             Some(link)
         } else {
+            if let Some(repositories) = args.get("repositories").filter(|value| value.is_array()) {
+                let Some(workspace) = selected_config
+                    .get_mut("workspace")
+                    .and_then(Value::as_object_mut)
+                else {
+                    return Err(AppIpcError::new(
+                        "workspace_unavailable",
+                        "The target assistant has no bound local project for repository selection",
+                    ));
+                };
+                workspace.insert("repositories".into(), repositories.clone());
+            }
             None
         };
         let mut payload = self

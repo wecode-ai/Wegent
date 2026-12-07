@@ -1532,92 +1532,42 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
+    #[cfg(test)]
     pub(super) async fn prepare_deferred_worktree(
         &self,
         turn: &mut SpawnTurnRequest,
     ) -> Result<(), AppIpcError> {
-        let Some(source_path) = turn
-            .request
-            .extra
-            .remove("deferred_worktree_source_path")
-            .and_then(|value| value.as_str().map(ToOwned::to_owned))
-        else {
-            return Ok(());
-        };
-        let git_ref = turn
-            .request
-            .extra
-            .remove("deferred_worktree_ref")
-            .and_then(|value| value.as_str().map(ToOwned::to_owned));
-        let planned_path = turn
-            .request
-            .extra
-            .remove("deferred_worktree_path")
-            .and_then(|value| value.as_str().map(PathBuf::from));
-        let repo_root_fingerprint = turn
-            .request
-            .extra
-            .remove("deferred_worktree_repo_root_fingerprint")
-            .and_then(|value| value.as_str().map(ToOwned::to_owned));
-        let worktrees = self.worktrees.clone();
-        let worktree_id = turn.local_task_id.clone();
-        let previous_root = source_path.clone();
-        let record =
-            tokio::task::spawn_blocking(move || match (planned_path, repo_root_fingerprint) {
-                (Some(planned_path), Some(repo_root_fingerprint)) => worktrees.prepare_planned(
-                    Path::new(&source_path),
-                    &worktree_id,
-                    git_ref.as_deref(),
-                    false,
-                    &planned_path,
-                    &repo_root_fingerprint,
-                ),
-                (Some(planned_path), None) => worktrees.prepare_at(
-                    Path::new(&source_path),
-                    &worktree_id,
-                    git_ref.as_deref(),
-                    false,
-                    &planned_path,
-                ),
-                (None, _) => worktrees.prepare(
-                    Path::new(&source_path),
-                    &worktree_id,
-                    git_ref.as_deref(),
-                    false,
-                ),
-            })
+        let mut ledger = super::multi_worktree::PreparedWorktreeLedger::default();
+        self.prepare_deferred_worktree_with_ledger(turn, &mut ledger)
             .await
-            .map_err(|error| {
-                AppIpcError::new(
-                    "worktree_prepare_failed",
-                    format!("Worktree preparation task failed: {error}"),
-                )
-            })?
-            .map_err(|error| AppIpcError::new(worktree_error_code(&error), error))?;
-        turn.request.project_workspace_path = Some(record.path.clone());
-        for root in &mut turn.request.runtime_workspace_roots {
-            if crate::runtime_work::worktrees::same_path(root, &previous_root) {
-                *root = record.path.clone();
-            }
-        }
-        log_executor_event(
-            "runtime worktree permission roots resolved",
-            &[
-                ("local_task_id", turn.local_task_id.clone()),
-                ("source_path", previous_root),
-                ("workspace_path", record.path.clone()),
-                (
-                    "runtime_workspace_roots",
-                    json!(turn.request.runtime_workspace_roots).to_string(),
-                ),
-            ],
-        );
+            .map(|_| ())
+    }
+
+    async fn prepare_deferred_worktree_with_ledger(
+        &self,
+        turn: &mut SpawnTurnRequest,
+        ledger: &mut super::multi_worktree::PreparedWorktreeLedger,
+    ) -> Result<Option<Vec<String>>, AppIpcError> {
+        let Some(managed_paths) = super::multi_worktree::prepare_deferred_worktrees_with_ledger(
+            &self.worktrees,
+            turn,
+            ledger,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        let primary_path = turn.request.cwd().unwrap_or_default().to_owned();
+        let updated_roots = turn.request.runtime_workspace_roots.clone();
+        let updated_managed = managed_paths.clone();
         self.store.update_task(&turn.local_task_id, |link| {
-            link.workspace_path = record.path.clone();
+            link.workspace_path = primary_path;
+            link.runtime_workspace_roots = updated_roots;
+            link.managed_worktree_paths = updated_managed;
             link.updated_at = now_ms();
         });
         self.schedule_worktree_prune();
-        Ok(())
+        Ok(Some(managed_paths))
     }
 
     pub(super) fn reserve_turn_preparation(&self, turn: &SpawnTurnRequest) {
@@ -1766,43 +1716,77 @@ impl RuntimeWorkRpcHandler {
         });
     }
 
-    async fn cleanup_cancelled_worktree(&self, turn: &SpawnTurnRequest) {
-        let Some(path) = turn
-            .request
-            .project_workspace_path
-            .as_deref()
-            .map(PathBuf::from)
-        else {
-            return;
-        };
-        if !self.worktrees.is_managed_path(&path) {
+    async fn cleanup_cancelled_worktree(
+        &self,
+        turn: &SpawnTurnRequest,
+        ledger: &mut super::multi_worktree::PreparedWorktreeLedger,
+    ) {
+        let worktrees = self.worktrees.clone();
+        let worktree_id = turn.local_task_id.clone();
+        if !ledger.is_empty() {
+            let mut owned = std::mem::take(ledger);
+            let warnings =
+                tokio::task::spawn_blocking(move || owned.rollback(&worktrees, &worktree_id))
+                    .await
+                    .unwrap_or_else(|error| vec![error.to_string()]);
+            if !warnings.is_empty() {
+                log_executor_event(
+                    "cancelled deferred worktree cleanup failed",
+                    &[
+                        ("local_task_id", turn.local_task_id.clone()),
+                        ("error", warnings.join("; ")),
+                    ],
+                );
+            }
             return;
         }
-        let worktrees = self.worktrees.clone();
-        let cleanup_path = path.clone();
-        let worktree_id = turn.local_task_id.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            worktrees
-                .delete(&cleanup_path, false)
-                .map(|_| ())
-                .or_else(|delete_error| {
-                    worktrees
-                        .discard_failed_preparation(&cleanup_path, &worktree_id)
-                        .map(|_| ())
-                        .map_err(|discard_error| format!("{delete_error}; {discard_error}"))
-                })
-        })
-        .await;
-        if let Err(error) = result
-            .map_err(|error| error.to_string())
-            .and_then(|result| result.map_err(|error| error.to_string()))
+        // Fallback when cancellation happened before the preparation ledger recorded any path.
+        // Only discard failed/preparing worktrees owned by this preparation; never delete reused paths.
+        let mut fallback_paths: Vec<PathBuf> = Vec::new();
+        if let Some(path) = turn
+            .request
+            .extra
+            .get("deferred_worktree_path")
+            .and_then(Value::as_str)
+            .map(PathBuf::from)
         {
+            fallback_paths.push(path);
+        }
+        if let Some(additional) = turn
+            .request
+            .extra
+            .get(super::multi_worktree::DEFERRED_ADDITIONAL_WORKTREES)
+            .and_then(Value::as_array)
+        {
+            for item in additional {
+                if let Some(path) = item.get("path").and_then(Value::as_str).map(PathBuf::from) {
+                    fallback_paths.push(path);
+                }
+            }
+        }
+        fallback_paths.retain(|path| self.worktrees.is_managed_path(path));
+        if fallback_paths.is_empty() {
+            return;
+        }
+        let result = tokio::task::spawn_blocking(move || {
+            let mut errors = Vec::new();
+            for path in fallback_paths {
+                if let Err(error) = worktrees.discard_failed_preparation(&path, &worktree_id) {
+                    if !error.contains("Pre-existing target") {
+                        errors.push(format!("{}: {error}", path.display()));
+                    }
+                }
+            }
+            errors
+        })
+        .await
+        .unwrap_or_else(|error| vec![error.to_string()]);
+        if !result.is_empty() {
             log_executor_event(
                 "cancelled deferred worktree cleanup failed",
                 &[
                     ("local_task_id", turn.local_task_id.clone()),
-                    ("path", path.display().to_string()),
-                    ("error", error),
+                    ("error", result.join("; ")),
                 ],
             );
         }
@@ -1812,14 +1796,20 @@ impl RuntimeWorkRpcHandler {
         &self,
         mut turn: SpawnTurnRequest,
     ) -> Result<(), AppIpcError> {
+        let mut ledger = super::multi_worktree::PreparedWorktreeLedger::default();
         let preparation = async {
             self.prepare_project_environment(&mut turn).await?;
-            self.prepare_deferred_worktree(&mut turn).await?;
+            let managed_paths = self
+                .prepare_deferred_worktree_with_ledger(&mut turn, &mut ledger)
+                .await?;
             self.prepare_creation_branch(&mut turn.request).await?;
             self.persist_prepared_project_workspace(&turn)?;
             self.store.update_task(&turn.local_task_id, |link| {
                 link.workspace_path = turn.request.cwd().unwrap_or_default().to_owned();
                 link.runtime_workspace_roots = turn.request.runtime_workspace_roots.clone();
+                if let Some(managed) = managed_paths.clone() {
+                    link.managed_worktree_paths = managed;
+                }
                 store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
             });
             Ok::<(), AppIpcError>(())
@@ -1847,7 +1837,7 @@ impl RuntimeWorkRpcHandler {
                 }
                 preparing.remove(&turn.local_task_id);
             }
-            self.cleanup_cancelled_worktree(&turn).await;
+            self.cleanup_cancelled_worktree(&turn, &mut ledger).await;
             self.mark_deferred_worktree_cancelled(&turn.local_task_id);
             self.finish_prepared_command(&turn, command_journal::CommandState::Cancelled)
                 .await;
@@ -1863,13 +1853,30 @@ impl RuntimeWorkRpcHandler {
                 .is_some_and(|preparation| preparation.cancellation_requested)
         };
         if cancelled {
-            self.cleanup_cancelled_worktree(&turn).await;
+            self.cleanup_cancelled_worktree(&turn, &mut ledger).await;
             self.mark_deferred_worktree_cancelled(&turn.local_task_id);
             self.finish_prepared_command(&turn, command_journal::CommandState::Cancelled)
                 .await;
             return Ok(());
         }
         let error = preparation.expect_err("failed preparation should contain an error");
+        if !ledger.is_empty() {
+            let worktrees = self.worktrees.clone();
+            let worktree_id = turn.local_task_id.clone();
+            let warnings =
+                tokio::task::spawn_blocking(move || ledger.rollback(&worktrees, &worktree_id))
+                    .await
+                    .unwrap_or_else(|err| vec![err.to_string()]);
+            if !warnings.is_empty() {
+                log_executor_event(
+                    "failed preparation worktree rollback warnings",
+                    &[
+                        ("local_task_id", turn.local_task_id.clone()),
+                        ("warnings", warnings.join("; ")),
+                    ],
+                );
+            }
+        }
         self.mark_deferred_worktree_failed(&turn, &error);
         self.finish_prepared_command(&turn, command_journal::CommandState::Failed)
             .await;
@@ -4332,7 +4339,7 @@ impl RuntimeWorkRpcHandler {
         let Some(cwd) = request.cwd() else {
             return;
         };
-        let project_index = CodexGlobalProjectIndex::load();
+        let project_index = CodexGlobalProjectIndex::load_shared();
         let Some(project) = project_index.project_for_path(cwd) else {
             return;
         };

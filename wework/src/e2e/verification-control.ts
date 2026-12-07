@@ -166,15 +166,19 @@ async function seedLocalProject(command: DesktopControlCommand): Promise<string>
   const fixture = JSON.parse(command.value ?? '{}') as {
     name?: string
     path?: string
+    roots?: string[]
     projectKey?: string
   }
-  if (!fixture.path?.trim()) {
-    throw new Error('seedLocalProject requires a workspace path')
+  const roots = (fixture.roots ?? (fixture.path ? [fixture.path] : []))
+    .map(root => root.trim())
+    .filter(Boolean)
+  if (roots.length === 0) {
+    throw new Error('seedLocalProject requires a workspace path or roots')
   }
   const response = await requestLocalExecutor('runtime.projects.upsert_local', {
     projectKey: fixture.projectKey ?? crypto.randomUUID(),
     name: fixture.name?.trim() || 'AI Verify',
-    roots: [fixture.path.trim()],
+    roots,
     runtime: 'codex',
   })
   return JSON.stringify(response)

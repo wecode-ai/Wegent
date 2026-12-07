@@ -1075,6 +1075,9 @@ impl RuntimeWorkRpcHandler {
             } else {
                 cross_device
             };
+            let mut project_index: Option<
+                std::sync::Arc<crate::runtime_work::codex_global_state::CodexGlobalProjectIndex>,
+            > = None;
             let team = team_scope_id(&origin["conversationScope"])
                 .and_then(|id| stand_in_team(&settings, id))
                 .filter(|team| team.lead_id == actor_role);
@@ -1083,10 +1086,30 @@ impl RuntimeWorkRpcHandler {
                     && (!issue_delegation || (role["enabled"] == true && role["id"] != actor_role))
                     && (team.is_none() || role["id"] != actor_role))
                 .map(|role| {
+                    let runs_here = role["executionDeviceId"]
+                        .as_str()
+                        .is_some_and(|device| self.stand_in_device_runs_here(device));
                     let mut entry = json!({"id":role["id"],"name":role["name"],"responsibilities":role["prompt"].clone(),
                         "enabled":role["enabled"],"deviceId":role["executionDeviceId"],
-                        "available":role["enabled"] == true && (role["executionDeviceId"].as_str().is_some_and(|device| self.stand_in_device_runs_here(device))
+                        "available":role["enabled"] == true && (runs_here
                             || (cross_device && self.require_runtime_connection().is_ok()))});
+                    let workspace = if !runs_here {
+                        super::stand_in_workspace::stand_in_role_remote_workspace_summary(role)
+                    } else if role.get("workspace").is_some_and(Value::is_object) {
+                        let index = project_index.get_or_insert_with(
+                            crate::runtime_work::codex_global_state::CodexGlobalProjectIndex::load_shared,
+                        );
+                        super::stand_in_workspace::stand_in_role_workspace_summary(
+                            role,
+                            index.as_ref(),
+                            true,
+                        )
+                    } else {
+                        None
+                    };
+                    if let Some(workspace) = workspace {
+                        entry["workspace"] = workspace;
+                    }
                     if let Some(duty) = role.get("teamDuty") {
                         entry["teamDuty"] = duty.clone();
                     }
@@ -1130,6 +1153,16 @@ impl RuntimeWorkRpcHandler {
         let dependencies = role_dependencies(args)?;
         if !dependencies.is_null() {
             intent["dependsOn"] = dependencies;
+        }
+        let repositories = normalized_role_repositories(args)?;
+        if args.get("taskId").is_some() && repositories.is_some() {
+            return Err(AppIpcError::new(
+                "bad_request",
+                "Cannot change workspace repositories when continuing an existing delegated task",
+            ));
+        }
+        if let Some(repositories) = repositories {
+            intent["repositories"] = repositories;
         }
         let id = role_task_id(root, &identity.task_id, request);
         let mut previous = None;
@@ -1738,6 +1771,74 @@ pub(super) fn retryable_role_dispatch(code: &str) -> bool {
     )
 }
 
+pub(super) fn normalized_role_repositories(args: &Value) -> Result<Option<Value>, AppIpcError> {
+    let Some(value) = args.get("repositories").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let rows = value
+        .as_array()
+        .filter(|rows| !rows.is_empty() && rows.len() <= MAX_ROLE_TASKS)
+        .ok_or_else(|| {
+            AppIpcError::new(
+                "bad_request",
+                "repositories must be a non-empty list of up to 16 entries",
+            )
+        })?;
+    let mut normalized = Vec::with_capacity(rows.len());
+    let mut seen = std::collections::HashSet::with_capacity(rows.len());
+    for row in rows {
+        let Some(object) = row.as_object() else {
+            return Err(AppIpcError::new(
+                "bad_request",
+                "Each repositories entry must be an object",
+            ));
+        };
+        if object
+            .keys()
+            .any(|key| !matches!(key.as_str(), "path" | "branch"))
+        {
+            return Err(AppIpcError::new(
+                "bad_request",
+                "repositories entries only accept path and optional branch",
+            ));
+        }
+        let path = object
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| {
+                AppIpcError::new(
+                    "bad_request",
+                    "Each repositories entry requires a non-empty path",
+                )
+            })?;
+        let key = crate::runtime_work::worktrees::association_path_key(path);
+        if !seen.insert(key) {
+            return Err(AppIpcError::new(
+                "bad_request",
+                "Duplicate repository directory in repositories selection",
+            ));
+        }
+        let mut entry = json!({ "path": path });
+        if let Some(branch) = object.get("branch").filter(|value| !value.is_null()) {
+            let branch = branch
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    AppIpcError::new(
+                        "bad_request",
+                        "repositories branch must be a non-empty string",
+                    )
+                })?;
+            entry["branch"] = json!(branch);
+        }
+        normalized.push(entry);
+    }
+    Ok(Some(Value::Array(normalized)))
+}
+
 pub(super) fn validate_remote_intent<'a>(
     intent: &'a Value,
     id: &str,
@@ -1759,12 +1860,31 @@ pub(super) fn validate_remote_intent<'a>(
     let root = required(branch, "root")?;
     let ancestors = branch["ancestors"].as_array().ok_or_else(denied)?;
     let roles = branch["roles"].as_array().ok_or_else(denied)?;
+    let has_repositories = intent
+        .get("repositories")
+        .is_some_and(|value| !value.is_null());
+    if has_repositories
+        && intent
+            .get("followupRequestId")
+            .is_some_and(|value| !value.is_null())
+    {
+        return Err(AppIpcError::new(
+            "bad_request",
+            "repositories cannot be changed when continuing an existing delegated task",
+        ));
+    }
     let expected = if role == "@primary" {
+        if has_repositories {
+            return Err(denied());
+        }
         let user = intent["userId"].as_i64().ok_or_else(denied)?;
         super::stand_in_tasks::primary_task_id(user, source, request)
     } else {
         if intent.get("execution").is_some() {
             return Err(denied());
+        }
+        if has_repositories {
+            normalized_role_repositories(intent)?;
         }
         role_task_id(root, source, request)
     };
