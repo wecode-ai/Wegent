@@ -114,7 +114,7 @@ fn list_and_point_filters_keep_their_recorded_contracts() {
     // Keep the unique-parent check in the derived relationship query.
     assert!(list.contains("HAVING COUNT(DISTINCT entity_id) = 1"));
     assert!(!list.contains("WITH parents AS ("));
-    assert!(list.contains("ORDER BY loop_items.updated_at DESC, loop_items.id"));
+    assert!(list.contains("ORDER BY access.loop_items_updated_at DESC, access.loop_items_id"));
     assert!(list_sql(Some(1200)).contains("AND access.workspace_id = 1200"));
     assert!(point.contains("AND resource_members.resource_id = 8308220868516891581"));
     assert!(point.contains("AND loop_items.id = '8308220868516891581'"));
