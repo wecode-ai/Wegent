@@ -142,12 +142,23 @@ where
     // `reconcile_plugin_device_rows` owns the first flush boundaries: the
     // superseded alias DELETE batch and the selected canonical `device_id`
     // assignment (dirty even when the value is unchanged).
+    let binding = result.device_binding.as_ref();
+    if let Some(binding) = binding
+        && !binding.validate_on(session, user_id).await?
+    {
+        return Err(super::write_coordination::coordination_error(
+            "device_binding_changed",
+        ));
+    }
     wegent_plugin_store::reconcile_plugin_device_rows_for_installs_on::<
         _,
         PluginDeviceInstallationRow,
     >(session, user_id, guard, installed_ids)
     .await?;
-    let canonical_id = plugin_device_id_on(session, user_id, &result.device_id).await?;
+    let canonical_id = match binding {
+        Some(binding) => binding.canonical_id().to_owned(),
+        None => plugin_device_id_on(session, user_id, &result.device_id).await?,
+    };
     if let Some(payload) = &result.desired_plugin_snapshot
         && payload.get("plugin_sync").is_some()
     {
@@ -174,6 +185,7 @@ where
             .iter()
             .filter_map(super::builtin_cloud::marked_row)
             .collect(),
+        binding,
     )
     .await?;
     installs.retain(|row| !hidden.contains(&row.id));
@@ -183,9 +195,9 @@ where
     // installed ids, so this read is a required member of the result session
     // (`_load_installed_plugins(only_ids=...)`).
     let confirmed = match &result.desired_plugin_snapshot {
-        Some(snapshot) => {
-            Some(current_legacy_plugin_ids(session, user_id, &canonical_id, snapshot).await?)
-        }
+        Some(snapshot) => Some(
+            current_legacy_plugin_ids(session, user_id, &canonical_id, snapshot, binding).await?,
+        ),
         None => None,
     };
     let mut flush = PendingFlush::default();
@@ -256,6 +268,7 @@ async fn current_legacy_plugin_ids<Q: MysqlQuery>(
     user_id: i64,
     device_id: &str,
     snapshot: &Value,
+    binding: Option<&crate::device_identity::DeviceBinding>,
 ) -> MysqlResult<std::collections::HashSet<i64>> {
     let mut expected: Vec<(i64, &Value)> = Vec::new();
     for item in snapshot
@@ -274,7 +287,7 @@ async fn current_legacy_plugin_ids<Q: MysqlQuery>(
         ids
     };
     let current = super::desired_capabilities::load_installed_plugins_for_ids(
-        session, user_id, device_id, &only_ids,
+        session, user_id, device_id, &only_ids, binding,
     )
     .await
     .map_err(build_failure)?;

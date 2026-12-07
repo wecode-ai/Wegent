@@ -16,11 +16,11 @@ use std::collections::HashMap;
 
 mod plugin_payload;
 
-use brz_mysql::{Mysql, MysqlError, MysqlResult};
+use brz_mysql::{MysqlError, MysqlResult};
 use chrono::{Duration, Utc};
 use serde_json::{Map, Value};
 
-use crate::device_identity::DeviceIdentitySnapshot;
+use crate::device_identity::{DeviceBinding, DeviceIdentitySnapshot};
 use crate::plugins_marketplace::db::{
     DEVICE_COLUMNS, InstalledKindRow, KIND_COLUMNS, PluginReleaseRow, RELEASE_COLUMNS,
 };
@@ -69,31 +69,18 @@ impl std::error::Error for BuildError {}
 ///
 /// `mode` is validated like `_validate_mode`; this route always passes
 /// `replace`.
-pub async fn build_desired_capabilities<M>(
-    mysql: &M,
-    user_id: i64,
-    device_id: &str,
-    mode: &str,
-) -> Result<Value, BuildError>
-where
-    M: Mysql,
-{
-    let mut query = mysql;
-    build_desired_capabilities_on(&mut query, user_id, device_id, mode).await
-}
-
-/// [`build_desired_capabilities`] over a pool or an open transaction.
 pub(crate) async fn build_desired_capabilities_on<Q>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
     mode: &str,
+    binding: Option<&DeviceBinding>,
 ) -> Result<Value, BuildError>
 where
     Q: MysqlQuery,
 {
     let skills = load_installed_skills(query, user_id).await?;
-    let plugins = load_installed_plugins(query, user_id, device_id).await?;
+    let plugins = load_installed_plugins(query, user_id, device_id, binding).await?;
     let mcps = load_installed_mcps(query, user_id).await?;
     let mut payload = Map::new();
     payload.insert("mode".to_string(), Value::String(mode.to_string()));
@@ -109,35 +96,19 @@ where
 /// is unavailable the source loads no plugins and falls back to `mode="merge"`
 /// so existing client plugins are preserved. Key order matches the source
 /// dict (`mode`, `skills`, `mcps`, then `plugins`).
-pub async fn build_desired_capabilities_for_registration<M>(
-    mysql: &M,
-    user_id: i64,
-    device_id: &str,
-    include_plugins: bool,
-) -> Result<Value, BuildError>
-where
-    M: Mysql,
-{
-    let mut query = mysql;
-    build_desired_capabilities_for_registration_on(&mut query, user_id, device_id, include_plugins)
-        .await
-}
-
-/// [`build_desired_capabilities_for_registration`] over a pool or an open
-/// transaction. The plugin-sync protocol loads the snapshot inside its own
-/// transaction, so this variant must share the caller's connection.
 pub(crate) async fn build_desired_capabilities_for_registration_on<Q>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
     include_plugins: bool,
+    binding: Option<&DeviceBinding>,
 ) -> Result<Value, BuildError>
 where
     Q: MysqlQuery,
 {
     let skills = load_installed_skills(query, user_id).await?;
     let plugins = if include_plugins {
-        load_installed_plugins(query, user_id, device_id).await?
+        load_installed_plugins(query, user_id, device_id, binding).await?
     } else {
         Vec::new()
     };
@@ -162,11 +133,12 @@ pub(crate) async fn build_desired_plugins_on<Q>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
+    binding: Option<&DeviceBinding>,
 ) -> Result<Value, BuildError>
 where
     Q: MysqlQuery,
 {
-    let plugins = load_installed_plugins(query, user_id, device_id).await?;
+    let plugins = load_installed_plugins(query, user_id, device_id, binding).await?;
     let mut payload = Map::new();
     payload.insert("mode".to_string(), Value::String("merge".to_string()));
     payload.insert("scope".to_string(), Value::String("plugins".to_string()));
@@ -509,9 +481,10 @@ async fn load_installed_plugins<Q: MysqlQuery>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
+    binding: Option<&DeviceBinding>,
 ) -> Result<Vec<Value>, BuildError> {
     let rows = installed_kind_rows(query, user_id, "InstalledPlugin").await?;
-    resolve_plugin_payloads(query, user_id, device_id, rows).await
+    resolve_plugin_payloads(query, user_id, device_id, rows, binding).await
 }
 
 /// `_load_installed_plugins(only_ids=...)`: the same desired-plugin payloads
@@ -521,9 +494,10 @@ pub(crate) async fn load_installed_plugins_for_ids<Q: MysqlQuery>(
     user_id: i64,
     device_id: &str,
     only_ids: &[i64],
+    binding: Option<&DeviceBinding>,
 ) -> Result<Vec<Value>, BuildError> {
     let rows = installed_kind_rows_for_ids(query, user_id, "InstalledPlugin", only_ids).await?;
-    resolve_plugin_payloads(query, user_id, device_id, rows).await
+    resolve_plugin_payloads(query, user_id, device_id, rows, binding).await
 }
 
 /// `_device_release_overrides`: preserve an exhausted retry's actual release.
@@ -533,6 +507,7 @@ async fn device_release_overrides<Q: MysqlQuery>(
     device_id: &str,
     installed_rows: &[InstalledKindRow],
     resolve_target: bool,
+    binding: Option<&DeviceBinding>,
 ) -> Result<(HashMap<i64, i64>, bool), BuildError> {
     if device_id.is_empty() || installed_rows.is_empty() {
         return Ok((HashMap::new(), false));
@@ -547,6 +522,9 @@ async fn device_release_overrides<Q: MysqlQuery>(
         format!("SELECT {DEVICE_COLUMNS} FROM plugin_device_installations WHERE {filter} AND user_id=?"), arguments
     ).await?;
     if rows.is_empty() {
+        if let Some(binding) = binding {
+            return Ok((HashMap::new(), binding.is_cloud()));
+        }
         let cloud = resolve_target
             && super::builtin_cloud::indexed_cloud_target(query, user_id, device_id)
                 .await?
@@ -559,10 +537,14 @@ async fn device_release_overrides<Q: MysqlQuery>(
         .chain(std::iter::once((user_id, device_id.to_owned())))
         .collect();
     let mut snapshot = DeviceIdentitySnapshot::load_on(query, identities).await?;
+    if let Some(binding) = binding {
+        binding.pin_snapshot(&mut snapshot);
+    }
     let canonical_id = snapshot.resolve(user_id, device_id);
     let target_is_cloud = snapshot.is_cloud(user_id, device_id);
-    let selected =
-        coalesce_plugin_device_rows_resolved(rows, |owner, id| snapshot.resolve(owner, id));
+    let selected = coalesce_plugin_device_rows_resolved(rows, |owner, id| {
+        snapshot.resolve_persisted(owner, id)
+    });
     let rows_by_installed: HashMap<i64, PluginDeviceInstallationRow> = selected
         .into_iter()
         .filter(|((_, canonical), _)| canonical == &canonical_id)
@@ -587,13 +569,21 @@ async fn resolve_plugin_payloads<Q: MysqlQuery>(
     user_id: i64,
     device_id: &str,
     rows: Vec<InstalledKindRow>,
+    binding: Option<&DeviceBinding>,
 ) -> Result<Vec<Value>, BuildError> {
     let marked: std::collections::BTreeMap<_, _> = rows
         .iter()
         .filter_map(super::builtin_cloud::marked_row)
         .collect();
-    let (overrides, target_is_cloud) =
-        device_release_overrides(query, user_id, device_id, &rows, !marked.is_empty()).await?;
+    let (overrides, target_is_cloud) = device_release_overrides(
+        query,
+        user_id,
+        device_id,
+        &rows,
+        !marked.is_empty(),
+        binding,
+    )
+    .await?;
     let hidden = super::builtin_cloud::hidden_installations(query, target_is_cloud, marked).await?;
     let rows: Vec<_> = rows
         .into_iter()

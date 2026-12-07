@@ -87,8 +87,9 @@ async fn enrich_with_projection<M: Mysql>(
         _ => false,
     };
     let hidden = super::builtin_cloud::hidden_installations(&mut &*mysql, cloud, marked).await?;
-    let coalesced =
-        coalesce_plugin_device_rows_resolved(device_rows, |user, id| snapshot.resolve(user, id));
+    let coalesced = coalesce_plugin_device_rows_resolved(device_rows, |user, id| {
+        snapshot.resolve_persisted(user, id)
+    });
     let rows_by_install = append_devices(items, &items_by_id, &coalesced, &mut snapshot, device_id);
     let identity_ms = identity_start.elapsed().as_secs_f64() * 1000.0;
     let candidates = marketplace_candidates(items, &rows_by_install, device_id);

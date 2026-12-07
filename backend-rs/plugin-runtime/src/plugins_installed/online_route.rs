@@ -17,8 +17,7 @@ use crate::http_compat::FastApiError;
 
 /// A resolved, online Runtime route.
 pub(crate) struct OnlineRoute {
-    /// Owned record identity used to build the target's capability snapshot.
-    pub logical_device_id: String,
+    pub binding: crate::device_identity::DeviceBinding,
     /// Record-scoped route the executor registry addresses
     /// (`runtime_route.runtime_device_route_id`).
     pub runtime_device_id: String,
@@ -84,7 +83,8 @@ pub(super) async fn resolve_online_route(
         return Ok(OnlineRouteResolution::Unavailable("device is offline"));
     }
     Ok(OnlineRouteResolution::Ready(OnlineRoute {
-        logical_device_id: crate::device_identity::record_route_id(&device),
+        binding: crate::device_identity::DeviceBinding::from_owned_record(user_id, &device)
+            .expect("a routed Device has a Runtime identity"),
         runtime_device_id,
         runtime_instance_id: runtime_instance_id(&device).map(str::to_owned),
         socket_id: socket_id.to_owned(),

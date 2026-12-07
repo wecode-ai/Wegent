@@ -264,16 +264,16 @@ async fn pending_refresh_reads_on_the_caller_session_first() {
     assert_eq!(
         queries.len(),
         3,
-        "row read, alias read, then desired installs"
+        "owned binding read, row read, then desired installs"
     );
-    assert!(queries[0].sql.contains(
+    assert!(queries[1].sql.contains(
         "FROM plugin_device_installations WHERE plugin_device_installations.user_id = ?"
     ));
     assert!(
-        !queries[0].sql.contains("FOR UPDATE"),
+        !queries[1].sql.contains("FOR UPDATE"),
         "the source reconcile read does not lock"
     );
-    assert!(queries[1].sql.contains("kinds.kind = 'Device'"));
+    assert!(queries[0].sql.contains("kinds.kind = 'Device'"));
     assert!(queries[2].sql.contains("kinds.kind = 'InstalledPlugin'"));
 }
 

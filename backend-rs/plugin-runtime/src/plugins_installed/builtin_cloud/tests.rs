@@ -369,7 +369,10 @@ async fn registration_alias_snapshot(
             DispatchOutcome::Cancelled
         }
     }
-    let state = fixture_plugin_state(mysql, redis);
+    mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.appDeviceId','cloud-fixture') WHERE id=8999",()).await.unwrap();
+    let mut state = fixture_plugin_state(mysql, redis);
+    let (rpc, observed) = binding_contract_rpc(redis).await;
+    state.socketio_rpc = Some(rpc);
     for features in [json!({}), json!({"pluginSync":{"protocolVersion":2}})] {
         let versioned = features.get("pluginSync").is_some();
         let key = "device:online:7:runtime-route";
@@ -392,9 +395,60 @@ async fn registration_alias_snapshot(
         .await
         .unwrap();
         assert_eq!(
-            explicit.device_id, "cloud-fixture",
-            "explicit sync pins the canonical cloud record"
+            explicit.device_id, "runtime-route",
+            "the public result retains the caller's dispatch address"
         );
+        assert!(
+            explicit.success,
+            "explicit sync must reach the cloud rather than the colliding App: {:?}",
+            explicit.error
+        );
+        assert!(
+            explicit.to_value().get("device_binding").is_none(),
+            "internal binding is never serialized"
+        );
+        crate::plugins_installed::record_sync_result::record_device_sync_result_for_installs(
+            &mut &*mysql,
+            7,
+            &explicit,
+            None,
+            Some(&[installed_id]),
+        )
+        .await
+        .unwrap();
+        let receipts:Vec<String>=mysql.fetch_all("SELECT device_id FROM plugin_device_installations WHERE user_id=7 AND installed_kind_id=?",(installed_id,)).await.unwrap();
+        assert_eq!(
+            receipts,
+            vec!["cloud-fixture"],
+            "only the resolved cloud owns the receipt"
+        );
+        // A later unrelated App operation must not reinterpret that persisted key.
+        let app = crate::plugins_installed::record_sync_result::SyncResult::from_ack(
+            "app-record-8999",
+            &json!({"success":true,"scope":"all"}),
+        );
+        crate::plugins_installed::record_sync_result::record_device_sync_result_for_installs(
+            &mut &*mysql,
+            7,
+            &app,
+            None,
+            Some(&[installed_id]),
+        )
+        .await
+        .unwrap();
+        let retained:Vec<String>=mysql.fetch_all("SELECT device_id FROM plugin_device_installations WHERE user_id=7 AND installed_kind_id=?",(installed_id,)).await.unwrap();
+        assert_eq!(
+            retained,
+            vec!["cloud-fixture"],
+            "unbound App receipt cleanup cannot steal a canonical cloud receipt"
+        );
+        mysql
+            .execute(
+                "DELETE FROM plugin_device_installations WHERE user_id=7 AND installed_kind_id=?",
+                (installed_id,),
+            )
+            .await
+            .unwrap();
         assert!(
             explicit.desired_plugin_snapshot.as_ref().unwrap()["plugins"]
                 .as_array()
@@ -424,6 +478,65 @@ async fn registration_alias_snapshot(
             "a zero-receipt cloud alias includes its builtin on the first registration snapshot"
         );
     }
+    assert_eq!(
+        observed.lock().unwrap().len(),
+        2,
+        "both legacy and v2 explicit snapshots used the real Redis dispatch"
+    );
+    mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.appDeviceId','desktop-runtime') WHERE id=8999",()).await.unwrap();
+}
+
+async fn binding_contract_rpc(
+    redis: &brz_redis::RedisService,
+) -> (
+    std::sync::Arc<crate::socketio_rpc::SocketIoRpc>,
+    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+) {
+    use brz_redis::Redis;
+    let address = std::env::var("WEGENT_TEST_REDIS_ADDRESS").unwrap();
+    let (host, port) = address.rsplit_once(':').unwrap();
+    let rpc = crate::socketio_rpc::SocketIoRpc::start(&crate::config::RedisConfig {
+        host: host.into(),
+        port: port.parse().unwrap(),
+        db: 0,
+        password: None,
+        slave: None,
+    });
+    let ready = std::sync::Arc::new(tokio::sync::Notify::new());
+    let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (sink_ready, sink_observed, weak) = (
+        ready.clone(),
+        observed.clone(),
+        std::sync::Arc::downgrade(&rpc),
+    );
+    rpc.set_emit_sink(std::sync::Arc::new(move |message| {
+        if message["event"]=="builtin-binding-ready" { sink_ready.notify_one();return; }
+        if message["event"]!="device:sync_capabilities" {return;}
+        assert_eq!(message["room"],"builtin-registration-socket","the App socket must never receive the cloud snapshot");
+        let payload=&message["data"][0];
+        assert_eq!(payload["device_id"],"runtime-route");
+        let plugins:Vec<_>=payload["plugins"].as_array().unwrap().iter().map(|plugin| {
+            let mut item=json!({"id":plugin["installed_plugin_id"],"status":"synced","operation":"upsert","generation":payload["plugin_sync"]["generation"]});
+            for field in ["version","checksum"] { if let Some(value)=plugin.get(field) { item[field]=value.clone(); } }
+            item
+        }).collect();
+        let mut ack=json!({"success":true,"scope":"all","plugins":plugins});
+        if let Some(metadata)=payload.get("plugin_sync") {ack["plugin_sync"]=metadata.clone();}
+        let callback=&message["callback"];
+        let (sid,namespace,id)=(callback[0].as_str().unwrap().to_owned(),callback[1].as_str().unwrap().to_owned(),callback[2].as_u64().unwrap());
+        sink_observed.lock().unwrap().push(message);
+        assert!(weak.upgrade().unwrap().deliver_local(&sid,&namespace,id,&json!([ack])));
+    }));
+    tokio::time::timeout(std::time::Duration::from_secs(5),async {
+        let mut probe=tokio::time::interval(std::time::Duration::from_millis(10));
+        loop {
+            tokio::select! {
+                ()=ready.notified()=>break,
+                _=probe.tick()=>{redis.publish("socketio",crate::socketio_emit::emit_message("builtin-binding-ready","[]","/local-executor","fixture-ready")).await.unwrap();}
+            }
+        }
+    }).await.expect("the real Redis adapter subscription must become observable");
+    (rpc, observed)
 }
 
 fn fixture_plugin_state(
@@ -518,8 +631,8 @@ async fn registration_binding_change(
     );
     assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
     assert_eq!(
-        result.device_id, "cloud-fixture",
-        "receipt recording remains pinned when the raw alias changes during the ACK"
+        result.device_id, "runtime-route",
+        "the public result retains the request even when its alias changes during the ACK"
     );
     crate::plugins_installed::record_sync_result::record_device_sync_result_for_installs(
         &mut &*mysql,

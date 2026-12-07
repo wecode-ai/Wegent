@@ -30,7 +30,6 @@ use serde_json::Value;
 use tokio::time::{Instant, timeout_at};
 
 use crate::PluginState;
-use crate::device_identity::plugin_device_id_on;
 use crate::http_compat::FastApiError;
 use crate::user_reader::UserRecord;
 use wegent_backend_persistence::mysql_query::MysqlQuery;
@@ -39,7 +38,7 @@ use wegent_plugin_store::PluginDeviceInstallationRow;
 use super::EPOCH;
 use super::auth;
 use super::catalog_reconcile::reconcile_installed_catalog_refs;
-use super::desired_capabilities::{BuildError, build_desired_capabilities, capability_snapshot};
+use super::desired_capabilities::{BuildError, capability_snapshot};
 use super::online_route::{OnlineRoute, OnlineRouteResolution, resolve_online_route};
 use super::plugin_sync_protocol::{
     WRITE_BUDGET, load_versioned_registration_payload, register_plugin_snapshot_intent,
@@ -387,21 +386,28 @@ pub(super) async fn sync_latest_device_capabilities(
 ) -> Result<SyncResult, FastApiError> {
     // Reuse the protocol route read to pin the snapshot to its owned Device.
     // Runtime aliases can differ from the canonical name before the first receipt.
-    let (versioned, snapshot_device_id) =
-        match resolve_online_route(state, user_id, device_id).await? {
-            OnlineRouteResolution::Ready(route) => (
-                supports_plugin_sync_v2(route.online.get("runtime_features")),
-                route.logical_device_id,
-            ),
-            OnlineRouteResolution::Unavailable(_) => (false, device_id.to_owned()),
-        };
-    let device_id = snapshot_device_id.as_str();
-    let mut payload = load_capabilities_payload(state, user_id, device_id, versioned)
-        .await
-        .map_err(|error| {
-            log_build_error(user_id, &error);
-            FastApiError::unhandled()
-        })?;
+    let (versioned, binding) = match resolve_online_route(state, user_id, device_id).await? {
+        OnlineRouteResolution::Ready(route) => (
+            supports_plugin_sync_v2(route.online.get("runtime_features")),
+            Some(route.binding),
+        ),
+        OnlineRouteResolution::Unavailable(_) => (false, None),
+    };
+    let snapshot_device_id = binding
+        .as_ref()
+        .map_or(device_id, |binding| binding.canonical_id());
+    let mut payload = load_capabilities_payload(
+        state,
+        user_id,
+        snapshot_device_id,
+        versioned,
+        binding.as_ref(),
+    )
+    .await
+    .map_err(|error| {
+        log_build_error(user_id, &error);
+        FastApiError::unhandled()
+    })?;
     let mut last: Option<SyncResult> = None;
     for _attempt in 1..=DESIRED_STATE_SYNC_ATTEMPTS {
         let result = sync_device_payload(
@@ -411,12 +417,21 @@ pub(super) async fn sync_latest_device_capabilities(
             &payload,
             None,
             SYNC_TIMEOUT_SECONDS,
+            binding.as_ref(),
         )
         .await?;
         if !result.acknowledged {
             return Ok(result);
         }
-        let latest = match load_capabilities_payload(state, user_id, device_id, versioned).await {
+        let latest = match load_capabilities_payload(
+            state,
+            user_id,
+            snapshot_device_id,
+            versioned,
+            binding.as_ref(),
+        )
+        .await
+        {
             Ok(latest) => latest,
             // A concurrent plugin writer holds the account lease and will
             // deliver its own newer snapshot; the acknowledged snapshot stands.
@@ -450,7 +465,8 @@ pub(super) async fn sync_latest_device_capabilities(
         device_id,
         last,
         "Capability desired state kept changing during synchronization",
-    ))
+    )
+    .with_binding(binding.as_ref()))
 }
 
 /// `load_payload` for `sync_current_device_capabilities`.
@@ -459,11 +475,19 @@ async fn load_capabilities_payload(
     user_id: i64,
     device_id: &str,
     versioned: bool,
+    binding: Option<&crate::device_identity::DeviceBinding>,
 ) -> Result<Value, BuildError> {
     if versioned {
-        load_versioned_registration_payload(state, user_id, device_id, true, true).await
+        load_versioned_registration_payload(state, user_id, device_id, true, true, binding).await
     } else {
-        build_desired_capabilities(&state.mysql, user_id, device_id, "replace").await
+        super::desired_capabilities::build_desired_capabilities_on(
+            &mut &state.mysql,
+            user_id,
+            device_id,
+            "replace",
+            binding,
+        )
+        .await
     }
 }
 
@@ -480,6 +504,7 @@ pub(super) async fn sync_device_payload(
     payload: &Value,
     live_socket_id: Option<&str>,
     timeout: std::time::Duration,
+    expected_binding: Option<&crate::device_identity::DeviceBinding>,
 ) -> Result<SyncResult, FastApiError> {
     // `snapshot = payload if "plugins" in payload else None`: the versioned
     // recorder needs the dispatched desired state for every outcome.
@@ -488,16 +513,28 @@ pub(super) async fn sync_device_payload(
     let route = match resolution {
         OnlineRouteResolution::Ready(route) => route,
         OnlineRouteResolution::Unavailable(reason) => {
-            return Ok(snapshot_failure(device_id, &snapshot, reason));
+            return Ok(
+                snapshot_failure(device_id, &snapshot, reason).with_binding(expected_binding)
+            );
         }
     };
+    if expected_binding.is_some_and(|binding| binding != &route.binding) {
+        return Ok(snapshot_failure(
+            device_id,
+            &snapshot,
+            "Device binding changed; retry synchronization",
+        )
+        .with_binding(expected_binding));
+    }
+    let binding = Some(&route.binding);
     let versioned = payload.get("plugin_sync").is_some();
     if versioned && !supports_plugin_sync_v2(route.online.get("runtime_features")) {
         return Ok(snapshot_failure(
             device_id,
             &snapshot,
             "Device plugin sync capability changed; retry synchronization",
-        ));
+        )
+        .with_binding(binding));
     }
     let runtime_device_id = route.runtime_device_id.clone();
     // The register-time caller addresses the session that just wrote the online
@@ -517,7 +554,7 @@ pub(super) async fn sync_device_payload(
     // this snapshot leaves for the device. A lease conflict aborts the request
     // exactly like the source's unhandled `PluginWriteError`.
     if versioned {
-        register_plugin_snapshot_intent(state, user_id, device_id, payload)
+        register_plugin_snapshot_intent(state, user_id, device_id, payload, binding)
             .await
             .map_err(|error| {
                 tracing::error!(%error, user_id, "sync-device intent registration failed");
@@ -529,14 +566,16 @@ pub(super) async fn sync_device_payload(
             device_id,
             &snapshot,
             "Socket.IO Redis adapter is unavailable",
-        ));
+        )
+        .with_binding(binding));
     };
     let Some(redis) = state.redis.as_ref() else {
         return Ok(snapshot_failure(
             device_id,
             &snapshot,
             "Socket.IO Redis adapter is unavailable",
-        ));
+        )
+        .with_binding(binding));
     };
     let call = rpc.begin(socket_id, SYNC_NAMESPACE).map_err(|error| {
         tracing::error!(%error, user_id, "sync-device callback registration failed");
@@ -560,7 +599,8 @@ pub(super) async fn sync_device_payload(
             device_id,
             &snapshot,
             "Socket.IO Redis adapter is unavailable",
-        ));
+        )
+        .with_binding(binding));
     }
     // `call_capability_sync`: the acknowledgement is awaited while a 1-second
     // route check watches for a reconnect, and a confirmed reconnect
@@ -573,15 +613,15 @@ pub(super) async fn sync_device_payload(
         Ok(args) => {
             let ack = ack_argument(&args);
             if versioned && let Some(error) = validate_plugin_ack(payload, ack) {
-                return Ok(snapshot_failure(device_id, &snapshot, error));
+                return Ok(snapshot_failure(device_id, &snapshot, error).with_binding(binding));
             }
             let mut result = SyncResult::from_ack(device_id, ack);
             result.desired_plugin_snapshot = snapshot;
-            Ok(result)
+            Ok(result.with_binding(binding))
         }
         Err(error) => {
             tracing::warn!(%error, user_id, device_id, "sync-device RPC failed");
-            Ok(snapshot_failure(device_id, &snapshot, error_text(&error)))
+            Ok(snapshot_failure(device_id, &snapshot, error_text(&error)).with_binding(binding))
         }
     }
 }
@@ -616,12 +656,23 @@ pub(super) async fn ensure_pending_for_installs<Q>(
 where
     Q: MysqlQuery,
 {
+    // Resolve the caller's alias once, then preserve that record through alias cleanup.
+    let binding =
+        crate::device_identity::resolve_owned_device_alias_on(session, user_id, device_id)
+            .await?
+            .as_ref()
+            .and_then(|device| {
+                crate::device_identity::DeviceBinding::from_owned_record(user_id, device)
+            });
+    let normalized_device_id = binding.as_ref().map_or_else(
+        || device_id.trim().to_owned(),
+        |binding| binding.canonical_id().to_owned(),
+    );
     let identity_map = wegent_plugin_store::reconcile_plugin_device_rows_for_installs_on::<
         _,
         PluginDeviceInstallationRow,
     >(session, user_id, guard, installed_ids)
     .await?;
-    let normalized_device_id = plugin_device_id_on(session, user_id, device_id).await?;
     if normalized_device_id.is_empty() {
         return Ok(0);
     }
@@ -637,6 +688,7 @@ where
             .iter()
             .filter_map(|row| super::builtin_cloud::marked_value(row.id, &row.json))
             .collect(),
+        binding.as_ref(),
     )
     .await?;
     desired.retain(|row| !hidden.contains(&row.id));

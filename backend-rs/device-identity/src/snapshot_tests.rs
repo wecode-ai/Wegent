@@ -27,12 +27,20 @@ fn snapshot_preserves_alias_precedence_ambiguity_and_owner_boundaries() {
                     device(5, "local-name", "local", "local-alias"),
                     device(6, "cloud-name", "cloud", "cloud-alias"),
                     device(7, "remote-name", "remote", "remote-alias"),
+                    device(8, "collision-cloud", "cloud", "cloud-runtime"),
+                    device(9, "collision-app", "app", "collision-cloud"),
+                    DeviceKindRow {
+                        id: 10,
+                        name: "desktop-a".into(),
+                        json: json!({"spec":{"deviceType":"app","deviceId":"app-record-10","appDeviceId":"desktop-a"}}),
+                    },
                 ],
             ),
             (8, vec![device(11, "app", "app", "shared")]),
         ]),
         ..Default::default()
     };
+    snapshot.index_aliases();
     for (owner, submitted, canonical) in [
         (7, "shared", "app-record-1"),
         (8, "shared", "app-record-11"),
@@ -41,6 +49,8 @@ fn snapshot_preserves_alias_precedence_ambiguity_and_owner_boundaries() {
         (7, "local-alias", "local-name"),
         (7, "cloud-alias", "cloud-name"),
         (7, "remote-alias", "remote-name"),
+        (7, "collision-cloud", "app-record-9"),
+        (7, "desktop-a", "app-record-10"),
         (7, "app-record-1", "app-record-1"),
         (7, "app-record-11", "app-record-11"),
         (7, "app-record-5", "app-record-5"),
@@ -50,6 +60,21 @@ fn snapshot_preserves_alias_precedence_ambiguity_and_owner_boundaries() {
     ] {
         assert_eq!(snapshot.resolve(owner, submitted), canonical);
     }
+    assert_eq!(
+        snapshot.resolve_persisted(7, "collision-cloud"),
+        "collision-cloud",
+        "an existing canonical receipt is not an external alias"
+    );
+    assert_eq!(
+        snapshot.resolve_persisted(7, "cloud-runtime"),
+        "collision-cloud",
+        "legacy Runtime aliases still converge"
+    );
+    assert_eq!(
+        snapshot.resolve_persisted(8, "collision-cloud"),
+        "collision-cloud",
+        "persisted identities stay owner scoped"
+    );
     let cached = snapshot.identities.len();
     assert_eq!(snapshot.resolve(7, " unknown "), "unknown");
     assert_eq!(snapshot.resolve(7, "shared"), "app-record-1");

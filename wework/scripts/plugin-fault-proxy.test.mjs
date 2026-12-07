@@ -507,6 +507,13 @@ test('drops a real response after upstream completion', { timeout: 5000 }, async
   assert.equal(proxy.requests[0].dropped, true)
   assert.equal(proxy.requests[0].committedResponseDropped, true)
   assert.equal(received.length, 1)
+  await until(
+    () => proxy.requests[0].cancelled,
+    Boolean,
+    'The ordinary dropped response was not marked terminal after its transport closed'
+  )
+  assert.ok(proxy.requests[0].closedAt)
+  assert.equal(proxy.requests[0].responseCompleted, undefined)
 })
 
 test('loses native acceptance headers only after the upstream write commits', async t => {

@@ -143,6 +143,7 @@ pub(super) async fn reconcile_device_plugins(
             &payload,
             None,
             SYNC_TIMEOUT_SECONDS,
+            None,
         )
         .await?;
         if !result.success || !result.errors.is_empty() || result.plugins.iter().any(is_failed_item)
@@ -246,16 +247,16 @@ async fn persist_reconciliation_result(
                 let mut session = &mut *transaction;
                 let revisions = lease.read_plugin_revisions(&mut *session).await?;
                 let sync_state = lock_plugin_sync_state(&mut session, user_id).await?;
-                let latest = match build_desired_plugins_on(&mut session, user_id, device_id).await
-                {
-                    Ok(latest) => latest,
-                    Err(error) => {
-                        log_build_error(user_id, &error);
-                        return Err(write_coordination::coordination_error(
-                            "plugin_sync_desired_state_failed",
-                        ));
-                    }
-                };
+                let latest =
+                    match build_desired_plugins_on(&mut session, user_id, device_id, None).await {
+                        Ok(latest) => latest,
+                        Err(error) => {
+                            log_build_error(user_id, &error);
+                            return Err(write_coordination::coordination_error(
+                                "plugin_sync_desired_state_failed",
+                            ));
+                        }
+                    };
                 let outdated = plugin_snapshot(&latest) != plugin_snapshot(payload)
                     || result
                         .plugins
@@ -335,16 +336,16 @@ async fn refresh_catalog_snapshot(
                     lease.installation_ids(),
                 )
                 .await?;
-                let payload = match build_desired_plugins_on(&mut session, user_id, device_id).await
-                {
-                    Ok(payload) => payload,
-                    Err(error) => {
-                        build_error = Some(error);
-                        return Err(write_coordination::coordination_error(
-                            "plugin_sync_desired_state_failed",
-                        ));
-                    }
-                };
+                let payload =
+                    match build_desired_plugins_on(&mut session, user_id, device_id, None).await {
+                        Ok(payload) => payload,
+                        Err(error) => {
+                            build_error = Some(error);
+                            return Err(write_coordination::coordination_error(
+                                "plugin_sync_desired_state_failed",
+                            ));
+                        }
+                    };
                 if changed > 0 {
                     lease
                         .commit_plugin_revisions(&mut *session, revisions)

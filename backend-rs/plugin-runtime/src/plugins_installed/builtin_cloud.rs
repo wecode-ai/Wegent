@@ -479,13 +479,17 @@ pub(super) async fn hidden_for_target<Q: MysqlQuery>(
     user_id: i64,
     canonical_device_id: &str,
     marked: BTreeMap<i64, i64>,
+    binding: Option<&crate::device_identity::DeviceBinding>,
 ) -> MysqlResult<BTreeSet<i64>> {
     if marked.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let cloud = indexed_cloud_target(query, user_id, canonical_device_id)
-        .await?
-        .unwrap_or(false);
+    let cloud = match binding {
+        Some(binding) => binding.is_cloud(),
+        None => indexed_cloud_target(query, user_id, canonical_device_id)
+            .await?
+            .unwrap_or(false),
+    };
     hidden_installations(query, cloud, marked).await
 }
 

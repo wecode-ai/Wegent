@@ -402,13 +402,13 @@ where
         .collect();
     let mut snapshot = DeviceIdentitySnapshot::load(mysql, identities).await?;
     let canonical_id = snapshot.resolve(user_id, device_id);
-    Ok(
-        coalesce_plugin_device_rows_resolved(rows, |owner, id| snapshot.resolve(owner, id))
-            .into_iter()
-            .filter(|((_, canonical), _)| *canonical == canonical_id)
-            .map(|((installed_id, _), row)| (installed_id, row))
-            .collect(),
-    )
+    Ok(coalesce_plugin_device_rows_resolved(rows, |owner, id| {
+        snapshot.resolve_persisted(owner, id)
+    })
+    .into_iter()
+    .filter(|((_, canonical), _)| *canonical == canonical_id)
+    .map(|((installed_id, _), row)| (installed_id, row))
+    .collect())
 }
 
 /// Build the marketplace listing response for one request.

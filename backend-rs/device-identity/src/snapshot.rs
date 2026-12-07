@@ -3,9 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Request-local owned-device resolution with one database read.
-use super::{DeviceKindRow, canonical_device_id, record_id_from_route, resolve_device_alias};
+use super::{
+    DeviceKindRow, canonical_device_id, device_identity_ids, is_app_device, record_id_from_route,
+};
 use brz_mysql::{FromMysqlRow, MysqlResult};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use wegent_backend_persistence::sql_support::StatementArg;
 
 #[cfg(test)]
@@ -27,12 +29,25 @@ struct SnapshotDeviceRow {
 /// A snapshot is scoped to this request and partitioned by device owner.
 #[derive(Default)]
 pub struct DeviceIdentitySnapshot {
+    canonical_ids: HashSet<(i64, String)>,
     devices_by_user: HashMap<i64, Vec<DeviceKindRow>>,
     identities: HashMap<(i64, String), String>,
     cloud_targets: HashMap<(i64, String), bool>,
 }
 
 impl DeviceIdentitySnapshot {
+    pub(super) fn pin_bound_identity(
+        &mut self,
+        owner: i64,
+        id: &str,
+        canonical: &str,
+        cloud: bool,
+    ) {
+        self.identities
+            .insert((owner, id.to_owned()), canonical.to_owned());
+        self.cloud_targets
+            .insert((owner, canonical.to_owned()), cloud);
+    }
     pub async fn load<M: brz_mysql::Mysql>(
         mysql: &M,
         identities: Vec<(i64, String)>,
@@ -94,6 +109,9 @@ impl DeviceIdentitySnapshot {
                 device.json["spec"]["deviceType"].as_str(),
                 Some("cloud" | "remote")
             );
+            snapshot
+                .canonical_ids
+                .insert((row.user_id, canonical_device_id(&device)));
             let targets = std::iter::once(canonical_device_id(&device)).chain(
                 super::identity_from_device(&device).map(|identity| identity.runtime_device_id),
             );
@@ -110,29 +128,76 @@ impl DeviceIdentitySnapshot {
                 .or_default()
                 .push(device);
         }
+        snapshot.index_aliases();
         Ok(snapshot)
+    }
+
+    fn index_aliases(&mut self) {
+        #[derive(Default)]
+        struct Candidates {
+            total: usize,
+            any: String,
+            apps: usize,
+            app: String,
+        }
+        let mut aliases: HashMap<(i64, String), Candidates> = HashMap::new();
+        for (owner, devices) in &self.devices_by_user {
+            for device in devices {
+                let canonical = canonical_device_id(device);
+                let app = is_app_device(device);
+                self.canonical_ids.insert((*owner, canonical.clone()));
+                let mut device_aliases = device_identity_ids(device);
+                device_aliases.sort_unstable();
+                device_aliases.dedup();
+                for alias in device_aliases {
+                    if let Some(id) = record_id_from_route(&alias)
+                        && (!app || id != device.id)
+                    {
+                        continue;
+                    }
+                    let entry = aliases.entry((*owner, alias)).or_default();
+                    entry.total += 1;
+                    entry.any = canonical.clone();
+                    if app {
+                        entry.apps += 1;
+                        entry.app = canonical.clone();
+                    }
+                }
+            }
+        }
+        for (key, candidates) in aliases {
+            let canonical = if candidates.total == 1 {
+                candidates.any
+            } else if candidates.apps == 1 {
+                candidates.app
+            } else {
+                key.1.clone()
+            };
+            self.identities.insert(key, canonical);
+        }
     }
 
     /// Cache misses as well as resolved aliases; a repeated unknown ID is cheap.
     pub fn resolve(&mut self, user_id: i64, device_id: &str) -> String {
         let key = (user_id, device_id.to_string());
         self.identities
-            .entry(key)
-            .or_insert_with(|| {
-                let devices = self
-                    .devices_by_user
-                    .get(&user_id)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
-                resolve_device_alias(devices, device_id)
-                    .map(canonical_device_id)
-                    .unwrap_or_else(|| device_id.trim().to_string())
-            })
+            .entry((key.0, key.1.trim().to_owned()))
+            .or_insert_with(|| device_id.trim().to_owned())
             .clone()
     }
 
     pub fn device_count(&self) -> usize {
         self.devices_by_user.values().map(Vec::len).sum()
+    }
+
+    /// Receipt keys are canonical database identities, unlike request aliases.
+    /// Only legacy keys without a canonical record require alias resolution.
+    pub fn resolve_persisted(&mut self, owner: i64, device_id: &str) -> String {
+        let key = (owner, device_id.to_owned());
+        if self.canonical_ids.contains(&key) {
+            return key.1;
+        }
+        self.resolve(owner, device_id)
     }
 
     /// Reuse the resolved target and its already loaded Device document.

@@ -20,6 +20,8 @@ use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 mod snapshot;
 pub use snapshot::DeviceIdentitySnapshot;
+mod binding;
+pub use binding::DeviceBinding;
 
 /// `lock_device_owner` (`identity.lock_device_owner`): the owner row lock that
 /// serializes registration against deletion. Shared by the delete endpoint and

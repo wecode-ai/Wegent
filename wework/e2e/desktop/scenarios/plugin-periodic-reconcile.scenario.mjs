@@ -22,10 +22,10 @@ import {
 import {
   RECONCILE_ENV,
   MIN_RECONCILE_DELAY_MS,
-  MAX_RECONCILE_DELAY_MS,
   assertReconcileSchedule,
-  latestReconcileAt,
+  scheduledReconcileAt,
   pluginRuntime,
+  reconcilePeriodMs,
   settleReconcileBaselines,
 } from '../modules/plugin-reconcile-schedule.mjs'
 import { startRealObjectStorage } from '../modules/real-object-storage.mjs'
@@ -197,7 +197,7 @@ export async function createDesktopScenario({
 
   async function waitForAutomaticRecovery({ target, item, baseline, retained }) {
     const { observation, home, deviceRouteId } = target
-    const deadline = baseline.scheduledAt + MAX_RECONCILE_DELAY_MS + workbenchReadyTimeoutMs
+    const deadline = baseline.scheduledAt + baseline.periodMs + workbenchReadyTimeoutMs
     let lastProgressAt = 0
     while (Date.now() < deadline) {
       if (observation.gate.error) throw observation.gate.error
@@ -220,7 +220,12 @@ export async function createDesktopScenario({
         assert.equal(request.reconcile, true)
         assert.equal(request.trigger, 'periodic')
         assert.equal(request.deviceId, deviceRouteId, 'Periodic pull used a stale device route')
-        const schedule = assertReconcileSchedule(observation, baseline.registeredAt, request)
+        const schedule = assertReconcileSchedule(
+          observation,
+          baseline.registeredAt,
+          request,
+          baseline.periodMs
+        )
         return { current, request, ...schedule }
       }
       const unchanged = await materializedPlugin(home, retained.installedId)
@@ -545,6 +550,7 @@ export async function createDesktopScenario({
       target.retainedSkill = await readFile(target.retainedSkillPath)
       target.baseline = {
         registeredAt: registered.at,
+        periodMs: reconcilePeriodMs(registered.runtimeInstanceId),
         registeredDeviceId: registered.deviceId,
         registrationCount: target.observation.registrations.length,
         heartbeatCount: target.observation.heartbeats.length,
@@ -597,12 +603,7 @@ export async function createDesktopScenario({
       target.observation.gate.discard()
       assert.equal((await materializedPlugin(target.home, item.installedId)).enabled, true)
       target.recoveryStartedAt = Date.now()
-      target.baseline.scheduledAt =
-        latestReconcileAt(
-          target.observation,
-          target.recoveryStartedAt,
-          target.baseline.registeredAt
-        ) ?? target.baseline.registeredAt
+      target.baseline.scheduledAt = scheduledReconcileAt(target, target.recoveryStartedAt)
       evidence.push({
         case: 'real-runtime-state-change-notification-lost',
         target: target.kind,
