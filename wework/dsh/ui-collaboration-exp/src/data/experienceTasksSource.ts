@@ -6,7 +6,8 @@ import {
 } from '@wegent/collaboration'
 import { DEFAULT_WORK_ITEM_PROJECT_ID } from '@/api/deliveries'
 import type { RuntimeProjectSpaceRef, RuntimeTaskAddress } from '@/types/api'
-import { createPersonalHomeIssuesSource } from '@/features/todo/personalHomeIssuesSource'
+import { createPersonalHomeIssuesSource } from '@wegent/collaboration/platform'
+import { subscribePersonalIssueTaskChanges } from '@/features/todo/personalIssueChanges'
 import {
   projectSpaceForRuntimeTask,
   rememberProjectSpaceTaskBinding,
@@ -87,7 +88,9 @@ export type ExperienceTaskBindingMemory = WeakMap<
 interface ExperienceTasksSnapshot {
   catalog: CatalogSnapshot[]
   hydrated: HydratedProject[]
-  related: ReturnType<ReturnType<typeof createPersonalHomeIssuesSource>['getSnapshot']>
+  related: ReturnType<
+    ReturnType<typeof createPersonalHomeIssuesSource<ExperienceSource['api']>>['getSnapshot']
+  >
   all: AllIssuesSnapshot[]
   revision: number
 }
@@ -107,7 +110,8 @@ export function createExperienceTasksSource(
       viewerIds: [...viewerIds],
       order: 'attention',
     },
-    initial?.related
+    initial?.related,
+    subscribePersonalIssueTaskChanges
   )
   const catalogs = new Map(
     sources.map(source => [

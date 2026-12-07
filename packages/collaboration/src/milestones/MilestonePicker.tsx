@@ -37,7 +37,7 @@ export function MilestonePicker({
   onChange(value: string | null): Promise<void> | void
   disabled?: boolean
   compact?: boolean
-  appearance?: 'field' | 'property'
+  appearance?: 'field' | 'property' | 'chip'
   triggerClassName?: string
   label: string
   noneLabel: string
@@ -48,6 +48,8 @@ export function MilestonePicker({
   emptyLabel?: string
   testId?: string
 }) {
+  const propertyChip = appearance === 'chip'
+  const property = appearance !== 'field'
   const ownedQuery = useMilestones(api, projectId, providedQuery === undefined)
   const source = providedQuery ?? ownedQuery
   const { observeSelection } = source
@@ -71,41 +73,50 @@ export function MilestonePicker({
   if (!api) return null
   return (
     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-sm leading-normal">
-      {!compact && appearance !== 'property' && !allLabel ? (
+      {!compact && !property && !allLabel ? (
         <span className="shrink-0 text-text-secondary">{label}</span>
       ) : null}
       <Tooltip label={selectedTitle} side="bottom" className="min-w-0 max-w-full shrink">
         <SearchableSelect
           testId={testId}
           accessibleLabel={label}
-          appearance={appearance === 'property' && compact ? 'property' : 'outline'}
-          density={compact || appearance === 'property' ? 'dense' : 'default'}
+          appearance={propertyChip ? 'chip' : property && compact ? 'property' : 'outline'}
+          density={compact || property ? 'dense' : 'default'}
           value={value === undefined ? null : (value ?? '')}
           disabled={disabled || busy || query.loading || query.error}
           searchPlaceholder={searchLabel}
           emptyLabel={emptyLabel}
           className={
-            triggerClassName ??
-            (appearance === 'property'
-              ? 'task-detail-state-assignee'
-              : `${allLabel ? 'milestone-picker-filter project-board-compact-action ' : ''}inline-flex min-h-8 min-w-0 max-w-full items-center gap-2 rounded-lg border border-border bg-background px-3 text-xs text-text-secondary hover:bg-muted max-md:min-h-11`)
+            propertyChip
+              ? undefined
+              : (triggerClassName ??
+                (property
+                  ? 'task-detail-state-assignee'
+                  : (allLabel ? 'milestone-picker-filter project-board-compact-action ' : '') +
+                    'inline-flex min-h-8 min-w-0 max-w-full items-center gap-2 rounded-lg border border-border bg-background px-3 text-xs text-text-secondary hover:bg-muted max-md:min-h-11'))
           }
           triggerContent={
             <>
-              {appearance === 'property' ? <Flag aria-hidden="true" size={16} /> : null}
-              {allLabel && appearance !== 'property' ? (
+              {property ? <Flag aria-hidden="true" size={16} /> : null}
+              {allLabel && !property ? (
                 <Flag className="project-board-action-icon h-4 w-4" aria-hidden="true" />
               ) : null}
               <span
-                className={`${allLabel && appearance !== 'property' ? 'project-board-action-label ' : ''}max-w-40 truncate`}
+                className={
+                  propertyChip
+                    ? 'desktop-issue-property-label'
+                    : `${allLabel && !property ? 'project-board-action-label ' : ''}max-w-40 truncate`
+                }
                 title={selectedTitle}
               >
                 {selectedTitle}
               </span>
-              <ChevronDown
-                className={`${allLabel && appearance !== 'property' ? 'project-board-action-chevron ' : ''}h-3 w-3 shrink-0`}
-                aria-hidden="true"
-              />
+              {!propertyChip && (
+                <ChevronDown
+                  className={`${allLabel && !property ? 'project-board-action-chevron ' : ''}h-3 w-3 shrink-0`}
+                  aria-hidden="true"
+                />
+              )}
             </>
           }
           options={[

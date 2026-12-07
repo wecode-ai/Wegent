@@ -7,6 +7,7 @@ import { readRuntimeTranscript } from '../../../../packages/chat-core/src/runtim
 import { requestExecutor } from './executor-rpc.mjs'
 import { waitForSnapshot } from './conversation-layout.mjs'
 import { reloadMainWindow } from './workspace-flows.mjs'
+import { openIssueLinkedTasks } from './issue-linked-tasks.mjs'
 
 const RESTORED = 'ISSUE_LARGE_TRANSCRIPT_RESTORED'
 const RECOVERED = 'ISSUE_LARGE_TRANSCRIPT_RETRY_RECOVERED'
@@ -160,6 +161,7 @@ export async function verifyCachedInitialRecovery({
     'The previous Issue conversation did not unmount before testing its next history read'
   )
   const start = proxy.requests.length
+  await openIssueLinkedTasks(control, scope)
   console.log('[issue-history-fault] installing rule', { at: new Date().toISOString(), start })
   proxy.rule = entry =>
     entry.method === 'POST' && entry.path === '/api/runtime-work/transcript'
@@ -327,6 +329,7 @@ export async function verifyIssueTranscriptTransfer({
     registration.rendererConnected && registration.backend.connected,
     'The reloaded client must complete its runtime registration before reading Issue history'
   )
+  await openIssueLinkedTasks(control, scope)
   await control.command(
     'click',
     scope(`[data-testid="cloud-todo-open-task-conversation-${binding.id}"]`)

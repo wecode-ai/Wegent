@@ -90,9 +90,16 @@ export async function verifyIssueSendModes(control, { scope, load, capture, name
   const primaryLabel = await control.command('getAttribute', primary, { value: 'aria-label' })
   const [buttonBounds] = JSON.parse(await control.command('getElementMetrics', primary))
   const [menuBounds] = JSON.parse(await control.command('getElementMetrics', menu))
+  const gap =
+    Number.parseFloat(
+      await control.command('getComputedStyleValue', group, { value: 'column-gap' })
+    ) || 0
+  const buttonCenter = buttonBounds.top + buttonBounds.height / 2
+  const menuCenter = menuBounds.top + menuBounds.height / 2
   assert.ok(
-    Math.abs(menuBounds.left - buttonBounds.right) <= 1 && menuBounds.top === buttonBounds.top,
-    'The dropdown must touch the right edge of the send button'
+    Math.abs(menuBounds.left - buttonBounds.right - gap) <= 1 &&
+      Math.abs(menuCenter - buttonCenter) <= 1,
+    'The dropdown and send button must share the send group spacing and alignment'
   )
   await capture(control, `${name}-comment.png`)
   await control.command('clickWhenEnabled', primary, { timeoutMs: 5000 })
@@ -202,7 +209,7 @@ export async function verifyIssueCommentWorkflow(
     await control.command('openWeworkScheme', 'body', {
       value: `wework://boards/${project.id}/issues/${issue.id}`,
     })
-    await control.command('waitFor', sendMenu)
+    await control.command('waitFor', sendMenu, { visible: true, timeoutMs: 20_000 })
     await verifyComposerLayout(control, form, send, sendMenu)
     await control.command('fill', `${form} [data-testid="cloud-task-activity-composer"]`, {
       value: '确认修复，交接验收并移动泳道',

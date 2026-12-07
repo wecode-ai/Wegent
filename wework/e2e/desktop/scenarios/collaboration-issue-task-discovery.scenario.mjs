@@ -1,3 +1,4 @@
+import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { revealCollaborationSidebarElement } from '../modules/collaboration-sidebar-navigation.mjs'
 import assert from 'node:assert/strict'
 import {
@@ -140,6 +141,7 @@ export function createDesktopScenario({
     )
     await selectCollaborationProjectView(control, CONTENT, 'board')
     await control.command('clickWhenEnabled', scoped(`[data-testid="cloud-todo-card-${issue.id}"]`))
+    await openIssueLinkedTasks(control, scoped)
     await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-create-task"]'))
     const panel = scoped('[data-testid="work-item-new-task-chat-panel"]')
     const composer = `${panel} [data-testid="chat-message-input"]`

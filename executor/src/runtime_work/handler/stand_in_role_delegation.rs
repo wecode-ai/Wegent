@@ -806,7 +806,7 @@ impl RuntimeWorkRpcHandler {
             if parent["backendUrl"] != connection.backend_url {
                 return Err(denied());
             }
-            let relay = connect_role_relay_with_budget(connection, budget).await?;
+            let relay = self.open_role_relay(connection, budget).await?;
             let verified = relay
                 .verify_role_task(
                     source_route,
@@ -1675,13 +1675,39 @@ fn role_task_id(root: &str, actor: &str, request: &str) -> String {
     )
 }
 
+impl RuntimeWorkRpcHandler {
+    pub(super) async fn open_role_relay(
+        &self,
+        connection: &ConnectionConfig,
+        budget: ReadBudget,
+    ) -> Result<crate::runtime_work::reader::RuntimeReader, AppIpcError> {
+        let device = self
+            .device_role_relay
+            .lock()
+            .expect("device role relay lock")
+            .clone();
+        if let Some(device) = device.filter(|device| device.backend == connection.backend_url) {
+            return Ok(crate::runtime_work::reader::RuntimeReader::on_device(
+                device, budget,
+            ));
+        }
+        if connection.auth_token.starts_with("wg-") {
+            return Err(AppIpcError::new(
+                "cloud_unavailable",
+                "The device relay connection is unavailable",
+            ));
+        }
+        connect_role_relay_with_budget(connection, budget).await
+    }
+}
+
 pub(super) async fn connect_role_relay(
     connection: &ConnectionConfig,
 ) -> Result<crate::runtime_work::reader::RuntimeReader, AppIpcError> {
     connect_role_relay_with_budget(connection, role_issue_budget(None)).await
 }
 
-fn role_issue_budget(remaining_ms: Option<u64>) -> ReadBudget {
+pub(super) fn role_issue_budget(remaining_ms: Option<u64>) -> ReadBudget {
     let milliseconds = remaining_ms
         .unwrap_or(ROLE_RELAY_TIMEOUT_MS)
         .min(ROLE_RELAY_TIMEOUT_MS);

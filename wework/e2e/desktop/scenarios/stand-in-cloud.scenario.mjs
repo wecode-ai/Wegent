@@ -263,7 +263,8 @@ export function createDesktopScenario({
     setRestartDesktopApp(restart) {
       restartDesktopApp = restart
     },
-    prepareRemoteEnvironment({ dockerEnvironment }) {
+    prepareRemoteEnvironment({ appEnvironment, dockerEnvironment }) {
+      appEnvironment.WEGENT_AUTH_TOKEN = deviceKey
       dockerEnvironment.WEGENT_AUTH_TOKEN = deviceKey
     },
     async cleanup() {

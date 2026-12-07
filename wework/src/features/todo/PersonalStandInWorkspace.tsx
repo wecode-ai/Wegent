@@ -58,6 +58,7 @@ import { availableStandInDevices } from './standInDevices'
 import { getStandInAccountStopIntent, localStopGeneration } from './standInLocalInstanceSource'
 import { parseStandInEntry, type StandInEntryError } from './standInEntry'
 import { StandInHomeSetup } from './StandInHomeSetup'
+import { StandInStoppedRecovery } from './StandInStoppedRecovery'
 import { StandInHomeWorkspace } from './StandInHomeWorkspace'
 import { StandInMigration } from './StandInMigration'
 import { StandInOverviewPage } from './StandInOverviewPage'
@@ -235,10 +236,13 @@ function AccountStandInWorkspace({
         : services,
     [services, readAccount, publishAccount, backendUrl, isKnownAssistantDevice, deviceId]
   )
-  const configuredDeviceOffline = findWorkbenchDevice(devices, deviceId)?.status === 'offline'
+  const executionDevice = useMemo(() => findWorkbenchDevice(devices, deviceId), [devices, deviceId])
+  const configuredDeviceOffline = executionDevice?.status === 'offline'
   const assistantServices = cloudAssistantServices
   const [experienceRevision, setExperienceRevision] = useState(0)
-  const overview = useRef<Pick<StandInSettingsHandle, 'requestLeave'>>(null)
+  const overview = useRef<Pick<StandInSettingsHandle, 'requestLeave'> & { closeSettings(): void }>(
+    null
+  )
   const connected = Boolean(cloud?.isConnected)
   const availableDevices = useMemo(
     () => (connected ? availableStandInDevices(devices) : []),
@@ -259,7 +263,7 @@ function AccountStandInWorkspace({
     instance.stoppedProfile?.lifecycle?.status === 'stopped' &&
     instance.stoppedProfile.userId === ownerId &&
     instance.stoppedProfile.executionDeviceId === deviceId &&
-    !instance.error
+    (!instance.error || instance.errorOperation === 'save_settings_failed')
   const verifyIndependentDevice = useStableEvent(async (roleDeviceId: string, roleId: string) => {
     const cloudApi = services.personalAssistantAccountApi
     const executor = services.standInApi
@@ -316,7 +320,8 @@ function AccountStandInWorkspace({
     active && !embedded,
     entryRequestKey,
     verifiedStoppedPrimary ? verifyIndependentDevice : undefined,
-    independentScope
+    independentScope,
+    verifiedStoppedPrimary ? instance.stoppedProfile : undefined
   )
   let entryError: StandInEntryError | undefined
   if (entry.kind === 'error') entryError = entry.error
@@ -327,17 +332,26 @@ function AccountStandInWorkspace({
     else if (
       binding &&
       (!target ||
-        (binding.status !== 'active' && !(verifiedStoppedPrimary && entry.kind === 'identity')))
+        (binding.status !== 'active' &&
+          binding.status !== 'stopping' &&
+          !(verifiedStoppedPrimary && entry.kind === 'identity') &&
+          !(binding.status === 'stopped' && entry.kind === 'conversation')))
     )
       entryError = 'not_found'
     else if (entry.kind === 'conversation' && !experienceEnabled) entryError = 'unsupported'
     else if (result?.kind === 'error') entryError = result.error
   }
   const entryLoading =
-    entry.kind !== 'home' && (!binding || (entry.kind === 'identity' && result?.kind !== 'ready'))
+    entry.kind !== 'home' &&
+    binding?.status !== 'stopping' &&
+    (!binding || (entry.kind === 'identity' && result?.kind !== 'ready'))
   const verifiedRole = result?.kind === 'ready' ? result : undefined
-  const independentRole = verifiedStoppedPrimary ? verifiedRole : undefined
-  const settingsRequest = entry.kind === 'identity' ? entry.settingsRequest : undefined
+  const independentRole =
+    verifiedStoppedPrimary && verifiedRole?.deviceId !== deviceId ? verifiedRole : undefined
+  const settingsRequest =
+    entry.kind === 'identity' && (binding?.status !== 'stopped' || independentRole)
+      ? entry.settingsRequest
+      : undefined
   const scheduled = 'scheduled' in entry && entry.scheduled
   const creating = entry.kind === 'home' && Boolean(entry.create)
   const routeLocation = useMemo(() => {
@@ -475,7 +489,7 @@ function AccountStandInWorkspace({
     else confirm()
   }
   const actions =
-    target && binding ? (
+    target && binding && binding.status !== 'stopped' ? (
       <ControlButton
         variant="unstyled"
         type="button"
@@ -495,6 +509,8 @@ function AccountStandInWorkspace({
   ]
   const alternateDevices = deviceChoices.filter(value => value.deviceId !== deviceId)
   const bindDevice = (device: string) => instance.bind({ userId, backendUrl, deviceId: device })
+  const stopped = binding?.status === 'stopped' && !independentRole
+  const stopping = binding?.status === 'stopping'
   const renderBindChoices = (choices: typeof deviceChoices) => (
     <div className="flex flex-wrap gap-2">
       {choices.map(value => (
@@ -595,49 +611,79 @@ function AccountStandInWorkspace({
   const failure =
     instance.error ?? (cause ? getStandInErrorMessage(cause, 'load_projects_failed') : null)
   const upgradeRequired = requiresStandInUpgrade(cause)
+  const retryFailure = () => {
+    if (instance.error) instance.reload()
+    else if (deviceRecovery?.error) {
+      setDeviceRecovery(undefined)
+      instance.reload()
+    } else if (projectError) workspaceSource.reloadProjects()
+  }
   const returnToAssistant = () => navigateTo('/stand-in')
-  const returnAfterStop = useStableEvent((route: string) => {
-    if (active && contentRoute === route && entry.kind !== 'home') returnToAssistant()
-  })
+  const recoveryContent = stopping ? (
+    <section
+      className="shrink-0 space-y-2 border-t border-border px-5 py-3"
+      data-testid="stand-in-instance-stopping"
+    >
+      <div className="flex items-center gap-2">
+        <p role="status" className="text-sm">
+          {t(busy ? 'standIn.instance.stopping' : 'standIn.instance.stop_pending')}
+        </p>
+        {actions}
+      </div>
+      {alternateDevices.length > 0 && renderBindChoices(alternateDevices)}
+    </section>
+  ) : stopped && target ? (
+    <StandInStoppedRecovery
+      key={accountScope}
+      userId={userId}
+      deviceId={target.deviceId}
+      originalDeviceName={executionDevice?.name ?? target.deviceId}
+      localDeviceId={localDeviceId}
+      availableDevices={availableDevices}
+      availableDeviceIds={authorizedDeviceIds}
+      busy={busy}
+      onBind={async device => {
+        await bindDevice(device)
+        if (device !== target.deviceId && entry.kind !== 'home') returnToAssistant()
+      }}
+    >
+      {verifiedStoppedPrimary && (
+        <StoppedStandInRoles
+          services={assistantServices}
+          userId={ownerId}
+          deviceId={target.deviceId}
+          active={active}
+        />
+      )}
+    </StandInStoppedRecovery>
+  ) : undefined
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="personal-stand-in-workspace">
       {failure && !entryError && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center gap-2 px-5 py-2 text-sm text-error"
-        >
-          <span>{failure}</span>
-          {upgradeRequired && (
-            <Button
-              type="button"
-              size="sm"
-              className="min-h-11 md:min-h-8"
-              data-testid="stand-in-view-devices"
-              onClick={() => navigateTo('/cloud-work')}
-            >
-              {t('standIn.view_devices')}
-            </Button>
-          )}
-          <ControlButton
-            variant="unstyled"
-            type="button"
-            data-testid="stand-in-project-catalog-retry"
-            aria-busy={
-              instance.error ? busy : projectError ? view.loadingProjects : deviceRecovery?.pending
-            }
-            className="min-h-11 px-2 underline md:min-h-8"
-            onClick={() => {
-              if (instance.error) {
-                instance.reload()
-              } else if (deviceRecovery?.error) {
-                setDeviceRecovery(undefined)
-                instance.reload()
-              } else if (projectError) workspaceSource.reloadProjects()
-            }}
-          >
-            {t('standIn.reload')}
-          </ControlButton>
-        </div>
+        <StandInRouteFailure
+          inline={Boolean(binding)}
+          title={experienceT('assistant.entry.loadTitle')}
+          description={failure}
+          retryTestId="stand-in-project-catalog-retry"
+          retryDisabled={
+            instance.error ? busy : projectError ? view.loadingProjects : deviceRecovery?.pending
+          }
+          onRetry={retryFailure}
+          actions={
+            upgradeRequired && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="min-h-11 md:min-h-8"
+                data-testid="stand-in-view-devices"
+                onClick={() => navigateTo('/cloud-work')}
+              >
+                {t('standIn.view_devices')}
+              </Button>
+            )
+          }
+        />
       )}
       <TransientNotice
         message={migrationNotice ? t(`standIn.migration.${migrationNotice}`) : null}
@@ -722,7 +768,16 @@ function AccountStandInWorkspace({
       {entryError ? (
         <StandInRouteFailure
           title={experienceT('assistant.entry.linkTitle')}
-          description={experienceT(`assistant.entry.errors.${entryError}`)}
+          description={
+            entryError === 'lookup_failed' &&
+            (failure || (result?.kind === 'error' && result.cause))
+              ? (failure ??
+                getStandInErrorMessage(
+                  result?.kind === 'error' ? result.cause : undefined,
+                  'load_settings_failed'
+                ))
+              : experienceT(`assistant.entry.errors.${entryError}`)
+          }
           onReturn={returnToAssistant}
           onRetry={
             entryError === 'lookup_failed'
@@ -752,31 +807,6 @@ function AccountStandInWorkspace({
             </Button>
           ))}
         </section>
-      ) : binding.status === 'stopped' && !independentRole ? (
-        <section className="space-y-4 p-5" data-testid="stand-in-instance-stopped">
-          <h2 className="text-heading-sm font-medium">{t('standIn.instance.stopped')}</h2>
-          <p className="text-sm text-text-secondary">{t('standIn.instance.bind_help')}</p>
-          {renderBindChoices(deviceChoices)}
-          {verifiedStoppedPrimary && (
-            <StoppedStandInRoles
-              key={accountScope}
-              services={assistantServices}
-              userId={ownerId}
-              deviceId={target.deviceId}
-              active={active}
-            />
-          )}
-        </section>
-      ) : binding.status === 'stopping' ? (
-        <section className="space-y-4 p-5" data-testid="stand-in-instance-stopping">
-          <div className="flex items-center gap-2">
-            <p role="status" className="text-sm">
-              {t(busy ? 'standIn.instance.stopping' : 'standIn.instance.stop_pending')}
-            </p>
-            {actions}
-          </div>
-          {alternateDevices.length > 0 && renderBindChoices(alternateDevices)}
-        </section>
       ) : binding.status === 'unavailable' || binding.status === 'activating' ? (
         <section className="space-y-4 p-5" data-testid="stand-in-instance-recovery">
           {actions}
@@ -789,6 +819,8 @@ function AccountStandInWorkspace({
             </>
           )}
         </section>
+      ) : embedded && recoveryContent ? (
+        recoveryContent
       ) : embedded ? (
         <StandInHomeSetup
           api={assistantServices.standInApi}
@@ -837,6 +869,7 @@ function AccountStandInWorkspace({
             localDeviceId={localDeviceId}
             devices={devices}
             onSelectDevice={bindDevice}
+            stoppedContent={recoveryContent}
             onOpenWelcome={starterHome ? () => setDashboardOpen(false) : undefined}
             headerActions={
               !configuredDeviceOffline && binding.status === 'active' ? (
@@ -879,7 +912,10 @@ function AccountStandInWorkspace({
           <StandInOverviewPage
             key={JSON.stringify([ownerId, selectedDevice, contentRoute])}
             ref={overview}
-            headerActions={configuredDeviceOffline || independentRole ? undefined : actions}
+            headerActions={
+              configuredDeviceOffline || independentRole || stopping ? undefined : actions
+            }
+            stoppedContent={recoveryContent}
             linkedRole={independentRole?.profileId}
             directoryError={directory?.error === failure ? undefined : directory?.error}
             primarySettingsActions={definitionBackupAction}
@@ -984,9 +1020,8 @@ function AccountStandInWorkspace({
           const request = confirmStop
           setConfirmStop(null)
           if (!request) return
-          void instance.stop(request.target, request.version).then(accepted => {
-            if (accepted) returnAfterStop(contentRoute)
-          })
+          overview.current?.closeSettings()
+          void instance.stop(request.target, request.version)
         }}
       />
     </div>

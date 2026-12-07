@@ -5,6 +5,7 @@ import type {
 } from '../model'
 
 export interface AssistantHomeProps {
+  composerOverride?: import('react').ReactNode
   active: boolean
   panel?: AssistantHomePanel
   onPanelChange?(panel: AssistantHomePanel): void

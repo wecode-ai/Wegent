@@ -261,8 +261,29 @@ export function createDesktopScenario({
           JSON.stringify(input).includes(dirname(cloud.remoteCodexHome)),
           'The role must execute in the configured cloud Executor home'
         )
-        if (reciprocal.isInitialRequest(body)) workerTurns++
+        const modelListCall = 'remote-specialist-list-models'
+        if (
+          reciprocal.isInitialRequest(body) &&
+          !input.some(item => item.call_id?.startsWith(modelListCall))
+        ) {
+          workerTurns++
+        }
         await work.promise
+        if (!requestContainsToolOutput(body, modelListCall)) {
+          reply(
+            response,
+            mcpToolRequestEvents(body, {
+              toolName: 'list_models',
+              directToolName: 'mcp__wework_stand_in__list_models',
+              argumentsValue: {},
+              toolCallId: modelListCall,
+              searchCallId: `${modelListCall}-search`,
+            }).events
+          )
+          return true
+        }
+        const catalog = JSON.parse(readMcpToolOutput(body, modelListCall))
+        assert.ok(catalog.cloud_models.some(model => model.source === 'cloud'))
         reply(response, reciprocal.delegate(body))
         return true
       }

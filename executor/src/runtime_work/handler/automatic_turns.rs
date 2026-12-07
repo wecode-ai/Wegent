@@ -171,7 +171,22 @@ impl RuntimeWorkRpcHandler {
                 )
             })?;
         if self.backend_connection_snapshot()?.is_some() {
-            self.verify_runtime_user(&json!({"userId":user})).await?;
+            // A durable completion carries the model selection without its bearer.
+            // Bind the verified device owner before the launch path restores it.
+            let saved_cloud_result = super::stand_in_task_results::is_stand_in_result_command(
+                turn.request
+                    .extra
+                    .get("runtime_command_id")
+                    .unwrap_or(&Value::Null),
+            ) && turn.request.model_config["wework_model_kind"] == "cloud"
+                && turn.request.model_config["api_key"].is_null();
+            if saved_cloud_result {
+                if self.resolve_or_initialize_runtime_owner().await? != user {
+                    return Err(super::stand_in_role_delegation::denied());
+                }
+            } else {
+                self.verify_runtime_user(&json!({"userId":user})).await?;
+            }
         }
         if turn.request.extra.get("issueFeedbackId").is_some()
             || turn.request.extra.get("dingtalkInquiryFeedback").is_some()
@@ -455,6 +470,103 @@ mod tests {
             resume_thread_id: None,
             initial_thread_goal: None,
         }
+    }
+
+    #[tokio::test]
+    async fn saved_cloud_result_restores_the_verified_device_bearer() {
+        use axum::{http::HeaderMap, routing::get, Json, Router};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = format!("http://{}", listener.local_addr().unwrap());
+        let (lookup_started, started) = tokio::sync::oneshot::channel();
+        let (release, lookup_release) = tokio::sync::oneshot::channel();
+        let first_lookup = Arc::new(Mutex::new(Some((lookup_started, lookup_release))));
+        let server = tokio::spawn(async move {
+            let router = Router::new().route(
+                "/api/devices/runtime-owner",
+                get(move |headers: HeaderMap| {
+                    let first_lookup = first_lookup.lock().unwrap().take();
+                    async move {
+                        assert_eq!(headers["authorization"], "Bearer wg-result-device");
+                        if let Some((started, release)) = first_lookup {
+                            started.send(()).unwrap();
+                            release.await.unwrap();
+                        }
+                        Json(json!({"id":7,"user_name":"owner"}))
+                    }
+                }),
+            );
+            axum::serve(listener, router).await.unwrap();
+        });
+        let (mut handler, root) = isolated_runtime_work_handler("automatic-result-cloud-bearer");
+        handler.task_store_path = Arc::new(root.join("tasks.sqlite"));
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: backend.clone(),
+            auth_token: "wg-result-device".into(),
+            ..Default::default()
+        });
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        let mut settings = store.personal_stand_in(7, "device-1").unwrap();
+        settings["primary"] = json!({"enabled":true,"prompt":"","preferences":""});
+        store
+            .save_personal_stand_in(7, "device-1", settings)
+            .unwrap();
+        let settings = store.personal_stand_in(7, "device-1").unwrap();
+        let origin = json!({"type":"stand_in_identity","userId":7,"deviceId":"device-1"});
+        handler.upsert_local_task(RuntimeTaskLink {
+            local_task_id: "waiting-work".into(),
+            status: "active".into(),
+            runtime_handle: json!({"origin":origin,"executionRequest":{"user_id":7}}),
+            ..Default::default()
+        });
+        let mut turn = automatic_turn();
+        turn.request.extra.extend(Map::from_iter([
+            ("origin".into(), origin),
+            ("runtime_command_id".into(), json!("stand-in-role-result:test")),
+            ("standInAutomaticVersion".into(), json!(LocalTaskStore::coordination_configuration_version(&settings))),
+            ("modelSelection".into(), json!({"modelName":"test-model","modelType":"public","options":{"weworkCloudModelNamespace":"default","weworkCloudModelResourceUserId":"0"}})),
+        ]));
+        turn.request.model_config = json!({
+            "model_id":"test-model","wework_model_kind":"cloud",
+            "base_url":format!("{backend}/api/runtime-work/llm-responses-proxy"),
+            "runtime_config":{"codex":{"configured":true}}
+        });
+
+        {
+            let initializing = handler.connection_owner_initialization.lock().await;
+            let mut validation = std::pin::pin!(handler.validate_automatic_turn(&turn));
+            tokio::select! {
+                biased;
+                result = &mut validation => panic!("Validation did not wait for the owner: {result:?}"),
+                _ = std::future::ready(()) => {}
+            }
+            let (owner, ()) = tokio::join!(handler.initialize_connection_service_owner(), async {
+                tokio::time::timeout(Duration::from_secs(2), started)
+                    .await
+                    .expect("the account lookup must start before refreshing credentials")
+                    .unwrap();
+                handler
+                    .backend_connection
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .unwrap()
+                    .runtime_auth_token = "refreshed-runtime-credential".into();
+                release.send(()).unwrap();
+            });
+            assert_eq!(owner.unwrap(), 7);
+            drop(initializing);
+            validation.await.unwrap();
+        }
+        handler.apply_backend_connection(&mut turn.request);
+
+        assert_eq!(turn.request.model_config["api_key"], "wg-result-device");
+        assert_eq!(
+            turn.request.model_config["default_headers"]["X-Wegent-Model-Type"],
+            "public"
+        );
+        server.abort();
+        let _ = fs::remove_dir_all(root);
     }
 
     #[tokio::test]
