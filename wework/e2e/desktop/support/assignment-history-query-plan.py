@@ -20,7 +20,10 @@ from app.models.delivery import (
     loop_datetime_is_unset,
 )
 from app.services.collaboration_human_assignments import _human_binding_items
-from app.services.issue_assignments import ASSIGNMENT_EVENT_TYPE, issue_assignment_service
+from app.services.issue_assignments import (
+    ASSIGNMENT_EVENT_TYPE,
+    issue_assignment_service,
+)
 
 
 class Explain(Executable, ClauseElement):
@@ -82,7 +85,9 @@ def main() -> None:
     engine = create_engine(url)
     with Session(engine) as db:
         connection = db.connection()
-        connection.exec_driver_sql("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
+        connection.exec_driver_sql(
+            "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY"
+        )
         indexes = connection.exec_driver_sql("SHOW INDEX FROM loop_items").mappings()
         relevant_fields = ("Key_name", "Seq_in_index", "Column_name", "Visible")
         index_columns = [

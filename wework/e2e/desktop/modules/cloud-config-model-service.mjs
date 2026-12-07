@@ -92,7 +92,7 @@ export function createCloudConfigModelService({ readUsage } = {}) {
         }
         if (readUsage && request.url?.includes('/wham/usage')) {
           try {
-            const usage = await readUsage()
+            const usage = await readUsage(response)
             if (response.destroyed) return
             response.writeHead(200, { 'content-type': 'application/json' })
             response.end(JSON.stringify(usage))
