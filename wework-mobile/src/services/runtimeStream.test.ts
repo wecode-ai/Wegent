@@ -295,6 +295,31 @@ describe('RuntimeStream', () => {
     unsubscribe()
   })
 
+  it('catches up on the first socket connection when history was read independently', async () => {
+    connect.mockImplementation(() => undefined)
+    const stream = await createStream(config)
+    const recover = vi.fn()
+    const listener = vi.fn()
+    const unsubscribe = await stream.subscribe(
+      { deviceId: 'device', taskId: 'task' },
+      listener,
+      recover,
+      { waitForConnection: false }
+    )
+    expect(stream.getCloudConnection().connected).toBe(false)
+    expect(recover).not.toHaveBeenCalled()
+
+    vi.mocked(io).mock.results.at(-1)!.value.connected = true
+    handlers.get('connect')?.()
+    expect(recover).toHaveBeenCalledOnce()
+    handlers.get('runtime:event')?.({
+      event: 'response.created',
+      payload: { deviceId: 'device', taskId: 'task' },
+    })
+    expect(listener).toHaveBeenCalledOnce()
+    unsubscribe()
+  })
+
   it('executes Mobile Git over the same authenticated runtime socket as PC without an HTTP command call', async () => {
     const fetch = vi.fn()
     vi.stubGlobal('fetch', fetch)
@@ -521,6 +546,7 @@ describe('RuntimeStream', () => {
           taskId: 'task-1',
           limit: 5,
           beforeCursor: 'offset:15',
+          transcriptProtocolVersion: 2,
         },
       })
       acknowledge({
@@ -640,7 +666,10 @@ describe('RuntimeStream', () => {
             renderPayload: { interactionStatus: 'answered', response },
           },
         ],
-        runtimeItems: [{ id: 'reply', type: 'assistant_text', content: 'Done' }],
+        runtimeItems: [
+          { id: 'request-user-input-0', type: 'block' },
+          { id: 'reply', type: 'assistant_text', content: 'Done' },
+        ],
       })
       const next = transcript.messages.find(message => message.subtaskId === 'turn-2')
       expect(next?.blocks?.[0]).toMatchObject({
@@ -716,12 +745,30 @@ describe('RuntimeStream', () => {
     ).resolves.toMatchObject(transcript)
   })
 
-  it('retries an oversized five-turn page as one turn with the same cursor', async () => {
-    emit
-      .mockImplementationOnce((_name, payload, acknowledge) => {
-        expect(payload).toMatchObject({
-          params: { taskId: 'task-1', limit: 5, beforeCursor: 'offset:15' },
-        })
+  it('loads the latest canonical page through the PC chunked transcript protocol', async () => {
+    vi.stubGlobal('atob', undefined)
+    const transcript = {
+      taskId: 'task-1',
+      threadId: 'thread-1',
+      workspacePath: '/work',
+      runtime: 'codex',
+      beforeCursor: 'native-older-page',
+      hasMoreBefore: true,
+      turns: [
+        {
+          id: 'turn-1',
+          status: 'completed',
+          items: [{ id: 'reply', type: 'assistant_text', content: '历史消息' }],
+        },
+      ],
+    }
+    const bytes = gzipSync(strToU8(JSON.stringify({ transcript, strings: [], references: [] })))
+    const split = Math.floor(bytes.length / 2)
+    const snapshotId = 'a'.repeat(64)
+    emit.mockImplementation((_name, payload, acknowledge) => {
+      const offset = payload.params.transcriptTransfer?.offset ?? 0
+      // The older wire format cannot return this page within its relay limit.
+      if (payload.params.transcriptProtocolVersion !== 2) {
         acknowledge({
           ok: false,
           error: {
@@ -729,36 +776,43 @@ describe('RuntimeStream', () => {
             message: 'Response exceeded the transport payload limit',
           },
         })
-      })
-      .mockImplementationOnce((_name, payload, acknowledge) => {
-        expect(payload).toMatchObject({
-          params: { taskId: 'task-1', limit: 1, beforeCursor: 'offset:15' },
-        })
-        acknowledge({
-          ok: true,
-          result: {
-            taskId: 'task-1',
-            workspacePath: '/work',
-            runtime: 'codex',
-            turns: [],
-            runtimeTurns: [],
-            messages: [{ id: 'assistant-1', role: 'assistant', content: 'latest' }],
-            beforeCursor: 'offset:14',
+        return
+      }
+      acknowledge({
+        ok: true,
+        result: {
+          transcriptProtocolVersion: 2,
+          transfer: {
+            encoding: 'gzip+base64+json',
+            snapshotId,
+            totalBytes: bytes.length,
+            offset,
+            nextOffset: offset === 0 ? split : null,
+            payload: base64.encode(bytes.slice(offset, offset === 0 ? split : undefined)),
           },
-        })
+        },
       })
+    })
     const stream = await createStream(config)
 
     await expect(
-      stream.getTranscript(
-        { deviceId: 'device-1', taskId: 'task-1' },
-        { beforeCursor: 'offset:15' }
-      )
+      stream.getTranscript({ deviceId: 'device-1', taskId: 'task-1', threadId: 'thread-1' })
     ).resolves.toMatchObject({
-      messages: [{ content: 'latest' }],
-      beforeCursor: 'offset:14',
+      beforeCursor: 'native-older-page',
+      hasMoreBefore: true,
+      messages: [{ role: 'assistant', content: '历史消息' }],
     })
-    expect(emit).toHaveBeenCalledTimes(2)
+    const query = {
+      deviceId: 'device-1',
+      taskId: 'task-1',
+      threadId: 'thread-1',
+      limit: 5,
+      transcriptProtocolVersion: 2,
+    }
+    expect(emit.mock.calls.map(([, payload]) => payload.params)).toEqual([
+      query,
+      { ...query, transcriptTransfer: { snapshotId, offset: split } },
+    ])
   })
 
   it('rejects a transcript without canonical turns like PC', async () => {
@@ -1051,7 +1105,10 @@ describe('RuntimeStream', () => {
     await stream.subscribe({ deviceId: 'device-1', taskId: 'task-1' }, vi.fn(), onReconnect)
     stream.subscribeLifecycle(onLifecycleEvent, onLifecycleReconnect)
 
-    handlers.get('connect')?.()
+    const raw = vi.mocked(io).mock.results.at(-1)!.value
+    raw.connected = false
+    handlers.get('disconnect')?.('transport close')
+    raw.connected = true
     handlers.get('connect')?.()
     expect(onReconnect).toHaveBeenCalledOnce()
     expect(onLifecycleReconnect).toHaveBeenCalledOnce()
