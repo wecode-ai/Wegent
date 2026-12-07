@@ -164,7 +164,7 @@ def test_subscription_mcp_transport_ownership(
     register_mcp_apps(app, "/api")
     mount = next(route for route in app.routes if route.path == "/api/mcp/subscription")
     transport = next(route for route in mount.app.routes if route.path == "/sse")
-    assert method in transport.methods
+    assert (method in transport.methods) is not rust_owned
 
 
 @pytest.mark.parametrize(

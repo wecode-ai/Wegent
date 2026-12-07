@@ -38,6 +38,9 @@ def test_registered_transport_methods_follow_effective_mount(
         expected = set(MCP_TRANSPORT_METHODS)
         if effective.mount_path == "/api/mcp/interactive-form-question":
             expected.remove("POST")
+        if effective.mount_path == "/api/mcp/subscription":
+            expected.remove("GET")
+            expected.add("HEAD")
         assert set(effective.transport_methods) == expected
         transport = next(
             route
