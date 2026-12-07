@@ -363,11 +363,12 @@ async function applyRemainingLocalChanges(
   deviceId: string,
   proposalId: string,
   leaseId: string,
+  baseline: PersonalStandInSettings,
   proposed: PersonalStandInSettings,
   recovery: ActiveTransferRecovery,
   lifecycle: RecoveryLifecycleState
 ): Promise<void> {
-  const before = recovery.originalBefore
+  const before = baseline
   const beforeById = new Map(before.roles.map(role => [role.id, role]))
   const proposedIds = new Set(proposed.roles.map(role => role.id))
   const movedIds = new Set(recovery.movedRoles.keys())
@@ -692,7 +693,7 @@ export async function resolveStandInProposal({
   ) {
     throw versionConflictError()
   }
-  const initialBaseline = initialRecovery?.originalBefore ?? proposal.baseSettings ?? before
+  const initialBaseline = proposal.baseSettings ?? initialRecovery?.originalBefore ?? before
   const targetPrimaryDeviceId =
     proposal.targetPrimaryDeviceId && !sameDevice(proposal.targetPrimaryDeviceId, deviceId, devices)
       ? proposal.targetPrimaryDeviceId
@@ -807,8 +808,9 @@ export async function resolveStandInProposal({
         currentPrimaryDeviceId
       )
     }
+    const proposalBaseline = proposal.baseSettings ?? recovery.originalBefore
     const crossDeviceRoles = findCrossDeviceRoles(
-      recovery.originalBefore,
+      proposalBaseline,
       proposal.settings,
       deviceId,
       devices
@@ -822,7 +824,7 @@ export async function resolveStandInProposal({
         userId,
         deviceId,
         postClaimLocal,
-        recovery.originalBefore,
+        proposalBaseline,
         proposal.settings,
         crossDeviceRoles,
         pendingRoles,
@@ -853,6 +855,7 @@ export async function resolveStandInProposal({
       deviceId,
       proposal.id,
       leaseId,
+      proposalBaseline,
       proposal.settings,
       recovery,
       lifecycle

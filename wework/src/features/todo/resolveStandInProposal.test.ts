@@ -2571,4 +2571,143 @@ describe('resolveStandInProposal cross-device transfers', () => {
     expect(harness.rawSave).toHaveBeenCalledTimes(savesAfterFirstAttempt)
     expect(harness.getPendingProposal()).toBeNull()
   })
+
+  it('resumes an interrupted transfer cleanly when cloud definitions include unrelated cloud-only or peer-created roles', async () => {
+    const baseAccount = makeAccount('mac')
+    const accountWithCloudRole: PersonalAssistantAccount = {
+      ...baseAccount,
+      definitions: [
+        ...baseAccount.definitions,
+        {
+          roleId: 'welcome-dingtalk-support',
+          team: {
+            metadata: {
+              name: 'welcome-dingtalk-support',
+              namespace: 'personal-assistant',
+              displayName: '钉钉客服助理',
+            },
+            spec: { collaborationModel: 'solo' },
+          },
+          bot: {
+            metadata: { name: 'welcome-dingtalk-support', namespace: 'personal-assistant' },
+            spec: { execution_policy: { mode: 'fixed', environment_id: 'cloud-1' } },
+          },
+          ghost: { spec: { systemPrompt: 'Cloud support prompt' } },
+        },
+      ],
+    }
+    const harness = createMultiDeviceHarness(accountWithCloudRole)
+    const rawMac = harness.profiles.get('mac')!
+    const rawCloud = harness.profiles.get('cloud-1')!
+    const migrationSource = JSON.stringify(['mac', 7, 'knowledge'])
+    const movedKnowledge: StandInRole = {
+      ...rawMac.roles[0],
+      executionDeviceId: 'cloud-1',
+      enabled: true,
+    }
+    const rawProposal: StandInProposal = {
+      id: 'prop-resume-cloud-only-sibling',
+      roleId: 'knowledge',
+      summary: '迁移知识助理到云端',
+      status: 'pending',
+      baseSettings: structuredClone(rawMac),
+      settings: {
+        ...rawMac,
+        roles: [movedKnowledge],
+      },
+      transferRecovery: {
+        // Deliberately lacks cloud-only 'welcome-dingtalk-support' and later peer-created roles.
+        originalBefore: structuredClone(rawMac),
+        expectedDeviceVersions: { mac: rawMac.version },
+        movedRoles: {},
+        appliedPrimary: false,
+        appliedLocalRoleIds: [],
+        removedLocalRoleIds: [],
+        primaryBound: false,
+        inFlight: {
+          kind: 'move_role',
+          roleId: 'knowledge',
+          sourceDeviceId: 'mac',
+          sourceVersion: rawMac.version,
+          sourceSnapshot: { ...structuredClone(rawMac), cloudDefinitionRevision: 'rev-1' },
+          sourceDeviceSnapshot: structuredClone(rawMac),
+          targetDeviceId: 'cloud-1',
+          targetVersion: rawCloud.version,
+          migrationSource,
+          hadPreviousOnSource: true,
+          sameBackendDevice: false,
+          role: movedKnowledge,
+          definitionChange: { kind: 'update', roleId: 'knowledge' },
+        },
+      },
+    }
+    harness.setPendingProposal(rawProposal)
+
+    // Stage disabled on cloud-1, redirect mac, and add a peer-created role on cloud before resume.
+    harness.profiles.set('cloud-1', {
+      ...rawCloud,
+      version: rawCloud.version + 1,
+      roles: [
+        {
+          ...movedKnowledge,
+          migrationSource,
+          previousExecutionDevices: ['mac'],
+          enabled: false,
+        },
+      ],
+    })
+    harness.profiles.set('mac', {
+      ...rawMac,
+      version: rawMac.version + 1,
+      roles: [{ ...rawMac.roles[0], executionDeviceId: 'cloud-1', migrationSource }],
+    })
+    await harness.updateDefinitions('rev-1', [
+      { roleId: '@primary', name: '默认助理', prompt: 'Primary duties', executionDeviceId: 'mac' },
+      {
+        roleId: 'knowledge',
+        name: '个人知识助理',
+        prompt: '整理个人知识',
+        executionDeviceId: 'mac',
+      },
+      {
+        roleId: 'welcome-dingtalk-support',
+        name: '钉钉客服助理',
+        prompt: 'Cloud support prompt',
+        executionDeviceId: 'cloud-1',
+      },
+      {
+        roleId: 'peer-created-role',
+        name: '远端新建助理',
+        prompt: 'Peer prompt',
+        executionDeviceId: 'cloud-1',
+      },
+    ])
+
+    const reloadedProposal = (await harness.api.proposal(7, 'mac', 'knowledge'))!
+    const outcome = await resolveStandInProposal({
+      api: harness.api,
+      userId: 7,
+      deviceId: 'mac',
+      proposal: reloadedProposal,
+      accept: true,
+      devices: harness.devices,
+    })
+
+    expect(outcome.movedRoles).toHaveLength(1)
+    expect(outcome.movedRoles[0]).toMatchObject({ id: 'knowledge', targetDeviceId: 'cloud-1' })
+    expect(
+      harness.profiles.get('cloud-1')!.roles.find(row => row.id === 'knowledge')
+    ).toMatchObject({
+      executionDeviceId: 'cloud-1',
+      enabled: true,
+    })
+    expect(
+      harness.getAccount().definitions.find(entry => entry.roleId === 'knowledge')?.bot.spec
+        ?.execution_policy?.environment_id
+    ).toBe('cloud-1')
+    expect(
+      harness.getAccount().definitions.some(entry => entry.roleId === 'peer-created-role')
+    ).toBe(true)
+    expect(harness.getPendingProposal()).toBeNull()
+  })
 })
