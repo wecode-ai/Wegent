@@ -4,11 +4,70 @@ import {
   ScrollAreaViewport,
 } from '@wegent/collaboration/controls/ScrollArea'
 
-import { useWindowEvent } from '@wegent/collaboration/dom-events'
+import { useMutationEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
 import { navigationModifierHeld, navigationShortcutKey } from '@/lib/keybindings'
 import { cn } from '@/lib/utils'
-import { useState, type ReactNode, type RefObject, type UIEventHandler } from 'react'
+import {
+  useCallback,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+  type UIEventHandler,
+} from 'react'
 import { WorkbenchScrollbar } from './WorkbenchScrollbar'
+
+const SHORTCUT_TASK_ATTRIBUTE = 'data-sidebar-shortcut-task'
+const SHORTCUT_NUMBERED_ATTRIBUTE = 'data-sidebar-shortcut-numbered'
+const MAX_SHORTCUT_TASKS = 9
+const SHORTCUT_OBSERVER_ATTRIBUTES = [SHORTCUT_TASK_ATTRIBUTE, 'inert', 'aria-hidden'] as const
+const SHORTCUT_ANCESTOR_ATTRIBUTES = ['inert', 'aria-hidden'] as const
+
+function clearNumberedShortcutTasks(previous: HTMLElement[]): HTMLElement[] {
+  for (const task of previous) {
+    task.removeAttribute(SHORTCUT_NUMBERED_ATTRIBUTE)
+  }
+  return []
+}
+
+function collectNumberedShortcutTasks(viewport: HTMLDivElement): HTMLElement[] {
+  if (viewport.closest('[inert], [aria-hidden="true"]')) return []
+  const walker = viewport.ownerDocument.createTreeWalker(viewport, NodeFilter.SHOW_ELEMENT, {
+    acceptNode(node) {
+      const element = node as Element
+      if (element.hasAttribute('inert') || element.getAttribute('aria-hidden') === 'true') {
+        return NodeFilter.FILTER_REJECT
+      }
+      return element.hasAttribute(SHORTCUT_TASK_ATTRIBUTE)
+        ? NodeFilter.FILTER_ACCEPT
+        : NodeFilter.FILTER_SKIP
+    },
+  })
+  const next: HTMLElement[] = []
+  while (next.length < MAX_SHORTCUT_TASKS) {
+    const node = walker.nextNode()
+    if (!node) break
+    next.push(node as HTMLElement)
+  }
+  return next
+}
+
+function syncNumberedShortcutTasks(
+  viewport: HTMLDivElement,
+  previous: HTMLElement[]
+): HTMLElement[] {
+  const next = collectNumberedShortcutTasks(viewport)
+  const nextSet = new Set(next)
+  for (const task of previous) {
+    if (!nextSet.has(task)) task.removeAttribute(SHORTCUT_NUMBERED_ATTRIBUTE)
+  }
+  for (const task of next) {
+    if (!task.hasAttribute(SHORTCUT_NUMBERED_ATTRIBUTE)) {
+      task.setAttribute(SHORTCUT_NUMBERED_ATTRIBUTE, '')
+    }
+  }
+  return next
+}
 
 interface SidebarWorklistsScrollProps {
   children: ReactNode
@@ -26,18 +85,57 @@ export function SidebarWorklistsScroll({
   onScroll,
 }: SidebarWorklistsScrollProps) {
   const [showNumbers, setShowNumbers] = useState(false)
-  useWindowEvent('keyup', event => setShowNumbers(navigationModifierHeld(event)))
-  useWindowEvent('blur', () => setShowNumbers(false))
+  const numberedTasksRef = useRef<HTMLElement[]>([])
+
+  const clearNumberedTasks = useCallback(() => {
+    if (numberedTasksRef.current.length > 0) {
+      numberedTasksRef.current = clearNumberedShortcutTasks(numberedTasksRef.current)
+    }
+  }, [])
+
+  const syncNumberedTasks = useCallback(() => {
+    const viewport = viewportRef.current
+    if (!viewport) return []
+    const numbered = syncNumberedShortcutTasks(viewport, numberedTasksRef.current)
+    numberedTasksRef.current = numbered
+    return numbered
+  }, [viewportRef])
+
+  const updateShowNumbers = (visible: boolean, repeat = false): HTMLElement[] => {
+    if (!visible || !viewportRef.current) {
+      clearNumberedTasks()
+      setShowNumbers(false)
+      return []
+    }
+    if (repeat && showNumbers) return numberedTasksRef.current
+    const numbered = syncNumberedTasks()
+    setShowNumbers(true)
+    return numbered
+  }
+
+  const handleContentMount = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (!node) clearNumberedTasks()
+    },
+    [clearNumberedTasks]
+  )
+
+  useMutationEvent(viewportRef, syncNumberedTasks, {
+    enabled: showNumbers,
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: SHORTCUT_OBSERVER_ATTRIBUTES,
+    ancestorAttributeFilter: SHORTCUT_ANCESTOR_ATTRIBUTES,
+  })
+  useWindowEvent('keyup', event => updateShowNumbers(navigationModifierHeld(event)))
+  useWindowEvent('blur', () => updateShowNumbers(false))
   useWindowEvent('keydown', event => {
-    setShowNumbers(navigationModifierHeld(event))
+    const numbered = updateShowNumbers(navigationModifierHeld(event), event.repeat)
     if (event.shiftKey) return
     const key = navigationShortcutKey(event)
-    const viewport = viewportRef.current
-    if (!/^[1-9]$/.test(key) || !viewport) return
-    const tasks = viewport.querySelectorAll<HTMLButtonElement>(
-      '[data-sidebar-shortcut-task]:not([inert] *, [aria-hidden="true"] *)'
-    )
-    const target = tasks[Number(key) - 1]
+    if (!/^[1-9]$/.test(key)) return
+    const target = numbered[Number(key) - 1]
     if (!target) return
     event.preventDefault()
     target.click()
@@ -61,7 +159,7 @@ export function SidebarWorklistsScroll({
             'border-border [mask-image:linear-gradient(to_bottom,transparent_0,black_12px,black_calc(100%_-_16px),transparent_100%)]'
         )}
       >
-        <ScrollAreaContent>{children}</ScrollAreaContent>
+        <ScrollAreaContent ref={handleContentMount}>{children}</ScrollAreaContent>
       </ScrollAreaViewport>
       <WorkbenchScrollbar
         orientation="vertical"

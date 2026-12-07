@@ -44,6 +44,7 @@ brz_http_server::registry!(
 pub fn routes(
     state: Arc<SubscriptionState>,
 ) -> Result<brz_http_server::Router<auth::AppAuthenticator>, brz_http_server::RegistryError> {
+    subscription::initialize_sse_get_security();
     brz_http_server::handlers!(state = state)
 }
 

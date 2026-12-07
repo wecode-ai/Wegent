@@ -52,6 +52,7 @@ test('prebuilt desktop wire client runs without workspace dependencies', async (
         'wework/scripts/lib/extract-runtime-archive.mjs',
         'wework/scripts/lib/windows-native-runtime.mjs',
         'packages/chat-core/package.json',
+        'packages/chat-core/src/runtime-project.ts',
         'packages/chat-core/src/runtime-user-message.js',
         'packages/chat-core/test-fixtures/conversation-search-contract.json',
       ].map(runtimePath => ({
