@@ -220,7 +220,13 @@ async function verifyConcurrentTaskMemory({ composerSelector, control }) {
     CONCURRENT_MEMORY_TASK_COUNT,
     'The sidebar did not expose ten tasks'
   )
-  const samples = await captureStableTotalMemorySamples(control, 'running')
+  const samples = await captureStableTotalMemorySamples(control, 'running', {
+    baseline,
+    maxSamples: MEMORY_MAX_SETTLED_SAMPLES,
+    minSamples: MEMORY_MIN_SETTLED_SAMPLES,
+    maxSettledGrowthKiB: CONCURRENT_MEMORY_MAX_SETTLED_GROWTH_KIB,
+    maxRangeKiB: CONCURRENT_MEMORY_MAX_SETTLED_SAMPLE_RANGE_KIB,
+  })
   // Leading samples capture post-navigation cleanup, not the stable footprint
   // of the ten running tasks measured by this scenario.
   const settledWindow = samples.slice(-MEMORY_SAMPLE_WINDOW_SIZE)
@@ -462,16 +468,32 @@ async function captureStableMemorySamples(control, phase, minimumSamples, maximu
   return samples
 }
 
-async function captureStableTotalMemorySamples(control, phase) {
+async function captureStableTotalMemorySamples(
+  control,
+  phase,
+  {
+    baseline = null,
+    minSamples = MEMORY_MIN_BASELINE_SAMPLES,
+    maxSamples = MEMORY_MAX_BASELINE_SAMPLES,
+    maxSettledGrowthKiB = null,
+    maxRangeKiB = MEMORY_MAX_SAMPLE_RANGE_KIB,
+  } = {}
+) {
   const samples = []
-  while (samples.length < MEMORY_MAX_BASELINE_SAMPLES) {
+  while (samples.length < maxSamples) {
     if (samples.length > 0) {
       await new Promise(resolvePromise => setTimeout(resolvePromise, 1_000))
     }
     samples.push(await captureTotalMemorySample(control, phase))
-    if (samples.length < MEMORY_MIN_BASELINE_SAMPLES) continue
+    if (samples.length < minSamples) continue
     const recent = samples.slice(-MEMORY_SAMPLE_WINDOW_SIZE)
-    if (memorySampleRangeKiB(recent) <= MEMORY_MAX_SAMPLE_RANGE_KIB) break
+    const rangeSettled = memorySampleRangeKiB(recent) <= maxRangeKiB
+    const median =
+      baseline !== null && maxSettledGrowthKiB !== null ? medianMemorySample(recent) : null
+    const growthSettled =
+      median === null ||
+      median.physicalFootprintKiB - baseline.physicalFootprintKiB <= maxSettledGrowthKiB
+    if (rangeSettled && growthSettled) break
   }
   return samples
 }

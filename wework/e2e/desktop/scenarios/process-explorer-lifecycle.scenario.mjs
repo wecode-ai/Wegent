@@ -44,6 +44,9 @@ export async function createDesktopScenario({ uiTimeoutMs }) {
       )
       await control.command('openProcessExplorer', 'body')
       try {
+        // Initial Windows collection cold-starts PowerShell + CIM (up to 20s host timeout).
+        const initialCollectionTimeoutMs =
+          process.platform === 'win32' ? Math.max(uiTimeoutMs, 25_000) : uiTimeoutMs
         await waitForSnapshot(
           control,
           snapshot =>
@@ -52,7 +55,7 @@ export async function createDesktopScenario({ uiTimeoutMs }) {
             !snapshot.testIds.includes('process-explorer-collecting') &&
             totalsMatchRows(snapshot),
           'The process explorer did not finish collecting a consistent process table',
-          uiTimeoutMs
+          initialCollectionTimeoutMs
         )
         const { pid } = JSON.parse(await control.command('spawnProcessExplorerFixture', 'body'))
         assert.ok(Number.isSafeInteger(pid) && pid > 0, 'The fixture process has no PID')
