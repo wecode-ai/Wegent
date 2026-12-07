@@ -159,7 +159,15 @@ it('retains live geometry on resize but persists only heights measured for the c
   const scope = createMarkdownWindowingScope(scrollElementRef, (element, materialized) =>
     port.chunkLayout(scope, element, materialized)
   )
-  const onLayoutChange = vi.fn()
+  vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 640, 500))
+  const materializedAt: number[] = []
+  scope.registerViewportCheck(() => {
+    const scrollTop = viewport.scrollTop
+    return () => materializedAt.push(scrollTop)
+  })
+  const onLayoutChange = vi.fn(() => {
+    viewport.scrollTop = 100
+  })
   let complete: (() => void) | undefined
   let beforeYield: (() => void) | undefined
   const input = {
@@ -187,6 +195,7 @@ it('retains live geometry on resize but persists only heights measured for the c
     rows.forEach(row => port.recordMeasurement(row, 640, 100, 640, wide))
     port.update(input)
     onLayoutChange.mockClear()
+    materializedAt.length = 0
     rows[1].remove()
 
     const resized = {
@@ -205,17 +214,21 @@ it('retains live geometry on resize but persists only heights measured for the c
     port.recordMeasurement(rows[3], 320, 100, 320, narrow)
     snapshot = [{ ...snapshot[0], size: 150, end: 150 }, ...snapshot.slice(1)]
     scope.onChunkLayout(rows[0].firstElementChild as HTMLElement, true)
+    viewport.scrollTop = 300
     port.update({ ...resized, rows: snapshot, totalSize: 450 })
     expect(onLayoutChange).not.toHaveBeenCalled()
+    expect(materializedAt).toEqual([])
 
     beforeYield?.()
     expect(onLayoutChange).toHaveBeenCalledExactlyOnceWith('resize')
+    expect(materializedAt).toEqual([])
     port.update({ ...resized, rows: snapshot.slice(), totalSize: 450 })
     expect(onLayoutChange).toHaveBeenCalledOnce()
     expect(getConversationVirtualMeasurements(conversationKey, narrow)).toBeUndefined()
 
     complete?.()
     expect(onLayoutChange.mock.calls).toEqual([['resize'], ['resize']])
+    expect(materializedAt).toEqual([100])
     beforeYield?.()
     expect(onLayoutChange).toHaveBeenCalledTimes(2)
 
