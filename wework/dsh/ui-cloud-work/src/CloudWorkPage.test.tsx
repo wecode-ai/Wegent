@@ -233,6 +233,28 @@ describe('CloudWorkPage', () => {
     }
   })
 
+  test('renders before the workbench owner is ready and displays inventory as it arrives', () => {
+    const { state, refreshDevices } = workbenchMock.value
+    const devices = state.devices
+    refreshDevices.mockImplementation(() => {
+      throw new Error('Workbench owner has closed')
+    })
+    state.devices = []
+    try {
+      const view = render(<CloudWorkPage />)
+      expect(screen.getByTestId('cloud-work-devices-empty')).toBeVisible()
+      expect(screen.getByTestId('cloud-work-projects-empty')).toBeVisible()
+
+      state.devices = devices
+      view.rerender(<CloudWorkPage />)
+      expect(screen.getByTestId('cloud-device-section')).toHaveTextContent('cloud-device')
+      expect(screen.getByRole('button', { name: /Cloud Project/ })).toBeVisible()
+    } finally {
+      state.devices = devices
+      refreshDevices.mockReset().mockResolvedValue(undefined)
+    }
+  })
+
   test('keeps local guidance separate from cloud device management', () => {
     runtimeMock.desktop = true
     render(<CloudWorkPage />)

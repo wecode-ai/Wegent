@@ -1,5 +1,4 @@
 import { WorkbenchRouteLayout } from '@/components/layout/WorkbenchRouteLayout'
-import { createCloudWorkSource } from './cloudWorkSource'
 import { useCreatePermanentWorktree } from '@/components/layout/useCreatePermanentWorktree'
 import { requestProjectCreateMode } from '@/components/layout/workbenchShellEvents'
 import { DeviceSection } from './DeviceSection'
@@ -11,10 +10,32 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo } from '@/lib/navigation'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
-import type { RuntimeProjectWork } from '@/types/api'
+import type { DeviceInfo, RuntimeProjectWork } from '@/types/api'
+import type { DeviceInfo as ManagedDeviceInfo } from '@/types/devices'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Cloud, FolderGit2, Monitor, Plus, Settings } from 'lucide-react'
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
+
+function projectInventory(devices: DeviceInfo[], projects: RuntimeProjectWork[] | undefined) {
+  const cloudDevices = devices.flatMap(device => {
+    if (device.device_type !== 'cloud' && device.device_type !== 'remote') return []
+    const managed: ManagedDeviceInfo = {
+      ...device,
+      device_type: device.device_type,
+      bind_shell: device.bind_shell === 'openclaw' ? 'openclaw' : 'claudecode',
+    }
+    return [managed]
+  })
+  const cloudDeviceIds = new Set(cloudDevices.map(device => device.device_id))
+  const cloudProjects = (projects ?? []).filter(project => {
+    const stateDeviceId = project.project.stateDeviceId
+    return (
+      (stateDeviceId ? cloudDeviceIds.has(stateDeviceId) : false) ||
+      project.deviceWorkspaces.some(workspace => cloudDeviceIds.has(workspace.deviceId))
+    )
+  })
+  return { cloudDevices, cloudDeviceIds, cloudProjects }
+}
 
 function getCloudProjectWorkspace(
   projectWork: RuntimeProjectWork,
@@ -47,29 +68,11 @@ export function CloudWorkPage() {
     openStandaloneWorkspace
   )
 
-  const inventoryInput = {
-    devices: state.devices,
-    projects: state.runtimeWork?.projects,
-    refresh: refreshDevices,
-  }
-  const [reader, setReader] = useState(() => ({
-    userId: state.user?.id,
-    api: services?.deviceApi,
-    inventory: createCloudWorkSource(inventoryInput),
-  }))
-  let inventory = reader.inventory
-  if (reader.userId !== state.user?.id || reader.api !== services?.deviceApi) {
-    inventory = createCloudWorkSource(inventoryInput)
-    setReader({ userId: state.user?.id, api: services?.deviceApi, inventory })
-  }
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      inventory.subscribe(listener, {
-        devices: state.devices,
-        projects: state.runtimeWork?.projects,
-        refresh: refreshDevices,
-      }),
-    [inventory, state.devices, state.runtimeWork?.projects, refreshDevices]
+  const { devices, runtimeWork } = state
+  const projects = runtimeWork?.projects
+  const { cloudDevices, cloudDeviceIds, cloudProjects } = useMemo(
+    () => projectInventory(devices, projects),
+    [devices, projects]
   )
   const cloudConnection = useOptionalCloudConnection()
   const computerCollection = useMemo(
@@ -92,10 +95,6 @@ export function CloudWorkPage() {
   const currentRuntimeInstanceId = isDesktop
     ? state.devices.find(device => device.device_type === 'local')?.runtime_instance_id
     : null
-  const { cloudDevices, cloudDeviceIds, cloudProjects } = useSyncExternalStore(
-    subscribe,
-    inventory.getSnapshot
-  )
 
   const handleSelectProject = (projectId: number) => {
     navigateTo('/')
