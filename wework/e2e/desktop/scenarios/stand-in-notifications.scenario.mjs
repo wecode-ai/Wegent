@@ -31,6 +31,7 @@ import { selectCollaborationProjectView } from '../modules/collaboration-project
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const PROJECT = `助理通知-${process.pid}`
+const ISSUE_TITLE = '在通知内继续处理助理任务'
 const MARKER = `STAND_IN_NOTIFICATION_${process.pid}`
 const FOLLOW_UP = `${MARKER}_FOLLOW_UP`
 const selector = id => `[data-testid=${JSON.stringify(id)}]`
@@ -150,7 +151,7 @@ export function createDesktopScenario({
         'todos.create',
         {
           project_id: project.id,
-          todo: { title: '在通知内继续处理助理任务', assignee_user_id: userId },
+          todo: { title: ISSUE_TITLE, assignee_user_id: userId },
         },
         uiTimeoutMs
       )
@@ -195,8 +196,8 @@ export function createDesktopScenario({
       )
       assert.equal(
         titleText.trim().replace(/^未读：\s*/, ''),
-        PROJECT,
-        'The assistant notification title must use the source project name'
+        ISSUE_TITLE,
+        'The assistant notification title must use the Issue title'
       )
       assert.equal(
         await control.command('getElementCount', selector(`wework-notification-${id}-body`)),
@@ -213,7 +214,7 @@ export function createDesktopScenario({
       )
       await control.command('click', notificationRow)
       await control.command('waitFor', `${CONTENT} [data-testid="cloud-todo-detail-title"]`, {
-        text: '在通知内继续处理助理任务',
+        text: ISSUE_TITLE,
       })
       await control.command('click', `${CONTENT} [data-testid="cloud-todo-detail-close"]`)
       await control.command('activateSystemNotification', 'body', {

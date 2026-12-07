@@ -98,6 +98,8 @@ test.describe('Settings - Model Management', () => {
       await page.getByText('gpt-4o (Recommended)', { exact: true }).click()
       await dialog.locator('input#api_key').fill('test-api-key-for-e2e')
       await dialog.getByRole('button', { name: /Save|保存/ }).click()
+      // Saving also persists the publication scope before closing the dialog.
+      await expect(dialog).toBeHidden({ timeout: 10000 })
 
       await expect
         .poll(async () => {
