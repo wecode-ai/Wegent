@@ -199,7 +199,7 @@ impl Poller {
 }
 
 /// The Engine.IO OPEN payload's `sid`.
-fn open_sid(body: &str) -> io::Result<String> {
+pub(super) fn open_sid(body: &str) -> io::Result<String> {
     let open = body
         .split('\u{1e}')
         .find_map(|packet| packet.strip_prefix('0'))
@@ -249,7 +249,12 @@ fn event_packet(packet: &str) -> Option<EventPacket> {
 }
 
 /// One HTTP/1.1 request against the local test server.
-async fn request(addr: &str, method: &str, path: &str, body: &str) -> io::Result<(u16, String)> {
+pub(super) async fn request(
+    addr: &str,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> io::Result<(u16, String)> {
     let mut stream = TcpStream::connect(addr).await?;
     let request = format!(
         "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n{body}",
