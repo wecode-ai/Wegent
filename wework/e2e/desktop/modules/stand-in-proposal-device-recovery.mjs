@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { until } from './plugin-regression-fixture.mjs'
 import { readProfile } from './stand-in-cloud-storage.mjs'
-import { openStandInDetails } from './stand-in-profile-navigation.mjs'
+import { openStandInDetails, openStandInSettings } from './stand-in-profile-navigation.mjs'
 import { reloadMainWindow } from './workspace-flows.mjs'
 
 const testId = id => `[data-testid=${JSON.stringify(id)}]`
@@ -544,4 +544,31 @@ export async function verifyProposalDeviceSwitchRecovery({
     localDevice,
     'Explicit keep-changes dismissal must not apply the remaining primary device switch'
   )
+
+  // Delete the two temporary verification roles through the real UI so downstream
+  // stand-in-cloud-device steps keep the original tab count within the 1280px E2E viewport.
+  for (const roleId of [compRole.id, chatMoveRole.id]) {
+    const roleTab = testId(`stand-in-overview-role-${roleId}`)
+    await control.command('clickWhenEnabled', roleTab, { timeoutMs: uiTimeoutMs })
+    await control.command('waitFor', `${roleTab}[aria-current="page"]`, { timeoutMs: uiTimeoutMs })
+    await openStandInSettings(control)
+    await control.command('clickWhenEnabled', testId('stand-in-role-delete'), {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('clickWhenEnabled', testId('stand-in-role-delete-confirm'), {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('waitFor', testId('stand-in-profile-panel'), {
+      visible: false,
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('waitFor', roleTab, { visible: false, timeoutMs: uiTimeoutMs })
+  }
+  await control.command('clickWhenEnabled', testId('stand-in-primary-open'), {
+    timeoutMs: uiTimeoutMs,
+  })
+  await control.command('waitFor', `${testId('stand-in-primary-open')}[aria-current="page"]`, {
+    timeoutMs: uiTimeoutMs,
+  })
+  await control.command('waitFor', testId('stand-in-conversation'), { timeoutMs: uiTimeoutMs })
 }
