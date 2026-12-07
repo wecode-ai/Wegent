@@ -84,6 +84,7 @@ for (const visibility of ['private', 'public'] as const) {
       await expect(page.getByTestId('collaboration-issue-detail')).toHaveCount(0)
       await selectCollaborationProjectView(page, 'manage')
       await page.goto(`${path}/issues/${issueId}`)
+      await page.getByTestId('issue-more-properties').click()
       await page.getByTestId('cloud-todo-add-collaborator').click()
       const members = await webApi<Array<{ user_id: number; user_name: string }>>(
         page,
@@ -147,6 +148,7 @@ for (const visibility of ['private', 'public'] as const) {
             await expect(guestPage).toHaveURL(new RegExp(`${sharePath}$`))
           }
           await guestPage.goto(page.url())
+          await guestPage.getByTestId('issue-more-properties').click()
           await expect(
             guestPage
               .getByTestId('issue-primary-metadata')
@@ -160,6 +162,7 @@ for (const visibility of ['private', 'public'] as const) {
           await expect.poll(() => received.some(message => message.content === comment)).toBe(true)
           await guestPage.reload()
           await expect(guestPage.getByTestId('collaboration-comments')).toContainText(comment)
+          await guestPage.getByTestId('issue-more-properties').click()
           await expect(
             guestPage.getByRole('button', {
               name: new RegExp(`移除参与者.*${outsider.user_name}|Remove.*${outsider.user_name}`),
@@ -223,6 +226,7 @@ for (const visibility of ['private', 'public'] as const) {
             204
           )
           await guestPage.reload()
+          await guestPage.getByTestId('issue-more-properties').click()
           await guestPage
             .getByTestId('issue-primary-metadata')
             .getByTestId('cloud-todo-add-collaborator')

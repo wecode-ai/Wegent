@@ -1,3 +1,4 @@
+import { openIssueDisclosure } from './collaboration-issue-detail-ui.mjs'
 import assert from 'node:assert/strict'
 import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -71,7 +72,10 @@ async function bindLateCloudIssue(request, task, projectId, issue) {
   return { address, projectId, issue, readThreadId, threadId }
 }
 
-async function verifyLateCloudIssue(control, { address, projectId, issue, readThreadId, threadId }) {
+async function verifyLateCloudIssue(
+  control,
+  { address, projectId, issue, readThreadId, threadId }
+) {
   const rowTestId = `runtime-local-task-row-${address.taskId}`
   await ensureTaskRowVisible(control, rowTestId)
   await control.command('clickWhenEnabled', `[data-testid="${rowTestId}"]`, {
@@ -222,6 +226,11 @@ async function openBoundTaskConversation(control, projectId, issueId, bindingId)
   })
   // Scheme delivery is asynchronous; retained tabs must not satisfy these clicks.
   const activeTab = '[data-workspace-tab-content][aria-hidden="false"]'
+  await openIssueDisclosure(
+    control,
+    `${activeTab} [data-testid="issue-work-summary-tasks"]`,
+    WORKBENCH_READY_TIMEOUT_MS
+  )
   await control.command(
     'clickWhenEnabled',
     `${activeTab} [data-testid="cloud-todo-open-task-conversation-${bindingId}"]`,
@@ -268,7 +277,13 @@ export function createCloudHistorySearchVerification() {
         return selected.action
       }
     },
-    async verify({ cloudEnvironment: cloud, control, restartDesktopApp, workspacePath, lateBound }) {
+    async verify({
+      cloudEnvironment: cloud,
+      control,
+      restartDesktopApp,
+      workspacePath,
+      lateBound,
+    }) {
       const request = async (path, body, token = cloud.authToken, expectedStatus) => {
         const response = await fetch(`${cloud.backendUrl}${path}`, {
           ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),

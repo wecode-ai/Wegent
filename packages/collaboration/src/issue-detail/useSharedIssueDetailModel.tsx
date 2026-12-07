@@ -22,7 +22,6 @@ import {
   type SetStateAction,
 } from 'react'
 import {
-  issueExecutionElapsedMinutes,
   isScheduleRangeInvalid,
   issueAssigneeTarget,
   parseIssueAssigneeTarget,
@@ -493,21 +492,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   const executionTaskCount = executionChildItems.length + displayedTasks.length
   const hasExecutionDetails =
     executionTaskCount > 0 || deliveries.length > 0 || (showChildren && childItems.length > 0)
-  const executionElapsedMinutes = issueExecutionElapsedMinutes(item?.ai_state)
-  const executionElapsedLabel =
-    executionElapsedMinutes === null
-      ? t('todo.not_started', '未开始')
-      : executionElapsedMinutes < 60
-        ? t('todo.elapsed_minutes', '{{count}} 分钟', {
-            count: executionElapsedMinutes,
-          })
-        : executionElapsedMinutes < 1440
-          ? t('todo.elapsed_hours', '{{count}} 小时', {
-              count: Math.floor(executionElapsedMinutes / 60),
-            })
-          : t('todo.elapsed_days', '{{count}} 天', {
-              count: Math.floor(executionElapsedMinutes / 1440),
-            })
+
   const hasDraftContent = Boolean(
     title ||
     description ||
@@ -902,8 +887,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     executionChildItems,
     executionTaskCount,
     hasExecutionDetails,
-    executionElapsedMinutes,
-    executionElapsedLabel,
     hasDraftContent,
     pendingAttachmentRows,
     readPendingAttachment,

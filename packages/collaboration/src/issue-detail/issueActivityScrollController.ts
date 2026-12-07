@@ -12,6 +12,7 @@ export interface IssueActivityScrollOptions {
   onReadSequence?(sequence: number): Promise<void> | void
   linear?: boolean
   compact?: boolean
+  keepInitialPosition?: boolean
   cardTestIdPrefix: string
 }
 
@@ -79,7 +80,13 @@ export function createIssueActivityScrollController() {
       const follow = followRequested
       initializeRequested = false
       followRequested = false
-      if (initialize && input.issueId && !input.loading && initializedIssue !== input.issueId) {
+      if (
+        initialize &&
+        !input.keepInitialPosition &&
+        input.issueId &&
+        !input.loading &&
+        initializedIssue !== input.issueId
+      ) {
         const activities = Array.from(
           viewport.querySelectorAll<HTMLElement>(
             '[data-activity-sequence], [data-activity-collapsed-first-sequence]'
@@ -167,6 +174,9 @@ export function createIssueActivityScrollController() {
     },
     followCard(rootId: string) {
       followCard = rootId
+    },
+    refreshVisibility() {
+      schedule(false, false)
     },
     revealCardBottom,
     scrollTaskCommentsToBottom,

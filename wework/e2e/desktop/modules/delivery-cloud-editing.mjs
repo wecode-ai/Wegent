@@ -1,3 +1,4 @@
+import { openIssueDisclosure } from './collaboration-issue-detail-ui.mjs'
 import assert from 'node:assert/strict'
 import { waitForBoardValue } from './collaboration-board-flows.mjs'
 import { telemetryEvents } from './response-protocol.mjs'
@@ -7,6 +8,7 @@ const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const scoped = id => `${CONTENT} [data-testid="${id}"]`
 
 export async function revealIssueDelivery(control, id, timeoutMs) {
+  await openIssueDisclosure(control, scoped('issue-work-summary-deliveries'), timeoutMs)
   const entry = scoped(`todo-detail-open-delivery-${id}`)
   await control.command('waitFor', entry, { timeoutMs })
   await control.command('scrollIntoView', entry)

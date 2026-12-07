@@ -4,7 +4,7 @@ import type { CollaborationTranslate } from "../i18n";
 import { activityClassNames as cn } from "./activityClassNames";
 import { CompositedSpinner } from "./CompositedSpinner";
 import { useIssueComposerViewport } from "./useIssueComposerViewport";
-import { Button as ControlButton } from '../markdown/Button'
+import { Button as ControlButton } from "../markdown/Button";
 
 export function IssueCollapsedActivity({
   firstSequence,
@@ -12,10 +12,10 @@ export function IssueCollapsedActivity({
   label,
   onExpand,
 }: {
-  firstSequence?: number
-  lastSequence?: number
-  label: string
-  onExpand(): void
+  firstSequence?: number;
+  lastSequence?: number;
+  label: string;
+  onExpand(): void;
 }) {
   return (
     <div
@@ -36,7 +36,7 @@ export function IssueCollapsedActivity({
       </ControlButton>
       <span aria-hidden="true" className="h-px flex-1 bg-border" />
     </div>
-  )
+  );
 }
 
 /** Desktop activity layout; hosts supply records, execution controls and composers. */
@@ -47,6 +47,11 @@ export function IssueActivityFeed({
   listRef,
   translate: t,
   count,
+  heading,
+  countSummary,
+  afterList,
+  emptyTitle,
+  floatingAction,
   loading,
   emptyDescription,
   error,
@@ -60,6 +65,11 @@ export function IssueActivityFeed({
   listRef?: Ref<HTMLDivElement>;
   translate: CollaborationTranslate;
   count: number;
+  heading?: string;
+  countSummary?: ReactNode;
+  afterList?: ReactNode;
+  emptyTitle?: string;
+  floatingAction?: ReactNode;
   loading: boolean;
   emptyDescription: string;
   error?: string | null;
@@ -80,6 +90,7 @@ export function IssueActivityFeed({
         !compact && "pt-2",
       )}
     >
+      {floatingAction}
       {composer}
     </footer>
   ) : null;
@@ -110,17 +121,18 @@ export function IssueActivityFeed({
           </span>
           <h3
             className={cn(
-              'task-detail-activity-heading min-w-0 font-semibold text-text-primary',
-              compact ? 'text-base' : 'text-sm',
+              "task-detail-activity-heading min-w-0 font-semibold text-text-primary",
+              compact ? "text-base" : "text-sm",
             )}
           >
-            {t('activity.task_activity_title')}
+            {heading ?? t("activity.task_activity_title")}
           </h3>
-          {compact && count > 0 ? (
-            <span className="text-sm text-text-secondary">
-              {t("activity.task_activity_count", undefined, { count })}
-            </span>
-          ) : null}
+          {countSummary ??
+            (compact && count > 0 ? (
+              <span className="text-sm text-text-secondary">
+                {t("activity.task_activity_count", undefined, { count })}
+              </span>
+            ) : null)}
           <span className="flex-1" />
           {compact ? (
             <span className="task-detail-activity-order flex items-center gap-1 rounded-md px-2 py-1 text-xs text-text-secondary">
@@ -140,7 +152,16 @@ export function IssueActivityFeed({
           )}
         >
           {error ? <p role="alert">{error}</p> : null}
-          {loading ? (
+          {loading && heading && linear ? (
+            <div className="task-detail-discussion-loading" role="status">
+              <span className="sr-only">
+                {t("activity.project_chat_loading")}
+              </span>
+              <i />
+              <i />
+              <i />
+            </div>
+          ) : loading ? (
             <div
               role="status"
               className="flex min-h-48 items-center justify-center text-sm text-text-secondary"
@@ -152,7 +173,7 @@ export function IssueActivityFeed({
             <div className="flex min-h-48 flex-col items-center justify-center text-center">
               <MessageSquareText className="h-8 w-8 text-text-secondary" />
               <p className="mt-3 text-sm font-medium text-text-primary">
-                {t("activity.task_activity_empty")}
+                {emptyTitle ?? t("activity.task_activity_empty")}
               </p>
               <p className="mt-1 max-w-sm text-xs leading-5 text-text-secondary">
                 {emptyDescription}
@@ -162,6 +183,7 @@ export function IssueActivityFeed({
             children
           )}
         </div>
+        {afterList}
         {!linear ? composerFooter : null}
       </section>
       {linear ? composerFooter : null}

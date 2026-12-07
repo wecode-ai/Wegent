@@ -3,17 +3,26 @@ import type { HTMLAttributes, ReactNode } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import { ComposerSendButton, ComposerSendGroup } from '../composer/ComposerSendButton'
 import { activityClassNames as cn } from './activityClassNames'
+import { avatarPalette } from './issueEditorSupport'
 import { formatIssueTimestamp } from './issueTimestamp'
 
 export function IssueActivityAvatar({
   author,
   agent = false,
   compact = true,
+  identity,
 }: {
   author: string
   agent?: boolean
   compact?: boolean
+  identity?: string
 }) {
+  const hue = identity
+    ? ((identity.charCodeAt(Math.max(0, identity.length - 2)) || 0) * 31 +
+        (identity.charCodeAt(identity.length - 1) || 0) +
+        identity.length) %
+      avatarPalette.length
+    : null
   return (
     <span
       title={author}
@@ -25,7 +34,9 @@ export function IssueActivityAvatar({
           ? compact
             ? 'bg-text-primary text-background'
             : 'bg-violet-500/10 text-violet-600'
-          : 'bg-muted text-text-secondary'
+          : hue === null
+            ? 'bg-muted text-text-secondary'
+            : cn(avatarPalette[hue], 'text-white')
       )}
     >
       {agent ? <Bot className="h-4 w-4" /> : author.slice(0, 1).toUpperCase()}
@@ -67,6 +78,7 @@ export function IssueActivityMessage({
   avatar,
   metadata,
   trailing,
+  marks,
   hideTime = false,
   children,
   ...attributes
@@ -77,6 +89,7 @@ export function IssueActivityMessage({
   avatar?: ReactNode
   metadata?: ReactNode
   trailing?: ReactNode
+  marks?: ReactNode
   hideTime?: boolean
 }) {
   return (
@@ -89,7 +102,7 @@ export function IssueActivityMessage({
             <span className="task-detail-thread-message-metadata">{metadata}</span>
           ) : null}
         </span>
-        {trailing || !hideTime ? (
+        {trailing || marks || !hideTime ? (
           <span className="task-detail-thread-message-aside">
             {trailing}
             {hideTime ? null : (
@@ -97,6 +110,7 @@ export function IssueActivityMessage({
                 {formatIssueTimestamp(createdAt)}
               </time>
             )}
+            {marks}
           </span>
         ) : null}
       </header>

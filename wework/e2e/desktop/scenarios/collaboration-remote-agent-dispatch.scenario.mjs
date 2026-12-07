@@ -1,3 +1,4 @@
+import { openIssueDisclosure } from '../modules/collaboration-issue-detail-ui.mjs'
 import { findOwnedRuntimeTask } from '../modules/workspace-attachment-evidence.mjs'
 import { verifyLinkExistingTask } from '../modules/issue-link-existing-task.mjs'
 import { createIssueDelegationModel } from '../modules/issue-delegation-model.mjs'
@@ -195,6 +196,7 @@ export async function createAutoTaggedIssue(
     visible: true,
     timeoutMs,
   })
+  await openIssueDisclosure(control, scoped('[data-testid="issue-tags-trigger"]'), timeoutMs)
   await control.command('fill', '[data-testid="cloud-todo-detail-tag-input"]', { value: 'auto' })
   await control.command('press', '[data-testid="cloud-todo-detail-tag-input"]', { key: 'Enter' })
   await control.command('pointerClick', scoped('[data-testid="cloud-todo-detail-title"]'))
@@ -1291,7 +1293,11 @@ export function createDesktopScenario({
                   deviceId: CLOUD_DEVICE_ID,
                   async readMissingTaskCode(taskId) {
                     const ack = await requestAck('runtime.tasks.get', { taskId }, CLOUD_DEVICE_ID)
-                    assert.equal(ack.ok, false, 'The owning cloud executor must reject a missing task')
+                    assert.equal(
+                      ack.ok,
+                      false,
+                      'The owning cloud executor must reject a missing task'
+                    )
                     return ack.error?.code
                   },
                 },

@@ -1,3 +1,4 @@
+import { openIssueDisclosure } from '../modules/collaboration-issue-detail-ui.mjs'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { mkdtemp } from 'node:fs/promises'
@@ -206,7 +207,11 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     )
     const taskId = binding.task_id
     assert.ok(taskId)
-    assert.equal(binding.device_id, bindingDeviceId, label + ': Issue must bind the selected Executor')
+    assert.equal(
+      binding.device_id,
+      bindingDeviceId,
+      label + ': Issue must bind the selected Executor'
+    )
     const address = { deviceId, taskId, workspacePath: project.workspace_path }
     const readTask = async () => {
       const snapshot = await rpc('runtime.tasks.get', { taskId, address })
@@ -224,6 +229,11 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     })
     // Project tasks may be hidden in a collapsed sidebar group. Reopen the exact
     // Issue binding and use its real workbench action to open the conversation.
+    await openIssueDisclosure(
+      control,
+      `${detail} [data-testid="issue-work-summary-tasks"]`,
+      uiTimeoutMs
+    )
     await control.command(
       'clickWhenEnabled',
       `${detail} [data-testid="cloud-todo-open-task-conversation-${binding.id}"]`,

@@ -1,9 +1,10 @@
-import { Check, ChevronDown, ChevronRight, GitBranch, Plus } from 'lucide-react'
+import { ChevronDown, ChevronRight, GitBranch, Plus } from 'lucide-react'
 import { useState } from 'react'
 import { ProgressBar } from '../controls/ProgressBar'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
 import type { CollaborationIssue } from '../types'
+import { IssueStatusIcon } from './IssueStatusSummary'
 
 export function IssueHierarchySummary({
   item,
@@ -120,14 +121,13 @@ export function IssueHierarchySummary({
                         aria-hidden="true"
                         className="flex h-4 w-4 shrink-0 items-center justify-center"
                       >
-                        {child.status === 'completed' ? (
-                          <Check className="h-4 w-4 text-success" />
-                        ) : (
-                          <span
-                            className={`h-2 w-2 rounded-full ${child.status === 'in_progress' ? 'bg-text-primary' : 'bg-text-muted/40'}`}
-                          />
-                        )}
+                        <IssueStatusIcon status={child.status} />
                       </span>
+                      {child.sequence_number > 0 ? (
+                        <span className="shrink-0 font-mono text-xs text-text-muted">
+                          #{child.sequence_number}
+                        </span>
+                      ) : null}
                       <span className="min-w-0 flex-1 truncate">{child.title}</span>
                       <span className="max-w-24 shrink-[2] truncate text-xs text-text-secondary">
                         {child.assignee_agent_name ??

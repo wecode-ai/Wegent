@@ -578,7 +578,6 @@ test.describe('Collaboration cloud capabilities', () => {
         'Cloud E2E persistent comment'
       )
 
-      await page.getByTestId('issue-add-content').click()
       const [picker] = await Promise.all([
         page.waitForEvent('filechooser', { timeout: 7000 }),
         page.getByTestId('issue-add-attachment').click(),
@@ -591,6 +590,7 @@ test.describe('Collaboration cloud capabilities', () => {
       await expect(page.getByText(`issue-${suffix}.txt`, { exact: true })).toBeVisible()
 
       await expect(page.getByTestId('issue-primary-metadata')).toBeVisible()
+      await page.getByTestId('issue-more-properties').click()
       await expect(page.getByTestId('cloud-todo-add-collaborator')).toBeVisible()
       await page.getByTestId('cloud-todo-add-collaborator').click()
       await page.getByTestId('cloud-todo-collaborator-select').fill(member.user_name)
@@ -608,6 +608,7 @@ test.describe('Collaboration cloud capabilities', () => {
       )
       await expect(page.getByText(`issue-${suffix}.txt`, { exact: true })).toBeVisible()
       await expect(page.getByTestId('issue-primary-metadata')).toBeVisible()
+      await page.getByTestId('issue-more-properties').click()
       await expect(
         page.getByTestId('cloud-todo-collaborators').getByRole('button', {
           name: new RegExp(member.user_name),

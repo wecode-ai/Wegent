@@ -3,9 +3,23 @@ import {
   CollapsibleTrigger,
   CollapsiblePanel,
 } from "../controls/Collapsible";
-import type { HTMLAttributes, ReactNode } from "react";
+import { useId, useState, type HTMLAttributes, type ReactNode } from "react";
 import type { ProjectChatMessage } from "@wegent/chat-core";
-import { IssueActivityCard } from "./IssueActivityPresentation";
+import { ChevronDown } from "lucide-react";
+import type { CollaborationTranslate } from "../i18n";
+import { Button } from "../markdown/Button";
+import {
+  IssueActivityAvatar,
+  IssueActivityCard,
+} from "./IssueActivityPresentation";
+import { formatIssueTimestamp, issueActivityTimestamp } from "./issueTimestamp";
+
+type ReplySummary = {
+  translate: CollaborationTranslate;
+  unreadIds: ReadonlySet<string>;
+  revealId?: string;
+  onToggle?: () => void;
+};
 
 export interface IssueActivityThreadModel<T> {
   root: T;
@@ -146,6 +160,7 @@ export function IssueActivityThread({
   eventLabel,
   eventTestId,
   repliesTestId,
+  replySummary,
   cardAttributes,
 }: {
   thread: IssueActivityThreadModel<ProjectChatMessage>;
@@ -156,6 +171,7 @@ export function IssueActivityThread({
   eventLabel?: string;
   eventTestId?: string;
   repliesTestId?: string;
+  replySummary?: ReplySummary;
   cardAttributes?: HTMLAttributes<HTMLElement> & { "data-testid"?: string };
 }) {
   const replies = thread.displayReplies ?? thread.replies;
@@ -173,7 +189,15 @@ export function IssueActivityThread({
         {...cardAttributes}
       >
         {renderMessage(thread.root, true)}
-        {replies.length > 0 ? (
+        {replies.length > 0 && replySummary ? (
+          <IssueDiscussionReplies
+            {...replySummary}
+            rootId={rootId}
+            replies={replies}
+            testId={repliesTestId}
+            renderMessage={renderMessage}
+          />
+        ) : replies.length > 0 ? (
           <div
             className="task-detail-comment-replies"
             data-testid={
@@ -196,5 +220,105 @@ export function IssueActivityThread({
         </CollapsibleRoot>
       ) : null}
     </div>
+  );
+}
+
+function IssueDiscussionReplies({
+  rootId,
+  replies,
+  testId,
+  renderMessage,
+  translate: t,
+  unreadIds,
+  revealId,
+  onToggle,
+}: ReplySummary & {
+  rootId: string;
+  replies: ProjectChatMessage[];
+  testId?: string;
+  renderMessage(message: ProjectChatMessage, root: boolean): ReactNode;
+}) {
+  const panelId = useId();
+  const [override, setOverride] = useState<{
+    revealId?: string;
+    open: boolean;
+  }>();
+  const requested = Boolean(
+    revealId &&
+    (revealId === rootId ||
+      replies.some((reply) => reply.messageId === revealId)),
+  );
+  const open =
+    override && override.revealId === revealId ? override.open : requested;
+  const last = replies[replies.length - 1];
+  const authors = new Map(
+    replies.map((reply) => [
+      `${reply.sender.type}:${reply.sender.id}`,
+      reply.sender,
+    ]),
+  );
+  let firstSequence = Infinity;
+  let lastSequence = 0;
+  for (const { sequenceNumber } of replies) {
+    if (sequenceNumber > 0) {
+      firstSequence = Math.min(firstSequence, sequenceNumber);
+      lastSequence = Math.max(lastSequence, sequenceNumber);
+    }
+  }
+  return (
+    <>
+      <Button
+        variant="unstyled"
+        type="button"
+        className="task-detail-discussion-reply-summary"
+        data-testid={`issue-discussion-reply-summary-${rootId}`}
+        aria-expanded={open}
+        aria-controls={panelId}
+        data-activity-collapsed-first-sequence={
+          !open && lastSequence ? firstSequence : undefined
+        }
+        data-activity-collapsed-last-sequence={
+          !open && lastSequence ? lastSequence : undefined
+        }
+        onClick={() => {
+          setOverride({ revealId, open: !open });
+          onToggle?.();
+        }}
+      >
+        <span className="task-detail-reply-authors" aria-hidden="true">
+          {Array.from(authors.entries())
+            .slice(0, 4)
+            .map(([id, sender]) => (
+              <IssueActivityAvatar
+                key={id}
+                author={sender.name}
+                identity={id}
+                agent={sender.type === "agent"}
+              />
+            ))}
+        </span>
+        <span>
+          {t("activity.issue_reply_summary", undefined, {
+            count: replies.length,
+            time: formatIssueTimestamp(issueActivityTimestamp(last)),
+          })}
+        </span>
+        {replies.some((reply) => unreadIds.has(reply.messageId)) ? (
+          <span
+            className="task-detail-unread-dot"
+            aria-label={t("activity.issue_discussion_unread")}
+          />
+        ) : null}
+        <ChevronDown size={13} aria-hidden="true" />
+      </Button>
+      <div
+        id={panelId}
+        hidden={!open}
+        className="task-detail-comment-replies"
+        data-testid={testId ?? `cloud-task-activity-replies-${rootId}`}
+      >
+        {open ? replies.map((reply) => renderMessage(reply, false)) : null}
+      </div>
+    </>
   );
 }

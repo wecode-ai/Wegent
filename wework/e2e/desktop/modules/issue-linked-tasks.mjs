@@ -1,3 +1,4 @@
+import { openIssueDisclosure } from './collaboration-issue-detail-ui.mjs'
 import assert from 'node:assert/strict'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
@@ -18,10 +19,11 @@ export async function verifyLinkedTasksScrolling(control, { request, projectId, 
   await control.command('openWeworkScheme', 'body', {
     value: `wework://boards/${projectId}/issues/${issueId}`,
   })
+  await openIssueDisclosure(control, scoped('[data-testid="issue-work-summary-tasks"]'), 10_000)
   const section = scoped('[data-testid="cloud-todo-tasks"]')
   const list = `${section} [data-testid="cloud-todo-task-list"]`
   const toggle = `${section} [data-testid="cloud-todo-toggle-tasks"]`
-  const delivery = scoped('[data-testid="todo-detail-deliveries"]')
+  const delivery = scoped('[data-testid="issue-work-summary-deliveries"]')
   const countRows = async () => Number(await control.command('getElementCount', `${list} > button`))
   const metrics = async selector =>
     JSON.parse(await control.command('getElementMetrics', selector))[0]
@@ -29,7 +31,7 @@ export async function verifyLinkedTasksScrolling(control, { request, projectId, 
   await control.command('waitFor', `${section} [data-testid="cloud-todo-execution-task-count"]`, {
     text: '10',
   })
-  assert.equal(await countRows(), 2, 'Linked tasks must start collapsed')
+  assert.equal(await countRows(), 2, 'The expanded task section shows a short preview')
   await control.command('waitFor', delivery)
   await control.command('scrollIntoView', toggle)
   await control.command('click', toggle)

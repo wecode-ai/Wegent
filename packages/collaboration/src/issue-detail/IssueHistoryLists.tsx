@@ -41,9 +41,10 @@ export function IssueStatusActivity({
   index,
   labels,
   memberName,
+  compact,
 }: Pick<
   ComponentProps<typeof IssueStatusHistoryList>,
-  "labels" | "memberName"
+  "labels" | "memberName" | "compact"
 > & {
   entry: IssueStatusHistoryEntry;
   index: number;
@@ -60,6 +61,7 @@ export function IssueStatusActivity({
           startIndex={index}
           labels={labels}
           memberName={memberName}
+          compact={compact}
         />
       </div>
     </div>
@@ -70,16 +72,21 @@ export function IssueAssignmentHistoryList({
   entries,
   memberName,
   labels,
+  compact,
 }: {
   entries: IssueAssignmentHistoryEntry[];
   memberName(userId: number | null): string | null;
+  compact?: boolean;
   labels: {
     team: string;
     agent: string;
     group: string;
     system?: string;
     unassigned: string;
-    actions: Record<IssueAssignmentHistoryEntry["action"] | "redeliver", string>;
+    actions: Record<
+      IssueAssignmentHistoryEntry["action"] | "redeliver",
+      string
+    >;
   };
 }) {
   return entries.map((entry, index) => {
@@ -101,8 +108,15 @@ export function IssueAssignmentHistoryList({
               ? labels.group
               : labels.agent))
         : (entry.to_name ?? memberName(Number(entry.to_id)));
+    const action = labels.actions[entry.redeliver ? "redeliver" : entry.action];
     return (
-      <div key={`${entry.at}-${index}`} className="rounded-md px-1.5 py-1.5">
+      <div
+        key={`${entry.at}-${index}`}
+        className={
+          compact ? "task-detail-history-row" : "rounded-md px-1.5 py-1.5"
+        }
+      >
+        {compact ? <IssueHistoryTime at={entry.at} /> : null}
         <div className="issue-assignment-history-route flex items-center gap-1.5 text-xs text-text-primary">
           <span className="truncate font-medium">
             {byName ?? `#${entry.by_user_id}`}
@@ -112,10 +126,13 @@ export function IssueAssignmentHistoryList({
           )}
           <span className="truncate">{toName ?? labels.unassigned}</span>
         </div>
-        <p className="mt-0.5 text-xs text-text-secondary">
-          {labels.actions[entry.redeliver ? "redeliver" : entry.action]} ·{" "}
-          {formatIssueTimestamp(entry.at)}
-        </p>
+        {compact ? (
+          <span className="task-detail-history-action">{action}</span>
+        ) : (
+          <p className="mt-0.5 text-xs text-text-secondary">
+            {action} · {formatIssueTimestamp(entry.at)}
+          </p>
+        )}
       </div>
     );
   });
@@ -126,10 +143,12 @@ export function IssueStatusHistoryList({
   memberName,
   labels,
   startIndex = 0,
+  compact,
 }: {
   entries: IssueStatusHistoryEntry[];
   memberName(userId: number | null): string | null;
   startIndex?: number;
+  compact?: boolean;
   labels: {
     system: string;
     unset: string;
@@ -151,12 +170,16 @@ export function IssueStatusHistoryList({
       entry.trigger === "user_update" &&
       entry.from_status === "in_review" &&
       entry.to_status === "completed";
+    const action = isAccept ? labels.accept : labels.action(entry.trigger);
     return (
       <div
         key={`${entry.at}-${index}`}
-        className="rounded-md px-1.5 py-1.5"
+        className={
+          compact ? "task-detail-history-row" : "rounded-md px-1.5 py-1.5"
+        }
         data-testid={`cloud-todo-status-history-entry-${startIndex + index}`}
       >
+        {compact ? <IssueHistoryTime at={entry.at} /> : null}
         <div className="flex items-center gap-1.5 text-xs text-text-primary">
           <span className="shrink-0 font-medium">{actor}</span>
           {isCreate ? (
@@ -177,13 +200,25 @@ export function IssueStatusHistoryList({
             </>
           )}
         </div>
-        <p className="mt-0.5 text-xs text-text-secondary">
-          {isAccept ? labels.accept : labels.action(entry.trigger)} ·{" "}
-          {formatIssueTimestamp(entry.at)}
-        </p>
+        {compact ? (
+          <span className="task-detail-history-action">{action}</span>
+        ) : (
+          <p className="mt-0.5 text-xs text-text-secondary">
+            {action} · {formatIssueTimestamp(entry.at)}
+          </p>
+        )}
       </div>
     );
   });
+}
+
+function IssueHistoryTime({ at }: { at: string }) {
+  const label = formatIssueTimestamp(at);
+  return (
+    <time dateTime={at} title={label} aria-label={label}>
+      {label.split(" ").at(-1)}
+    </time>
+  );
 }
 
 const STATUS_ACTION_KEYS: Record<string, string> = {

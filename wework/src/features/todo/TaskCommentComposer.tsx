@@ -58,6 +58,11 @@ export function TaskCommentComposer({
   const { t } = useTranslation('common')
   const workbench = useContext(WorkbenchContext)
   const sendKey = workbench?.state?.user?.preferences?.send_key ?? 'enter'
+  const canMentionAgent = mentionCandidates.some(candidate => candidate.type === 'agent')
+  const prompt =
+    t('workbench.task_activity_placeholder') +
+    (canMentionAgent ? t('workbench.task_discussion_mention_hint') : '') +
+    (sendKey === 'enter' ? t('workbench.task_discussion_enter_hint') : '')
   return (
     <ReplyPredictionProvider
       address={predictionAddress}
@@ -67,6 +72,7 @@ export function TaskCommentComposer({
     >
       <IssueMainCommentComposer
         issueActions={issueActions}
+        labelCurrentAssignee={false}
         assignment={assignment}
         value={value}
         onChange={onChange}
@@ -79,7 +85,7 @@ export function TaskCommentComposer({
         mentionCandidates={mentionCandidates}
         translate={translate}
         labels={{
-          placeholder: placeholder ?? t('workbench.task_activity_placeholder'),
+          placeholder: placeholder ?? prompt,
           send: t('workbench.send_message'),
           attach: t('workbench.task_activity_attachment_attach'),
           settings: t('workbench.task_activity_execution_settings'),

@@ -5,7 +5,16 @@ import { useDeadlineExpired } from '../clock'
 import { useRef, useState } from 'react'
 import { IssueHeaderContext } from './IssueHeaderContext'
 import { PopoverClose } from '../controls/Popover'
-import { Check, CircleAlert, Copy, Folder, Maximize2, Minimize2, X } from 'lucide-react'
+import {
+  Check,
+  ChevronRight,
+  CircleAlert,
+  Copy,
+  Folder,
+  Maximize2,
+  Minimize2,
+  X,
+} from 'lucide-react'
 import { IssuePropertiesPopover } from './IssuePropertiesPopover'
 import { IssueSaveButton } from './IssueSaveButton'
 import { cn } from './issueEditorSupport'
@@ -81,6 +90,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
     showPanelControls,
     showFullscreenControl,
     item,
+    parentItem,
     isAITableEdit,
     fieldSaves,
     issueDirty,
@@ -118,6 +128,8 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
     personalTaskAction,
   } = viewModel
   const draftForm = createProps?.draftForm
+  const parent = parentItem?.can_view_detail !== false ? parentItem : null
+  const openParent = props.onOpenRelatedIssue ?? props.onOpenChildTask
   const embedded = props.presentation === 'embedded'
   const issueActions = [...(props.issueActions ?? [])]
   if (editable && props.onDelete) {
@@ -212,19 +224,49 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
             scrollRef={detailScrollRef}
             titleRef={titleRef}
           >
-            <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-xs text-text-secondary">
-              <Folder className="h-3.5 w-3.5" />
-              <span className="truncate">
-                {item
-                  ? `${editProps?.project?.name ?? (item.cloud_project_id ? t('todo.project_space', '项目空间') : t('independentIssues.noProject', '独立事项'))} / ${item.id}`
-                  : (draftForm?.heading ??
-                    `${createProps?.project?.name ?? ''} · ${
-                      createProps?.initialParent
-                        ? t('todo.new_sub_issue', '新建子任务')
-                        : t('todo.new_issue', '新建任务')
-                    }`)}
+            {workspacePanel && item ? (
+              <span className="task-detail-breadcrumb">
+                <span className="truncate">
+                  {editProps?.project?.name ??
+                    (item.cloud_project_id
+                      ? t('todo.project_space')
+                      : t('independentIssues.noProject'))}
+                </span>
+                <ChevronRight aria-hidden="true" size={13} />
+                {parent && openParent ? (
+                  <>
+                    <ControlButton
+                      type="button"
+                      variant="unstyled"
+                      data-testid="issue-parent-link"
+                      title={parent.title}
+                      className="task-detail-breadcrumb-parent"
+                      onClick={() => openParent(parent)}
+                    >
+                      {parent.title}
+                    </ControlButton>
+                    <ChevronRight aria-hidden="true" size={13} />
+                  </>
+                ) : null}
+                <span className="task-detail-breadcrumb-key truncate" title={item.id}>
+                  {item.id}
+                </span>
               </span>
-            </span>
+            ) : (
+              <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-xs text-text-secondary">
+                <Folder className="h-3.5 w-3.5" />
+                <span className="truncate">
+                  {item
+                    ? `${editProps?.project?.name ?? (item.cloud_project_id ? t('todo.project_space', '项目空间') : t('independentIssues.noProject', '独立事项'))} / ${item.id}`
+                    : (draftForm?.heading ??
+                      `${createProps?.project?.name ?? ''} · ${
+                        createProps?.initialParent
+                          ? t('todo.new_sub_issue', '新建子任务')
+                          : t('todo.new_issue', '新建任务')
+                      }`)}
+                </span>
+              </span>
+            )}
           </IssueHeaderContext>
           {item && <IssueCopyIdButton key={item.id} id={item.id} t={t} />}
           {!isCreate &&

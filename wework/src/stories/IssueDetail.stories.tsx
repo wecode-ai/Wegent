@@ -2,15 +2,14 @@ import { useState } from 'react'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import type { ProjectChatMessage } from '@wegent/chat-core'
 import {
-  IssueActivityContent,
   IssueActivityFeed,
-  IssueActivityMessage,
   IssueActivityThread,
-  IssueCreatedActivity,
+  IssueChatMessage,
   IssueMainCommentComposer,
   SharedIssueDetailEditor,
   createCollaborationTranslator,
   groupIssueTimelineThreads,
+  issueActivityTimeline,
   saveBrowserIssueAttachment,
   type CollaborationAttachment,
   type CollaborationMember,
@@ -25,6 +24,12 @@ import {
 import { useTranslation } from '@/hooks/useTranslation'
 import { TaskDescriptionEditor } from '@/features/todo/TaskDescriptionEditor'
 import { IssueTimelineActions } from '@/features/todo/IssueTimelineActions'
+import { IssueActivityTools } from '@wegent/collaboration/issue-detail/IssueActivityTools'
+import {
+  IssueDiscussionControls,
+  IssueDiscussionHistory,
+} from '@/features/todo/IssueDiscussionControls'
+import { issueDiscussion, type DiscussionFilter } from '@/features/todo/issueDiscussion'
 import { issueReplyCopy } from '@/features/todo/issueReplyCopy'
 
 const date = '2026-11-12T08:00:00Z'
@@ -63,6 +68,15 @@ const issue: SharedEditorIssue = {
 
 如有问题，请在动态中记录出现问题的窗口尺寸和操作步骤。`,
   status: 'in_progress',
+  status_history: [
+    {
+      from_status: 'pending',
+      to_status: 'in_progress',
+      by_user_id: 1,
+      trigger: 'manual',
+      at: new Date(Date.now() - 6 * 60 * 1000).toISOString(),
+    },
+  ],
   priority: 'high',
   start_at: '2026-11-05T08:00:00Z',
   due_at: date,
@@ -94,8 +108,15 @@ const project: SharedEditorProject = {
 }
 
 const children = [
-  { ...issue, id: 'REL-19', parent_id: issue.id, title: '复核发布说明', status: 'completed' },
-  { ...issue, id: 'REL-20', parent_id: issue.id, title: '检查窄窗口布局' },
+  {
+    ...issue,
+    id: 'REL-19',
+    sequence_number: 19,
+    parent_id: issue.id,
+    title: '复核发布说明',
+    status: 'completed',
+  },
+  { ...issue, id: 'REL-20', sequence_number: 20, parent_id: issue.id, title: '检查窄窗口布局' },
 ]
 
 const members: CollaborationMember[] = [
@@ -279,6 +300,10 @@ function previewComment(
 const previewDiscussion = [
   previewComment(1, 'Alex', '发布说明已复核，可以继续检查窄窗口。', '2026-11-12T08:18:00Z'),
   previewComment(2, 'Lin', '收到。我在双列和单列都测一遍。', '2026-11-12T08:22:00Z', '1'),
+  {
+    ...previewComment(5, 'Alex', '@Lin 这个边界也请一起验证。', '2026-11-12T08:24:00Z', '1'),
+    metadata: { mentions: [{ type: 'user', id: 'Lin', label: 'Lin' }] },
+  },
   previewComment(
     3,
     'Lin',
@@ -298,23 +323,88 @@ const previewDiscussion = [
 function Discussion({
   editable,
   populated,
+  pendingApproval,
   t,
 }: {
   editable: boolean
   populated: boolean
+  pendingApproval: boolean
   t: CollaborationTranslate
 }) {
   const { t: translate } = useTranslation()
   const [draft, setDraft] = useState('')
   const [reply, setReply] = useState<{ id: string; body: string } | null>(null)
   const [messages, setMessages] = useState(() => (populated ? previewDiscussion : []))
+  const [filter, setFilter] = useState<DiscussionFilter>('all')
+  const [author, setAuthor] = useState('all')
+  const [waiting, setWaiting] = useState(pendingApproval)
   const threads = groupIssueTimelineThreads(messages)
+  const history = issueActivityTimeline({
+    cards: threads,
+    enabled: true,
+    createdAt: date,
+    statusHistory: issue.status_history ?? [],
+    assignmentHistory: issue.assignment_history ?? [],
+  })
+  const discussion = issueDiscussion(history, 2, new Set(['Lin']), filter, author)
   return (
     <IssueActivityFeed
       testId="storybook-issue-activity"
       listTestId="storybook-issue-comments"
       translate={t}
-      count={messages.length}
+      heading={t('activity.issue_discussion')}
+      count={discussion.comments.length}
+      countSummary={
+        <span className="task-detail-discussion-count">
+          {discussion.threadCount}
+          {discussion.unreadMessageIds.size ? (
+            <span>
+              {' '}
+              ·{' '}
+              {t('activity.issue_discussion_unread_count', undefined, {
+                count: discussion.unreadMessageIds.size,
+              })}
+            </span>
+          ) : null}
+        </span>
+      }
+      tools={
+        <div className="task-detail-discussion-tools">
+          <IssueDiscussionControls
+            authors={discussion.authors}
+            author={author}
+            filter={filter}
+            mentionCount={discussion.mentionedMessageIds.size}
+            onAuthorChange={setAuthor}
+            onFilterChange={setFilter}
+            translate={t}
+          />
+          {waiting ? (
+            <IssueActivityTools
+              task={{
+                id: issue.id,
+                status: issue.status,
+                execution_state: 'waiting_approval',
+                execution_note: 'pnpm test',
+              }}
+              canApprove={editable}
+              running={false}
+              translate={t}
+              copyText={value => navigator.clipboard.writeText(value)}
+              onApprove={() => setWaiting(false)}
+              onReject={() => setWaiting(false)}
+            />
+          ) : null}
+        </div>
+      }
+      afterList={
+        <IssueDiscussionHistory
+          history={discussion.history}
+          creator="Lin"
+          memberName={id => members.find(member => member.user_id === id)?.user_name ?? null}
+          translate={t}
+        />
+      }
       loading={false}
       emptyDescription={t('activity.task_activity_empty_without_ai')}
       composer={
@@ -337,7 +427,7 @@ function Discussion({
                 setMessages(current => [
                   ...current,
                   previewComment(
-                    current.length + 1,
+                    Math.max(0, ...current.map(message => message.sequenceNumber)) + 1,
                     'Lin',
                     body,
                     new Date().toISOString(),
@@ -364,27 +454,32 @@ function Discussion({
         ) : null
       }
     >
-      <IssueCreatedActivity author="Lin" createdAt={date} translate={t} />
-      {threads.map(thread => (
+      {discussion.comments.map(({ card: thread }) => (
         <IssueActivityThread
           key={thread.root.messageId}
           thread={thread}
           variant="timeline"
+          replySummary={{
+            translate: t,
+            unreadIds: discussion.unreadMessageIds,
+            revealId: reply?.id,
+          }}
           renderMessage={message => (
-            <IssueActivityMessage
+            <IssueChatMessage
               key={message.messageId}
-              author={message.sender.name}
-              createdAt={message.createdAt}
-              agent={message.sender.type === 'agent'}
-            >
-              <IssueActivityContent
-                messageId={message.messageId}
-                expandLabel={t('activity.task_activity_expand_content')}
-                collapseLabel={t('activity.task_activity_collapse_content')}
-              >
-                <p className="whitespace-pre-wrap">{message.content}</p>
-              </IssueActivityContent>
-            </IssueActivityMessage>
+              message={message}
+              translate={t}
+              compact
+              plain
+              showInlineExecutionStatus
+              mine={message.sender.id === 'Lin'}
+              discussion={{
+                unread: discussion.unreadMessageIds.has(message.messageId),
+                mentioned: discussion.mentionedMessageIds.has(message.messageId),
+              }}
+              onOpenUrl={() => {}}
+              allowBackendExecutionFallback={false}
+            />
           )}
           composer={
             editable ? (
@@ -409,7 +504,15 @@ function Discussion({
   )
 }
 
-function Example({ editable = true, empty = false }: { editable?: boolean; empty?: boolean }) {
+function Example({
+  editable = true,
+  empty = false,
+  pendingApproval = false,
+}: {
+  editable?: boolean
+  empty?: boolean
+  pendingApproval?: boolean
+}) {
   const { i18n } = useTranslation()
   const t = createCollaborationTranslator(i18n.language === 'en' ? 'en' : 'zh-CN')
   const [items, setItems] = useState(() => (empty ? [issue] : [issue, ...children]))
@@ -428,7 +531,7 @@ function Example({ editable = true, empty = false }: { editable?: boolean; empty
     />
   )
   return (
-    <div className="mx-auto h-[calc(100dvh-2.5rem)] max-w-5xl">
+    <div className="mx-auto h-[calc(100dvh-2.5rem)] max-w-[1180px]">
       <SharedIssueDetailEditor
         mode="edit"
         port={port}
@@ -456,6 +559,7 @@ function Example({ editable = true, empty = false }: { editable?: boolean; empty
               key={item.id}
               editable={editable}
               populated={!empty && item.id === issue.id}
+              pendingApproval={pendingApproval && item.id === issue.id}
               t={t}
             />
           ),
@@ -487,5 +591,6 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const Responsive: Story = {}
+export const PendingApproval: Story = { args: { pendingApproval: true } }
 export const Empty: Story = { args: { empty: true } }
 export const ReadOnly: Story = { args: { editable: false } }

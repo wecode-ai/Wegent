@@ -3,6 +3,7 @@ import { type IssueReplyContextKind } from './issueReplyCopy'
 
 import { issueAssignmentRevision, sameIssueAssignment } from './issueAssignmentReceiptScope'
 import { useIssueActivityHistory } from './useIssueActivityHistory'
+import { issueDiscussion, type DiscussionFilter } from './issueDiscussion'
 import { isPublicStandInMessage } from './issueActivityRole'
 import { useActivityExecutionBinding } from './useActivityExecutionStatus'
 import { useNotificationEntity } from '@/features/notifications/NotificationEntityContext'
@@ -426,12 +427,33 @@ export function useTaskActivityController({
   const activityScope = `${project.project_store}:${project.id}:${task.id}`
   const executionBinding = useActivityExecutionBinding(messages, executionDetail?.messageId)
   const compact = rail || linear
+  const ownsNotification =
+    notificationEntity?.projectId === project.id &&
+    notificationEntity?.issueId === task.id &&
+    notificationEntity?.store === project.project_store
+  const focusScope = ownsNotification ? notificationEntity?.id : focusedCommentRequestKey
+  const [filters, setFilters] = useState<{
+    scope: typeof focusScope
+    mode: DiscussionFilter
+    author: string
+  }>()
+  const discussionFilter = filters?.scope === focusScope ? (filters?.mode ?? 'all') : 'all'
+  const discussionAuthor = filters?.scope === focusScope ? (filters?.author ?? 'all') : 'all'
+  const setDiscussionFilter = (mode: DiscussionFilter) =>
+    setFilters({ scope: focusScope, mode, author: discussionAuthor })
+  const setDiscussionAuthor = (author: string) =>
+    setFilters({ scope: focusScope, mode: discussionFilter, author })
+  const [lastReadSequence] = useState(() => {
+    const sequence = task.activity_read_sequence ?? 0
+    return sequence > 0 || task.is_unread ? sequence : null
+  })
+  const viewingFilteredDiscussion = discussionFilter !== 'all' || discussionAuthor !== 'all'
   const visibleContentRevision = task.content_revision ?? task.version
   const markActivityRead = useCallback(
     (sequence: number) => activity.markRead(sequence, visibleContentRevision),
     [activity, visibleContentRevision]
   )
-  const { listRef, followCard, scrollTaskCommentsToBottom, revealCardBottom } =
+  const { listRef, followCard, scrollTaskCommentsToBottom, revealCardBottom, refreshVisibility } =
     useIssueActivityScroll({
       messages: threadMessages,
       loading: loading || !activityLoaded,
@@ -443,15 +465,15 @@ export function useTaskActivityController({
       unreadRevision: visibleContentRevision,
       readRequestKey: focusedCommentRequestKey,
       visibilityRevision: expandedActivityScope,
-      onReadSequence: issueTimeline && projectDeliveryApi ? markActivityRead : undefined,
+      onReadSequence:
+        issueTimeline && projectDeliveryApi && !viewingFilteredDiscussion
+          ? markActivityRead
+          : undefined,
       linear,
       compact,
+      keepInitialPosition: linear && issueTimeline,
       cardTestIdPrefix: 'cloud-task-activity-card-',
     })
-  const ownsNotification =
-    notificationEntity?.projectId === project.id &&
-    notificationEntity?.issueId === task.id &&
-    notificationEntity?.store === project.project_store
   const notificationCommentId = ownsNotification
     ? notificationCommentFocus(
         threadMessages,
@@ -527,18 +549,41 @@ export function useTaskActivityController({
       }),
     [activityHistory, commentCards, issueTimeline, task.created_at]
   )
+  const discussion = useMemo(
+    () =>
+      issueDiscussion(
+        activityEntries,
+        lastReadSequence,
+        new Set([currentUserId, chatCurrentUserId].flatMap(id => (id == null ? [] : [String(id)]))),
+        discussionFilter,
+        discussionAuthor
+      ),
+    [
+      activityEntries,
+      lastReadSequence,
+      currentUserId,
+      chatCurrentUserId,
+      discussionFilter,
+      discussionAuthor,
+    ]
+  )
   const latestAssignment = activityEntries.findLast(activity => activity.kind === 'assignment')
   const visibleActivity = useMemo(
     () =>
       collapsedIssueActivity(
-        activityEntries,
+        linear && issueTimeline ? discussion.comments : activityEntries,
         expandedActivityScope === activityScope ||
+          viewingFilteredDiscussion ||
           Boolean(notificationCommentId ?? focusedCommentId) ||
           Boolean(replyTarget)
       ),
     [
       activityEntries,
       activityScope,
+      discussion.comments,
+      linear,
+      issueTimeline,
+      viewingFilteredDiscussion,
       expandedActivityScope,
       notificationCommentId,
       focusedCommentId,
@@ -1008,5 +1053,13 @@ export function useTaskActivityController({
     taskSummaryForMessage,
     threadMessages,
     visibleActivity,
+    discussion,
+    discussionAuthor,
+    discussionFilter,
+    setDiscussionAuthor,
+    setDiscussionFilter,
+    viewingFilteredDiscussion,
+    refreshVisibility,
+    focusedActivityId: notificationCommentId ?? focusedCommentId,
   }
 }

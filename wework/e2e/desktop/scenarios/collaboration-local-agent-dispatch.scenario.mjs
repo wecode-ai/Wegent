@@ -1,3 +1,4 @@
+import { openIssueDisclosure } from '../modules/collaboration-issue-detail-ui.mjs'
 import assert from 'node:assert/strict'
 import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
 
@@ -151,6 +152,7 @@ async function createIssueAndAssignAgent(control, agentId, timeoutMs) {
     text: ASSIGNED_TASK,
     timeoutMs,
   })
+  await openIssueDisclosure(control, scoped('[data-testid="issue-more-properties"]'), timeoutMs)
   const availability = scoped('[data-testid="issue-collaborators-unavailable"]')
   const addParticipant = scoped('[data-testid="cloud-todo-add-collaborator"]')
   await control.command('waitFor', availability, {

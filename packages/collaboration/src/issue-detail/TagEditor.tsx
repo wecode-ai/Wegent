@@ -1,5 +1,12 @@
 import { Tag, X } from 'lucide-react'
-import { useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import {
+  useImperativeHandle,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent,
+  type Ref,
+} from 'react'
 import {
   Combobox,
   ComboboxContent,
@@ -21,6 +28,7 @@ interface TagEditorProps {
   tags: string[]
   onChange: (tags: string[]) => void
   draftStore?: TagDraftStore
+  commitRef?: Ref<() => void>
   disabled?: boolean
   compact?: boolean
   placeholder?: string
@@ -39,10 +47,11 @@ export function TagEditor({
   tags,
   onChange,
   draftStore,
+  commitRef,
   disabled = false,
   compact = false,
   placeholder = '添加标签',
-  removeLabel = (tag) => `移除标签 ${tag}`,
+  removeLabel = tag => `移除标签 ${tag}`,
   lengthErrorLabel,
   tagLimit,
   suggestions = [],
@@ -62,19 +71,14 @@ export function TagEditor({
   const tooLong = isTagNameTooLong(draft.replace(/,/g, ''))
   const exceedsLimit = (tag: string) =>
     Boolean(tagLimit && new Set([...tags, tag]).size > tagLimit.max)
-  const tooMany =
-    Boolean(draft.trim()) && exceedsLimit(draft.trim().replace(/,/g, ''))
-  const errorLabel = tooLong
-    ? lengthErrorLabel
-    : tooMany
-      ? tagLimit?.errorLabel
-      : null
+  const tooMany = Boolean(draft.trim()) && exceedsLimit(draft.trim().replace(/,/g, ''))
+  const errorLabel = tooLong ? lengthErrorLabel : tooMany ? tagLimit?.errorLabel : null
   const candidates = suggestions.filter(
-    (suggestion) =>
+    suggestion =>
       !tags.includes(suggestion) &&
       !exceedsLimit(suggestion) &&
       !isTagNameTooLong(suggestion) &&
-      (!normalizedDraft || suggestion.toLowerCase().includes(normalizedDraft)),
+      (!normalizedDraft || suggestion.toLowerCase().includes(normalizedDraft))
   )
   const showSuggestions = open && candidates.length > 0
 
@@ -93,15 +97,16 @@ export function TagEditor({
     if (tag) add(tag)
   }
 
+  function commitPending() {
+    if (!disabled && !composingRef.current) commit(source.getSnapshot())
+  }
+
+  useImperativeHandle(commitRef, () => commitPending)
+
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key === 'Enter' || event.key === ',') {
-      if (
-        event.key === 'Enter' &&
-        showSuggestions &&
-        combobox.getHighlighted() !== null
-      )
-        return
+      if (event.key === 'Enter' && showSuggestions && combobox.getHighlighted() !== null) return
       event.preventDefault()
       commit(draft)
       return
@@ -121,8 +126,8 @@ export function TagEditor({
       disabled={disabled}
       filter={false}
       autoHighlight
-      onValueChange={(next) => {
-        const added = next.find((tag) => !tags.includes(tag))
+      onValueChange={next => {
+        const added = next.find(tag => !tags.includes(tag))
         if (added) add(added)
         setOpen(false)
       }}
@@ -133,7 +138,7 @@ export function TagEditor({
       }}
       onOpenChange={(next, details) => {
         setOpen(next)
-        if (!next && details.reason === 'escape-key') commit(draft)
+        if (!next && details.reason === 'escape-key') commitPending()
       }}
     >
       <span
@@ -149,7 +154,7 @@ export function TagEditor({
         {compact ? (
           <Tag aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-text-muted" />
         ) : null}
-        {tags.map((tag) => (
+        {tags.map(tag => (
           <span
             key={tag}
             data-testid={`${testIdPrefix}-tag-${tag}`}
@@ -162,9 +167,7 @@ export function TagEditor({
                 type="button"
                 aria-label={removeLabel(tag)}
                 data-testid={`${testIdPrefix}-tag-remove-${tag}`}
-                onClick={() =>
-                  onChange(tags.filter((candidate) => candidate !== tag))
-                }
+                onClick={() => onChange(tags.filter(candidate => candidate !== tag))}
                 className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-text-secondary transition hover:bg-hover hover:text-text-primary md:h-6 md:w-6"
               >
                 <X className="h-2.5 w-2.5" />
@@ -189,7 +192,7 @@ export function TagEditor({
             onKeyDown={handleKeyDown}
             onBlur={() => {
               setOpen(false)
-              commit(draft)
+              commitPending()
             }}
             placeholder={placeholder}
             className={
@@ -200,11 +203,7 @@ export function TagEditor({
           />
         )}
         {errorLabel && (
-          <span
-            id={`${testIdPrefix}-error`}
-            role="alert"
-            className="w-full text-xs text-error"
-          >
+          <span id={`${testIdPrefix}-error`} role="alert" className="w-full text-xs text-error">
             {errorLabel}
           </span>
         )}
@@ -215,7 +214,7 @@ export function TagEditor({
             data-testid={`${testIdPrefix}-suggestions`}
           >
             <ComboboxList>
-              {candidates.map((candidate) => (
+              {candidates.map(candidate => (
                 <ComboboxItem
                   key={candidate}
                   value={candidate}

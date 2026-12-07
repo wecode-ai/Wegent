@@ -1,3 +1,4 @@
+import { openIssueDisclosure } from './collaboration-issue-detail-ui.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import {
   COLLABORATION_SIDEBAR_SELECTOR,
@@ -1376,6 +1377,11 @@ async function verifyExplicitlyTrackedTask(control, taskTabTestId) {
     'waitFor',
     `${activeBoardContentSelector} [data-testid="cloud-task-activity-list"]`,
     { text: comment, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  )
+  await openIssueDisclosure(
+    control,
+    `${activeBoardContentSelector} [data-testid="issue-work-summary-tasks"]`,
+    DEFAULT_STEP_TIMEOUT_MS
   )
   const activeTaskConversationSelector = `${activeBoardContentSelector} [data-testid^="cloud-todo-open-task-conversation-"]`
   await control.command('waitFor', activeTaskConversationSelector, {

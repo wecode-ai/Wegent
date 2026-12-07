@@ -1,3 +1,4 @@
+import { openIssueDisclosure } from './collaboration-issue-detail-ui.mjs'
 import { inCollaborationSidebar } from './workspace-flows.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
@@ -266,6 +267,7 @@ async function verifyPersonalHomeStartWorkWithAssistants(control, { scoped, proj
     'waitFor',
     scoped('[data-testid="issue-conversation-drawers"][data-has-conversation="false"]')
   )
+  await openIssueDisclosure(control, scoped('[data-testid="issue-work-summary-tasks"]'), 10_000)
   const linkedTask = scoped(
     '[data-testid="cloud-todo-task-list"] [data-testid^="cloud-todo-open-task-conversation-"]'
   )

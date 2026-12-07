@@ -53,9 +53,9 @@ projectTest(
     await page.goto(path)
     await page.getByTestId(`cloud-todo-card-${issueId}`).click()
     const openAssignmentHistory = async () => {
-      await page.getByTestId('issue-add-content').click()
+      await page.getByTestId('issue-more-properties').click()
       await page
-        .getByTestId('issue-add-content-menu')
+        .getByTestId('cloud-todo-more-properties-popover')
         .getByTestId('cloud-todo-assignment-chain-trigger')
         .click()
     }

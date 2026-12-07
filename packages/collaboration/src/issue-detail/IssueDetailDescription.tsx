@@ -1,5 +1,5 @@
 import { useContext } from 'react'
-import { ChevronDown, Pencil } from 'lucide-react'
+import { ChevronDown, GitBranchPlus, Paperclip, Pencil } from 'lucide-react'
 import { Button as ControlButton } from '../markdown/Button'
 import { Textarea as ControlTextarea } from '../controls/Textarea'
 import { IssueDescriptionLoadContext, IssueDescriptionLoadNotice } from './IssueDescriptionLoad'
@@ -8,7 +8,15 @@ import { stripLocalFileUrlsFromClipboardText } from './clipboardText'
 import { cn } from './issueEditorSupport'
 import type { IssueDetailViewModel } from './IssueDetailMainView'
 
-export function IssueDetailDescription({ model }: { model: IssueDetailViewModel }) {
+export function IssueDetailDescription({
+  model,
+  openAttachmentPicker,
+  addChild,
+}: {
+  model: IssueDetailViewModel
+  openAttachmentPicker?: () => void
+  addChild?: () => void
+}) {
   const descriptionLoad = useContext(IssueDescriptionLoadContext)
   const {
     props,
@@ -19,6 +27,8 @@ export function IssueDetailDescription({ model }: { model: IssueDetailViewModel 
     isCreate,
     isAITableEdit,
     editable,
+    attachmentBusy,
+    childItems,
     workspacePanel,
     twoColumn,
     readFirst,
@@ -45,6 +55,10 @@ export function IssueDetailDescription({ model }: { model: IssueDetailViewModel 
   const draftForm = props.mode === 'create' ? props.draftForm : undefined
   const showBody = !loadNotice?.bodyMissing && !isAITableEdit
   const showEdit = workspacePanel && showBody && editable && !editingContent
+  const createChild =
+    props.onOpenRelatedIssue && childItems.some(child => child.can_view_detail !== false)
+      ? undefined
+      : addChild
   const showDisclosure =
     twoColumn && !editingContent && (descriptionCanExpand || descriptionExpanded)
   const showHint = workspacePanel ? editingContent : !twoColumn
@@ -58,19 +72,51 @@ export function IssueDetailDescription({ model }: { model: IssueDetailViewModel 
       {workspacePanel ? (
         <div className="task-detail-workspace-section-head task-detail-description-heading">
           <h3 id={`${descriptionId}-heading`} className="task-detail-workspace-section-title">
-            {t('todo.issue_description', '任务描述')}
+            {t('todo.issue_description_heading')}
           </h3>
-          {showEdit ? (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              className="task-detail-workspace-ghost-action min-h-11 rounded-md px-2 text-text-secondary hover:bg-muted hover:text-text-primary md:min-h-8"
-              data-testid="issue-description-edit"
-              onClick={() => beginContentEditing('description')}
-            >
-              <Pencil aria-hidden="true" size={14} />
-              {t('todo.edit_description', '编辑描述')}
-            </ControlButton>
+          {showEdit || openAttachmentPicker || createChild ? (
+            <div className="task-detail-description-actions">
+              {showEdit ? (
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  className="task-detail-workspace-ghost-action min-h-11 min-w-11 justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary md:min-h-8 md:min-w-8"
+                  data-testid="issue-description-edit"
+                  aria-label={t('todo.edit_description')}
+                  title={t('todo.edit_description')}
+                  onClick={() => beginContentEditing('description')}
+                >
+                  <Pencil aria-hidden="true" size={14} />
+                </ControlButton>
+              ) : null}
+              {openAttachmentPicker ? (
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  className="task-detail-description-icon"
+                  data-testid="issue-add-attachment"
+                  aria-label={t('todo.add_attachment')}
+                  title={t('todo.add_attachment')}
+                  disabled={attachmentBusy}
+                  onClick={openAttachmentPicker}
+                >
+                  <Paperclip aria-hidden="true" size={14} />
+                </ControlButton>
+              ) : null}
+              {createChild ? (
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  className="task-detail-description-icon"
+                  data-testid="issue-add-child"
+                  aria-label={t('todo.parent_board_add_child')}
+                  title={t('todo.parent_board_add_child')}
+                  onClick={createChild}
+                >
+                  <GitBranchPlus aria-hidden="true" size={14} />
+                </ControlButton>
+              ) : null}
+            </div>
           ) : null}
         </div>
       ) : null}
@@ -175,7 +221,9 @@ export function IssueDetailDescription({ model }: { model: IssueDetailViewModel 
                   <span>
                     {descriptionExpanded
                       ? t('todo.collapse', '收起')
-                      : t('todo.expand_description', '展开描述')}
+                      : workspacePanel
+                        ? t('todo.issue_read_full_description')
+                        : t('todo.expand_description', '展开描述')}
                   </span>
                   <ChevronDown
                     aria-hidden="true"

@@ -472,13 +472,13 @@ all tags; switching projects or views resets it. Filtering does not change share
 
 ## Edit Issue properties
 
-Read the body in **Issue description** and expand long descriptions as needed. Select **Edit description** or click the editable body to start editing. Select **Retry** if loading fails. An empty description shows a writing prompt on editable Issues and “No description yet” on read-only Issues.
+Use the compact controls below the title for status, assignee, priority, dates, milestones, and tags. The status shows elapsed time when its timestamps are available. An assignee’s read receipt appears when recorded. Open **All properties** to see the parent issue, board location, assignment, creator, and participants. With edit permission, search for a parent or choose **No parent issue** to remove the association. The top-right **Actions** menu provides archival and other permitted actions.
 
-Use the compact controls below the title to view or change status, priority, assignee, milestone (when supported), and date range. Tags, creator, participants, and available visibility controls follow below. Read-only Issues show existing values. Open **Add** beside the title to see the parent issue, board location, and assignment in the menu. When no add actions are available, use **More** in the same place. With edit permission, use the **Parent issue** row to search for a parent or select **No parent issue** to remove the association. Open the assignment history in the same menu when records exist. The top-right **Actions** menu provides archival when permitted.
+Choose **Linked tasks**, **Sub-issues**, or **Deliveries** above the description to expand that list in place. Sub-issue progress counts the direct children you can view. If permitted, create a sub-issue in the expanded list or use the action beside **Description** when there are no visible children. The paperclip beside **Description** uploads an attachment. Uploaded files appear beneath the description.
 
-Use **Add** beside the title to select **New sub-issue** or **Add attachment**. Sub-issues appear after you submit the form, and attachments appear when the upload succeeds. Find existing items below the description. Choose a summary entry above the description to jump to its sub-issues, linked tasks, or deliveries. Sub-issue progress counts the direct children you can view.
+In **Description**, choose **Read more** to reveal long text. Select **Edit description** or click the editable body to edit. Retry a load failure in the description area.
 
-**Activity** and its discussion composer sit on the right when the detail pane has room. In a narrow pane, find them below the Issue content. Select **Expand details** when the board offers it to gain reading space. Resizing retains the current discussion draft. Close the detail pane to return to project navigation.
+In **Discussion**, filter by author or choose **All**, **Mentions me**, or **Unread**. Expand a reply summary to read the thread and select **Reply** to respond. **History** follows the discussion and can show only status changes. A wide detail pane places the discussion on the right. Resizing keeps the draft and the current detail open.
 
 Tags, status, priority, assignee, parent, date range, and milestone save immediately
 for existing Issues. Press Enter or leave the title field to save a title change.

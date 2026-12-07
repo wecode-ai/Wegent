@@ -38,12 +38,14 @@ describe.each(["cloud-task-activity-card-", "collaboration-chat-card-"])(
       issueId,
       readSequence,
       unread,
+      keepInitialPosition,
       onReadSequence,
     }: {
       messages: ProjectChatMessage[];
       issueId?: string;
       readSequence?: number;
       unread?: boolean;
+      keepInitialPosition?: boolean;
       onReadSequence?: (sequence: number) => Promise<void> | void;
     }) {
       controls = useIssueActivityScroll({
@@ -52,6 +54,7 @@ describe.each(["cloud-task-activity-card-", "collaboration-chat-card-"])(
         issueId,
         readSequence,
         unread,
+        keepInitialPosition,
         onReadSequence,
         cardTestIdPrefix: prefix,
       });
@@ -72,6 +75,7 @@ describe.each(["cloud-task-activity-card-", "collaboration-chat-card-"])(
         issueId?: string;
         readSequence?: number;
         unread?: boolean;
+        keepInitialPosition?: boolean;
         onReadSequence?: (sequence: number) => Promise<void> | void;
       } = {},
     ) {
@@ -119,6 +123,24 @@ describe.each(["cloud-task-activity-card-", "collaboration-chat-card-"])(
       await render([message("root"), message("run"), message("another")]);
       act(() => frame?.(0));
       expect(scrollTo).not.toHaveBeenCalled();
+    });
+    it("keeps the document at its opening position and still acknowledges visible activity", async () => {
+      const onReadSequence = vi.fn();
+      cardBottom = 180;
+      const list = container.querySelector<HTMLElement>(
+        '[data-testid="list"]',
+      )!;
+      list.scrollTop = 24;
+      await render([message("root"), message("run")], {
+        issueId: "issue",
+        readSequence: 1,
+        keepInitialPosition: true,
+        onReadSequence,
+      });
+      act(() => frame?.(0));
+      expect(list.scrollTop).toBe(24);
+      expect(scrollTo).not.toHaveBeenCalled();
+      expect(onReadSequence).toHaveBeenCalledWith(2);
     });
     it("reveals only the submitted card and relinquishes follow when the user scrolls away", async () => {
       act(() => controls.followCard("root"));

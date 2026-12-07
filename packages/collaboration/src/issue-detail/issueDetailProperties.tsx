@@ -19,6 +19,7 @@ import {
   Signal,
   UserPlus,
   UsersRound,
+  X,
 } from 'lucide-react'
 import {
   IssueDetailCollaboratorPicker,
@@ -39,6 +40,7 @@ import {
   issuePriorityLabels,
 } from './issueEditorSupport'
 import { ScheduleRangeControl, AvatarMark } from './IssueEditorControls'
+import { IssueStatusSummary } from './IssueStatusSummary'
 import type { IssueDetailModel } from './useSharedIssueDetailModel'
 import {
   commentAssigneeValue,
@@ -359,7 +361,13 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       className={workspacePanel ? 'task-detail-property-chip' : overlayControlClass}
       triggerContent={
         workspacePanel ? (
-          <span className="inline-flex min-w-0 items-center gap-1.5">{statusValue}</span>
+          <IssueStatusSummary
+            status={selectedStatus}
+            label={statusLabel}
+            execution={item?.ai_state}
+            history={item?.status === selectedStatus ? item.status_history : undefined}
+            translate={t}
+          />
         ) : undefined
       }
       statuses={destinationStatus?.options ?? statusOptions}
@@ -401,6 +409,8 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         <UsersRound aria-hidden="true" size={16} />
       ) : assigneeTarget.startsWith('agent:') || assigneeTarget.startsWith('team:') ? (
         <Bot aria-hidden="true" size={16} />
+      ) : workspacePanel && assigneeName ? (
+        <AvatarMark name={assigneeName} index={1} size="sm" />
       ) : (
         <CircleUserRound aria-hidden="true" size={16} />
       )}
@@ -620,7 +630,10 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       {priorityLabel}
     </span>
   )
-  const collaboratorPreview = collaborators.slice(0, 2)
+  const collaboratorPreview = collaborators.slice(0, 3)
+  const participantTeamCount = (item?.resource_participants ?? []).filter(
+    resource => resource.kind === 'group'
+  ).length
   const statusChip = (
     <span className={propChipClass}>
       <Circle className="h-3.5 w-3.5 text-text-muted" />
@@ -655,24 +668,19 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       {prioritySelect}
     </span>
   )
-  const tagControls = (
-    <TagEditor
-      key={item ? `issue:${item.id}` : 'create'}
-      testIdPrefix={isCreate ? 'cloud-todo-create-tag' : 'cloud-todo-detail-tag'}
-      compact={isCreate && !createProps?.draftForm?.propertiesDisclosure}
-      tags={tags}
-      onChange={setTags}
-      disabled={!editable}
-      suggestions={tagSuggestions}
-      lengthErrorLabel={t('todo.tag_name_too_long')}
-      tagLimit={{
-        max: MAX_TAGS_PER_ITEM,
-        errorLabel: t('todo.tag_limit_exceeded'),
-      }}
-      placeholder={t('todo.add_tag', '添加标签')}
-      removeLabel={tag => t('todo.remove_name', '删除 {{name}}', { name: tag })}
-    />
-  )
+  const tagEditorProps = {
+    testIdPrefix: isCreate ? 'cloud-todo-create-tag' : 'cloud-todo-detail-tag',
+    compact: isCreate && !createProps?.draftForm?.propertiesDisclosure,
+    tags,
+    onChange: setTags,
+    disabled: !editable,
+    suggestions: tagSuggestions,
+    lengthErrorLabel: t('todo.tag_name_too_long'),
+    tagLimit: { max: MAX_TAGS_PER_ITEM, errorLabel: t('todo.tag_limit_exceeded') },
+    placeholder: t('todo.add_tag', '添加标签'),
+    removeLabel: (tag: string) => t('todo.remove_name', '删除 {{name}}', { name: tag }),
+  }
+  const tagControls = <TagEditor key={item ? `issue:${item.id}` : 'create'} {...tagEditorProps} />
   const parentChip = (
     <span className={propChipClass}>
       <ListTodo className="h-3.5 w-3.5 text-text-muted" />
@@ -703,7 +711,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       {scheduleRangeControl(cn(propChipClass, !startDate && !dueDate && 'text-text-secondary'))}
     </>
   )
-  // Participants and tags stay beside the title; secondary properties live in the Add popover.
   const resourceParticipants = Boolean(item?.resource_participants?.length) && (
     <div className="my-2 flex flex-wrap gap-2" data-testid="issue-resource-participants">
       {item?.resource_participants?.map(resource => (
@@ -737,11 +744,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
   }
   const railProps = (
     <>
-      {item ? (
-        <RailProp label={t('todo.creator', '创建人')} testId="cloud-todo-detail-creator" wrapValue>
-          <span className="min-w-0 [overflow-wrap:anywhere]">{creator}</span>
-        </RailProp>
-      ) : null}
       <RailProp
         label={t('todo.collaborators', '参与者')}
         clickable={false}
@@ -751,25 +753,28 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
           className="task-detail-property-collaborators flex min-w-0 items-center"
           data-testid="cloud-todo-collaborators"
         >
-          {collaboratorPreview.map((collaborator, index) => (
-            <ControlButton
-              variant="unstyled"
+          {collaborators.map((collaborator, index) => (
+            <span
               key={collaborator.id}
               title={collaborator.user_name}
-              type="button"
-              aria-label={t('todo.remove_collaborator', '移除参与者 {{name}}', {
-                name: collaborator.user_name,
-              })}
-              disabled={!canEditCollaborators || collaboratorBusy}
-              onClick={() => void removeCollaborator(collaborator)}
-              className={cn(index > 0 && '-ml-2')}
+              className="task-detail-participant-entry"
             >
               <AvatarMark name={collaborator.user_name} index={index + 1} size="sm" />
-            </ControlButton>
+              <span>{collaborator.user_name}</span>
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                data-testid={`issue-remove-participant-${collaborator.id}`}
+                aria-label={t('todo.remove_collaborator', '移除参与者 {{name}}', {
+                  name: collaborator.user_name,
+                })}
+                disabled={!canEditCollaborators || collaboratorBusy}
+                onClick={() => void removeCollaborator(collaborator)}
+              >
+                <X size={12} aria-hidden="true" />
+              </ControlButton>
+            </span>
           ))}
-          {collaborators.length > collaboratorPreview.length ? (
-            <span className="ml-2">+{collaborators.length - collaboratorPreview.length}</span>
-          ) : null}
           {item && (item.cloud_project_id || canEditCollaborators) ? (
             <ControlButton
               variant="unstyled"
@@ -785,8 +790,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
                 setCollaboratorError(null)
               }}
               className={cn(
-                'flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border bg-background text-text-secondary transition hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40',
-                collaboratorPreview.length > 0 && '-ml-2'
+                'flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border bg-background text-text-secondary transition hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40'
               )}
             >
               <Plus className="h-3.5 w-3.5" />
@@ -811,10 +815,10 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
   )
   const completedChildCount = childItems.filter(child => child.status === 'completed').length
   const workspaceProperties =
-    workspacePanel && item && (item.cloud_project_id || commentActions?.boardName) ? (
+    workspacePanel && item ? (
       <section
-        aria-label={t('todo.more_properties', '更多信息')}
-        className="task-detail-add-properties grid"
+        aria-label={t('todo.issue_all_properties')}
+        className="task-detail-optional-properties grid"
         data-testid="cloud-todo-current-assignment"
       >
         {item.cloud_project_id ? (
@@ -849,6 +853,10 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
             </RailProp>
           )
         ) : null}
+        <RailProp label={t('todo.creator', '创建人')} testId="cloud-todo-detail-creator" wrapValue>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{creator}</span>
+        </RailProp>
+        {railProps}
       </section>
     ) : null
 
@@ -920,10 +928,12 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     statusValue,
     issueSecurityLabel,
     collaboratorPreview,
+    participantTeamCount,
     statusChip,
     statusHistoryTrigger,
     priorityChip,
     tagControls,
+    tagEditorProps,
     parentLabel,
     parentChip,
     propChips,
@@ -932,6 +942,8 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     railProps,
     completedChildCount,
     workspaceProperties,
+    boardName: commentActions?.boardName,
+    boardColumns: commentActions?.currentColumns,
     fullScreenReadingColumn,
     fullScreenSectionPadding,
     personalTaskAction,

@@ -1,3 +1,4 @@
+import { openIssueDisclosure } from '../modules/collaboration-issue-detail-ui.mjs'
 import { openCloudPluginProject, verifyCloudPluginTask } from '../modules/cloud-plugin-command.mjs'
 import { inputUserMessageTexts, requestContainsSkillLocator } from '../modules/desktop-server.mjs'
 import assert from 'node:assert/strict'
@@ -160,6 +161,11 @@ export async function createDesktopScenario({
     await control.command('openWeworkScheme', 'body', {
       value: `wework://boards/${project.id}/issues/${issue.id}`,
     })
+    await openIssueDisclosure(
+      control,
+      `${CONTENT} ${testId('issue-work-summary-tasks')}`,
+      workbenchReadyTimeoutMs
+    )
     const bindingButton = `${CONTENT} ${testId(`cloud-todo-open-task-conversation-${boundTask.id}`)}`
     await control.command('waitFor', bindingButton, {
       timeoutMs: workbenchReadyTimeoutMs,

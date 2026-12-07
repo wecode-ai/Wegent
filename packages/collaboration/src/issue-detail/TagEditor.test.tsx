@@ -4,7 +4,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { act } from 'react'
+import { act, createRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TagEditor } from './TagEditor'
@@ -32,6 +32,27 @@ async function type(value: string) {
   await act(async () => input.dispatchEvent(new Event('input', { bubbles: true })))
   return input
 }
+
+it('commits the current draft once when a host closes the editor before blur', async () => {
+  const commitRef = createRef<() => void>()
+  await act(async () =>
+    root.render(
+      <TagEditor
+        tags={[]}
+        onChange={onChange}
+        commitRef={commitRef}
+        testIdPrefix="tags"
+        lengthErrorLabel="Too long"
+      />
+    )
+  )
+  await type('pending label')
+  await act(async () => {
+    commitRef.current?.()
+    commitRef.current?.()
+  })
+  expect(onChange).toHaveBeenCalledExactlyOnceWith(['pending label'])
+})
 
 it.each(['a', '标', '😀'])('preserves 32 code points and rejects 33: %s', async character => {
   await act(async () =>

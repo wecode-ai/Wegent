@@ -64,3 +64,5 @@ export { IssueCommentChildAction } from './IssueCommentChildAction'
 export type { CommentChildInput, CommentSubmissionOptions } from './useCommentAssignment'
 
 export { createTagDraft, type TagDraftStore } from './tagDraft'
+
+export { IssueDetailApprovalContext } from './IssueDetailOverviewContext'

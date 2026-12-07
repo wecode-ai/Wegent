@@ -1,3 +1,4 @@
+import { openIssueDisclosure } from './collaboration-issue-detail-ui.mjs'
 import assert from 'node:assert/strict'
 import {
   ACTIVE_COMPOSER_SELECTOR,
@@ -113,6 +114,11 @@ export function createTaskDeliveryIssueRegression({
       assert.equal(newDeliveries.length, 1)
       const persisted = await rpc('deliveries.get', { delivery_id: newDeliveries[0].id })
       assert.equal(persisted.markdown, NOTES)
+      await openIssueDisclosure(
+        control,
+        `${drawer} [data-testid="issue-work-summary-deliveries"]`,
+        uiTimeoutMs
+      )
       const entry = `${drawer} [data-testid="todo-detail-open-delivery-${newDeliveries[0].id}"]`
       await control.command('click', entry)
       await control.command('waitFor', `${CONTENT} [data-testid="todo-detail-delivery-panel"]`, {

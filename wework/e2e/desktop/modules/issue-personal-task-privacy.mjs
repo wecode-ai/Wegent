@@ -1,3 +1,4 @@
+import { openIssueDisclosure } from './collaboration-issue-detail-ui.mjs'
 import assert from 'node:assert/strict'
 import { requestExecutor } from './executor-rpc.mjs'
 
@@ -74,6 +75,11 @@ export async function verifyIssuePersonalTaskPrivacy({
     value: `wework://boards/${projectId}/issues/${issueId}`,
   })
   await control.command('waitFor', `${CONTENT} [data-testid="cloud-todo-detail"]`)
+  await openIssueDisclosure(
+    control,
+    `${CONTENT} [data-testid="issue-work-summary-tasks"]`,
+    uiTimeoutMs
+  )
   assert.equal(
     Number(
       await control.command(

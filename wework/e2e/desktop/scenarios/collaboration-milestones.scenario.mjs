@@ -1,3 +1,4 @@
+import { openIssueDisclosure } from '../modules/collaboration-issue-detail-ui.mjs'
 import { showAllCollaborationIssues } from '../modules/collaboration-board-flows.mjs'
 import assert from 'node:assert/strict'
 import { withLegacyBoardGrouping } from '../modules/base-board-status-grouping.mjs'
@@ -501,6 +502,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       const [description] = JSON.parse(
         await control.command('getElementMetrics', `${CONTENT} .task-detail-workspace-description`)
       )
+      await openIssueDisclosure(control, scoped('issue-work-summary-children'), uiTimeoutMs)
       const [children] = JSON.parse(
         await control.command('getElementMetrics', scoped('issue-hierarchy-summary'))
       )
@@ -509,7 +511,10 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         'Expected properties, body and child section'
       )
       assert.ok(properties.bottom <= description.top + 1, 'Properties must precede the body')
-      assert.ok(description.bottom <= children.top + 1, 'Child Issues must follow the body')
+      assert.ok(
+        children.bottom <= description.top + 1,
+        'Child Issues must expand above the description'
+      )
       await captureScreenshot(control, 'milestones-06-local-issue-assignment.png', 'body')
       await control.command('click', scoped('cloud-todo-detail-close'))
       await openMilestones(control)

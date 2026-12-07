@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict'
 
+export async function openIssueDisclosure(control, trigger, timeoutMs) {
+  await control.command('waitFor', trigger, { visible: true, timeoutMs })
+  if ((await control.command('getAttribute', trigger, { value: 'aria-expanded' })) !== 'true') {
+    await control.command('clickWhenEnabled', trigger, { timeoutMs })
+  }
+  await control.command('waitFor', `${trigger}[aria-expanded="true"]`, { visible: true, timeoutMs })
+}
+
 export async function verifyIssueCreator(control, scope, expectedName, timeoutMs) {
+  await openIssueDisclosure(control, scope('[data-testid="issue-more-properties"]'), timeoutMs)
   const creator = scope(
     '[data-testid="issue-primary-metadata"] [data-testid="cloud-todo-detail-creator"]'
   )
@@ -18,7 +27,7 @@ export async function verifyIssueDetailPropertyUi(control, scope, timeoutMs) {
   const { text: summaryText } = JSON.parse(await control.command('snapshot', summary))
   const propertyGrid = `${summary} [data-testid="issue-property-grid"]`
   const propertyLabels = `${propertyGrid} dt`
-  const expectedLabels = ['状态', '优先级', '负责人', '里程碑', '时间范围']
+  const expectedLabels = ['状态', '负责人', '优先级', '时间范围']
   assert.equal(
     Number(await control.command('getElementCount', propertyLabels)),
     expectedLabels.length,
@@ -38,31 +47,15 @@ export async function verifyIssueDetailPropertyUi(control, scope, timeoutMs) {
   )
   const metadata = scope('[data-testid="issue-primary-metadata"]')
   await control.command('waitFor', metadata, { visible: true, timeoutMs })
-  const metadataText = await control.command('getText', metadata)
-  assert.match(metadataText, /标签/)
-  assert.match(metadataText, /参与者/)
-  const propertyHeight = await control.command(
-    'getComputedStyleValue',
-    `${summary} .task-detail-property`,
-    {
-      value: 'min-height',
-    }
-  )
+  const tag = `${metadata} [data-testid="issue-tags-trigger"]`
+  await control.command('waitFor', tag, { visible: true, timeoutMs })
+  assert.match(await control.command('getAttribute', tag, { value: 'aria-label' }), /^标签/)
   assert.equal(
-    await control.command('getComputedStyleValue', `${metadata} .task-detail-rail-prop`, {
-      value: 'min-height',
-    }),
-    propertyHeight,
-    'Primary metadata must share the property row height'
+    await control.command('getComputedStyleValue', tag, { value: 'min-height' }),
+    await control.command('getComputedStyleValue', priority, { value: 'min-height' }),
+    'Status and tag actions use the same compact property height'
   )
-  assert.equal(
-    await control.command('getComputedStyleValue', `${metadata} .task-detail-rail-key`, {
-      value: 'font-weight',
-    }),
-    await control.command('getComputedStyleValue', propertyLabels, { value: 'font-weight' }),
-    'Primary metadata labels must share the property label weight'
-  )
-  await control.command('waitFor', `${metadata} [data-testid="cloud-todo-collaborators"]`, {
+  await control.command('waitFor', `${metadata} [data-testid="issue-more-properties"]`, {
     visible: true,
     timeoutMs,
   })

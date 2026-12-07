@@ -117,6 +117,7 @@ export const IssueAssignmentReceiptStatus = memo(function IssueAssignmentReceipt
                     label={t('todo.assignment_human_read')}
                     value={row.human_read_at}
                     figure="human"
+                    compactLabel={t('todo.assignment_human_read_short')}
                     checked
                   />
                 ) : null}
@@ -188,11 +189,13 @@ const ReceiptIcon = memo(function ReceiptIcon({
   icon: Icon,
   checked = false,
   figure,
+  compactLabel,
 }: {
   label: string
   value?: string
   icon?: typeof Check
   figure?: 'human' | 'stand-in'
+  compactLabel?: string
   checked?: boolean
 }) {
   const date = value ? new Date(value) : null
@@ -213,6 +216,11 @@ const ReceiptIcon = memo(function ReceiptIcon({
             />
           ) : null}
         </span>
+        {compactLabel ? (
+          <span aria-hidden="true" className="task-detail-assignment-read-label">
+            {compactLabel}
+          </span>
+        ) : null}
         <span className="sr-only">
           {label}
           {date ? (

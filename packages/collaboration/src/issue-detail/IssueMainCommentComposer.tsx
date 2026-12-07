@@ -78,6 +78,7 @@ export function IssueMainCommentComposer({
   inputRef,
   assignment,
   issueActions,
+  labelCurrentAssignee = true,
   testIds = desktopTestIds,
 }: {
   value: string
@@ -90,6 +91,7 @@ export function IssueMainCommentComposer({
   ): void | boolean | Promise<void | boolean>
   assignment?: CommentAssignment
   issueActions?: CommentIssueActions
+  labelCurrentAssignee?: boolean
   disabled: boolean
   sending: boolean
   uploading: boolean
@@ -221,8 +223,16 @@ export function IssueMainCommentComposer({
               testId={`${testIds.form}-assignee`}
               icon={assignment.createChild ? UserRound : GitBranch}
               label={translate('todo.comment_assign_action')}
-              placeholder={translate('todo.comment_assign_placeholder')}
-              currentLabel={transfer.mode === 'current' ? assignment.currentAssignee : undefined}
+              placeholder={translate(
+                transfer.mode === 'current' && !labelCurrentAssignee
+                  ? 'todo.keep_assignee'
+                  : 'todo.comment_assign_placeholder'
+              )}
+              currentLabel={
+                transfer.mode === 'current' && labelCurrentAssignee
+                  ? assignment.currentAssignee
+                  : undefined
+              }
               unavailableLabel={transfer.invalidTarget ? reselectLabel : undefined}
               value={transfer.target}
               options={assigneeOptions}

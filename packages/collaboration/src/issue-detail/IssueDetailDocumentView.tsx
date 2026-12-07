@@ -1,22 +1,20 @@
-import { useId, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { Button as ControlButton } from '../markdown/Button'
 import { CollapsiblePanel, CollapsibleRoot, CollapsibleTrigger } from '../controls/Collapsible'
 import { runnerEnvironmentError } from '../execution-environment/runnerEnvironmentError'
 import { IssueHierarchySummary } from './IssueHierarchySummary'
 import { IssueAssigneeSaveError } from './useIssueAssigneeController'
-import { Bot, ChevronRight, FileText, Link2, Plus, Tag, Waypoints, X } from 'lucide-react'
+import { ChevronRight, FileText, Link2, Plus, Tag, Waypoints, X } from 'lucide-react'
 import { IssueDetailCollaboratorPicker } from './index'
-import { ExecutionConfigurationNotice } from '../runtime-profile/ExecutionConfigurationNotice'
-import { IssueLinkedTasks, IssueDeliveries } from './IssueExecutionLists'
 import { taskDeviceLabel } from './taskBindingPresentation'
-import { cn, columnDotClasses, memberNameById } from './issueEditorSupport'
+import { cn, columnDotClasses } from './issueEditorSupport'
 import { IssueCoordinationActions } from './IssueCoordinationActions'
 import { IssueTitleField, TodoAttachmentSection } from './IssueEditorControls'
 import { IssueDetailActivity } from './IssueDetailActivity'
-import { IssueDetailAddMenu } from './IssueDetailAddMenu'
 import { IssueDetailDescription } from './IssueDetailDescription'
 import { IssueDetailWorkspaceProperties } from './IssueDetailWorkspaceProperties'
 import { IssueDetailWorkSummary } from './IssueDetailWorkSummary'
+import { IssueDetailApprovalContext } from './IssueDetailOverviewContext'
 import type { IssueDetailViewModel } from './IssueDetailMainView'
 export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel }) {
   const {
@@ -30,7 +28,6 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     editProps,
     isCreate,
     createModal,
-    canStartWork,
     editable,
     workspacePanel,
     readFirst,
@@ -44,7 +41,6 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     setTitle,
     deliveries,
     collaborators,
-    projectMembers,
     openDelivery,
     addingCollaborator,
     setAddingCollaborator,
@@ -66,7 +62,6 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     assignmentChainOpen,
     setAssignmentChainOpen,
     setAssignmentChainTrigger,
-    personalTaskActionRef,
     titleRef,
     descriptionOverflowing,
     allAttachments,
@@ -74,10 +69,6 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     effectiveTasks,
     parentItem,
     childItems,
-    displayedTasks,
-    executionChildItems,
-    executionTaskCount,
-    hasExecutionDetails,
     pendingAttachmentRows,
     readPendingAttachment,
     removeCollaborator,
@@ -102,8 +93,6 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     resourceParticipants,
     collaboratorPickerProps,
     completedChildCount,
-    workspaceProperties,
-    personalTaskAction,
     milestonePicker,
   } = model
   const draftForm = props.mode === 'create' ? props.draftForm : undefined
@@ -112,12 +101,26 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
   const canUploadAttachments = editable && editorPort.attachments.canUpload !== false
   const addChild = editable ? editProps?.onAddChild : undefined
   const hasActivity = twoColumn && !isAITableEdit
-  const sectionId = useId()
-  const sectionIds = {
-    children: `${sectionId}-children`,
-    tasks: `${sectionId}-tasks`,
-    deliveries: `${sectionId}-deliveries`,
-  }
+  const [approvalTarget, setApprovalTarget] = useState<HTMLDivElement | null>(null)
+  const attachmentsInput = useRef<HTMLInputElement>(null)
+  const openAttachmentPicker = canUploadAttachments
+    ? () => attachmentsInput.current?.click()
+    : undefined
+  const coordination = editProps &&
+    item?.coordination &&
+    (item.coordination.canCoordinate || item.coordination.waitingForMembers) &&
+    editorPort.issues.submitRound &&
+    editorPort.issues.decideRound && (
+      <IssueCoordinationActions
+        key={JSON.stringify([item.id, item.coordination.dispatchId, item.coordination.roundId])}
+        issue={item}
+        round={item.coordination}
+        submitRound={editorPort.issues.submitRound}
+        decideRound={editorPort.issues.decideRound}
+        t={t}
+        refresh={async () => editProps.onUpdated(await editorPort.issues.get(item.id))}
+      />
+    )
   return (
     <div
       ref={twoColumn ? detailScrollRef : undefined}
@@ -138,7 +141,13 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
         testId={isCreate ? 'cloud-todo-create-content' : 'cloud-todo-detail-content'}
         className={cn(twoColumn && 'task-detail-left-inner', fullScreenReadingColumn)}
         workspaceLayout={workspacePanel && hasActivity}
-        activity={hasActivity ? <IssueDetailActivity model={model} /> : null}
+        activity={
+          hasActivity ? (
+            <IssueDetailApprovalContext.Provider value={approvalTarget}>
+              <IssueDetailActivity model={model} />
+            </IssueDetailApprovalContext.Provider>
+          ) : null
+        }
       >
         {twoColumn && item && !workspacePanel ? (
           <div className="task-detail-id-row">
@@ -210,18 +219,9 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                 </p>
               ) : null}
             </div>
-            {workspacePanel && item ? (
-              <IssueDetailAddMenu
-                addChild={addChild}
-                addAttachments={canUploadAttachments ? addAttachments : undefined}
-                attachmentBusy={attachmentBusy}
-                properties={workspaceProperties}
-                translate={t}
-              />
-            ) : null}
           </div>
           {workspacePanel && item ? (
-            <IssueDetailWorkspaceProperties model={model} />
+            <IssueDetailWorkspaceProperties key={item.id} model={model} />
           ) : !isCreate ? (
             milestonePicker
           ) : null}
@@ -288,54 +288,13 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
           </div>
         ) : null}
 
-        {draftForm?.beforeDescription}
-        {props.detailActions}
-        {workspacePanel && item ? (
-          <IssueDetailWorkSummary model={model} sectionIds={sectionIds} />
-        ) : null}
-        <IssueDetailDescription model={model} />
-        {draftForm?.propertiesDisclosure ? (
-          <CollapsibleRoot className="min-w-0">
-            <CollapsibleTrigger
-              data-testid={draftForm.propertiesDisclosure.testId}
-              className="flex min-h-11 items-center gap-1 rounded-md text-sm text-text-secondary hover:text-text-primary md:min-h-8"
-            >
-              {draftForm.propertiesDisclosure.label}
-            </CollapsibleTrigger>
-            <CollapsiblePanel>
-              <div className="flex flex-wrap items-center gap-2 py-2">
-                {propChips}
-                {milestonePicker}
-              </div>
-            </CollapsiblePanel>
-          </CollapsibleRoot>
-        ) : null}
-        {draftForm?.afterDescription}
-        {item && props.onOpenRelatedIssue ? (
-          <IssueHierarchySummary
-            sectionId={workspacePanel ? sectionIds.children : undefined}
-            item={item}
-            allItems={[
-              ...allItems.filter(candidate => candidate.id === item.parent_id),
-              ...childItems,
-            ]}
-            onOpen={props.onOpenRelatedIssue}
-            onAddChild={addChild}
-            translate={t}
-          />
-        ) : item && parentItem && props.onOpenChildTask ? (
-          <IssueHierarchySummary
-            item={item}
-            allItems={[parentItem]}
-            onOpen={props.onOpenChildTask}
-            translate={t}
-          />
-        ) : null}
         {Boolean(saveError || fieldSaves.error) && (
           <p
             role="alert"
             data-testid="cloud-todo-save-error"
-            className="mt-2 text-xs text-destructive"
+            className={
+              workspacePanel ? 'task-detail-property-save-error' : 'mt-2 text-xs text-destructive'
+            }
           >
             {saveError ??
               runnerEnvironmentError(fieldSaves.error, t) ??
@@ -358,6 +317,71 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
             ) : null}
           </p>
         )}
+        {draftForm?.beforeDescription}
+        {props.detailActions}
+        {workspacePanel && item ? (
+          <IssueDetailWorkSummary
+            key={item.id}
+            model={model}
+            approvalRef={setApprovalTarget}
+            coordination={coordination}
+          />
+        ) : null}
+        <IssueDetailDescription
+          model={model}
+          openAttachmentPicker={openAttachmentPicker}
+          addChild={addChild}
+        />
+        {workspacePanel && openAttachmentPicker ? (
+          <input
+            ref={attachmentsInput}
+            data-testid="issue-add-attachment-file"
+            type="file"
+            multiple
+            hidden
+            disabled={attachmentBusy}
+            onChange={event => {
+              void addAttachments(event.currentTarget.files)
+              event.currentTarget.value = ''
+            }}
+          />
+        ) : null}
+        {draftForm?.propertiesDisclosure ? (
+          <CollapsibleRoot className="min-w-0">
+            <CollapsibleTrigger
+              data-testid={draftForm.propertiesDisclosure.testId}
+              className="flex min-h-11 items-center gap-1 rounded-md text-sm text-text-secondary hover:text-text-primary md:min-h-8"
+            >
+              {draftForm.propertiesDisclosure.label}
+            </CollapsibleTrigger>
+            <CollapsiblePanel>
+              <div className="flex flex-wrap items-center gap-2 py-2">
+                {propChips}
+                {milestonePicker}
+              </div>
+            </CollapsiblePanel>
+          </CollapsibleRoot>
+        ) : null}
+        {draftForm?.afterDescription}
+        {!workspacePanel && item && props.onOpenRelatedIssue ? (
+          <IssueHierarchySummary
+            item={item}
+            allItems={[
+              ...allItems.filter(candidate => candidate.id === item.parent_id),
+              ...childItems,
+            ]}
+            onOpen={props.onOpenRelatedIssue}
+            onAddChild={addChild}
+            translate={t}
+          />
+        ) : !workspacePanel && item && parentItem && props.onOpenChildTask ? (
+          <IssueHierarchySummary
+            item={item}
+            allItems={[parentItem]}
+            onOpen={props.onOpenChildTask}
+            translate={t}
+          />
+        ) : null}
         {workspacePanel && item ? (
           <>
             {visibleAttachments.length > 0 || attachmentBusy || attachmentError ? (
@@ -399,97 +423,10 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                 />
               </section>
             ) : null}
-
-            {canStartWork &&
-            !personalTaskAction &&
-            props.defaultAssistant &&
-            !hasExecutionDetails ? (
-              <section
-                className="task-detail-default-assistant"
-                data-testid="cloud-todo-default-assistant"
-              >
-                <span className="task-detail-default-assistant-icon" aria-hidden="true">
-                  <Bot size={18} />
-                </span>
-                <span className="task-detail-default-assistant-copy">
-                  <strong>{props.defaultAssistant.name}</strong>
-                  <small>{props.defaultAssistant.description}</small>
-                  {props.defaultAssistant.capabilitySummary ? (
-                    <span>{props.defaultAssistant.capabilitySummary}</span>
-                  ) : null}
-                </span>
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid="cloud-todo-start-default-assistant"
-                  onClick={() => props.onCreateTask?.()}
-                >
-                  {t('todo.handoff_to_assistant', '交给{{name}}', {
-                    name: props.defaultAssistant.name,
-                  })}
-                </ControlButton>
-              </section>
-            ) : null}
-
-            <ExecutionConfigurationNotice key={item.id} issue={item} translate={t} />
-            {!isCreate ? (
-              <>
-                <IssueLinkedTasks
-                  key={item.id}
-                  sectionId={sectionIds.tasks}
-                  tasks={displayedTasks}
-                  createTaskRef={personalTaskAction ? personalTaskActionRef : undefined}
-                  createTaskLabel={t('todo.create_personal_task', '创建任务')}
-                  childItems={executionChildItems}
-                  statusOptions={statusOptions}
-                  statusDotClasses={columnDotClasses}
-                  taskExecutionStates={props.taskExecutionStates}
-                  deviceNamesById={props.deviceNamesById}
-                  selectedTaskId={props.selectedTaskId}
-                  showCurrentTaskOnly={props.showCurrentTaskOnly}
-                  onCreateTask={
-                    canStartWork || personalTaskAction || executionTaskCount > 0
-                      ? props.onCreateTask
-                      : undefined
-                  }
-                  linkedTaskAction={props.linkedTaskAction?.(effectiveTasks)}
-                  onOpenTaskConversation={props.onOpenTaskConversation}
-                  onOpenChildTask={props.onOpenChildTask}
-                  translate={t}
-                />
-                <IssueDeliveries
-                  key={`deliveries-${item.id}`}
-                  sectionId={sectionIds.deliveries}
-                  deliveries={deliveries}
-                  getDelivery={editorPort.deliveries.get}
-                  memberName={id => memberNameById(projectMembers, id)}
-                  onOpen={id => void openDelivery(id)}
-                  translate={t}
-                />
-              </>
-            ) : null}
           </>
         ) : null}
 
-        {editProps &&
-          item?.coordination &&
-          (item.coordination.canCoordinate || item.coordination.waitingForMembers) &&
-          editorPort.issues.submitRound &&
-          editorPort.issues.decideRound && (
-            <IssueCoordinationActions
-              key={JSON.stringify([
-                item.id,
-                item.coordination.dispatchId,
-                item.coordination.roundId,
-              ])}
-              issue={item}
-              round={item.coordination}
-              submitRound={editorPort.issues.submitRound}
-              decideRound={editorPort.issues.decideRound}
-              t={t}
-              refresh={async () => editProps.onUpdated(await editorPort.issues.get(item.id))}
-            />
-          )}
+        {!workspacePanel ? coordination : null}
         {isAITableEdit && item && editProps?.project
           ? (extensions?.renderAITableFields?.({
               project: editProps.project,

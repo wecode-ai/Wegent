@@ -22,6 +22,7 @@ export function IssueActivityTimelineRows({
   onExpand,
   renderComment,
   renderAssignmentDetails,
+  compactHistory = false,
 }: {
   rows: readonly IssueActivityRow[]
   creator: string
@@ -31,6 +32,7 @@ export function IssueActivityTimelineRows({
   onExpand: () => void
   renderComment: (card: CommentActivity['card']) => ReactNode
   renderAssignmentDetails?: (activity: AssignmentActivity) => ReactNode
+  compactHistory?: boolean
 }) {
   const statusLabels = issueStatusHistoryLabels(translate)
   const assignmentLabels = assignmentHistoryLabels(translate)
@@ -66,6 +68,7 @@ export function IssueActivityTimelineRows({
                 index={activity.index}
                 memberName={memberName}
                 labels={statusLabels}
+                compact={compactHistory}
               />
             )
           case 'assignment':
@@ -81,6 +84,7 @@ export function IssueActivityTimelineRows({
                     entries={[activity.entry]}
                     memberName={memberName}
                     labels={assignmentLabels}
+                    compact={compactHistory}
                   />
                   {renderAssignmentDetails?.(activity)}
                 </div>

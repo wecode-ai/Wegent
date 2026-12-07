@@ -2114,23 +2114,22 @@ component-level validation outlines to override the native-outline reset.
   Respect reduced motion and complete removal immediately when no animation runs.
   Board progress previews must close when an Issue opens and stay disabled while
   the drawer is present.
-  Show common Issue properties as compact, named controls below the title. Use
-  a quiet context row for creator, participants, and available visibility. Show
-  summary links for populated sub-issues, linked tasks, and deliveries above the
-  description. Activating a link moves focus and scrolls to the existing section.
-  Use an unboxed description preview with a fade only when content is clipped.
-  The **Add** popover offers sub-issue
-  creation and attachment uploads when permitted, alongside the parent issue,
-  board location, and assignment fields. Use **More** in the same position when
-  the popover contains only properties.
-  Display the sub-issue and attachment sections when they contain
-  content, and surface attachment progress and errors in the attachment area.
-  At a detail width of 820 CSS pixels or more, place Activity to the right of the
-  document. At smaller widths, place it below the document in DOM order. Retain
-  the same discussion instance and draft as the layout changes. Use one scrollport,
-  keep the composer at the bottom of the visible discussion layout, and give
-  authored entries more visual weight than system history while preserving
-  chronological order.
+  Show common Issue properties below the title in compact, named controls. Use
+  a quiet context row for participants, board location, and available visibility.
+  **All properties** reveals secondary fields inline. Status duration and read
+  receipts depend on recorded timestamps. Above the description, a single work
+  summary combines actionable alerts with expandable lists for linked tasks,
+  direct sub-issues, and deliveries. Keep only one work list open at a time.
+  Place description actions beside the section title. Show attachment progress
+  and errors in the attachment area. Fade the description preview only when
+  content is clipped. Open the document at its beginning and offer a jump to
+  unread messages when their sequence is known.
+  Place the discussion to the right at detail widths of 1080 CSS pixels or more.
+  At smaller widths, place it below the document in DOM order. Keep one
+  scrollport and retain the same draft on resize. Group discussion replies under
+  their original comments, with a disclosure showing the count and latest
+  reply. Show system history after the authored discussion and keep the composer
+  at the bottom of the visible discussion area.
   Load shared drawer CSS from the main shell entry: runtime-imported DSH plugin
   JavaScript does not automatically load its extracted CSS asset.
 

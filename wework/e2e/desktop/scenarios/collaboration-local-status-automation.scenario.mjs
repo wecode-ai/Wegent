@@ -1,3 +1,4 @@
+import { openIssueDisclosure } from '../modules/collaboration-issue-detail-ui.mjs'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
@@ -245,9 +246,10 @@ function createStatusAutomation({ uiTimeoutMs, workbenchReadyTimeoutMs, modelRes
       await selectCollaborationProjectView(control, CONTENT, 'board')
       await control.command('clickWhenEnabled', scoped(`cloud-todo-card-${issueId}`))
       await wait('collaboration-issue-detail', { text: MARKER })
+      await openIssueDisclosure(control, scoped('issue-tags-trigger'), uiTimeoutMs)
       await verifyProjectFieldFocus(control, 'cloud-todo-detail-tag-input', {
         includeParent: true,
-        scope: CONTENT,
+        scope: '[data-testid="issue-tags-panel"]',
       })
       await control.command('select', scoped('cloud-todo-detail-status'), { value: 'acceptance' })
       const initial = await finishedRuns(1, 'acceptance')

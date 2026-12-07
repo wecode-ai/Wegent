@@ -23,14 +23,14 @@ function writeComposer(testId: string, value: string) {
   })
 }
 
-async function openIssueContentMenu() {
-  await userEvent.click(screen.getByTestId('issue-add-content'))
-  return within(await screen.findByTestId('issue-add-content-menu'))
+async function openIssueProperties() {
+  const toggle = screen.getByTestId('issue-more-properties')
+  if (toggle.getAttribute('aria-expanded') !== 'true') await userEvent.click(toggle)
+  return within(await screen.findByTestId('cloud-todo-more-properties-popover'))
 }
 
 async function addIssueAttachment(file: File) {
-  const menu = await openIssueContentMenu()
-  await userEvent.click(menu.getByTestId('issue-add-attachment'))
+  await userEvent.click(screen.getByTestId('issue-add-attachment'))
   const picker = screen.getByTestId('issue-add-attachment-file')
   expect(picker).toBeEnabled()
   fireEvent.change(picker, { target: { files: [file] } })
@@ -1154,9 +1154,9 @@ describe('shared IssueDetail', () => {
     expect(screen.getByTestId('cloud-todo-detail-title')).toHaveAttribute('readonly')
     expect(screen.getByTestId('cloud-todo-detail-description')).toHaveAttribute('readonly')
     expect(screen.getByTestId('cloud-todo-detail-status')).toBeDisabled()
-    const menu = await openIssueContentMenu()
-    expect(menu.getByTestId('cloud-todo-detail-parent')).toBeDisabled()
-    expect(menu.queryByTestId('issue-add-attachment')).not.toBeInTheDocument()
+    const properties = await openIssueProperties()
+    expect(properties.getByTestId('cloud-todo-detail-parent')).toBeDisabled()
+    expect(screen.queryByTestId('issue-add-attachment')).not.toBeInTheDocument()
     expect(screen.queryByTestId('issue-add-attachment-file')).not.toBeInTheDocument()
     expect(screen.getByTestId('cloud-todo-detail-priority')).toBeDisabled()
     expect(screen.getByTestId('cloud-todo-detail-assignee')).toBeEnabled()
@@ -1374,6 +1374,7 @@ describe('shared IssueDetail', () => {
       const remove = jest.fn().mockReturnValue(pending)
       const api = createApi({ collaborators: { list, add, remove } })
       const view = renderDetail(api, { members: [member] })
+      await openIssueProperties()
       if (operation === 'add') {
         fireEvent.click(screen.getByTestId('cloud-todo-add-collaborator'))
         fireEvent.change(screen.getByTestId('cloud-todo-collaborator-select'), {
@@ -1388,6 +1389,7 @@ describe('shared IssueDetail', () => {
       }
       view.rerender(detailView(api, { issue: other, allIssues: [issue, other], members: [member] }))
       await waitFor(() => expect(list).toHaveBeenCalledWith(other.id))
+      await openIssueProperties()
       fireEvent.click(screen.getByTestId('cloud-todo-add-collaborator'))
       fireEvent.change(screen.getByTestId('cloud-todo-collaborator-select'), {
         target: { value: '张三' },
@@ -1492,6 +1494,7 @@ describe('shared IssueDetail', () => {
 
     renderDetail(api)
 
+    await userEvent.click(await screen.findByTestId('issue-work-summary-tasks'))
     expect(await screen.findByText('实现任务')).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId('cloud-todo-attachment-open-attachment-1'))
@@ -1500,7 +1503,8 @@ describe('shared IssueDetail', () => {
     expect(open).not.toHaveBeenCalled()
     fireEvent.click(screen.getByTestId('browser-attachment-preview-close'))
 
-    expect(await screen.findByTitle('张三')).toBeInTheDocument()
+    await openIssueProperties()
+    expect(await screen.findByTitle('张三')).toBeVisible()
     fireEvent.click(screen.getByTestId('cloud-todo-add-collaborator'))
     fireEvent.change(screen.getByTestId('cloud-todo-collaborator-select'), {
       target: { value: '李四' },
@@ -1513,6 +1517,7 @@ describe('shared IssueDetail', () => {
     fireEvent.click(screen.getByRole('button', { name: '移除参与者 张三' }))
     await waitFor(() => expect(api.collaborators.remove).toHaveBeenCalledWith(issue.id, 5))
 
+    await userEvent.click(screen.getByTestId('issue-work-summary-deliveries'))
     const deliveryRow = screen.getByTestId('todo-detail-open-delivery-delivery-1')
     expect(deliveryRow).toHaveTextContent('详情交付')
     expect(deliveryRow).toHaveTextContent('交付说明 · 1 个附件')

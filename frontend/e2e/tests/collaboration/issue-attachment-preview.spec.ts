@@ -71,7 +71,6 @@ test('uploads, reopens and removes a Chinese-named Issue image with decoded prev
         response.request().method() === 'POST' &&
         new URL(response.url()).pathname.endsWith(`/loop-items/${issue.id}/attachments`)
     )
-    await page.getByTestId('issue-add-content').click()
     const [picker] = await Promise.all([
       page.waitForEvent('filechooser', { timeout: 7000 }),
       page.getByTestId('issue-add-attachment').click(),

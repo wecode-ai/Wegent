@@ -1,3 +1,4 @@
+import { openIssueDisclosure } from '../modules/collaboration-issue-detail-ui.mjs'
 import { dragBoardCard } from '../modules/collaboration-board-flows.mjs'
 import { verifyLinkExistingTask } from '../modules/issue-link-existing-task.mjs'
 import { revealCollaborationSidebarElement } from '../modules/collaboration-sidebar-navigation.mjs'
@@ -343,61 +344,34 @@ async function createIssue(
 async function verifyIssueTags(control, request, issue, uiTimeoutMs) {
   const tag = `验收标签-${process.pid}`
   const temporaryTag = `临时标签-${process.pid}`
-  const add = scoped('[data-testid="issue-add-content"]')
-  const popup = '[data-testid="issue-add-content-menu"]'
-  const metadata = scoped('[data-testid="issue-primary-metadata"]')
-  const properties = `${popup} [data-testid="cloud-todo-more-properties-popover"]`
-  const input = `${metadata} [data-testid="cloud-todo-detail-tag-input"]`
-  const chip = `${metadata} [data-testid="cloud-todo-detail-tag-tag-${tag}"]`
+  const properties = scoped('[data-testid="issue-more-properties"]')
+  const tags = scoped('[data-testid="issue-tags-trigger"]')
+  const panel = '[data-testid="issue-tags-panel"]'
+  const input = `${panel} [data-testid="cloud-todo-detail-tag-input"]`
+  const chip = `${panel} [data-testid="cloud-todo-detail-tag-tag-${tag}"]`
   const title = scoped('[data-testid="cloud-todo-detail-title"]')
-  const setAddMenuOpen = async open => {
-    await control.command('click', add)
-    await control.command('waitFor', `${add}[aria-expanded="${open}"]`, {
-      visible: true,
-      timeoutMs: uiTimeoutMs,
-    })
-    if (open) {
-      await control.command('waitFor', `${properties} [data-testid="cloud-todo-detail-parent"]`, {
-        visible: true,
-        timeoutMs: uiTimeoutMs,
-      })
-    }
-  }
-  const assertAddMenuClosed = async () => {
-    await waitForValue(
-      () => control.command('getElementCount', properties, { visible: true }),
-      value => Number(value) === 0,
-      'The closed Add menu must hide its properties',
-      uiTimeoutMs
-    )
-    await control.command('waitFor', input, { visible: true, timeoutMs: uiTimeoutMs })
-    assert.equal(await control.command('getAttribute', add, { value: 'aria-expanded' }), 'false')
-    assert.equal(
-      Number(
-        await control.command('getElementCount', scoped('[data-testid="cloud-todo-detail-title"]'))
-      ),
-      1
-    )
-  }
-  // The list API can observe the new row before the create request finishes.
-  await control.command('waitFor', input, { visible: true, timeoutMs: uiTimeoutMs })
-  await assertAddMenuClosed()
+  await control.command('waitFor', `${properties}[aria-expanded="false"]`, {
+    visible: true,
+    timeoutMs: uiTimeoutMs,
+  })
+  await openIssueDisclosure(control, properties, uiTimeoutMs)
+  await control.command('waitFor', scoped('[data-testid="cloud-todo-detail-parent"]'), {
+    visible: true,
+    timeoutMs: uiTimeoutMs,
+  })
+  await control.command('click', properties)
+  await openIssueDisclosure(control, tags, uiTimeoutMs)
   assert.equal(
     await control.command('getComputedStyleValue', input, { value: 'opacity' }),
     '1',
-    'Issue tag text and caret must not be hidden by a transparent input overlay'
+    'Issue tag text and caret must remain visible'
   )
   await control.command('fill', input, { value: tag })
   assert.equal(await control.command('getValue', input), tag)
   await control.command('waitFor', `${input}:focus`)
-  await control.command('focus', title)
-  await control.command('waitFor', `${title}:focus`)
   await control.command('pointerClick', title)
-  await assertAddMenuClosed()
-  await setAddMenuOpen(true)
-  await control.command('waitFor', input, { visible: true, timeoutMs: uiTimeoutMs })
-  await setAddMenuOpen(false)
-  await assertAddMenuClosed()
+  await control.command('waitFor', `${tags}[aria-expanded="false"]`, { timeoutMs: uiTimeoutMs })
+  await openIssueDisclosure(control, tags, uiTimeoutMs)
   await control.command('waitFor', chip, { visible: true, timeoutMs: uiTimeoutMs })
   await control.command('fill', input, { value: tag })
   await control.command('press', input, { key: 'Enter' })
@@ -406,23 +380,18 @@ async function verifyIssueTags(control, request, issue, uiTimeoutMs) {
   await control.command('press', input, { key: 'Enter' })
   await control.command(
     'click',
-    `${metadata} [data-testid="cloud-todo-detail-tag-tag-remove-${temporaryTag}"]`
+    `${panel} [data-testid="cloud-todo-detail-tag-tag-remove-${temporaryTag}"]`
   )
-  await control.command('pointerClick', scoped('[data-testid="cloud-todo-detail-title"]'))
-  await assertAddMenuClosed()
-  await control.command('waitFor', chip, { visible: true, timeoutMs: uiTimeoutMs })
-  await control.command('pointerClick', scoped('[data-testid="cloud-todo-detail-title"]'))
-  await assertAddMenuClosed()
+  await control.command('pointerClick', title)
+  await control.command('waitFor', `${tags}[aria-expanded="false"]`, { timeoutMs: uiTimeoutMs })
   const updated = await waitForValue(
     () => request(`/api/v1/loop-items/${issue.id}`),
     value => value.tags?.length === 1 && value.tags[0] === tag,
     'Issue tags were not persisted after adding, deduplicating and removing tags',
     uiTimeoutMs
   )
-  await setAddMenuOpen(true)
-  await control.command('waitFor', chip, { visible: true, timeoutMs: uiTimeoutMs })
-  await setAddMenuOpen(false)
-  await assertAddMenuClosed()
+  await control.command('waitFor', tags, { text: tag, visible: true, timeoutMs: uiTimeoutMs })
+  assert.equal(Number(await control.command('getElementCount', title)), 1)
   return updated
 }
 
@@ -830,6 +799,11 @@ export function createDesktopScenario(options) {
         assignmentId: notification.payload.assignmentId,
       })
       await captureScreenshot(control, 'assignment-02-human-work-pending.png', CONTENT)
+      await openIssueDisclosure(
+        control,
+        scoped('[data-testid="issue-work-summary-tasks"]'),
+        uiTimeoutMs
+      )
       await control.command('click', scoped('[data-testid="cloud-todo-create-task"]'), {
         visible: true,
       })

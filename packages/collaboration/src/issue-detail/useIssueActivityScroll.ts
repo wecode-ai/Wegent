@@ -20,6 +20,7 @@ export function useIssueActivityScroll({
   onReadSequence,
   linear = true,
   compact = true,
+  keepInitialPosition = false,
   cardTestIdPrefix,
 }: IssueActivityScrollOptions) {
   const [owner] = useState(createIssueActivityScrollController)
@@ -37,6 +38,7 @@ export function useIssueActivityScroll({
         onReadSequence,
         linear,
         compact,
+        keepInitialPosition,
         cardTestIdPrefix,
       }),
     [
@@ -52,6 +54,7 @@ export function useIssueActivityScroll({
       onReadSequence,
       linear,
       compact,
+      keepInitialPosition,
       cardTestIdPrefix,
     ]
   )
@@ -62,6 +65,7 @@ export function useIssueActivityScroll({
       followCard: owner.followCard,
       scrollTaskCommentsToBottom: owner.scrollTaskCommentsToBottom,
       revealCardBottom: owner.revealCardBottom,
+      refreshVisibility: owner.refreshVisibility,
     }),
     [listRef, owner]
   )

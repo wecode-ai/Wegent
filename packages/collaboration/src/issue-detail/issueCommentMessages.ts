@@ -8,7 +8,7 @@ export const issueCommentMessages: Record<CollaborationLocale, Readonly<Record<s
     'todo.comment_mention': '提及成员或智能体',
     'todo.comment_assign_action': '交给',
     'todo.comment_assign_placeholder': '分配给…',
-    'todo.comment_move_placeholder': '移动泳道…',
+    'todo.comment_move_placeholder': '不移动',
     'todo.comment_lane_no_tag': '无标签',
     'todo.comment_move_to': '移至',
     'todo.search_comment_lane': '搜索目标泳道',
@@ -37,7 +37,8 @@ export const issueCommentMessages: Record<CollaborationLocale, Readonly<Record<s
     'todo.reassign_failed': '重新分配未完成，请刷新事项并核对负责人后再试。',
     'todo.redeliver_unconfirmed': '未能确认重新投递，请升级服务后核实投递记录。',
     'todo.assignment_reselect': '事项已更新，请重新选择负责人。',
-    'todo.assignment_inactive_recipient': '所选负责人已停用，请选择其他可用成员，或联系管理员恢复账号后重试。',
+    'todo.assignment_inactive_recipient':
+      '所选负责人已停用，请选择其他可用成员，或联系管理员恢复账号后重试。',
     'todo.assignment_reselect_short': '重新选择负责人',
     'todo.redeliver': '重新投递',
     'todo.send_and_redeliver': '发送并重新投递',
@@ -49,7 +50,7 @@ export const issueCommentMessages: Record<CollaborationLocale, Readonly<Record<s
     'todo.comment_mention': 'Mention a member or agent',
     'todo.comment_assign_action': 'Assign to',
     'todo.comment_assign_placeholder': 'Assign to…',
-    'todo.comment_move_placeholder': 'Move to…',
+    'todo.comment_move_placeholder': 'No move',
     'todo.comment_lane_no_tag': 'No tags',
     'todo.comment_move_to': 'Move to',
     'todo.search_comment_lane': 'Search destination lanes',
@@ -75,12 +76,15 @@ export const issueCommentMessages: Record<CollaborationLocale, Readonly<Record<s
     'todo.assignment_shortcuts': 'Quick actions',
     'todo.assignment_recent_transfers': 'Recent transfers',
     'todo.redeliver_assignee_changed': 'The assignee has changed. Select an action again.',
-    'todo.redeliver_failed': 'Redelivery could not be completed. Check the delivery history before trying again.',
-    'todo.reassign_failed': 'Reassignment could not be completed. Refresh the issue and check the assignee before trying again.',
+    'todo.redeliver_failed':
+      'Redelivery could not be completed. Check the delivery history before trying again.',
+    'todo.reassign_failed':
+      'Reassignment could not be completed. Refresh the issue and check the assignee before trying again.',
     'todo.redeliver_unconfirmed':
       'Redelivery could not be confirmed. Upgrade the service and check the delivery history.',
     'todo.assignment_reselect': 'The Issue has changed. Select an assignee again.',
-    'todo.assignment_inactive_recipient': 'The selected assignee is inactive. Choose an active member or ask an administrator to reactivate the account before retrying.',
+    'todo.assignment_inactive_recipient':
+      'The selected assignee is inactive. Choose an active member or ask an administrator to reactivate the account before retrying.',
     'todo.assignment_reselect_short': 'Select assignee again',
     'todo.redeliver': 'Redeliver',
     'todo.send_and_redeliver': 'Send and redeliver',

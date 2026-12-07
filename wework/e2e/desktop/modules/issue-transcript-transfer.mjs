@@ -1,3 +1,4 @@
+import { openIssueDisclosure } from './collaboration-issue-detail-ui.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
@@ -166,6 +167,7 @@ export async function verifyCachedInitialRecovery({
       ? 'drop-response'
       : null
   try {
+    await openIssueDisclosure(control, scope('[data-testid="issue-work-summary-tasks"]'), 10_000)
     await control.command(
       'click',
       scope(`[data-testid="cloud-todo-open-task-conversation-${binding.id}"]`)
@@ -327,6 +329,7 @@ export async function verifyIssueTranscriptTransfer({
     registration.rendererConnected && registration.backend.connected,
     'The reloaded client must complete its runtime registration before reading Issue history'
   )
+  await openIssueDisclosure(control, scope('[data-testid="issue-work-summary-tasks"]'), 10_000)
   await control.command(
     'click',
     scope(`[data-testid="cloud-todo-open-task-conversation-${binding.id}"]`)

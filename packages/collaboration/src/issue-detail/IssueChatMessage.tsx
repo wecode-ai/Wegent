@@ -20,6 +20,7 @@ import {
   ExternalLink,
   Hash,
   LoaderCircle,
+  LockKeyhole,
   Square,
 } from "lucide-react";
 import { useState } from "react";
@@ -233,6 +234,7 @@ export function IssueChatMessage({
   mine,
   compact = false,
   plain = false,
+  discussion,
   showInlineExecutionStatus = false,
   agentRole,
   eventOnly = false,
@@ -260,10 +262,14 @@ export function IssueChatMessage({
   compact?: boolean;
   /** Render inside a parent comment card without the outer card border. */
   plain?: boolean;
+  discussion?: { unread: boolean; mentioned: boolean };
   showInlineExecutionStatus?: boolean;
   agentRole?: "manager" | "member";
   eventOnly?: boolean;
-  platformTaskBindings?: ReadonlyMap<number, { task_user_id: number; device_id: string }>;
+  platformTaskBindings?: ReadonlyMap<
+    number,
+    { task_user_id: number; device_id: string }
+  >;
   taskAiState?: IssueActivityAiState | null;
   /** Presentation only; never changes comment lifecycle or content. */
   executionStatus?: string;
@@ -283,9 +289,10 @@ export function IssueChatMessage({
     "data-flash": flash ? "true" : undefined,
   };
   const text = activityDisplayBody(message.content, "");
-  const externalProgress = typeof message.metadata.externalProgress === "string"
-    ? message.metadata.externalProgress
-    : null;
+  const externalProgress =
+    typeof message.metadata.externalProgress === "string"
+      ? message.metadata.externalProgress
+      : null;
   const isAgent = message.sender.type === "agent";
   const isManager = agentRole === "manager";
   const isManagerStatusComment =
@@ -321,7 +328,9 @@ export function IssueChatMessage({
     executionStatus === undefined
       ? message.status === "completed"
       : displayStatus === "succeeded";
-  const backendExecution = isAgent ? backendTaskExecution(message) : null;
+  const restrictedTrace = message.traceState === "restricted";
+  const backendExecution =
+    isAgent && !restrictedTrace ? backendTaskExecution(message) : null;
   const binding = platformTaskBindings?.get(Number(backendExecution?.taskId));
   const continuationUrl = usePlatformTaskContinuation(
     backendExecution?.taskId,
@@ -333,9 +342,10 @@ export function IssueChatMessage({
         onOpenUrl(backendExecution.executionUrl);
       }
     : undefined;
-  const openExecution =
-    onOpenExecution ??
-    (allowBackendExecutionFallback ? openBackendExecution : undefined);
+  const openExecution = restrictedTrace
+    ? undefined
+    : (onOpenExecution ??
+      (allowBackendExecutionFallback ? openBackendExecution : undefined));
   const stopManagerExecution = isExecutionTerminal(runStatus)
     ? undefined
     : onStopExecution;
@@ -489,8 +499,11 @@ export function IssueChatMessage({
   const body = (
     <>
       {externalProgress && !isSucceeded ? (
-        <p className="mb-2 break-words text-sm text-text-secondary" role="status"
-          data-testid={`external-agent-progress-${message.messageId}`}>
+        <p
+          className="mb-2 break-words text-sm text-text-secondary"
+          role="status"
+          data-testid={`external-agent-progress-${message.messageId}`}
+        >
           {externalProgress}
         </p>
       ) : null}
@@ -595,6 +608,11 @@ export function IssueChatMessage({
       author={activityAuthor}
       agent={isAgent}
       compact={compact}
+      identity={
+        discussion && !isAgent
+          ? `${message.sender.type}:${message.sender.id}`
+          : undefined
+      }
     />
   );
 
@@ -677,6 +695,7 @@ export function IssueChatMessage({
       );
     }
 
+    const inlineExecution = discussion && isAgent && showInlineExecutionStatus;
     return (
       <IssueActivityMessage
         {...focusAttributes}
@@ -685,7 +704,7 @@ export function IssueChatMessage({
         avatar={avatar}
         hideTime={hideTime}
         metadata={
-          isAgent && showInlineExecutionStatus ? (
+          isAgent && showInlineExecutionStatus && !inlineExecution ? (
             isManager ? (
               <span
                 className="text-xs text-text-muted"
@@ -701,7 +720,7 @@ export function IssueChatMessage({
           ) : null
         }
         trailing={
-          isAgent && showInlineExecutionStatus ? (
+          isAgent && showInlineExecutionStatus && !inlineExecution ? (
             <ExecutionStatusBadge
               translate={t}
               testId={executionTestId}
@@ -714,6 +733,25 @@ export function IssueChatMessage({
             />
           ) : null
         }
+        marks={
+          discussion?.mentioned || discussion?.unread ? (
+            <>
+              {discussion.mentioned ? (
+                <span className="task-detail-discussion-mention">
+                  {t("activity.issue_discussion_mentioned_you")}
+                </span>
+              ) : null}
+              {discussion.unread ? (
+                <span
+                  className="task-detail-unread-dot"
+                  aria-label={t("activity.issue_discussion_unread")}
+                />
+              ) : null}
+            </>
+          ) : null
+        }
+        data-mentioned={discussion?.mentioned || undefined}
+        data-unread={discussion?.unread || undefined}
         data-testid={
           testId ?? `cloud-task-activity-message-${message.messageId}`
         }
@@ -730,9 +768,27 @@ export function IssueChatMessage({
         >
           {body}
         </div>
-        {taskSummary ? (
+        {inlineExecution ? (
+          <ExecutionStatusBadge
+            translate={t}
+            testId={executionTestId}
+            aliasTestId={executionAliasTestId}
+            messageId={message.messageId}
+            status={runStatus}
+            summaryTitle={taskSummary?.title ?? message.sender.name}
+            summaryTask={taskSummary}
+            restricted={restrictedTrace}
+            onOpenExecution={
+              restrictedTrace
+                ? undefined
+                : (taskSummary?.onOpen ?? openExecution)
+            }
+            onStopExecution={restrictedTrace ? undefined : onStopExecution}
+            stopping={stopping}
+          />
+        ) : taskSummary ? (
           <div className="task-detail-thread-task-link">
-            {taskSummary.onOpen ? (
+            {taskSummary.onOpen && !restrictedTrace ? (
               <ControlButton
                 variant="unstyled"
                 type="button"
@@ -806,6 +862,9 @@ function ExecutionStatusBadge({
   aliasTestId,
   messageId,
   status,
+  summaryTitle,
+  summaryTask,
+  restricted,
   onOpenExecution,
   onStopExecution,
   stopping = false,
@@ -815,6 +874,9 @@ function ExecutionStatusBadge({
   aliasTestId?: string;
   messageId: string;
   status: string;
+  summaryTitle?: string;
+  summaryTask?: ExecutionTaskSummary;
+  restricted?: boolean;
   onOpenExecution?: () => void;
   onStopExecution?: () => void;
   stopping?: boolean;
@@ -868,6 +930,7 @@ function ExecutionStatusBadge({
       className={cn(
         "task-detail-execution-pill",
         !onOpenExecution && "is-static",
+        summaryTitle && "task-detail-discussion-execution",
       )}
       data-testid={aliasTestId}
       data-status={kind}
@@ -882,16 +945,66 @@ function ExecutionStatusBadge({
           testId ?? `cloud-task-activity-execution-badge-${messageId}`
         }
         data-status={kind}
-        aria-label={labels[kind]}
+        aria-label={
+          summaryTitle && onOpenExecution
+            ? `${t("activity.issue_execution_view")} · ${summaryTitle} · ${labels[kind]}`
+            : labels[kind]
+        }
         disabled={!onOpenExecution}
         onClick={onOpenExecution}
         className="task-detail-execution-main"
       >
-        <span className="task-detail-execution-status">{statusContent}</span>
-        <span className="task-detail-execution-hover">
-          <ExternalLink className="h-3.5 w-3.5" />
-          {t("activity.task_activity_view_execution")}
-        </span>
+        {summaryTitle ? (
+          <>
+            <span
+              className="task-detail-discussion-execution-dot"
+              aria-hidden="true"
+            />
+            <span
+              className="truncate font-medium"
+              title={summaryTitle}
+              data-testid={
+                summaryTask
+                  ? `cloud-task-activity-task-title-${messageId}`
+                  : undefined
+              }
+            >
+              {summaryTitle}
+            </span>
+            <span className="task-detail-discussion-execution-status">
+              {labels[kind]}
+              {summaryTask?.stageName ? ` · ${summaryTask.stageName}` : null}
+            </span>
+            {onOpenExecution ? (
+              <span
+                className="task-detail-discussion-execution-action"
+                data-testid={
+                  summaryTask?.onOpen
+                    ? `cloud-task-activity-open-task-${messageId}`
+                    : undefined
+                }
+              >
+                {t("activity.issue_execution_view")}{" "}
+                <ChevronRight size={14} aria-hidden="true" />
+              </span>
+            ) : restricted ? (
+              <span className="task-detail-discussion-execution-action">
+                <LockKeyhole size={12} aria-hidden="true" />{" "}
+                {t("activity.issue_execution_restricted")}
+              </span>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <span className="task-detail-execution-status">
+              {statusContent}
+            </span>
+            <span className="task-detail-execution-hover">
+              <ExternalLink className="h-3.5 w-3.5" />
+              {t("activity.task_activity_view_execution")}
+            </span>
+          </>
+        )}
       </ControlButton>
       {onStopExecution && !terminal ? (
         <ControlButton
