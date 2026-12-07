@@ -796,3 +796,87 @@ async fn native_timeline_running_identity_survives_before_transcript_buffer_init
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[test]
+fn native_timeline_keeps_owned_goal_continuation_running_before_lifecycle_projection() {
+    let (handler, root) = native_handler("goal-continuation-before-lifecycle");
+    handler.store.update_task("task-1", |link| {
+        link.goal_status = Some("active".into());
+    });
+    let execution_id = start_test_execution(&handler, "task-1");
+    finish_test_native_turn(&handler, "task-1", "thread-1");
+    let state = handler
+        .local_task_link("task-1")
+        .unwrap()
+        .execution_state
+        .unwrap();
+    assert_eq!(
+        state.phase,
+        crate::runtime_work::lifecycle::NativeExecutionPhase::Continuing
+    );
+    let previous_turn_id = state.latest_turn_id.unwrap();
+    let page = json!({
+        "id": "thread-1", "timeline": true, "turns": [
+            {"id": "old", "status": "interrupted", "items": [], "position": 1},
+            {"id": previous_turn_id, "status": "completed", "items": [], "position": 2,
+                "timelineCompleted": true},
+            {"id": "continuation", "status": "interrupted", "items": [], "position": 3,
+                "ownsUserPresentation": false, "itemsView": "summary"},
+        ]
+    });
+
+    handler.record_active_codex_turn("task-1", execution_id, "thread-1".into(), previous_turn_id);
+    let mut stale = page.clone();
+    handler.merge_active_codex_transcript("task-1", &mut stale);
+    assert_eq!(stale, page);
+
+    handler.record_active_codex_turn(
+        "task-1",
+        execution_id,
+        "other-thread".into(),
+        "continuation".into(),
+    );
+    let mut mismatched = page.clone();
+    handler.merge_active_codex_transcript("task-1", &mut mismatched);
+    assert_eq!(mismatched, page);
+
+    handler.record_active_codex_turn(
+        "task-1",
+        execution_id,
+        "thread-1".into(),
+        "continuation".into(),
+    );
+    let mut completed = page.clone();
+    completed["turns"][2]["timelineCompleted"] = json!(true);
+    completed["turns"][2]["items"] = json!([{
+        "id":"persisted-progress", "type":"agentMessage", "phase":"commentary",
+        "text":"Progress recorded before stopping"
+    }]);
+    let terminal_page = completed.clone();
+    handler.merge_active_codex_transcript("task-1", &mut completed);
+    assert_eq!(completed, terminal_page);
+
+    let mut unpositioned = page.clone();
+    unpositioned["timeline"] = json!(false);
+    let turn_list_page = unpositioned.clone();
+    handler.merge_active_codex_transcript("task-1", &mut unpositioned);
+    assert_eq!(unpositioned, turn_list_page);
+
+    let mut open = page.clone();
+    handler.merge_active_codex_transcript("task-1", &mut open);
+    assert_eq!(open["turns"][0], page["turns"][0]);
+    assert_eq!(open["turns"][1], page["turns"][1]);
+    assert_eq!(open["turns"][2]["status"], "inProgress");
+
+    handler
+        .active_local_executions
+        .lock()
+        .unwrap()
+        .get_mut("task-1")
+        .unwrap()
+        .stop_requested = true;
+    let mut stopped = page.clone();
+    handler.merge_active_codex_transcript("task-1", &mut stopped);
+    assert_eq!(stopped, page);
+    fs::remove_dir_all(root).unwrap();
+}

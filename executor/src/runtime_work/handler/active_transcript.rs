@@ -524,6 +524,7 @@ impl RuntimeWorkRpcHandler {
         let state = link
             .as_ref()
             .and_then(crate::runtime_work::lifecycle::native_execution_state);
+        let positioned = thread["timeline"] == true;
         // Goal recovery can commit a new native boundary before its notification
         // is routed. Observe only a continuation after this task's known turn;
         // an abandoned turn from the previous process must stay interrupted.
@@ -531,18 +532,34 @@ impl RuntimeWorkRpcHandler {
             .as_ref()
             .filter(|link| {
                 link.running
-                    && self
-                        .active_local_executions
-                        .lock()
-                        .expect("active local execution map lock should not be poisoned")
-                        .get(local_task_id)
-                        .is_some_and(|control| !control.stop_requested)
                     && link
                         .thread_id
                         .as_deref()
                         .is_some_and(|id| thread["id"] == id)
             })
             .and_then(|link| {
+                let executions = self
+                    .active_local_executions
+                    .lock()
+                    .expect("active local execution map lock should not be poisoned");
+                let control = executions
+                    .get(local_task_id)
+                    .filter(|control| !control.stop_requested)?;
+                // The native callback can bind the next Goal turn before its
+                // lifecycle notification. This identity does not require a
+                // user message or a start boundary in the historical page.
+                if let (Some(state), Some(active)) = (state.as_ref(), control.codex_turn.as_ref()) {
+                    let turn = &active.turn;
+                    if positioned
+                        && state.phase
+                            == crate::runtime_work::lifecycle::NativeExecutionPhase::Continuing
+                        && link.thread_id.as_deref() == Some(turn.thread_id.as_str())
+                        && state.latest_turn_id.as_deref() != Some(turn.turn_id.as_str())
+                    {
+                        return Some(turn.turn_id.clone());
+                    }
+                }
+                drop(executions);
                 next_open_timeline_turn_id(thread, link.runtime_handle["lastTurnId"].as_str()?)
             });
         let owned_turn_id = observed_turn_id.or_else(|| {
@@ -560,7 +577,6 @@ impl RuntimeWorkRpcHandler {
                         .map(|turn| turn.turn_id)
                 })
         });
-        let positioned = thread["timeline"] == true;
         let active_guard = self.active_codex_transcript_items.lock().ok();
         let active = active_guard
             .as_ref()
