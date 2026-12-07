@@ -631,10 +631,6 @@ impl RuntimeWorkRpcHandler {
                         participant_ids.contains(&issue.id),
                         Some(IssueIntakeTrigger::Assignment),
                     )
-                    .map(|mut scoped| {
-                        scoped["projectName"] = config["projectName"].clone();
-                        scoped
-                    })
                 })
                 .filter(|config| {
                     self.stand_in_issue_runs_here(config, &issue_value)
@@ -903,7 +899,6 @@ impl RuntimeWorkRpcHandler {
             issue["id"].as_str().unwrap_or_default()
         ));
         let manual = config["manual"] == true;
-        let mut execution_config = std::borrow::Cow::Borrowed(config);
         let _guard = if manual {
             None
         } else {
@@ -923,21 +918,9 @@ impl RuntimeWorkRpcHandler {
             }) {
                 return Ok(());
             }
-            if config["projectName"]
-                .as_str()
-                .is_none_or(|name| name.trim().is_empty())
-            {
-                let project = config["projectId"]
-                    .as_str()
-                    .and_then(|id| store.get_project(id).ok());
-                if let Some(project) = project {
-                    execution_config.to_mut()["projectName"] = json!(project.name);
-                }
-            }
             Some(guard)
         };
-        self.execute_stand_in_task(&execution_config, issue, binding)
-            .await
+        self.execute_stand_in_task(config, issue, binding).await
     }
 
     /// Prepare an independent stand-in profile using its model policy.
