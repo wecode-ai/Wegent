@@ -244,8 +244,12 @@ export function createDesktopScenario(options) {
               .split('\n')
               .filter(line => line.includes(` thread_id=${before.threadId} `))
               .join('\n')
-            assert.ok(threadLog.includes('codex overloaded turn recovery'))
-            assertOverloadRetryTiming(threadLog)
+            // Explicit activation can win admission before the failed turn
+            // schedules its native retry. Only unattended continuation must
+            // prove the automatic backoff was used.
+            if (action === 'continue' || threadLog.includes('codex overloaded turn recovery')) {
+              assertOverloadRetryTiming(threadLog)
+            }
             assert.equal((await rpc('runtime.tasks.goal.get', { address })).goal.status, 'complete')
           }
           await rpc('runtime.tasks.goal.clear', { address })
