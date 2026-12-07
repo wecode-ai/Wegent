@@ -119,6 +119,14 @@ pub async fn handle_device_role_request(
 fn device_role_request_matches(user: i64, sender: [&str; 2], data: &Value) -> bool {
     let params = &data["params"];
     let intent = &params["intent"];
+    // The envelope scopes both task kinds. Primary task IDs also bind the
+    // owner in their intent, while specialist intents may rely on the envelope.
+    let intent_owner_matches = match intent.get("userId") {
+        Some(owner) => owner.as_i64() == Some(user),
+        None => intent["roleId"]
+            .as_str()
+            .is_some_and(|role| !role.is_empty() && role != "@primary"),
+    };
     let target = intent["targetDevice"].as_str().filter(|id| !id.is_empty());
     let source = intent["sourceRoute"].as_str().filter(|id| !id.is_empty());
     let (from, to) = match data["method"].as_str() {
@@ -132,7 +140,7 @@ fn device_role_request_matches(user: i64, sender: [&str; 2], data: &Value) -> bo
     };
     user > 0
         && params["userId"].as_i64() == Some(user)
-        && intent["userId"].as_i64() == Some(user)
+        && intent_owner_matches
         && from.is_some_and(|from| sender.contains(&from))
         && to.is_some_and(|to| !sender.contains(&to) && data["device_id"] == to)
 }
@@ -142,7 +150,7 @@ fn device_role_request_matches(user: i64, sender: [&str; 2], data: &Value) -> bo
 fn device_role_requests_are_bound_to_the_account_and_route_direction() {
     let mut request = json!({
         "method":"runtime.stand_in.role_task.start", "device_id":"cloud",
-        "params":{"userId":7,"intent":{"userId":7,"sourceRoute":"remote","targetDevice":"cloud"}}
+        "params":{"userId":7,"intent":{"roleId":"@primary","userId":7,"sourceRoute":"remote","targetDevice":"cloud"}}
     });
     assert!(device_role_request_matches(
         7,
@@ -164,6 +172,29 @@ fn device_role_requests_are_bound_to_the_account_and_route_direction() {
         ["cloud-live", "cloud"],
         &request
     ));
+    let intent = &mut request["params"]["intent"];
+    intent.as_object_mut().unwrap().remove("userId");
+    assert!(!device_role_request_matches(
+        7,
+        ["remote-live", "remote"],
+        &request
+    ));
+    request["params"]["intent"]["roleId"] = json!("specialist");
+    assert!(device_role_request_matches(
+        7,
+        ["remote-live", "remote"],
+        &request
+    ));
+    request["params"]["intent"]["userId"] = json!(8);
+    assert!(!device_role_request_matches(
+        7,
+        ["remote-live", "remote"],
+        &request
+    ));
+    request["params"]["intent"]
+        .as_object_mut()
+        .unwrap()
+        .remove("userId");
     request["method"] = json!("runtime.stand_in.role_task.verify");
     request["device_id"] = json!("remote");
     assert!(device_role_request_matches(
