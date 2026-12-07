@@ -4724,15 +4724,6 @@ fn codex_app_server_command(
     // Use the native Codex desktop HTTP identity. Authentication and the actual
     // runtime version remain owned by Codex; never synthesize browser cookies.
     command.env("CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "Codex");
-    #[cfg(target_os = "macos")]
-    if !launch_config.env.contains_key("MallocSpaceEfficient")
-        && env::var_os("MallocSpaceEfficient").is_none()
-    {
-        // Codex parses the merged model catalog and per-thread MCP overrides on
-        // each thread start; Apple's default libmalloc retains freed MALLOC_SMALL
-        // magazines across concurrent threads and inflates physical footprint.
-        command.env("MallocSpaceEfficient", "1");
-    }
     command.env(CODEX_HOME_ENV, codex_home);
     if launch_config.env.contains_key(CODEX_HOME_ENV) {
         command.env("CODEX_SQLITE_HOME", codex_home);

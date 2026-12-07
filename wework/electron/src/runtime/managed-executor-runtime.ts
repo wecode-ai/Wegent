@@ -253,13 +253,19 @@ export function requestExecutor<Result>(
 }
 
 export function prepareManagedExecutorEnvironment(
-  options: Pick<ManagedExecutorRuntimeOptions, 'environment' | 'dataDirectory'>
+  options: Pick<ManagedExecutorRuntimeOptions, 'environment' | 'dataDirectory'>,
+  platform: NodeJS.Platform = process.platform
 ): NodeJS.ProcessEnv {
   const executorHome = managedExecutorHome(options)
   const codexHome = options.environment.WEGENT_CODEX_HOME?.trim() || join(executorHome, 'codex')
   const nativeCodexHome = resolveNativeCodexHome(options.environment, codexHome)
   return {
     ...options.environment,
+    // macOS libmalloc retains freed small-magazine pages across concurrent Codex
+    // app-server threads; enable space-efficient allocation unless overridden.
+    ...(platform === 'darwin' && options.environment.MallocSpaceEfficient === undefined
+      ? { MallocSpaceEfficient: '1' }
+      : {}),
     CODEX_HOME: codexHome,
     WEGENT_CODEX_HOME: codexHome,
     WEGENT_NATIVE_CODEX_HOME: nativeCodexHome ?? undefined,
