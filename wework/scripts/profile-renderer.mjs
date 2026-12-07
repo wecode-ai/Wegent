@@ -56,6 +56,10 @@ import {
 import { measureBoundRefresh, seedIssueHistory } from './profile-renderer-bound-refresh.mjs'
 import { concurrentPercent, cpuPercent, cpuSnapshot } from './profile-renderer-cpu.mjs'
 import { createRendererPhaseTrace } from './renderer-idle-gc-trace.mjs'
+import {
+  createConcurrentMarkerClock,
+  summarizeConcurrentCpuTrace,
+} from './renderer-profile-concurrent-trace.mjs'
 import { createRendererAllocationSampling } from './renderer-allocation-sampling.mjs'
 import {
   executorHistoryHandle,
@@ -1013,6 +1017,7 @@ async function measureConcurrentTasks({
   finishConcurrent,
   streamMilestones,
   capturePendingExecutor,
+  concurrentTrace,
 }) {
   const origin = await control.command('getLocationOrigin', 'body')
   const rpc = (method, params, requestId) =>
@@ -1102,6 +1107,7 @@ async function measureConcurrentTasks({
   assert.ok([...concurrentResponses.values()].every(response => !response.destroyed))
   const foregroundBefore = await windowState()
   const foregroundStartMetrics = await readRendererMetrics?.()
+  await concurrentTrace?.start()
   await mark('concurrent-conversation-start')
   const foregroundSamples = [await sampleCpu()]
   startConcurrent.resolve()
@@ -1181,6 +1187,8 @@ async function measureConcurrentTasks({
   pendingSamples.push(await sampleCpu())
   await mark('concurrent-pending-end')
   const pendingEndMetrics = await readRendererMetrics?.()
+  await concurrentTrace?.stop()
+  await concurrentTrace?.cleanup()
   await pendingExecutorSample
   return {
     boundRefresh: { databaseIssueCount, refreshes },
@@ -1555,7 +1563,10 @@ export function createDesktopScenario({
       }
       const mark = phase =>
         (capture ||
-          (enforceBudgets && (phase.startsWith('idle-') || phase.startsWith('single-task-')))) &&
+          (enforceBudgets &&
+            (phase.startsWith('idle-') ||
+              phase.startsWith('single-task-') ||
+              phase.startsWith('concurrent-')))) &&
         evaluate(`{
           performance.mark(${JSON.stringify(`wework-profile:${phase}`)});
           globalThis[Symbol.for('wework:component-render-diagnostics')]?.phase(${JSON.stringify(phase)});
@@ -1702,6 +1713,20 @@ export function createDesktopScenario({
             rendererOrigin,
           })
         : undefined
+      const concurrentTrace =
+        enforceBudgets && !capture
+          ? createRendererPhaseTrace({
+              client,
+              command,
+              target,
+              pids,
+              formatTrace: formatRendererThreadTiming,
+              phase: 'concurrent',
+              rendererOrigin,
+            })
+          : undefined
+      const concurrentClock = concurrentTrace ? createConcurrentMarkerClock(mark) : undefined
+      const markConcurrent = concurrentClock?.mark ?? mark
       const allocationSampling =
         capture && threadTiming
           ? createRendererAllocationSampling(command, rendererOrigin)
@@ -1953,10 +1978,10 @@ export function createDesktopScenario({
           observeForegroundText: text => observeText(client, target, text, textTimeoutMs),
           mark: allocationSampling
             ? async phase => {
-                await mark(phase)
+                await markConcurrent(phase)
                 await allocationSampling.mark(phase)
               }
-            : mark,
+            : markConcurrent,
           windowState,
           readRendererMetrics,
           sampleCpu,
@@ -1966,6 +1991,7 @@ export function createDesktopScenario({
           finishConcurrent,
           streamMilestones,
           capturePendingExecutor,
+          concurrentTrace,
         })
         concurrentCpuEvidence = concurrentCpuSamples
         await sampleHeap('ten-tasks')
@@ -2046,6 +2072,14 @@ export function createDesktopScenario({
           concurrentCpuPercent,
           executorConcurrentCpuPercent,
           concurrentCpuSamples,
+          concurrentTrace: concurrentTrace?.result,
+          concurrentCpuWindows: concurrentTrace
+            ? summarizeConcurrentCpuTrace(
+                concurrentTrace.result,
+                concurrentClock.bounds,
+                concurrentCpuSamples
+              )
+            : undefined,
           foregroundRendererMetrics,
           pendingRendererMetrics,
           turnUpdates,
@@ -2094,6 +2128,8 @@ export function createDesktopScenario({
           await idleGcTrace?.cleanup()
           await singleTaskTrace?.stop()
           await singleTaskTrace?.cleanup()
+          await concurrentTrace?.stop()
+          await concurrentTrace?.cleanup()
           await allocationSampling?.cleanup()
           if (performanceMetricsEnabled) {
             try {

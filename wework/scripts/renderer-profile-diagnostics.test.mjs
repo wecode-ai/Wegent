@@ -13,6 +13,99 @@ import {
   summarizeIdleIpcMethods,
   summarizeRendererPhaseTrace,
 } from './renderer-profile-diagnostics.mjs'
+import {
+  createConcurrentMarkerClock,
+  summarizeConcurrentCpuTrace,
+} from './renderer-profile-concurrent-trace.mjs'
+
+test('bounds existing concurrent marker calls and isolates a diagnostic marker failure', async () => {
+  const calls = []
+  let now = 10
+  const clock = createConcurrentMarkerClock(
+    async phase => {
+      calls.push(phase)
+      now += 2
+      if (phase === 'concurrent-pending-end') throw new Error('private-canary')
+      return true
+    },
+    () => now
+  )
+  await expect(clock.mark('concurrent-conversation-start')).resolves.toBe(true)
+  expect(clock.bounds['concurrent-conversation-start']).toEqual({ beforeMs: 10, afterMs: 12 })
+  await expect(clock.mark('concurrent-pending-end')).resolves.toBe(false)
+  expect(clock.bounds['concurrent-pending-end']).toEqual({
+    unavailable: true,
+    reason: 'marker-request-failed',
+  })
+  expect(calls).toEqual(['concurrent-conversation-start', 'concurrent-pending-end'])
+  expect(JSON.stringify(clock.bounds)).not.toContain('private-canary')
+})
+
+test('aligns the exact concurrent peak samples and excludes uncertain boundary CPU without prorating', () => {
+  const bounds = Object.fromEntries(
+    [
+      ['concurrent-conversation-start', 0],
+      ['concurrent-conversation-end', 20_004],
+      ['concurrent-pending-start', 21_000],
+      ['concurrent-pending-end', 41_004],
+    ].map(([phase, beforeMs]) => [phase, { beforeMs, afterMs: beforeMs + 2 }])
+  )
+  const thread = { pid: 10, tid: 2, ph: 'X' }
+  const event = (name, ts, dur, tts, tdur) => ({ ...thread, name, ts, dur, tts, tdur })
+  const formatted = {
+    concurrentConversationWindowUs: { start: 101_000, end: 20_105_000 },
+    concurrentPendingWindowUs: { start: 21_101_000, end: 41_105_000 },
+    traceEvents: [
+      ...Object.entries(bounds).map(([phase, bound]) => ({
+        ...thread,
+        ph: 'I',
+        name: `wework-profile:${phase}`,
+        ts: (bound.beforeMs + 1) * 1000 + 100_000,
+      })),
+      event('RunTask', 11_000_000, 4_000, 200, 300),
+      event('RunMicrotasks', 11_001_000, 2_000, 250, 100),
+      event('RunTask', 32_000_000, 5_000, 1_000, 700),
+      event('MinorGC', 32_001_000, 1_000, 1_100, 100),
+      event('RunTask', 31_102_100, 500, 10_000, 400),
+      event('RunTask', 41_101_500, 1_000, 20_000, 800),
+      event('RunTask', 33_000_000, 1_000),
+    ],
+  }
+  const trace = { ...summarizeRendererPhaseTrace(formatted, 'concurrent'), complete: true }
+  const samples = {
+    foreground: [3, 10_003, 20_003].map((time, index) => ({ time, seconds: [0, 1, 3][index] })),
+    pending: [21_003, 31_003, 41_003].map((time, index) => ({ time, seconds: [3, 4, 7][index] })),
+  }
+  const result = summarizeConcurrentCpuTrace(trace, bounds, samples)
+  expect(result.alignment.offsetUs).toEqual({ lower: 99_000, upper: 101_000, uncertainty: 2_000 })
+  expect(result.peaks.pending.before).toBe(samples.pending[1])
+  expect(result.peaks.pending.after).toBe(samples.pending[2])
+  expect(result.peaks.pending.percent).toBe(30)
+  expect(result.peaks.pending.certainTraceWindowUs).toEqual({ start: 31_104_000, end: 41_102_000 })
+  expect(result.peaks.pending.possibleTraceWindowUs).toEqual({ start: 31_102_000, end: 41_104_000 })
+  expect(result.peaks.pending.threadCpu.threads[0]).toMatchObject({
+    observedCpuUnionUs: 700,
+    gcCpuUnionUs: 100,
+    boundaryEvents: 2,
+    missingThreadClocks: 1,
+  })
+  expect(result.peaks.foreground.threadCpu.threads[0].observedCpuUnionUs).toBe(300)
+  expect(trace.phases['concurrent-pending'].threadCpu.threads[0].observedCpuUnionUs).toBe(1_900)
+  expect(JSON.stringify(result)).not.toMatch(/traceEvents|args|headers|private-canary/)
+  const incompatible = structuredClone(bounds)
+  incompatible['concurrent-pending-end'].beforeMs += 10
+  incompatible['concurrent-pending-end'].afterMs += 10
+  const unavailable = summarizeConcurrentCpuTrace(trace, incompatible, samples)
+  expect(unavailable.alignment).toMatchObject({
+    unavailable: true,
+    reason: 'incompatible-clock-bounds',
+  })
+  expect(unavailable.selectedPeaks.pending.before).toBe(samples.pending[1])
+  expect(summarizeConcurrentCpuTrace({ unavailable: true }, bounds, samples)).toMatchObject({
+    unavailable: true,
+    reason: 'native-trace-unavailable',
+  })
+})
 
 test('animation snapshots are self-contained, bounded and never inspect animation or style values', () => {
   let calls = 0

@@ -7,7 +7,12 @@ import {
   installTurnUpdateProbe,
   readTurnDeliveryTimings,
 } from './profile-renderer.mjs'
-import { concurrentPercent, parseCpuCounters, peakTenSecondCpu } from './profile-renderer-cpu.mjs'
+import {
+  concurrentPercent,
+  parseCpuCounters,
+  peakTenSecondCpu,
+  peakTenSecondCpuWindow,
+} from './profile-renderer-cpu.mjs'
 import { createRendererPhaseTrace } from './renderer-idle-gc-trace.mjs'
 import { sanitizeRendererAllocations } from './renderer-allocation-sampling.mjs'
 
@@ -215,7 +220,7 @@ test('requires a real native foreground window even when the renderer reports fo
 })
 
 test.each(
-  ['idle', 'single-task'].flatMap(phase =>
+  ['idle', 'single-task', 'concurrent'].flatMap(phase =>
     ['start', 'finish', 'finish-response', 'export', 'events', 'byte-limit'].map(failure => [
       phase,
       failure,
@@ -237,6 +242,8 @@ test.each(
           phase === 'single-task'
         )
         expect(categories.some(category => category.includes('stack'))).toBe(false)
+        if (phase !== 'single-task')
+          expect(categories).toEqual(['toplevel', 'v8', 'blink.user_timing'])
         expect(params.traceConfig.recordMode).toBe('recordContinuously')
         expect(params.traceConfig.traceBufferSizeInKb).toBe(8192)
         if (recording) throw new Error('A native recording is still active')
@@ -268,9 +275,29 @@ test.each(
           data: JSON.stringify({
             traceEvents: [
               { pid: 10, tid: 2, ph: 'M', name: 'thread_name', args: { name: 'CrRendererMain' } },
-              { pid: 10, tid: 2, ph: 'I', name: `wework-profile:${phase}-start`, ts: 1 },
-              { pid: 10, tid: 2, ph: 'X', name: 'RunTask', ts: 2, dur: 2, tdur: 1, tts: 1 },
-              { pid: 10, tid: 2, ph: 'I', name: `wework-profile:${phase}-end`, ts: 5 },
+              ...(phase === 'concurrent'
+                ? ['concurrent-conversation', 'concurrent-pending']
+                : [phase]
+              ).flatMap((name, index) => [
+                {
+                  pid: 10,
+                  tid: 2,
+                  ph: 'I',
+                  name: `wework-profile:${name}-start`,
+                  ts: 1 + index * 6,
+                },
+                {
+                  pid: 10,
+                  tid: 2,
+                  ph: 'X',
+                  name: 'RunTask',
+                  ts: 2 + index * 6,
+                  dur: 2,
+                  tdur: 1,
+                  tts: 1,
+                },
+                { pid: 10, tid: 2, ph: 'I', name: `wework-profile:${name}-end`, ts: 5 + index * 6 },
+              ]),
             ],
           }),
           eof: true,
@@ -327,6 +354,16 @@ test.each(
     expect(closed).toBe(2)
     expect(traces.result.unavailable).toBeUndefined()
     expect(traces.result.complete).toBe(true)
+    if (phase === 'concurrent') {
+      expect(Object.keys(traces.result.phases)).toEqual([
+        'concurrent-conversation',
+        'concurrent-pending',
+      ])
+      expect(
+        traces.result.phases['concurrent-pending'].threadCpu.threads[0].observedCpuUnionUs
+      ).toBe(1)
+      expect(traces.result.traceEvents).toHaveLength(7)
+    }
   }
 )
 
@@ -702,17 +739,40 @@ test('measures executor concurrency against the same windows as the renderer', (
     pendingPeakTenSecondCpu: 0,
   })
   expect(concurrentPercent(samples).foregroundPeakTenSecondCpu).toBe(10)
+  expect(peakTenSecondCpuWindow(foreground, 'executorSeconds')).toEqual({
+    percent: 20,
+    before: foreground[1],
+    after: foreground[2],
+  })
 })
 
 test('uses full ten-second windows to measure the concurrent CPU peak', () => {
-  expect(
-    peakTenSecondCpu([
-      { time: 0, seconds: 10 },
-      { time: 5_000, seconds: 12.5 },
-      { time: 10_000, seconds: 13 },
-      { time: 15_000, seconds: 17.5 },
-    ])
-  ).toBe(50)
+  const samples = [
+    { time: 0, seconds: 10 },
+    { time: 5_000, seconds: 12.5 },
+    { time: 10_000, seconds: 13 },
+    { time: 15_000, seconds: 17.5 },
+  ]
+  expect(peakTenSecondCpu(samples)).toBe(50)
+  expect(peakTenSecondCpuWindow(samples)).toEqual({
+    percent: 50,
+    before: samples[1],
+    after: samples[3],
+  })
+  const tied = [0, 10_000, 20_000].map((time, seconds) => ({ time, seconds }))
+  expect(peakTenSecondCpuWindow(tied)).toEqual({ percent: 10, before: tied[0], after: tied[1] })
+  const zero = [
+    { time: 0, seconds: 2 },
+    { time: 10_000, seconds: 2 },
+  ]
+  expect(peakTenSecondCpuWindow(zero)).toEqual({ percent: 0, before: zero[0], after: zero[1] })
+  const invalid = [...tied.slice(0, 2), { time: NaN, seconds: 2 }]
+  expect(peakTenSecondCpu(invalid)).toBeNaN()
+  expect(peakTenSecondCpuWindow(invalid)).toEqual({
+    percent: NaN,
+    unavailable: true,
+    reason: 'non-finite-peak',
+  })
   expect(() => peakTenSecondCpu([{ time: 0, seconds: 10 }])).toThrow('ten-second CPU window')
 })
 

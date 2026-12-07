@@ -64,6 +64,12 @@ export const rendererTaskEventNames = new Set([
   'ThreadControllerImpl::RunTask',
   'ThreadPool_RunTask',
 ])
+export const rendererPhaseWindowKeys = Object.freeze({
+  idle: 'idleWindowUs',
+  'single-task': 'singleTaskWindowUs',
+  'concurrent-conversation': 'concurrentConversationWindowUs',
+  'concurrent-pending': 'concurrentPendingWindowUs',
+})
 
 function intervalUnion(intervals) {
   intervals.sort((left, right) => left[0] - right[0])
@@ -76,12 +82,17 @@ function intervalUnion(intervals) {
   return total
 }
 
-function threadCpuLowerBounds(events, window) {
+export function threadCpuLowerBounds(events, window, possibleWindow = window) {
   if (!Number.isFinite(window?.start) || !Number.isFinite(window?.end))
     return { threads: [], omittedThreads: 0 }
   const threads = new Map()
   for (const event of events) {
-    if (event.ph !== 'X' || event.ts + event.dur < window.start || event.ts > window.end) continue
+    if (
+      event.ph !== 'X' ||
+      event.ts + event.dur < possibleWindow.start ||
+      event.ts > possibleWindow.end
+    )
+      continue
     const key = `${event.pid}:${event.tid}`
     let thread = threads.get(key)
     if (!thread) {
@@ -159,7 +170,14 @@ export function summarizeRendererPhaseTrace(formatted, phase) {
       }),
     }
   })
-  const window = phase === 'idle' ? formatted.idleWindowUs : formatted.singleTaskWindowUs
+  const phases = Object.fromEntries(
+    (phase === 'concurrent' ? ['concurrent-conversation', 'concurrent-pending'] : [phase]).map(
+      name => {
+        const window = formatted[rendererPhaseWindowKeys[name]]
+        return [name, { window, threadCpu: threadCpuLowerBounds(events, window) }]
+      }
+    )
+  )
   const retained = timingEvents.slice(-maximumPhaseEvents)
   return {
     ...formatted,
@@ -171,7 +189,7 @@ export function summarizeRendererPhaseTrace(formatted, phase) {
       policy:
         'Latest timing events include instant timers. Thread metadata and fixed phase markers each retain 128 entries separately; discardedMetadata counts their combined loss. Window and turn summaries use all sanitized events.',
     },
-    threadCpu: threadCpuLowerBounds(events, window),
+    ...(phase === 'concurrent' ? { phases } : { threadCpu: phases[phase].threadCpu }),
     turnTasks,
     cpuAccounting:
       'Per-thread CPU intervals are unioned within the reported marker window, which differs from process CPU sample boundaries. Clock spans and unions are lower bounds, not exclusive categories; missing clocks and boundary events are excluded.',
