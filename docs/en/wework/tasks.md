@@ -28,6 +28,10 @@ When a red error notice appears above the task composer, select **Dismiss notice
 | Voice                            | Microphone → record → stop and transcribe → review → send                        | First prepare a model and OS microphone access                                                                             |
 | Queue, guide and pause           | Use the running-task send actions; pause to interrupt the current reply          | Message queues, execution queues and persistent goals are separate                                                         |
 
+### Edit the last message in a local Claude Code conversation
+
+After Claude Code finishes replying in a local personal conversation, look for **Edit** beside your last message. Edit and resubmit it. When the new reply succeeds, the conversation shows the revised message and reply and keeps the earlier turns. If the edit fails, the original message and reply stay visible. Use the action in the error message to reopen the editor and retry.
+
 <a id="sequential-messages"></a>
 
 ### Send messages in order
