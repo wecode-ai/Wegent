@@ -17,7 +17,7 @@ import {
 } from 'react'
 import { WorkbenchScrollbar } from './WorkbenchScrollbar'
 
-const SHORTCUT_TASK_SELECTOR = '[data-sidebar-shortcut-task]:not([inert] *, [aria-hidden="true"] *)'
+const SHORTCUT_TASK_ATTRIBUTE = 'data-sidebar-shortcut-task'
 const SHORTCUT_NUMBERED_ATTRIBUTE = 'data-sidebar-shortcut-numbered'
 const MAX_SHORTCUT_TASKS = 9
 
@@ -28,14 +28,33 @@ function clearNumberedShortcutTasks(previous: HTMLElement[]): HTMLElement[] {
   return []
 }
 
+function collectNumberedShortcutTasks(viewport: HTMLDivElement): HTMLElement[] {
+  if (viewport.closest('[inert], [aria-hidden="true"]')) return []
+  const walker = viewport.ownerDocument.createTreeWalker(viewport, NodeFilter.SHOW_ELEMENT, {
+    acceptNode(node) {
+      const element = node as Element
+      if (element.hasAttribute('inert') || element.getAttribute('aria-hidden') === 'true') {
+        return NodeFilter.FILTER_REJECT
+      }
+      return element.hasAttribute(SHORTCUT_TASK_ATTRIBUTE)
+        ? NodeFilter.FILTER_ACCEPT
+        : NodeFilter.FILTER_SKIP
+    },
+  })
+  const next: HTMLElement[] = []
+  while (next.length < MAX_SHORTCUT_TASKS) {
+    const node = walker.nextNode()
+    if (!node) break
+    next.push(node as HTMLElement)
+  }
+  return next
+}
+
 function syncNumberedShortcutTasks(
   viewport: HTMLDivElement,
   previous: HTMLElement[]
 ): HTMLElement[] {
-  const next = Array.from(viewport.querySelectorAll<HTMLElement>(SHORTCUT_TASK_SELECTOR)).slice(
-    0,
-    MAX_SHORTCUT_TASKS
-  )
+  const next = collectNumberedShortcutTasks(viewport)
   const nextSet = new Set(next)
   for (const task of previous) {
     if (!nextSet.has(task)) task.removeAttribute(SHORTCUT_NUMBERED_ATTRIBUTE)
@@ -100,8 +119,14 @@ export function SidebarWorklistsScroll({
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['data-sidebar-shortcut-task', 'inert', 'aria-hidden'],
+        attributeFilter: [SHORTCUT_TASK_ATTRIBUTE, 'inert', 'aria-hidden'],
       })
+      for (let ancestor = viewport.parentElement; ancestor; ancestor = ancestor.parentElement) {
+        observer.observe(ancestor, {
+          attributes: true,
+          attributeFilter: ['inert', 'aria-hidden'],
+        })
+      }
       observerRef.current = observer
     }
     setShowNumbers(true)

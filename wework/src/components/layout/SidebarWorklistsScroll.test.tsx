@@ -132,3 +132,53 @@ test('marks only the first nine visible tasks and clears markers on release and 
   expect(viewport).not.toHaveAttribute('data-show-task-numbers')
   expect(screen.getByTestId('task-2')).not.toHaveAttribute('data-sidebar-shortcut-numbered')
 })
+
+test('refreshes numbered markers when a collapsed sidebar ancestor becomes visible while modifier is held', async () => {
+  const viewportRef = createRef<HTMLDivElement | null>()
+  const taskIds = Array.from({ length: 11 }, (_, index) => String(index + 1))
+  const modifier = primaryModifier()
+
+  function Frame({ hidden }: { hidden: boolean }) {
+    return (
+      <aside data-testid="sidebar-frame" aria-hidden={hidden} inert={hidden}>
+        <SidebarWorklistsScroll
+          viewportRef={viewportRef}
+          scrolled={false}
+          locked={false}
+          onScroll={vi.fn()}
+        >
+          {taskIds.map(id => (
+            <button
+              key={id}
+              type="button"
+              data-sidebar-shortcut-task="true"
+              data-testid={`revealed-task-${id}`}
+            >
+              Task {id}
+            </button>
+          ))}
+        </SidebarWorklistsScroll>
+      </aside>
+    )
+  }
+
+  const { rerender } = render(<Frame hidden />)
+
+  fireEvent.keyDown(window, { key: getPlatform() === 'mac' ? 'Meta' : 'Control', ...modifier })
+  expect(screen.getByTestId('revealed-task-1')).not.toHaveAttribute(
+    'data-sidebar-shortcut-numbered'
+  )
+
+  rerender(<Frame hidden={false} />)
+
+  await waitFor(() => {
+    expect(screen.getByTestId('revealed-task-1')).toHaveAttribute('data-sidebar-shortcut-numbered')
+  })
+  expect(screen.getByTestId('revealed-task-9')).toHaveAttribute('data-sidebar-shortcut-numbered')
+  expect(screen.getByTestId('revealed-task-10')).not.toHaveAttribute(
+    'data-sidebar-shortcut-numbered'
+  )
+  expect(screen.getByTestId('revealed-task-11')).not.toHaveAttribute(
+    'data-sidebar-shortcut-numbered'
+  )
+})
