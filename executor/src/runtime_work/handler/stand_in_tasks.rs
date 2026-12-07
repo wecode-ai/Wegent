@@ -999,8 +999,6 @@ fn project_stand_in_device(device: &Value, current_device_id: &str) -> Option<Va
         return None;
     }
     let device_type = device["device_type"].as_str().unwrap_or("local");
-    let remote_access = device["runtime_features"]["remoteTaskAccess"]["version"] == 1
-        && device["runtime_features"]["remoteTaskAccess"]["enabled"] == true;
     let execution_target = device["execution_target_id"]
         .as_str()
         .map(str::trim)
@@ -1013,12 +1011,13 @@ fn project_stand_in_device(device: &Value, current_device_id: &str) -> Option<Va
     .into_iter()
     .flatten()
     .any(|id| id == current_device_id);
+    // Remote App registrations only allow read/session Stand-in RPCs under
+    // runtime_rpc_policy (never runtime.stand_in.personal.save), so only the
+    // current Executor and cloud/remote Executors can accept Stand-in migrations.
     let device_id = if is_current {
         current_device_id
     } else if matches!(device_type, "cloud" | "remote") {
         device["device_id"].as_str()?.trim()
-    } else if device_type == "app" && remote_access {
-        execution_target?
     } else {
         return None;
     };
@@ -1655,14 +1654,50 @@ mod operation_tests {
                     async move {
                         hits.fetch_add(1, Ordering::SeqCst);
                         axum::Json(json!({
-                            "items": [{
-                                "device_id": "cloud-secret",
-                                "name": "New Account Cloud",
-                                "device_type": "cloud",
-                                "status": "online",
-                                "bind_shell": "claudecode",
-                                "is_default": false,
-                            }]
+                            "items": [
+                                {
+                                    "device_id": "cloud-secret",
+                                    "name": "New Account Cloud",
+                                    "device_type": "cloud",
+                                    "status": "online",
+                                    "bind_shell": "claudecode",
+                                    "is_default": false,
+                                },
+                                {
+                                    "device_id": "remote-box",
+                                    "name": "Remote Server",
+                                    "device_type": "remote",
+                                    "status": "online",
+                                    "bind_shell": "claudecode",
+                                    "is_default": false,
+                                },
+                                {
+                                    "device_id": "app-mac-record",
+                                    "app_device_id": "mac",
+                                    "execution_target_id": "mac",
+                                    "name": "Current Mac App",
+                                    "device_type": "app",
+                                    "status": "online",
+                                    "bind_shell": "claudecode",
+                                    "is_default": true,
+                                    "runtime_features": {
+                                        "remoteTaskAccess": { "version": 1, "enabled": true }
+                                    },
+                                },
+                                {
+                                    "device_id": "app-peer-record",
+                                    "app_device_id": "peer-laptop",
+                                    "execution_target_id": "remote-app-target",
+                                    "name": "Peer Laptop App",
+                                    "device_type": "app",
+                                    "status": "online",
+                                    "bind_shell": "claudecode",
+                                    "is_default": false,
+                                    "runtime_features": {
+                                        "remoteTaskAccess": { "version": 1, "enabled": true }
+                                    },
+                                }
+                            ]
                         }))
                     }
                 }),
@@ -1751,11 +1786,17 @@ mod operation_tests {
             .await
             .unwrap();
         assert_eq!(device_hits.load(Ordering::SeqCst), 1);
-        assert!(listed["items"]
-            .as_array()
-            .unwrap()
+        let items = listed["items"].as_array().unwrap();
+        assert!(items.iter().any(|item| item["deviceId"] == "cloud-secret"));
+        assert!(items.iter().any(|item| item["deviceId"] == "remote-box"));
+        assert!(items
             .iter()
-            .any(|item| item["deviceId"] == "cloud-secret"));
+            .any(|item| item["deviceId"] == "mac" && item["isCurrent"] == true));
+        assert!(
+            !items.iter().any(|item| item["deviceId"] == "remote-app-target"
+                || item["deviceId"] == "app-peer-record"),
+            "remote App registrations cannot accept runtime.stand_in.personal.save and must not be listed as migration targets"
+        );
 
         server.abort();
     }

@@ -73,9 +73,23 @@ function findCrossDeviceRoles(
   return moved
 }
 
-function assertDeviceOnline(devices: readonly DeviceInfo[] | undefined, deviceId: string) {
-  if (devices && findWorkbenchDevice([...devices], deviceId)?.status === 'offline') {
+function assertTransferDeviceAvailable(
+  devices: readonly DeviceInfo[] | undefined,
+  deviceId: string
+) {
+  if (!devices) return
+  const target = findWorkbenchDevice([...devices], deviceId)
+  if (!target) return
+  if (target.status === 'offline') {
     throw Object.assign(new Error('Device offline'), { code: 'device_offline' })
+  }
+  // Remote App registrations only allow read/session Stand-in RPCs under
+  // runtime_rpc_policy and cannot persist cross-device Stand-in transfers.
+  if (target.device_type === 'app') {
+    throw Object.assign(
+      new Error('Remote desktop apps cannot persist cross-device Stand-in transfers'),
+      { code: 'remote_control_disabled' }
+    )
   }
 }
 
@@ -94,6 +108,7 @@ async function resolveMoveOrigin(
 
   if (localPrevious && !sameDevice(localPrevious.executionDeviceId, deviceId, devices)) {
     const remoteDevice = localPrevious.executionDeviceId
+    assertTransferDeviceAvailable(devices, remoteDevice)
     if (
       plan.previous &&
       !sameDevice(remoteDevice, plan.previous.executionDeviceId, devices) &&
@@ -199,10 +214,10 @@ async function preflightCrossDeviceTransfers(
   recovery?: ActiveTransferRecovery
 ): Promise<void> {
   for (const plan of pendingRoles) {
-    assertDeviceOnline(devices, plan.proposed.executionDeviceId)
+    assertTransferDeviceAvailable(devices, plan.proposed.executionDeviceId)
   }
   if (targetPrimaryDeviceId && !primaryBound) {
-    assertDeviceOnline(devices, targetPrimaryDeviceId)
+    assertTransferDeviceAvailable(devices, targetPrimaryDeviceId)
     if (!onBindPrimaryDevice) {
       throw Object.assign(new Error('Primary execution device switching is unavailable'), {
         code: 'stand_in_unavailable',
@@ -737,10 +752,10 @@ export async function resolveStandInProposal({
   )
   if (hasInitialInFlight) {
     for (const plan of initialPendingRoles) {
-      assertDeviceOnline(devices, plan.proposed.executionDeviceId)
+      assertTransferDeviceAvailable(devices, plan.proposed.executionDeviceId)
     }
     if (targetPrimaryDeviceId && !initialRecovery?.primaryBound) {
-      assertDeviceOnline(devices, targetPrimaryDeviceId)
+      assertTransferDeviceAvailable(devices, targetPrimaryDeviceId)
       if (!onBindPrimaryDevice) {
         throw Object.assign(new Error('Primary execution device switching is unavailable'), {
           code: 'stand_in_unavailable',

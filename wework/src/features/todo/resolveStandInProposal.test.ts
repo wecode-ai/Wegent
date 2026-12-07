@@ -2710,4 +2710,75 @@ describe('resolveStandInProposal cross-device transfers', () => {
     ).toBe(true)
     expect(harness.getPendingProposal()).toBeNull()
   })
+
+  it('rejects remote App registrations in preflight before claiming or saving anything', async () => {
+    const harness = createMultiDeviceHarness()
+    const rawMac = harness.profiles.get('mac')!
+    const devicesWithRemoteApp: DeviceInfo[] = [
+      ...harness.devices,
+      {
+        id: 99,
+        device_id: 'remote-app-target',
+        name: 'Peer Laptop App',
+        device_type: 'app',
+        status: 'online',
+        bind_shell: 'claudecode',
+        execution_target_id: 'remote-app-target',
+        runtime_features: { remoteTaskAccess: { version: 1, enabled: true } },
+      } as DeviceInfo,
+    ]
+    const roleProposal: StandInProposal = {
+      id: 'prop-remote-app-role',
+      roleId: 'knowledge',
+      summary: '迁移到远端桌面 App',
+      status: 'pending',
+      baseSettings: structuredClone(rawMac),
+      settings: {
+        ...rawMac,
+        roles: rawMac.roles.map(row =>
+          row.id === 'knowledge' ? { ...row, executionDeviceId: 'remote-app-target' } : row
+        ),
+      },
+    }
+    harness.setPendingProposal(roleProposal)
+
+    await expect(
+      resolveStandInProposal({
+        api: harness.api,
+        userId: 7,
+        deviceId: 'mac',
+        proposal: roleProposal,
+        accept: true,
+        devices: devicesWithRemoteApp,
+      })
+    ).rejects.toMatchObject({ code: 'remote_control_disabled' })
+
+    const primaryProposal: StandInProposal = {
+      id: 'prop-remote-app-primary',
+      roleId: null,
+      summary: '切换主设备到远端桌面 App',
+      status: 'pending',
+      baseSettings: structuredClone(rawMac),
+      settings: structuredClone(rawMac),
+      targetPrimaryDeviceId: 'remote-app-target',
+    }
+    harness.setPendingProposal(primaryProposal)
+    const onBindPrimaryDevice = vi.fn(async () => {})
+
+    await expect(
+      resolveStandInProposal({
+        api: harness.api,
+        userId: 7,
+        deviceId: 'mac',
+        proposal: primaryProposal,
+        accept: true,
+        devices: devicesWithRemoteApp,
+        onBindPrimaryDevice,
+      })
+    ).rejects.toMatchObject({ code: 'remote_control_disabled' })
+
+    expect(harness.rawSave).not.toHaveBeenCalled()
+    expect(harness.proposalTransfer).not.toHaveBeenCalled()
+    expect(onBindPrimaryDevice).not.toHaveBeenCalled()
+  })
 })
