@@ -21,6 +21,7 @@ const PREVIEW_LIMIT = 2
 
 function ExecutionListSection({
   title,
+  sectionId,
   count,
   testId,
   listTestId,
@@ -31,6 +32,7 @@ function ExecutionListSection({
   children,
 }: {
   title: string
+  sectionId?: string
   count: number
   testId: string
   listTestId: string
@@ -48,7 +50,13 @@ function ExecutionListSection({
   if (count === 0 && !actions) return null
 
   return (
-    <section className="task-detail-workspace-section" data-testid={testId}>
+    <section
+      id={sectionId}
+      tabIndex={sectionId ? -1 : undefined}
+      aria-labelledby={`${id}-title`}
+      className="task-detail-workspace-section"
+      data-testid={testId}
+    >
       <div className="task-detail-workspace-section-head">
         <h3 id={`${id}-title`} className="task-detail-workspace-section-title">
           {title}
@@ -101,6 +109,7 @@ type LinkedEntry =
 
 export function IssueLinkedTasks({
   tasks,
+  sectionId,
   childItems,
   statusOptions,
   statusDotClasses,
@@ -117,6 +126,7 @@ export function IssueLinkedTasks({
   translate,
 }: {
   tasks: SharedIssueDetailTaskBinding[]
+  sectionId?: string
   childItems: CollaborationIssue[]
   statusOptions: CollaborationStatus[]
   statusDotClasses: Readonly<Record<string, string>>
@@ -152,6 +162,7 @@ export function IssueLinkedTasks({
           ? translate('todo.current_running_task')
           : translate('todo.linked_tasks', '关联任务')
       }
+      sectionId={sectionId}
       count={entries.length}
       testId="cloud-todo-tasks"
       listTestId="cloud-todo-task-list"
@@ -270,12 +281,14 @@ export function IssueLinkedTasks({
 
 export function IssueDeliveries({
   deliveries,
+  sectionId,
   getDelivery,
   memberName,
   onOpen,
   translate,
 }: {
   deliveries: SharedIssueDetailDelivery[]
+  sectionId?: string
   getDelivery(id: string): Promise<SharedIssueDetailDeliveryDetail>
   memberName(id: number): string | null
   onOpen(id: string): void
@@ -284,6 +297,7 @@ export function IssueDeliveries({
   return (
     <ExecutionListSection
       title={translate('todo.deliveries', '交付')}
+      sectionId={sectionId}
       count={deliveries.length}
       testId="todo-detail-deliveries"
       listTestId="todo-detail-delivery-list"

@@ -35,7 +35,7 @@ export function IssueDetailAddMenu({
               aria-label={label}
               data-testid="issue-add-content"
               showTooltip={false}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border px-2 text-text-secondary hover:bg-muted ${controlActionDensity.compact}`}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-text-primary transition-colors hover:bg-muted data-[popup-open]:bg-muted ${controlActionDensity.compact}`}
             />
           }
         >

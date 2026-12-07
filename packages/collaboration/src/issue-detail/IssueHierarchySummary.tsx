@@ -7,12 +7,14 @@ import type { CollaborationIssue } from '../types'
 
 export function IssueHierarchySummary({
   item,
+  sectionId,
   allItems,
   onOpen,
   onAddChild,
   translate: t,
 }: {
   item: CollaborationIssue
+  sectionId?: string
   allItems: readonly CollaborationIssue[]
   onOpen(item: CollaborationIssue): void
   onAddChild?: () => void
@@ -32,7 +34,13 @@ export function IssueHierarchySummary({
   })
   if (!parent && children.length === 0) return null
   return (
-    <section data-testid="issue-hierarchy-summary" className="mb-4 mt-6 space-y-2">
+    <section
+      id={sectionId}
+      tabIndex={sectionId ? -1 : undefined}
+      data-testid="issue-hierarchy-summary"
+      className="mb-4 mt-6 space-y-2"
+      aria-label={children.length ? t('todo.parent_board_children') : undefined}
+    >
       {parent ? (
         <ControlButton
           variant="unstyled"

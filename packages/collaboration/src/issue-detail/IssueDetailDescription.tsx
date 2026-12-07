@@ -1,5 +1,5 @@
 import { useContext } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, Pencil } from 'lucide-react'
 import { Button as ControlButton } from '../markdown/Button'
 import { Textarea as ControlTextarea } from '../controls/Textarea'
 import { IssueDescriptionLoadContext, IssueDescriptionLoadNotice } from './IssueDescriptionLoad'
@@ -68,6 +68,7 @@ export function IssueDetailDescription({ model }: { model: IssueDetailViewModel 
               data-testid="issue-description-edit"
               onClick={() => beginContentEditing('description')}
             >
+              <Pencil aria-hidden="true" size={14} />
               {t('todo.edit_description', '编辑描述')}
             </ControlButton>
           ) : null}
@@ -86,6 +87,8 @@ export function IssueDetailDescription({ model }: { model: IssueDetailViewModel 
             if (event.target instanceof Element && event.target.closest('button, a')) {
               return
             }
+            const selection = event.currentTarget.ownerDocument.getSelection()
+            if (selection && !selection.isCollapsed) return
             beginContentEditing('description')
           }}
           className={cn(

@@ -16,6 +16,7 @@ import {
   History,
   ListTodo,
   Plus,
+  Signal,
   UserPlus,
   UsersRound,
 } from 'lucide-react'
@@ -326,12 +327,23 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     item !== null &&
     (workspacePanel || editProps?.project !== undefined || item.invited_only === true)
 
-  // Property controls, shared by the single-column chip row and the
-  // two-column Xiaohongshu-style rail cells. The overlay select/input keeps
-  // every cell editable in place regardless of where it is rendered.
   const destinationStatus = createProps?.draftForm?.destinationStatus
   const propertyTestIds = createProps?.draftForm?.propertyTestIds
   const selectedStatus = destinationStatus?.value ?? status
+  const statusValue = (
+    <>
+      <span
+        className={cn(
+          'h-2 w-2 shrink-0 rounded-full',
+          columnDotClasses[selectedStatus] ?? 'bg-zinc-400'
+        )}
+      />
+      <span className="min-w-0 truncate">
+        {destinationStatus?.options.find(option => option.id === selectedStatus)?.name ??
+          statusLabel}
+      </span>
+    </>
+  )
   const statusSelect = (
     <IssueDetailStatusSelect
       testId={
@@ -342,7 +354,14 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       value={selectedStatus}
       onChange={destinationStatus?.onChange ?? setStatus}
       disabled={!editable}
-      className={overlayControlClass}
+      appearance={workspacePanel ? 'property' : undefined}
+      density={workspacePanel ? 'compact' : undefined}
+      className={workspacePanel ? 'task-detail-property-chip' : overlayControlClass}
+      triggerContent={
+        workspacePanel ? (
+          <span className="inline-flex min-w-0 items-center gap-1.5">{statusValue}</span>
+        ) : undefined
+      }
       statuses={destinationStatus?.options ?? statusOptions}
       includeUnset={selectedStatus === ''}
     />
@@ -364,13 +383,14 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       disabled={!editable}
       appearance={workspacePanel ? 'property' : undefined}
       density={workspacePanel ? 'compact' : undefined}
-      className={
-        workspacePanel
-          ? 'disabled:cursor-default disabled:opacity-100 disabled:[&_svg]:hidden'
-          : overlayControlClass
-      }
+      className={workspacePanel ? 'task-detail-property-chip' : overlayControlClass}
       triggerContent={
-        workspacePanel ? <span className="truncate">{priorityLabel}</span> : undefined
+        workspacePanel ? (
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            <Signal aria-hidden="true" size={15} className="shrink-0 text-text-secondary" />
+            <span className="truncate">{priorityLabel}</span>
+          </span>
+        ) : undefined
       }
       labels={priorityLabels}
     />
@@ -586,17 +606,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       translate={t}
     />
   )
-  const statusValue = (
-    <>
-      <span
-        className={cn(
-          'h-2 w-2 shrink-0 rounded-full',
-          columnDotClasses[selectedStatus] ?? 'bg-zinc-400'
-        )}
-      />
-      {destinationStatus?.options.find(option => option.id === selectedStatus)?.name ?? statusLabel}
-    </>
-  )
   const issueSecurityLabel =
     item?.security_level === 'related'
       ? t('todo.issue_security_related', '仅相关人员可见')
@@ -793,14 +802,10 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         {resourceParticipants}
       </RailProp>
       {canEditCollaborators && addingCollaborator ? (
-        <IssueDetailCollaboratorPicker
-          {...collaboratorPickerProps}
-          compact
-          className="col-span-full px-2 pb-1"
-        />
+        <IssueDetailCollaboratorPicker {...collaboratorPickerProps} compact className="w-full" />
       ) : null}
       {collaboratorError ? (
-        <p className="col-span-full px-2 text-xs text-destructive">{collaboratorError}</p>
+        <p className="w-full text-xs text-destructive">{collaboratorError}</p>
       ) : null}
     </>
   )
@@ -869,12 +874,21 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         api={editorPort.milestones}
         compact={!isCreate}
         appearance="property"
-        triggerClassName={isCreate ? propChipClass : undefined}
+        triggerClassName={
+          workspacePanel
+            ? 'task-detail-state-assignee task-detail-property-chip'
+            : isCreate
+              ? propChipClass
+              : undefined
+        }
         projectId={project?.id ?? item?.cloud_project_id ?? ''}
-        value={isCreate ? createMilestoneId : (item?.milestone_id ?? null)}
+        value={
+          isCreate ? createMilestoneId : (item?.milestone_id ?? (workspacePanel ? undefined : null))
+        }
         onMissingValue={isCreate ? () => setCreateMilestoneId(null) : undefined}
         disabled={!editable || saving}
         label={t('todo.milestone', '里程碑')}
+        placeholder={workspacePanel ? t('todo.milestone', '里程碑') : undefined}
         searchLabel={t('todo.search_milestone')}
         emptyLabel={t('todo.no_matching_milestone')}
         noneLabel={t('todo.not_set', '未设置')}

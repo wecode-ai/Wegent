@@ -1,27 +1,11 @@
-import type { ReactNode } from 'react'
-import { SelectField } from '../controls/SelectField'
+import { useId, type ReactNode } from 'react'
 import { Button as ControlButton } from '../markdown/Button'
-import { Tooltip } from '../controls/Tooltip'
 import { CollapsiblePanel, CollapsibleRoot, CollapsibleTrigger } from '../controls/Collapsible'
-import { persistIssueDetailFields } from './persistIssueDetailFields'
 import { runnerEnvironmentError } from '../execution-environment/runnerEnvironmentError'
 import { IssueHierarchySummary } from './IssueHierarchySummary'
 import { IssueAssigneeSaveError } from './useIssueAssigneeController'
-import {
-  Bot,
-  ChevronDown,
-  ChevronRight,
-  FileText,
-  History,
-  Eye,
-  Link2,
-  Plus,
-  Tag,
-  Waypoints,
-  X,
-} from 'lucide-react'
+import { Bot, ChevronRight, FileText, Link2, Plus, Tag, Waypoints, X } from 'lucide-react'
 import { IssueDetailCollaboratorPicker } from './index'
-import { IssuePropertyRow as RailProp } from './IssuePropertyRow'
 import { ExecutionConfigurationNotice } from '../runtime-profile/ExecutionConfigurationNotice'
 import { IssueLinkedTasks, IssueDeliveries } from './IssueExecutionLists'
 import { taskDeviceLabel } from './taskBindingPresentation'
@@ -31,6 +15,8 @@ import { IssueTitleField, TodoAttachmentSection } from './IssueEditorControls'
 import { IssueDetailActivity } from './IssueDetailActivity'
 import { IssueDetailAddMenu } from './IssueDetailAddMenu'
 import { IssueDetailDescription } from './IssueDetailDescription'
+import { IssueDetailWorkspaceProperties } from './IssueDetailWorkspaceProperties'
+import { IssueDetailWorkSummary } from './IssueDetailWorkSummary'
 import type { IssueDetailViewModel } from './IssueDetailMainView'
 export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel }) {
   const {
@@ -55,7 +41,6 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     fieldSaves,
     editingContent,
     title,
-    status,
     setTitle,
     deliveries,
     collaborators,
@@ -75,7 +60,6 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     downloadingAttachmentId,
     descriptionExpanded,
     saveError,
-    setSaveError,
     titleInvalid,
     titleErrorId,
     saveTitle,
@@ -94,13 +78,8 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     executionChildItems,
     executionTaskCount,
     hasExecutionDetails,
-    executionElapsedMinutes,
-    executionElapsedLabel,
     pendingAttachmentRows,
     readPendingAttachment,
-    statusLabel,
-    canManageIssueSecurity,
-    assigneeChanged,
     removeCollaborator,
     stageFiles,
     removePendingFile,
@@ -112,12 +91,8 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     detailScrollRef,
     fullScreenReadingColumn,
     fullScreenSectionPadding,
-    statusSelect,
-    prioritySelect,
     assigneeSelect,
     scheduleRangeControl,
-    statusValue,
-    issueSecurityLabel,
     statusChip,
     statusHistoryTrigger,
     priorityChip,
@@ -126,7 +101,6 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     propChips,
     resourceParticipants,
     collaboratorPickerProps,
-    railProps,
     completedChildCount,
     workspaceProperties,
     personalTaskAction,
@@ -138,6 +112,12 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
   const canUploadAttachments = editable && editorPort.attachments.canUpload !== false
   const addChild = editable ? editProps?.onAddChild : undefined
   const hasActivity = twoColumn && !isAITableEdit
+  const sectionId = useId()
+  const sectionIds = {
+    children: `${sectionId}-children`,
+    tasks: `${sectionId}-tasks`,
+    deliveries: `${sectionId}-deliveries`,
+  }
   return (
     <div
       ref={twoColumn ? detailScrollRef : undefined}
@@ -182,10 +162,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
             ) : null}
           </div>
         ) : null}
-        <div
-          className="task-detail-title-properties space-y-2"
-          data-testid="issue-title-properties"
-        >
+        <div className="task-detail-title-properties" data-testid="issue-title-properties">
           <div className="flex min-w-0 items-start gap-2">
             <div className="min-w-0 flex-1">
               <IssueTitleField
@@ -244,151 +221,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
             ) : null}
           </div>
           {workspacePanel && item ? (
-            <section
-              className="task-detail-state-line task-detail-title-state"
-              data-testid="cloud-todo-state-summary"
-              data-status={status}
-              aria-label={t('todo.current_state', '当前状态')}
-            >
-              <dl className="task-detail-property-grid" data-testid="issue-property-grid">
-                <div className="task-detail-property">
-                  <dt>{t('todo.issue_status', '状态')}</dt>
-                  <dd>
-                    <Tooltip
-                      label={t(
-                        'todo.issue_status_help',
-                        '状态：{{value}}。表示 Issue 当前所处的处理阶段。',
-                        { value: statusLabel }
-                      )}
-                      side="bottom"
-                      align="start"
-                    >
-                      <span className="task-detail-state-primary relative">
-                        {statusValue}
-                        {editable ? <ChevronDown aria-hidden="true" size={12} /> : null}
-                        {statusSelect}
-                      </span>
-                    </Tooltip>
-                  </dd>
-                </div>
-                <div className="task-detail-property">
-                  <dt>{t('todo.issue_priority', '优先级')}</dt>
-                  <dd>{prioritySelect}</dd>
-                </div>
-                {showAssignee ? (
-                  <div className="task-detail-property">
-                    <dt>{t('todo.assignee', '负责人')}</dt>
-                    <dd className="task-detail-property-assignee">
-                      <span
-                        className="task-detail-state-assignee"
-                        data-testid="cloud-todo-state-assignee"
-                      >
-                        {assigneeSelect}
-                      </span>
-                      {item && !assigneeChanged
-                        ? extensions?.renderAssignmentReceipts?.(item)
-                        : null}
-                    </dd>
-                  </div>
-                ) : null}
-                {milestonePicker ? (
-                  <div className="task-detail-property">
-                    <dt>{t('todo.milestone', '里程碑')}</dt>
-                    <dd>{milestonePicker}</dd>
-                  </div>
-                ) : null}
-                <div className="task-detail-property">
-                  <dt>{t('todo.schedule_range', '时间范围')}</dt>
-                  <dd>{scheduleRangeControl('task-detail-state-due relative', false)}</dd>
-                </div>
-              </dl>
-              <div className="task-detail-primary-metadata" data-testid="issue-primary-metadata">
-                {item.cloud_project_id && (editable || model.tags.length > 0) ? (
-                  <RailProp label={t('todo.project_tags', '标签')} clickable={false} wrapValue>
-                    <span className="task-detail-workspace-tags w-full">{tagControls}</span>
-                  </RailProp>
-                ) : null}
-                {railProps}
-              </div>
-              <div className="task-detail-property-secondary">
-                {item && project?.project_store === 'backend' && canManageIssueSecurity ? (
-                  <Tooltip
-                    label={t(
-                      'todo.issue_security_help',
-                      '可见范围：{{value}}。控制谁可以查看这个 Issue 的详情。',
-                      { value: issueSecurityLabel }
-                    )}
-                    side="bottom"
-                    align="start"
-                  >
-                    <SelectField<'open' | 'related'>
-                      testId="cloud-issue-security-level"
-                      accessibleLabel={t('todo.issue_security', '任务可见范围')}
-                      appearance="plain"
-                      density="compact"
-                      value={item.security_level ?? 'open'}
-                      options={[
-                        {
-                          value: 'open',
-                          label: t('todo.issue_security_open', '项目可访问者可见'),
-                        },
-                        {
-                          value: 'related',
-                          label: t('todo.issue_security_related', '仅相关人员可见'),
-                        },
-                      ]}
-                      disabled={fieldSaves.pendingFields.has('security')}
-                      triggerContent={
-                        <span className="inline-flex min-w-0 items-center gap-1.5">
-                          <Eye aria-hidden="true" className="shrink-0" size={15} />
-                          <strong>{issueSecurityLabel}</strong>
-                        </span>
-                      }
-                      onChange={async security => {
-                        if (!editProps) return
-                        setSaveError(null)
-                        try {
-                          await fieldSaves.save('security', source =>
-                            persistIssueDetailFields(
-                              source,
-                              { security_level: security },
-                              editorPort.issues
-                            )
-                          )
-                        } catch (cause) {
-                          setSaveError(
-                            cause instanceof Error
-                              ? cause.message
-                              : t('todo.save_issue_failed', '保存任务失败')
-                          )
-                        }
-                      }}
-                    />
-                  </Tooltip>
-                ) : null}
-              </div>
-              {executionElapsedMinutes !== null ? (
-                <span className="task-detail-state-metrics">
-                  {executionElapsedMinutes !== null ? (
-                    <Tooltip
-                      label={t(
-                        'todo.execution_duration_help',
-                        '执行时长：{{duration}}。从本轮执行开始后持续计时。',
-                        { duration: executionElapsedLabel }
-                      )}
-                      side="bottom"
-                    >
-                      <span className="task-detail-state-metric">
-                        <History aria-hidden="true" size={15} />
-                        <strong data-testid="cloud-todo-execution-duration">
-                          {executionElapsedLabel}
-                        </strong>
-                      </span>
-                    </Tooltip>
-                  ) : null}
-                </span>
-              ) : null}
-            </section>
+            <IssueDetailWorkspaceProperties model={model} />
           ) : !isCreate ? (
             milestonePicker
           ) : null}
@@ -457,6 +290,9 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
 
         {draftForm?.beforeDescription}
         {props.detailActions}
+        {workspacePanel && item ? (
+          <IssueDetailWorkSummary model={model} sectionIds={sectionIds} />
+        ) : null}
         <IssueDetailDescription model={model} />
         {draftForm?.propertiesDisclosure ? (
           <CollapsibleRoot className="min-w-0">
@@ -477,10 +313,11 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
         {draftForm?.afterDescription}
         {item && props.onOpenRelatedIssue ? (
           <IssueHierarchySummary
+            sectionId={workspacePanel ? sectionIds.children : undefined}
             item={item}
             allItems={[
-              ...allItems,
-              ...childItems.filter(child => !allItems.some(current => current.id === child.id)),
+              ...allItems.filter(candidate => candidate.id === item.parent_id),
+              ...childItems,
             ]}
             onOpen={props.onOpenRelatedIssue}
             onAddChild={addChild}
@@ -599,6 +436,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               <>
                 <IssueLinkedTasks
                   key={item.id}
+                  sectionId={sectionIds.tasks}
                   tasks={displayedTasks}
                   createTaskRef={personalTaskAction ? personalTaskActionRef : undefined}
                   createTaskLabel={t('todo.create_personal_task', '创建任务')}
@@ -621,6 +459,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                 />
                 <IssueDeliveries
                   key={`deliveries-${item.id}`}
+                  sectionId={sectionIds.deliveries}
                   deliveries={deliveries}
                   getDelivery={editorPort.deliveries.get}
                   memberName={id => memberNameById(projectMembers, id)}

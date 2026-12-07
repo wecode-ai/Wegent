@@ -70,8 +70,8 @@ export function IssueActivityFeed({
   const rail = mode === "rail";
   const linear = mode === "linear";
   const compact = rail || linear;
-  const composerRef = useIssueComposerViewport(linear);
-  const composerFooter = (
+  const composerRef = useIssueComposerViewport(linear && Boolean(composer));
+  const composerFooter = composer ? (
     <footer
       ref={composerRef}
       className={cn(
@@ -82,7 +82,7 @@ export function IssueActivityFeed({
     >
       {composer}
     </footer>
-  );
+  ) : null;
   return (
     <>
       <section
@@ -108,16 +108,14 @@ export function IssueActivityFeed({
           >
             <Hash className="h-4 w-4" />
           </span>
-          <span className="min-w-0">
-            <span
-              className={cn(
-                "block font-semibold text-text-primary",
-                compact ? "text-base" : "text-sm",
-              )}
-            >
-              {t("activity.task_activity_title")}
-            </span>
-          </span>
+          <h3
+            className={cn(
+              'task-detail-activity-heading min-w-0 font-semibold text-text-primary',
+              compact ? 'text-base' : 'text-sm',
+            )}
+          >
+            {t('activity.task_activity_title')}
+          </h3>
           {compact && count > 0 ? (
             <span className="text-sm text-text-secondary">
               {t("activity.task_activity_count", undefined, { count })}
