@@ -7,6 +7,7 @@ import {
   parseComposerMarkdown,
 } from "./composerMarkdownParser";
 import {
+  serializeComposerLinkNode,
   serializeMarkdownDocument,
   serializeMarkdownFragment,
 } from "./composerMarkdownSerializer";
@@ -27,7 +28,6 @@ import {
   createComposerLinkElement,
   parseComposerLinkElement,
   parseComposerLinks,
-  serializeComposerLink,
   type ComposerLinkPayload,
   type ParsedComposerLink,
 } from "./composerLinks";
@@ -256,11 +256,7 @@ function mergeComposerTokens(
     .sort((a, b) => a.start - b.start);
 }
 
-export function serializeComposerLinkNode(node: ProseMirrorNode): string {
-  const label = String(node.attrs.label ?? "");
-  const url = String(node.attrs.url ?? "");
-  return serializeComposerLink({ label, url });
-}
+export { serializeComposerLinkNode };
 
 export function serializeComposerDocument(doc: ProseMirrorNode): string {
   return serializeMarkdownDocument(doc).text;

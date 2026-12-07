@@ -18,6 +18,12 @@ export interface ParsedComposerLink extends ComposerLinkPayload {
   end: number;
 }
 
+export interface ComposerLinkEditRange {
+  start: number;
+  end: number;
+  inCell?: boolean;
+}
+
 const MARKDOWN_LINK_REGEX =
   /\[((?:\\.|[^\]\\])*)\]\(([a-z][a-z0-9+.-]*:\/\/[^\s)\]]+)\)/gi;
 const MARKDOWN_LINK_LABEL_ESCAPE_REGEX = /[\\`*_[\]<>~]/g;
