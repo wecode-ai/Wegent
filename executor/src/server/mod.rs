@@ -291,6 +291,10 @@ pub fn create_docker_router_from_env() -> Result<Router, String> {
 }
 
 pub async fn serve(config: ServerConfig) -> Result<(), String> {
+    serve_bound(bind(config).await?).await
+}
+
+pub(crate) async fn bind(config: ServerConfig) -> Result<tokio::net::TcpListener, String> {
     let bind_addr = config.bind_addr().map_err(|error| error.to_string())?;
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
@@ -300,6 +304,10 @@ pub async fn serve(config: ServerConfig) -> Result<(), String> {
         .map_err(|error| format!("failed to read executor server local address: {error}"))?;
     set_executor_http_addr(local_addr);
     write_executor_log_line(&startup_log_line(local_addr));
+    Ok(listener)
+}
+
+pub(crate) async fn serve_bound(listener: tokio::net::TcpListener) -> Result<(), String> {
     axum::serve(listener, create_docker_router_from_env()?)
         .await
         .map_err(|error| format!("executor server failed: {error}"))
