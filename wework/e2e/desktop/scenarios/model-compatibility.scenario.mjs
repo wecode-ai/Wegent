@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
+import { accountCommandResult } from '../modules/account-auth-command.mjs'
 import {
   createSse,
   handleEmptyReplyPrediction,
@@ -8,7 +9,10 @@ import {
   responseCreated,
   streamingTextEvents,
 } from '../modules/response-protocol.mjs'
-import { shellCommandResponse } from '../modules/shell-command-response.mjs'
+import {
+  shellCommandPollResponse,
+  shellCommandResponse,
+} from '../modules/shell-command-response.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_SEND_BUTTON_SELECTOR,
@@ -118,13 +122,14 @@ export function createDesktopScenario({
       if (handleEmptyReplyPrediction(body, response)) return true
       const input = JSON.stringify(body.input)
       if (input?.includes(shellPrompt)) {
-        const result = body.input.find(
-          item => item.call_id === shellCall && item.type?.endsWith('_call_output')
-        )
+        const result = accountCommandResult(body.input, shellCall)
         let events
-        if (result) {
+        if (result?.sessionId) {
+          const call = shellCommandPollResponse(body, result.pollId, result.sessionId)
+          events = [responseCreated(result.pollId), ...call, responseCompleted(result.pollId)]
+        } else if (result) {
           assert.ok(
-            JSON.stringify(result.output).includes(shellOutput),
+            result.output.includes(shellOutput),
             'Task shell did not resolve the bundled Codex'
           )
           const reply = streamingTextEvents(`${shellCall}-done`, shellAnswer, 'final_answer')

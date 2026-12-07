@@ -235,8 +235,15 @@ async function verifyScopedNativeLogout(binary, home, env) {
       ]
     })
   )
+  const staleUrl = `https://${randomUUID()}.invalid/mcp`
+  const staleCredential = { ...credentials['selected-mcp|fixture'], server_url: staleUrl }
+  const configFile = join(home, 'config.toml')
+  const persistedConfig = `[mcp_servers.selected-mcp]\nurl = ${JSON.stringify(staleUrl)}\n`
+  await writeFile(configFile, persistedConfig, { mode: 0o600 })
   const file = join(home, '.credentials.json')
-  await writeFile(file, JSON.stringify(credentials), { mode: 0o600 })
+  await writeFile(file, JSON.stringify({ ...credentials, 'selected-mcp|stale': staleCredential }), {
+    mode: 0o600,
+  })
   const args = Object.entries(config).flatMap(([key, value]) => [
     '-c',
     `${key}=${JSON.stringify(value)}`,
@@ -248,7 +255,9 @@ async function verifyScopedNativeLogout(binary, home, env) {
   })
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {
     'unrelated-mcp|fixture': credentials['unrelated-mcp|fixture'],
+    'selected-mcp|stale': staleCredential,
   })
+  assert.equal(await readFile(configFile, 'utf8'), persistedConfig)
 }
 
 // Called by the CI-covered workbench-mode checkpoint, using its real native binary.
