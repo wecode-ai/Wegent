@@ -4,7 +4,7 @@ import {
   ScrollAreaViewport,
 } from '@wegent/collaboration/controls/ScrollArea'
 
-import { useWindowEvent } from '@wegent/collaboration/dom-events'
+import { useMutationEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
 import { navigationModifierHeld, navigationShortcutKey } from '@/lib/keybindings'
 import { cn } from '@/lib/utils'
 import {
@@ -20,6 +20,8 @@ import { WorkbenchScrollbar } from './WorkbenchScrollbar'
 const SHORTCUT_TASK_ATTRIBUTE = 'data-sidebar-shortcut-task'
 const SHORTCUT_NUMBERED_ATTRIBUTE = 'data-sidebar-shortcut-numbered'
 const MAX_SHORTCUT_TASKS = 9
+const SHORTCUT_OBSERVER_ATTRIBUTES = [SHORTCUT_TASK_ATTRIBUTE, 'inert', 'aria-hidden'] as const
+const SHORTCUT_ANCESTOR_ATTRIBUTES = ['inert', 'aria-hidden'] as const
 
 function clearNumberedShortcutTasks(previous: HTMLElement[]): HTMLElement[] {
   for (const task of previous) {
@@ -84,51 +86,29 @@ export function SidebarWorklistsScroll({
 }: SidebarWorklistsScrollProps) {
   const [showNumbers, setShowNumbers] = useState(false)
   const numberedTasksRef = useRef<HTMLElement[]>([])
-  const observerRef = useRef<MutationObserver | null>(null)
 
   const clearNumberedTasks = useCallback(() => {
-    if (observerRef.current) {
-      observerRef.current.disconnect()
-      observerRef.current = null
-    }
     if (numberedTasksRef.current.length > 0) {
       numberedTasksRef.current = clearNumberedShortcutTasks(numberedTasksRef.current)
     }
   }, [])
 
-  const updateShowNumbers = (visible: boolean, repeat = false): HTMLElement[] => {
+  const syncNumberedTasks = useCallback(() => {
     const viewport = viewportRef.current
-    if (!visible || !viewport) {
+    if (!viewport) return []
+    const numbered = syncNumberedShortcutTasks(viewport, numberedTasksRef.current)
+    numberedTasksRef.current = numbered
+    return numbered
+  }, [viewportRef])
+
+  const updateShowNumbers = (visible: boolean, repeat = false): HTMLElement[] => {
+    if (!visible || !viewportRef.current) {
       clearNumberedTasks()
       setShowNumbers(false)
       return []
     }
-    if (repeat && observerRef.current) return numberedTasksRef.current
-    const numbered = syncNumberedShortcutTasks(viewport, numberedTasksRef.current)
-    numberedTasksRef.current = numbered
-    if (!observerRef.current && typeof MutationObserver !== 'undefined') {
-      const observer = new MutationObserver(() => {
-        const currentViewport = viewportRef.current
-        if (!currentViewport) return
-        numberedTasksRef.current = syncNumberedShortcutTasks(
-          currentViewport,
-          numberedTasksRef.current
-        )
-      })
-      observer.observe(viewport, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: [SHORTCUT_TASK_ATTRIBUTE, 'inert', 'aria-hidden'],
-      })
-      for (let ancestor = viewport.parentElement; ancestor; ancestor = ancestor.parentElement) {
-        observer.observe(ancestor, {
-          attributes: true,
-          attributeFilter: ['inert', 'aria-hidden'],
-        })
-      }
-      observerRef.current = observer
-    }
+    if (repeat && showNumbers) return numberedTasksRef.current
+    const numbered = syncNumberedTasks()
     setShowNumbers(true)
     return numbered
   }
@@ -140,6 +120,14 @@ export function SidebarWorklistsScroll({
     [clearNumberedTasks]
   )
 
+  useMutationEvent(viewportRef, syncNumberedTasks, {
+    enabled: showNumbers,
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: SHORTCUT_OBSERVER_ATTRIBUTES,
+    ancestorAttributeFilter: SHORTCUT_ANCESTOR_ATTRIBUTES,
+  })
   useWindowEvent('keyup', event => updateShowNumbers(navigationModifierHeld(event)))
   useWindowEvent('blur', () => updateShowNumbers(false))
   useWindowEvent('keydown', event => {
