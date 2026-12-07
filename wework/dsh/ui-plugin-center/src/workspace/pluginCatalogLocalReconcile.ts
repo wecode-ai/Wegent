@@ -34,25 +34,60 @@ export function reconcileLocalPluginCatalog(ctx: PluginCatalogContext) {
     isActiveRequest() &&
     pluginInstallationReadIsCurrent(ctx.key, inventoryAtStart) &&
     sameLocalPluginSources(getPluginMarketplaceCache(ctx.key), inventoryAtStart)
-  void ctx.input.localPluginApi
-    .readState({
-      mergeAllMarketplaces: true,
-      marketplaceKinds: ['local'],
-      refresh: true,
-      reuseInstalledInventory: true,
-    })
-    .then(localState => {
-      const trace = (reason: string) => {
-        if (import.meta.env.VITE_WEWORK_E2E === 'true')
-          console.info('[plugin-catalog-publication]', reason)
-      }
-      if (!isCurrent()) {
-        trace('superseded')
-        return
-      }
-      if (localState.partial) {
-        ctx.publish({ inventoryComplete: false })
-        ctx.publish({ localInstalledStateReadyKey: null })
+  const MAX_SAME_SCOPE_EXPIRED_RETRIES = 2
+  const runReconcile = (attempt: number): void => {
+    void ctx.input.localPluginApi
+      .readState({
+        mergeAllMarketplaces: true,
+        marketplaceKinds: ['local'],
+        refresh: true,
+        reuseInstalledInventory: true,
+      })
+      .then(localState => {
+        const trace = (reason: string) => {
+          if (import.meta.env.VITE_WEWORK_E2E === 'true')
+            console.info('[plugin-catalog-publication]', reason)
+        }
+        if (!isCurrent()) {
+          trace('superseded')
+          if (isActiveRequest()) ctx.publish({ isMarketplaceRefreshing: false })
+          return
+        }
+        if (localState.partial) {
+          ctx.publish({ inventoryComplete: false })
+          ctx.publish({ localInstalledStateReadyKey: null })
+          ctx.publish({
+            pluginOperationNotice: {
+              id: 'plugin-catalog-load',
+              kind: 'error',
+              message: ctx.input.t('workbench.plugins_load_failed', '加载插件失败'),
+            },
+          })
+        }
+        trace('applying')
+        ctx.applyLiveCodexCatalog(localState)
+        if (isActiveRequest()) ctx.publish({ isMarketplaceRefreshing: false })
+      })
+      .catch(error => {
+        if (!isCurrent()) {
+          if (isActiveRequest()) ctx.publish({ isMarketplaceRefreshing: false })
+          return
+        }
+        if (error instanceof ExpiredPluginInventoryRequest) {
+          // Concurrent background plugin sync can bump the local read revision
+          // without changing the active account/device/inventory scope.
+          if (attempt < MAX_SAME_SCOPE_EXPIRED_RETRIES) {
+            runReconcile(attempt + 1)
+            return
+          }
+          if (isActiveRequest()) ctx.publish({ isMarketplaceRefreshing: false })
+          return
+        }
+        ctx.publish({
+          marketplaceCatalogState: (previous => ({ ...previous, isLoading: false }))(
+            ctx.state.marketplaceCatalogState
+          ),
+        })
         ctx.publish({
           pluginOperationNotice: {
             id: 'plugin-catalog-load',
@@ -60,28 +95,10 @@ export function reconcileLocalPluginCatalog(ctx: PluginCatalogContext) {
             message: ctx.input.t('workbench.plugins_load_failed', '加载插件失败'),
           },
         })
-      }
-      trace('applying')
-      ctx.applyLiveCodexCatalog(localState)
-    })
-    .catch(error => {
-      if (!isCurrent() || error instanceof ExpiredPluginInventoryRequest) return
-      ctx.publish({
-        marketplaceCatalogState: (previous => ({ ...previous, isLoading: false }))(
-          ctx.state.marketplaceCatalogState
-        ),
+        if (isActiveRequest()) ctx.publish({ isMarketplaceRefreshing: false })
       })
-      ctx.publish({
-        pluginOperationNotice: {
-          id: 'plugin-catalog-load',
-          kind: 'error',
-          message: ctx.input.t('workbench.plugins_load_failed', '加载插件失败'),
-        },
-      })
-    })
-    .finally(() => {
-      if (isActiveRequest()) ctx.publish({ isMarketplaceRefreshing: false })
-    })
+  }
+  runReconcile(0)
   return () => {
     cancelled = true
     if (ctx.ledger.deferredCodexCatalogRequest === requestKey) {

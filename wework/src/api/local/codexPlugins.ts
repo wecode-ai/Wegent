@@ -2576,6 +2576,43 @@ async function readState(
   }
 }
 
+const MAX_SAME_SCOPE_READ_STATE_RETRIES = 3
+
+async function readStateAcrossSameScopeInvalidations(
+  params: Parameters<typeof readState>[0]
+): Promise<LocalCodexPluginsState> {
+  if (!isDesktopRuntime()) return emptyState
+  const accountEpoch = getPluginMarketplaceAccountEpoch()
+  const cloudScope = readStoredPluginCloudScope()
+  const scope = await captureInstalledReadScope(cloudScope)
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await readState(params)
+    } catch (error) {
+      if (
+        !(error instanceof ExpiredPluginInventoryRequest) ||
+        attempt >= MAX_SAME_SCOPE_READ_STATE_RETRIES
+      ) {
+        throw error
+      }
+      const current = await ensureLocalExecutorStarted()
+      const knownDeviceId = getKnownLocalExecutorDeviceId()?.trim()
+      const currentDeviceId = current.deviceId?.trim() || knownDeviceId || ''
+      if (
+        accountEpoch !== getPluginMarketplaceAccountEpoch() ||
+        cloudScope !== readStoredPluginCloudScope() ||
+        current.runtimeInstanceId !== scope.runtimeInstanceId ||
+        currentDeviceId !== scope.deviceId ||
+        (Boolean(knownDeviceId) && knownDeviceId !== scope.deviceId)
+      ) {
+        throw error
+      }
+      const auth = await readInstalledAuthStatus(scope)
+      if (auth.sha256 !== scope.account) throw error
+    }
+  }
+}
+
 async function loadReadStateSnapshot(
   params: {
     marketplaceId?: string
@@ -3753,10 +3790,12 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
           getInitializedBundledPluginMarketplace() ?? (await initializeBundledPluginMarketplace())
         const name = installed.spec.source.pluginKey
         if (marketplace.defaultPluginNames?.includes(name)) {
-          await ensureBundledPluginInstalled(name)
-          clearLocalCodexPluginsReadStateCache()
-          installed = findInstalled((await loadInstalledPluginsOnly()).installedPlugins) ?? null
-          if (!installed) throw new Error('Updated bundled plugin was not returned by app-server')
+          const updated = await ensureBundledPluginInstalled(name)
+          if (updated !== false) {
+            clearLocalCodexPluginsReadStateCache()
+            installed = findInstalled((await loadInstalledPluginsOnly()).installedPlugins) ?? null
+            if (!installed) throw new Error('Updated bundled plugin was not returned by app-server')
+          }
         }
       }
       return readDetailForInstalledPlugin(installed)
@@ -3828,7 +3867,10 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
       })
       rememberSelectedMarketplaceId(response.marketplaceName)
       clearLocalCodexPluginsReadStateCache()
-      return readState({ marketplaceId: response.marketplaceName, refresh: true })
+      return readStateAcrossSameScopeInvalidations({
+        marketplaceId: response.marketplaceName,
+        refresh: true,
+      })
     },
     async installPersonalPluginSource(item, isCurrent, onLocalCommit) {
       const source = await resolvePersonalPluginSource(item, isCurrent)

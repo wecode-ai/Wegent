@@ -1886,4 +1886,70 @@ describe('local plugin source isolation', () => {
       }
     }
   )
+
+  test('retries post-upsert marketplace read after a same-scope cache invalidation', async () => {
+    const api = createLocalCodexPluginApi()
+    const original = mocks.request.getMockImplementation()!
+    let invalidatedOnce = false
+    mocks.request.mockImplementation(async (method, params) => {
+      if (method === 'codex.app_server_request' && params?.method === 'marketplace/add') {
+        return {
+          marketplaceName: 'added-marketplace',
+          installedRoot: '/tmp/added-marketplace',
+        }
+      }
+      if (method === 'codex.app_server_request' && params?.method === 'plugin/installed') {
+        if (!invalidatedOnce) {
+          invalidatedOnce = true
+          clearLocalCodexPluginsReadStateCache()
+        }
+      }
+      if (method === 'codex.app_server_request' && params?.method === 'plugin/list') {
+        const base = (await original(method, params)) as { marketplaces: unknown[] }
+        return {
+          ...base,
+          marketplaces: [
+            ...base.marketplaces,
+            {
+              name: 'added-marketplace',
+              path: '/tmp/added-marketplace',
+              plugins: [],
+            },
+          ],
+        }
+      }
+      return original(method, params)
+    })
+
+    const state = await api.upsertMarketplace({ path: '/tmp/added-marketplace' })
+    expect(invalidatedOnce).toBe(true)
+    expect(state.selectedMarketplaceId).toBe('added-marketplace')
+    expect(state.marketplaces.map(marketplace => marketplace.id)).toContain('added-marketplace')
+  })
+
+  test('rejects post-upsert marketplace read when the device scope changes mid-read', async () => {
+    const api = createLocalCodexPluginApi()
+    const original = mocks.request.getMockImplementation()!
+    let switchedDevice = false
+    mocks.request.mockImplementation(async (method, params) => {
+      if (method === 'codex.app_server_request' && params?.method === 'marketplace/add') {
+        return {
+          marketplaceName: 'added-marketplace',
+          installedRoot: '/tmp/added-marketplace',
+        }
+      }
+      if (method === 'codex.app_server_request' && params?.method === 'plugin/installed') {
+        if (!switchedDevice) {
+          switchedDevice = true
+          mocks.deviceId = 'device-b'
+          clearLocalCodexPluginsReadStateCache()
+        }
+      }
+      return original(method, params)
+    })
+
+    await expect(api.upsertMarketplace({ path: '/tmp/added-marketplace' })).rejects.toBeInstanceOf(
+      ExpiredPluginInventoryRequest
+    )
+  })
 })

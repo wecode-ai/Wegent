@@ -117,7 +117,7 @@ export interface BundledPluginUpdateState {
   error?: string
 }
 const bundledPluginUpdates = new Map<string, BundledPluginUpdateState>()
-const bundledPluginUpdateTasks = new Map<string, Promise<void>>()
+const bundledPluginUpdateTasks = new Map<string, Promise<boolean>>()
 const pausedBundledPluginUpdates = new Set<string>()
 const bundledPluginUpdateListeners = new Set<() => void>()
 const bundledPluginInitialRetryMs = 2_000
@@ -175,8 +175,8 @@ export function resumeBundledPluginUpdates(name: string): void {
 async function synchronizeBundledPlugin(
   name: string,
   marketplace: BundledPluginMarketplace
-): Promise<void> {
-  if (pausedBundledPluginUpdates.has(name)) return
+): Promise<boolean> {
+  if (pausedBundledPluginUpdates.has(name)) return false
   const pending = bundledPluginUpdateTasks.get(name)
   if (pending) return pending
   const epoch = bundledPluginUpdateEpoch
@@ -186,10 +186,11 @@ async function synchronizeBundledPlugin(
     { pluginName: name, marketplacePath: bundledMarketplaceManifestPath(marketplace.path) }
   )
     .then(result => {
-      if (epoch !== bundledPluginUpdateEpoch || pausedBundledPluginUpdates.has(name)) return
+      if (epoch !== bundledPluginUpdateEpoch || pausedBundledPluginUpdates.has(name)) return false
       setBundledPluginUpdateState(name, { status: result.status })
       if (result.status === 'deferred') scheduleDeferredBundledPlugins()
       if (result.updated) window.dispatchEvent(new Event(BUNDLED_PLUGIN_UPDATED_EVENT))
+      return result.updated === true
     })
     .catch((error: unknown) => {
       if (epoch === bundledPluginUpdateEpoch && !pausedBundledPluginUpdates.has(name)) {
@@ -438,7 +439,7 @@ export async function ensureBundledPluginMarketplaceRegistered(): Promise<void> 
   return reconciliation
 }
 
-export async function ensureBundledPluginInstalled(pluginName: string): Promise<void> {
+export async function ensureBundledPluginInstalled(pluginName: string): Promise<boolean> {
   const normalizedPluginName = pluginName.trim()
   if (!normalizedPluginName) throw new Error('Bundled plugin name is required')
   await ensureLocalExecutorStarted()
@@ -455,8 +456,9 @@ export async function ensureBundledPluginInstalled(pluginName: string): Promise<
     )
   }
   const current = bundledPluginUpdates.get(normalizedPluginName)?.status
+  let updated = false
   if (current !== 'ready') {
-    await synchronizeBundledPlugin(normalizedPluginName, marketplace)
+    updated = await synchronizeBundledPlugin(normalizedPluginName, marketplace)
   }
   if (pausedBundledPluginUpdates.has(normalizedPluginName)) {
     throw new DshExecutorTransportError(
@@ -470,6 +472,7 @@ export async function ensureBundledPluginInstalled(pluginName: string): Promise<
       'Bundled plugin update is waiting for active work to finish'
     )
   }
+  return updated
 }
 
 export function getInitializedBundledPluginMarketplace(): BundledPluginMarketplace | null {
