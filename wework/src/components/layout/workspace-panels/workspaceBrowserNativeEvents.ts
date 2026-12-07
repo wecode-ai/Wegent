@@ -1,6 +1,5 @@
 import {
   listenEmbeddedBrowserAnnotationState,
-  listenEmbeddedBrowserAgentState,
   listenEmbeddedBrowserAnnotationRequests,
   listenEmbeddedBrowserCloseRequests,
   listenEmbeddedBrowserResizeRequests,
@@ -69,13 +68,6 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
                 : 'cancelled',
         })
       }
-    })
-  )
-  retain(
-    listenEmbeddedBrowserAgentState(event => {
-      if (!model.observed) return
-      if (event.label !== model.options.label) return
-      model.set('agentState', event)
     })
   )
   retain(

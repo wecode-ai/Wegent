@@ -94,18 +94,17 @@ export function createPaneSessionFrame(
   const queuedMessageScopeKey = currentRuntimeTask
     ? runtimeConversationKey(currentRuntimeTask)
     : null
-  const queueController = (() =>
-    currentRuntimeTask ? getRuntimeConversationQueueController(currentRuntimeTask) : null)()
-  const queuedMessageBusyBlocks = (() =>
-    queueController?.busyBlocks ?? new Map<string, RuntimeTaskLifecycleSnapshot | null>())()
-  const { messages: queuedMessages, paused: queuedMessagesPaused } = {
-    messages: currentRuntimeTask
-      ? getRuntimeConversationQueuedMessagesByKey(runtimeConversationKey(currentRuntimeTask))
-      : EMPTY_RUNTIME_QUEUED_MESSAGES,
-    paused: currentRuntimeTask
-      ? getRuntimeConversationQueuePausedByKey(runtimeConversationKey(currentRuntimeTask))
-      : false,
-  }
+  const queueController = currentRuntimeTask
+    ? getRuntimeConversationQueueController(currentRuntimeTask)
+    : null
+  const queuedMessageBusyBlocks =
+    queueController?.busyBlocks ?? new Map<string, RuntimeTaskLifecycleSnapshot | null>()
+  const queuedMessages = queuedMessageScopeKey
+    ? getRuntimeConversationQueuedMessagesByKey(queuedMessageScopeKey)
+    : EMPTY_RUNTIME_QUEUED_MESSAGES
+  const queuedMessagesPaused = queuedMessageScopeKey
+    ? getRuntimeConversationQueuePausedByKey(queuedMessageScopeKey)
+    : false
   const guidanceMessages = EMPTY_PANE_GUIDANCE_MESSAGES
   const codeCommentContexts = state.codeCommentContexts
   const browserAnnotationCommand = state.browserAnnotationCommand

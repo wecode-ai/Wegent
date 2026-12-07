@@ -1,3 +1,4 @@
+import zhCommon from '@/i18n/locales/zh-CN/common.json'
 import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import { DEFAULT_WORK_ITEM_PROJECT_ID } from '@/api/deliveries'
 
@@ -162,7 +163,9 @@ it('opens a selected cloud Issue while the local runtime is unavailable', async 
     target: { value: 'CLOUD-1' },
   })
   fireEvent.click(screen.getByTestId('cloud-global-search-open-issue'))
-  expect(await screen.findByRole('alert')).toHaveTextContent('Local runtime unavailable')
+  const error = await screen.findByRole('alert')
+  expect(error).toHaveTextContent(zhCommon.workbench.global_search_source_local)
+  expect(error).toHaveTextContent(zhCommon.workbench.global_search_lookup_failed)
   fireEvent.click(screen.getByTestId('cloud-global-search-direct-backend:cloud-project'))
   await waitFor(() =>
     expect(onActiveProjectChange).toHaveBeenCalledWith(

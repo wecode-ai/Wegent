@@ -48,7 +48,7 @@ impl RuntimeWorkRpcHandler {
             })
             .ok_or_else(|| denied("The calling assistant is disabled or moved"))?;
         if identity.work.is_some()
-            || crate::task_runtime::personal_stand_in::supports_routine_issue_delegation(
+            || crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
                 &link.runtime_handle["origin"],
             )
         {
@@ -227,12 +227,12 @@ impl RuntimeWorkRpcHandler {
         });
         if !bound_issue
             && self.local_task_link(&identity.task_id).is_some_and(|link| {
-                crate::task_runtime::personal_stand_in::supports_routine_issue_delegation(
+                crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
                     &link.runtime_handle["origin"],
                 )
             })
         {
-            return Err(denied("Routine Issue work can follow only its own Issue"));
+            return Err(denied("Issue work can follow only its own Issue"));
         }
         if scoped && !bound_issue {
             let project = source["projectId"].as_str().unwrap_or_default();

@@ -6,7 +6,7 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { createSse, streamingTextEvents } from '../modules/response-protocol.mjs'
 import {
   findRuntimeWorkTask,
-  waitForCompletedOwnerTaskThread,
+  waitForCompletedOwnerTask,
 } from '../modules/runtime-task-evidence.mjs'
 
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
@@ -114,8 +114,11 @@ export function createDesktopScenario({
       const debug = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
       const selected = debug.workbench.currentRuntimeTask
       if (cloudProject) assert.equal(selected.deviceId, cloudProject.deviceId)
-      const threadId = await waitForCompletedOwnerTaskThread(readTask, selected.taskId, uiTimeoutMs)
-      const rootTask = await waitForTask(readTask, selected.taskId, uiTimeoutMs)
+      const { task: rootTask, threadId } = await waitForCompletedOwnerTask(
+        readTask,
+        selected.taskId,
+        uiTimeoutMs
+      )
       assert.equal(rootTask.workspacePath, workspacePath)
       const retention = await seedHistoryRetention(executorHome, codexSqliteHome, threadId)
       const chain = [

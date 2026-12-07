@@ -28,6 +28,7 @@ import {
   Pause,
   Play,
   RotateCw,
+  Settings,
   Trash2,
   X,
 } from 'lucide-react'
@@ -548,7 +549,30 @@ function WorkspaceBrowserSession({
                 <X className="h-3.5 w-3.5" />
                 {t('workbench.browser_agent_approval_cancel')}
               </ControlButton>
+              <ControlButton
+                variant="secondary"
+                size="sm"
+                type="button"
+                data-testid="workspace-browser-agent-settings-button"
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-text-primary"
+                onClick={() => navigateTo('/settings/browser')}
+              >
+                <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+                {t('workbench.browser_agent_approval_settings')}
+              </ControlButton>
             </>
+          ) : agentState?.status === 'needs_user' && agentState.errorCode === 'approval_expired' ? (
+            <ControlButton
+              variant="secondary"
+              size="sm"
+              type="button"
+              data-testid="workspace-browser-agent-settings-button"
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-text-primary"
+              onClick={() => navigateTo('/settings/browser')}
+            >
+              <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+              {t('workbench.browser_agent_approval_settings')}
+            </ControlButton>
           ) : agentState?.status === 'paused' ? (
             <ControlButton
               variant="outline"

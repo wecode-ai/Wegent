@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Metadata-only Task artifacts, owned by Rust on both active API routes.
+//! Task artifacts, including snapshots for cloud subscriptions with disposable workspaces.
 #![forbid(unsafe_code)]
 
 mod files;
@@ -71,12 +71,31 @@ async fn declare_artifact(
         return Err(FastApiError::forbidden("Artifact subtask is invalid"));
     }
     use sha2::{Digest, Sha256};
+    let is_subscription = subtask.is_subscription;
     let token = extract_authorization_token(authorization);
     let mut source = subtask.source(format!("{:x}", Sha256::digest(token.as_bytes())))?;
-    source.workspace_root =
+    let (workspace_root, cloud_base) =
         source::workspace_root(state, user.id, &source, task_id, subtask_id).await?;
+    source.workspace_root = workspace_root;
     source::validate_declared_root(&source.workspace_root, &request.workspace_root)?;
-    repository::declare(&state.mysql, subtask_id, task_id, user.id, source, request).await
+    let snapshot = if let Some(base) = cloud_base.as_deref().filter(|_| is_subscription) {
+        Some(
+            files::subscription_snapshot(state, base, &source, task_id, subtask_id, &request)
+                .await?,
+        )
+    } else {
+        None
+    };
+    repository::declare(
+        &state.mysql,
+        subtask_id,
+        task_id,
+        user.id,
+        source,
+        request,
+        snapshot,
+    )
+    .await
 }
 
 #[brz_http_server::get("/api/tasks/:task_id/remote-workspace/artifacts/:context_id/file")]
@@ -100,9 +119,13 @@ async fn download_artifact(
     {
         return Err(not_found());
     }
+    let metadata = context.type_data.0;
+    if metadata.stored_snapshot {
+        return files::file_response(&metadata, disposition, context.binary_data);
+    }
     files::download(
         state,
-        &context.type_data.0,
+        &metadata,
         context.subtask_id,
         i64::from(user.id),
         disposition,

@@ -587,12 +587,65 @@ impl RuntimeWorkRpcHandler {
             .map_err(|_| AppIpcError::new("invalid_response", "Invalid Wework backend response"))
     }
 
+    async fn desktop_control_connection(
+        &self,
+        context: &ControlContext,
+    ) -> Result<Option<ConnectionConfig>, AppIpcError> {
+        if context.use_runtime_backend
+            || !context.matches_request()
+            || context
+                .task_authority
+                .is_some_and(|authority| authority.delegated)
+        {
+            return Ok(None);
+        }
+        use super::turns::{ControlAccountScope, StandInPermissionSource};
+        let saved = self
+            .store
+            .read_loaded_task(&context.task_id, |caller| {
+                (caller.runtime_handle["personalRuntimeControl"] == true
+                    && caller.runtime_handle["executionRequest"]["user_id"]
+                        == context.request.extra["user_id"])
+                    .then(|| {
+                        StandInPermissionSource::from_queued_value(
+                            caller.runtime_handle.get("personalRuntimeControlScope"),
+                        )
+                    })
+            })
+            .flatten();
+        let Some(StandInPermissionSource::ControlSavedTask(scope)) = saved else {
+            return Ok(None);
+        };
+        if self
+            .backend_connection_snapshot()?
+            .is_some_and(|connection| connection.auth_token.starts_with("wg-"))
+        {
+            return Ok(None);
+        }
+        self.verified_desktop_session()
+            .await?
+            .filter(|connection| {
+                ControlAccountScope::from_connection(connection).as_ref() == Some(&scope)
+                    && context.request.extra["user_id"].as_i64() == Some(scope.user)
+            })
+            .map(Some)
+            .ok_or_else(|| {
+                AppIpcError::new(
+                    "permission_denied",
+                    "The calling conversation must belong to the authenticated Desktop account",
+                )
+            })
+    }
+
     async fn control_account_connection(
         &self,
         context: &ControlContext,
     ) -> Result<Option<ConnectionConfig>, AppIpcError> {
         if context.use_runtime_backend {
             return self.require_runtime_connection().map(Some);
+        }
+        if let Some(connection) = self.desktop_control_connection(context).await? {
+            return Ok(Some(connection));
         }
         let Some(credential) = context.task_authority else {
             return Ok(None);

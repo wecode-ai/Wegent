@@ -1,4 +1,4 @@
-import { useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { dequal } from 'dequal'
 import type { RuntimeTaskReminderItem } from './runtimeTaskReminders'
 import type { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
@@ -42,8 +42,12 @@ export function useStandInMessageReminders(
   const inApp = Boolean(preferences.stand_in.in_app)
   const system = Boolean(preferences.stand_in.system)
   const source = useMemo(
-    () => createStandInMessageReminderSource(identities, receipts, inApp, system, runtimeApi),
-    [identities, receipts, inApp, system, runtimeApi]
+    () => createStandInMessageReminderSource(receipts, runtimeApi),
+    [receipts, runtimeApi]
   )
-  return useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
+  const subscribe = useCallback(
+    (listener: () => void) => source.subscribe({ identities, inApp, system }, listener),
+    [source, identities, inApp, system]
+  )
+  return useSyncExternalStore(subscribe, source.getSnapshot, source.getSnapshot)
 }

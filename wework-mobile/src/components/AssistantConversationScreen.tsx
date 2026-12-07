@@ -119,7 +119,7 @@ export function AssistantConversationScreen(props: Props) {
         contentInsetEndAdjustment={contentInsetEndAdjustment}
         keyboardOffset={bottom}
         listRef={listRef}
-        hasMoreBefore={Boolean(activeTask && runtime.hasMoreMessagesBefore)}
+        beforeCursor={activeTask ? runtime.beforeCursor : null}
         loading={deviceAvailable && Boolean(item && (!activeTask || runtime.conversationLoading))}
         historyLoaded={!item || !deviceAvailable || Boolean(activeTask && runtime.historyLoaded)}
         loadingMoreBefore={Boolean(activeTask && runtime.loadingMoreMessagesBefore)}

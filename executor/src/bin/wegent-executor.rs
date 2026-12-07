@@ -319,10 +319,14 @@ fn install_app_sidecar_lifecycle_watchdog() {
         // performs, so the agent processes this executor drove are stopped by
         // their owner. Nothing is left to request it again, so exit anyway if
         // the request cannot complete.
+        wegent_executor::app::terminate_configuration_process_groups();
         unsafe {
             libc::killpg(libc::getpgrp(), libc::SIGTERM);
         }
         thread::sleep(WATCHDOG_EXIT_GRACE);
+        // A session already preparing when the owner disappeared may have
+        // registered during graceful shutdown. Do not let it escape _exit.
+        wegent_executor::app::terminate_configuration_process_groups();
         unsafe {
             libc::_exit(0);
         }

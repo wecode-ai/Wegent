@@ -10,7 +10,9 @@ import {
 } from './embedded-browser-bridge.js'
 import type { EmbeddedBrowserManager } from './embedded-browser-manager.js'
 import { BrowserAgentApprovals } from './browser-agent-approvals.js'
-import { BrowserExpressionError } from './browser-script-evaluator.js'
+import type { WebContents } from 'electron'
+import { FakeWebContents } from '../../test-fixtures/embedded-browser.js'
+import { BrowserExpressionError, BrowserScriptEvaluator } from './browser-script-evaluator.js'
 import { BrowserApprovedUploads } from './browser-approved-uploads.js'
 
 const bridges: EmbeddedBrowserBridge[] = []
@@ -116,7 +118,7 @@ describe('EmbeddedBrowserBridge', () => {
         approvals.wait(label, id, signal)
       )
       browser.evaluate
-        .mockResolvedValueOnce({ ok: false, error: { code: 'approval_required' } })
+        .mockResolvedValueOnce(await capturedDomApproval())
         .mockResolvedValueOnce({ ok: true, effect: { valueChanged: true } })
       const bridge = new EmbeddedBrowserBridge(browser.manager, executorHome)
       bridges.push(bridge)
@@ -160,9 +162,94 @@ describe('EmbeddedBrowserBridge', () => {
         expect(browser.evaluate.mock.calls[1]?.[1]).toContain('"riskApproved":true')
         expect(browser.evaluate.mock.calls[1]?.[1]).toContain('the exact approved text')
       }
+      const operationStarts = vi
+        .mocked(browser.manager.emitAgentState)
+        .mock.calls.filter(([, status, detail]) => status === 'running' && detail?.startedOperation)
+      expect(operationStarts).toEqual([
+        [
+          'workspace-browser',
+          'running',
+          expect.objectContaining({
+            action: 'fill',
+            startedOperation: { action: 'fill', target: '#editor' },
+          }),
+        ],
+      ])
       expect(approvals.latest('workspace-browser')).toBeNull()
     }
   )
+
+  test('reports the expired batch step so a direct retry can clear its notice', async () => {
+    const executorHome = await mkdtemp(join(tmpdir(), 'wework-browser-batch-expiry-'))
+    const browser = fakeBrowser()
+    const approvals = new BrowserAgentApprovals(() => undefined)
+    vi.mocked(browser.manager.registerAgentApproval).mockImplementation((label, action, result) =>
+      approvals.register(label, action, result)
+    )
+    // The approval decision comes from the host; exercise the result without
+    // waiting for the wall-clock approval timeout and batch budget.
+    vi.mocked(browser.manager.waitForAgentApproval).mockImplementationOnce(async () => 'expired')
+    browser.evaluate
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce(await capturedDomApproval())
+      .mockResolvedValueOnce({ ok: true })
+    const bridge = new EmbeddedBrowserBridge(browser.manager, executorHome)
+    bridges.push(bridge)
+    try {
+      await bridge.start()
+      const env = bridge.environment()
+      const post = (body: Record<string, unknown>) =>
+        fetch(env.WEWORK_EMBEDDED_BROWSER_BRIDGE_URL + '/browser', {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer ' + env.WEWORK_EMBEDDED_BROWSER_BRIDGE_TOKEN,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        }).then(response => response.json())
+      const operation = { action: 'fill', target: '#editor' }
+      await expect(
+        post({
+          action: 'batch',
+          steps: [{ action: 'inspect' }, { action: 'fill', selector: '#editor', text: 'fixture' }],
+        })
+      ).resolves.toMatchObject({
+        ok: true,
+        data: { completedSteps: 1, error: { code: 'approval_expired' } },
+      })
+      expect(browser.manager.emitAgentState).toHaveBeenLastCalledWith(
+        'workspace-browser',
+        'needs_user',
+        expect.objectContaining({ ...operation, errorCode: 'approval_expired' })
+      )
+      vi.mocked(browser.manager.emitAgentState).mockClear()
+      await expect(
+        post({ action: 'fill', selector: '#editor', text: 'fixture' })
+      ).resolves.toMatchObject({
+        ok: true,
+        data: { ok: true },
+      })
+      expect(browser.manager.emitAgentState).toHaveBeenCalledWith(
+        'workspace-browser',
+        'running',
+        expect.objectContaining({ startedOperation: operation })
+      )
+      browser.evaluate.mockResolvedValueOnce({ ok: true })
+      vi.mocked(browser.manager.emitAgentStepStarted).mockClear()
+      await expect(
+        post({ action: 'batch', steps: [{ action: 'fill', selector: '#editor', text: 'fixture' }] })
+      ).resolves.toMatchObject({ ok: true, data: { ok: true } })
+      expect(browser.manager.emitAgentStepStarted).toHaveBeenCalledTimes(1)
+      expect(browser.manager.emitAgentStepStarted).toHaveBeenCalledWith(
+        'workspace-browser',
+        operation
+      )
+    } finally {
+      approvals.cancelLabel('workspace-browser')
+      await bridge.stop()
+      await rm(executorHome, { recursive: true, force: true })
+    }
+  })
 
   test('cancels pending authorization when the original HTTP request disconnects', async () => {
     const executorHome = await mkdtemp(join(tmpdir(), 'wework-browser-bridge-'))
@@ -174,7 +261,7 @@ describe('EmbeddedBrowserBridge', () => {
     vi.mocked(browser.manager.waitForAgentApproval).mockImplementation((label, id, signal) =>
       approvals.wait(label, id, signal)
     )
-    browser.evaluate.mockResolvedValue({ ok: false, error: { code: 'approval_required' } })
+    browser.evaluate.mockResolvedValue(await capturedDomApproval())
     const bridge = new EmbeddedBrowserBridge(browser.manager, executorHome)
     bridges.push(bridge)
     await bridge.start()
@@ -1628,48 +1715,75 @@ describe('EmbeddedBrowserBridge', () => {
       expect(maxConcurrentMutations).toBe(1)
       browser.evaluate.mockReset()
 
-      // Total batch timeout cancels a pending approval wait instead of exceeding the budget.
-      browser.evaluate.mockResolvedValueOnce({
-        ok: false,
-        action: 'fill',
-        approval: { required: true, reason: 'submit' },
-      })
-      vi.mocked(browser.manager.registerAgentApproval).mockReturnValueOnce({
-        approvalId: 'approval-batch-timeout',
-        action: 'fill',
-        summary: 'Confirm fill?',
-        createdAt: Date.now(),
-      })
-      vi.mocked(browser.manager.waitForAgentApproval).mockImplementationOnce(
-        (_label, _id, signal) =>
-          new Promise(resolve => {
-            signal.addEventListener('abort', () => resolve('cancelled'), { once: true })
+      // Approval expiry observes the same budget as its batch or step.
+      const expectApprovalExpiry = async (stepTimeout: boolean) => {
+        const approvals = new BrowserAgentApprovals(() => undefined)
+        browser.evaluate.mockReset()
+        browser.evaluate.mockResolvedValueOnce(await capturedDomApproval())
+        let markWaiting!: () => void
+        const waiting = new Promise<void>(resolve => {
+          markWaiting = resolve
+        })
+        vi.mocked(browser.manager.registerAgentApproval).mockImplementationOnce(
+          (label, action, result, pageContext, deadline) => {
+            const approval = approvals.register(label, action, result, pageContext, deadline)!
+            expect(approval.expiresAtUnixMs - Date.now()).toBe(80)
+            return approval
+          }
+        )
+        vi.mocked(browser.manager.waitForAgentApproval).mockImplementationOnce(
+          (label, id, signal) => {
+            const decision = approvals.wait(label, id, signal)
+            markWaiting()
+            return decision
+          }
+        )
+        vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] })
+        try {
+          const response = fetch(`http://${identity.address}/browser`, {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${identity.token}`,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({
+              action: 'batch',
+              timeoutMs: stepTimeout ? 5_000 : 80,
+              steps: [
+                {
+                  action: 'fill',
+                  index: 1,
+                  text: 'needs-approval',
+                  ...(stepTimeout ? { timeoutMs: 80 } : {}),
+                },
+              ],
+            }),
+          }).then(result => result.json())
+          await Promise.race([
+            waiting,
+            response.then(() => {
+              throw new Error('Batch returned before requesting approval')
+            }),
+          ])
+          await vi.advanceTimersByTimeAsync(80)
+          await expect(response).resolves.toMatchObject({
+            ok: true,
+            data: {
+              ok: false,
+              kind: 'browser.batch',
+              completedSteps: 0,
+              totalSteps: 1,
+              error: { code: 'approval_expired' },
+            },
           })
-      )
-      const approvalTimeoutStartedAt = performance.now()
-      const approvalTimeoutResponse = await fetch(`http://${identity.address}/browser`, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${identity.token}`,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          action: 'batch',
-          timeoutMs: 80,
-          steps: [{ action: 'fill', index: 1, text: 'needs-approval' }],
-        }),
-      })
-      await expect(approvalTimeoutResponse.json()).resolves.toMatchObject({
-        ok: true,
-        data: {
-          ok: false,
-          kind: 'browser.batch',
-          completedSteps: 0,
-          totalSteps: 1,
-          error: { code: 'batch_timeout', suggestedNextAction: 'inspect' },
-        },
-      })
-      expect(performance.now() - approvalTimeoutStartedAt).toBeLessThan(1_500)
+          expect(approvals.latest('workspace-browser')).toBeNull()
+          expect(browser.evaluate).toHaveBeenCalledTimes(1)
+        } finally {
+          approvals.cancelLabel('workspace-browser')
+          vi.useRealTimers()
+        }
+      }
+      await expectApprovalExpiry(false)
 
       // An unbudgeted click keeps its short default; an explicit batch deadline covers arrival.
       for (const timeoutMs of [undefined, 8_000]) {
@@ -1826,49 +1940,7 @@ describe('EmbeddedBrowserBridge', () => {
       expect(seenDeadlines.length).toBe(2)
       expect(seenDeadlines[1]).toBeLessThan(seenDeadlines[0])
 
-      // Per-step timeoutMs also cancels a pending approval wait inside a longer batch.
-      browser.evaluate.mockReset()
-      browser.evaluate.mockResolvedValueOnce({
-        ok: false,
-        action: 'fill',
-        approval: { required: true, reason: 'submit' },
-      })
-      vi.mocked(browser.manager.registerAgentApproval).mockReturnValueOnce({
-        approvalId: 'approval-step-timeout',
-        action: 'fill',
-        summary: 'Confirm fill?',
-        createdAt: Date.now(),
-      })
-      vi.mocked(browser.manager.waitForAgentApproval).mockImplementationOnce(
-        (_label, _id, signal) =>
-          new Promise(resolve => {
-            signal.addEventListener('abort', () => resolve('cancelled'), { once: true })
-          })
-      )
-      const stepApprovalStartedAt = performance.now()
-      const stepApprovalResponse = await fetch(`http://${identity.address}/browser`, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${identity.token}`,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          action: 'batch',
-          timeoutMs: 5_000,
-          steps: [{ action: 'fill', index: 1, text: 'needs-approval', timeoutMs: 80 }],
-        }),
-      })
-      await expect(stepApprovalResponse.json()).resolves.toMatchObject({
-        ok: true,
-        data: {
-          ok: false,
-          kind: 'browser.batch',
-          completedSteps: 0,
-          totalSteps: 1,
-          error: { code: 'operation_timed_out', suggestedNextAction: 'inspect' },
-        },
-      })
-      expect(performance.now() - stepApprovalStartedAt).toBeLessThan(1_000)
+      await expectApprovalExpiry(true)
 
       // Batch retries an inspected button that transitions from disabled (element_not_actionable) after fill.
       browser.evaluate.mockReset()
@@ -2229,6 +2301,12 @@ function fakeBrowser() {
   const clearData = vi.fn(async () => 1)
   const guestIdentity = vi.fn(() => 1)
   const navigationToken = vi.fn(() => 1)
+  const approvalPage = vi.fn(() => ({
+    contentsId: guestIdentity(),
+    url: 'https://example.test/',
+    navigationRevision: 0,
+    title: 'Fixture',
+  }))
   const hideAgentCursor = vi.fn()
   const showAgentCursor = vi.fn(() => 1)
   const waitForAgentCursorArrival = vi.fn(async () => true)
@@ -2237,6 +2315,7 @@ function fakeBrowser() {
     has,
     guestIdentity,
     navigationToken,
+    approvalPage,
     requestOpen,
     state,
     navigate,
@@ -2252,6 +2331,7 @@ function fakeBrowser() {
     registerAgentApproval: vi.fn(() => null),
     waitForAgentApproval: vi.fn(),
     emitAgentState: vi.fn(),
+    emitAgentStepStarted: vi.fn(),
     hideAgentCursor,
     showAgentCursor,
     waitForAgentCursorArrival,
@@ -2281,4 +2361,28 @@ function fakeBrowser() {
     stageApprovedUpload,
     waitForAgentCursorArrival,
   }
+}
+
+async function capturedDomApproval() {
+  const contents = new FakeWebContents()
+  contents.debugger.isAttached.mockReturnValue(true)
+  contents.debugger.sendCommand.mockImplementation(async method => {
+    if (method === 'Runtime.evaluate') return { result: { objectId: 'fixture-approval' } }
+    if (method === 'Runtime.callFunctionOn') {
+      return {
+        result: {
+          value: {
+            ok: false,
+            approval: { reason: 'Confirm field' },
+            error: { code: 'approval_required' },
+          },
+        },
+      }
+    }
+    return {}
+  })
+  return new BrowserScriptEvaluator(contents as unknown as WebContents).evaluate('fixture', {
+    awaitPromise: false,
+    captureDomApproval: true,
+  })
 }

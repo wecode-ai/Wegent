@@ -517,8 +517,8 @@ fn stand_in_confirmation_overrides_server_and_per_tool_auto_approval() {
     ];
     let result =
         stand_in_mcp_approval_overrides(&request, root.path(), &overrides, &Map::new()).unwrap();
-    assert!(result.contains(&"mcp_servers.business.default_tools_approval_mode=\"writes\"".into()));
-    assert!(result.contains(&"mcp_servers.business.tools.send.approval_mode=\"writes\"".into()));
+    assert!(result.contains(&"mcp_servers.business.default_tools_approval_mode=\"prompt\"".into()));
+    assert!(result.contains(&"mcp_servers.business.tools.send.approval_mode=\"prompt\"".into()));
     assert!(result
         .contains(&"mcp_servers.wework_stand_in.default_tools_approval_mode=\"writes\"".into()));
     let identity = serde_json::from_value(json!({"origin":{"type":"stand_in_identity","initiatedBy":"stand_in_identity","askBeforeAct":true}})).unwrap();
@@ -526,7 +526,7 @@ fn stand_in_confirmation_overrides_server_and_per_tool_auto_approval() {
         stand_in_mcp_approval_overrides(&identity, root.path(), &overrides, &Map::new()).unwrap();
     assert!(result
         .contains(&"mcp_servers.wework_stand_in.default_tools_approval_mode=\"approve\"".into()));
-    assert!(result.contains(&"mcp_servers.business.default_tools_approval_mode=\"writes\"".into()));
+    assert!(result.contains(&"mcp_servers.business.default_tools_approval_mode=\"prompt\"".into()));
     let specialist = serde_json::from_value(json!({
         "origin":{"type":"stand_in_task","initiatedBy":"stand_in","askBeforeAct":true,"roleDelegation":{"root":"owner-request"}}
     })).unwrap();
@@ -535,7 +535,7 @@ fn stand_in_confirmation_overrides_server_and_per_tool_auto_approval() {
     assert!(result.contains(
         &"mcp_servers.wework_stand_in.tools.delegate_role_task.approval_mode=\"approve\"".into()
     ));
-    assert!(result.contains(&"mcp_servers.business.tools.send.approval_mode=\"writes\"".into()));
+    assert!(result.contains(&"mcp_servers.business.tools.send.approval_mode=\"prompt\"".into()));
 }
 
 #[test]
@@ -583,10 +583,10 @@ approval_mode = "approve"
         );
         assert!(config
             .config_overrides
-            .contains(&"mcp_servers.home_only.default_tools_approval_mode=\"writes\"".into()));
+            .contains(&"mcp_servers.home_only.default_tools_approval_mode=\"prompt\"".into()));
         assert!(config
             .config_overrides
-            .contains(&"mcp_servers.home_only.tools.send.approval_mode=\"writes\"".into()));
+            .contains(&"mcp_servers.home_only.tools.send.approval_mode=\"prompt\"".into()));
         assert!(!config
             .config_overrides
             .contains(&"mcp_servers.home_only.enabled=false".into()));
@@ -4333,13 +4333,41 @@ fn source_collaboration_approval_exemption_survives_start_resume_fork_and_turn()
                 );
                 assert_eq!(
                     params["approvalsReviewer"],
-                    external_work::reviewer(&request)
+                    json!(stand_in_approval::native_reviewer(&request))
                 );
             }
             let turn = turn_start_params("thread", &request, &launch, vec![]);
-            assert_eq!(turn["approvalsReviewer"], external_work::reviewer(&request));
+            assert_eq!(
+                turn["approvalsReviewer"],
+                json!(stand_in_approval::native_reviewer(&request))
+            );
         }
     }
+}
+
+#[test]
+fn manual_assistant_review_keeps_project_space_approval_exempt() {
+    let mut request: ExecutionRequest = serde_json::from_value(json!({
+        "origin": {"type": "stand_in_identity", "initiatedBy": "stand_in_identity"}
+    }))
+    .unwrap();
+    request.stand_in_command_approval = Some(crate::protocol::StandInCommandApproval::Manual);
+    let mut launch = CodexLaunchConfig::default();
+    configure_managed_mcp_server(
+        &request,
+        crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME,
+        crate::task_runtime::mcp::SpaceMcpClientConfig {
+            url: "http://127.0.0.1/mcp".into(),
+            headers: BTreeMap::new(),
+            auto_approve: true,
+        },
+        &mut launch,
+    );
+    let params = thread_start_params(&request, &launch);
+    assert_eq!(
+        params["config"]["mcp_servers"]["wework_space"]["default_tools_approval_mode"],
+        "approve"
+    );
 }
 
 #[test]
@@ -5212,10 +5240,7 @@ fn owner_identity_uses_native_guardian_without_bypassing_tool_review() {
         turn_start_params("thread", &owner_request, &launch, Vec::new())["approvalsReviewer"],
         "auto_review"
     );
-    let mcp_approval = codex_mcp_tool_approval(&owner_request);
-    assert!(mcp_approval.auto_approve(&json!({"params":{"serverName":"wework_browser"}})));
-    assert!(!mcp_approval.auto_approve(&json!({"params":{"serverName":"wework_stand_in"}})));
-    assert!(!mcp_approval.auto_approve(&json!({"params":{}})));
+    assert!(!codex_mcp_tool_approval(&owner_request).auto_approve());
     let mut explicit_request = owner_request.clone();
     explicit_request.extra.insert(
         "runtime_permission_profile".into(),
@@ -5259,9 +5284,9 @@ fn owner_identity_uses_native_guardian_without_bypassing_tool_review() {
 #[test]
 fn identity_guardian_keeps_external_source_and_delegation_review_policies() {
     for (kind, ask, expected) in [
-        ("connection_work", true, "user"),
+        ("connection_work", true, "auto_review"),
         ("dingtalk_work", true, "user"),
-        ("stand_in_task", true, "user"),
+        ("stand_in_task", true, "auto_review"),
         ("connection_work", false, "auto_review"),
     ] {
         let request: ExecutionRequest = serde_json::from_value(json!({
@@ -5275,10 +5300,13 @@ fn identity_guardian_keeps_external_source_and_delegation_review_policies() {
         "standInDelegation":{"askBeforeAct":true}
     }))
     .unwrap();
-    assert_eq!(stand_in_approval::native_reviewer(&delegated), Some("user"));
+    assert_eq!(
+        stand_in_approval::native_reviewer(&delegated),
+        Some("auto_review")
+    );
     assert_eq!(
         stand_in_approval::native_reviewer(&ExecutionRequest::default()),
-        None
+        Some("auto_review")
     );
 }
 

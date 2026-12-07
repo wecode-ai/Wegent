@@ -69,6 +69,9 @@ vi.mock('@/services/runtimeStream', () => ({
       mocks.cloudListeners.forEach(listener => listener())
     }
     listWork = mocks.listWork
+    isAppDevice() {
+      return false
+    }
     async getTranscript(address: { taskId: string }) {
       return { taskId: address.taskId, running: false, messages: [] }
     }
@@ -666,28 +669,38 @@ describe('native phone device inventory publication', () => {
     }
   )
 
-  it('keeps the phone usable when cloud connectivity disappears from a selected remote list', async () => {
-    await mount()
-    await publish('running')
-    await act(() => state.selectDevice(cloud.device_id))
-    expect(state.selectedDeviceId).toBe(cloud.device_id)
-    const reads = mocks.listWork.mock.calls.length
-    await act(() => {
-      mocks.cloudConnection = { connected: false, error: new Error('offline') }
-      mocks.cloudListeners.forEach(listener => listener())
-    })
-    expect(state.devices.map(device => device.device_id)).toEqual([phoneId])
-    expect(state.selectedDeviceId).toBe(phoneId)
-    expect(state.loading).toBe(false)
-    expect(mocks.listWork).toHaveBeenCalledTimes(reads)
-    await act(() => {
-      mocks.cloudConnection = { connected: true, error: null }
-      mocks.cloudListeners.forEach(listener => listener())
-    })
-    expect(state.selectedDeviceId).toBe(phoneId)
-    expect(mocks.listWork).toHaveBeenCalledTimes(reads)
-    expect(mocks.devices).toHaveBeenCalledOnce()
-  })
+  it.each([false, true])(
+    'restores the selected remote list after reconnect unless the phone was selected (%s)',
+    async selectPhone => {
+      await mount()
+      await publish('running')
+      await act(() => state.selectDevice(cloud.device_id))
+      expect(state.selectedDeviceId).toBe(cloud.device_id)
+      const cloudList = state.work
+      await act(() => state.openConversation(state.conversations[0]!))
+      const address = state.currentAddress
+      const readsBeforeDisconnect = mocks.listWork.mock.calls.length
+      await act(() => {
+        mocks.cloudConnection = { connected: false, error: new Error('offline') }
+        mocks.cloudListeners.forEach(listener => listener())
+      })
+      expect(state.devices.map(device => device.device_id)).toEqual([phoneId])
+      expect(state.selectedDeviceId).toBe(phoneId)
+      expect(state.loading).toBe(false)
+      expect(mocks.listWork).toHaveBeenCalledTimes(readsBeforeDisconnect)
+      if (selectPhone) await act(() => state.selectDevice(phoneId))
+      const readsBeforeReconnect = mocks.listWork.mock.calls.length
+      await act(() => {
+        mocks.cloudConnection = { connected: true, error: null }
+        mocks.cloudListeners.forEach(listener => listener())
+      })
+      expect(state.selectedDeviceId).toBe(selectPhone ? phoneId : cloud.device_id)
+      expect(state.currentAddress).toBe(address)
+      if (!selectPhone) expect(state.work).toBe(cloudList)
+      expect(mocks.listWork).toHaveBeenCalledTimes(readsBeforeReconnect)
+      expect(mocks.devices).toHaveBeenCalledOnce()
+    }
+  )
 
   it('does not resurrect an online phone from a response that started before stopping', async () => {
     await mount()

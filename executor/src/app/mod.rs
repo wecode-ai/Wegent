@@ -194,6 +194,7 @@ pub async fn run_with_shell_environment(
     // take the agent processes it drove down with us instead of letting them
     // outlive this executor, and release the blocking reads parked on their
     // stdio.
+    terminate_configuration_process_groups();
     let stopped = crate::agents::terminate_agent_processes()
         .await
         .map_err(AppError::Server);
@@ -201,6 +202,12 @@ pub async fn run_with_shell_environment(
         task.abort();
     }
     outcome.and(stopped.map(|_| ()))
+}
+
+/// Stop interactive configuration groups before graceful or watchdog exit.
+pub fn terminate_configuration_process_groups() {
+    #[cfg(unix)]
+    crate::runtime_work::local_connector_auth::terminate_configuration_process_groups();
 }
 
 fn recover_plugin_runtimes() {

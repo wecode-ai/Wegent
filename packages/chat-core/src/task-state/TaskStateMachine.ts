@@ -12,6 +12,7 @@ import type {
   ChatErrorInfo,
   TaskDetail,
   TaskDetailSubtask,
+  TaskHistoryCursor,
   TaskStatus as ApiTaskStatus,
 } from '../api-types'
 import type { MessageBlock } from '../message-blocks'
@@ -25,6 +26,10 @@ import {
   reduceSendAcceptedEvent,
 } from './TaskStateMachine.chatEvents'
 import { applyTaskLifecycleStatusToState } from './TaskStateMachine.lifecycle'
+import {
+  buildMessagesFromSubtasks,
+  mergeHistoricalAssistant,
+} from './TaskStateMachine.messageBuilder'
 import { generateMessageId } from './TaskStateMachine.messageUtils'
 import { applyPendingChunksToState } from './TaskStateMachine.pendingChunks'
 import { buildRecoverJoinOptions, logRecoverJoinAck } from './TaskStateMachine.recovery'
@@ -56,7 +61,17 @@ import {
   isWaitingForUserTaskStatus,
 } from './taskStatusClassifier'
 
+function historyCursorFor(subtask?: TaskDetailSubtask): TaskHistoryCursor | null {
+  if (!subtask || subtask.message_id === undefined || !subtask.created_at) return null
+  return {
+    id: subtask.id,
+    message_id: subtask.message_id,
+    created_at: subtask.created_at,
+  }
+}
+
 const RUNTIME_CONSISTENCY_GRACE_MS = 3000
+const TASK_HISTORY_SNAPSHOT_LIMIT = 100
 
 /**
  * TaskStateMachine - manages message state for a single task
@@ -75,6 +90,8 @@ export class TaskStateMachine {
   private recoveryDebounceMs: number = 1000
   private deps: TaskStateMachineDeps
   private syncOptions: SyncOptions = {}
+  private historyBefore?: TaskHistoryCursor | null
+  private pendingHistoryGapAfter?: number
   private closed: boolean = false
   private recoveryVersion: number = 0
   private runtimeStabilityProbe: RuntimeStabilityProbe
@@ -165,6 +182,7 @@ export class TaskStateMachine {
       taskId: this.state.taskId,
       phase: this.state.status,
       messages: new Map(this.state.messages),
+      historyBefore: this.historyBefore,
       error: this.state.error,
       isStopping: this.state.isStopping,
       runtime: { ...this.state.runtime },
@@ -439,6 +457,42 @@ export class TaskStateMachine {
     const newMessages = new Map(this.state.messages)
     newMessages.set(messageId, { ...existingMessage, ...updates })
     this.state = { ...this.state, messages: newMessages }
+    this.notifyListeners()
+  }
+
+  prependHistory(
+    before: TaskHistoryCursor,
+    subtasks: TaskDetailSubtask[],
+    hasMore: boolean,
+    onBeforeMerge?: () => void
+  ): void {
+    if (this.closed || this.historyBefore !== before) return
+
+    const existing = new Map(
+      Array.from(this.state.messages.values(), message => [message.subtaskId, message])
+    )
+    const older = buildMessagesFromSubtasks({
+      currentMessages: new Map(),
+      subtasks,
+      syncOptions: this.syncOptions,
+    })
+    const messages = new Map(this.state.messages)
+    for (const [id, historical] of older) {
+      const live = existing.get(historical.subtaskId)
+      if (!live) continue
+      if (historical.type === 'ai') {
+        messages.delete(live.id)
+        older.set(id, mergeHistoricalAssistant(historical, live))
+      } else {
+        older.delete(id)
+      }
+    }
+    onBeforeMerge?.()
+    this.historyBefore = hasMore ? historyCursorFor(subtasks[0]) : null
+    this.state = {
+      ...this.state,
+      messages: new Map([...older, ...messages]),
+    }
     this.notifyListeners()
   }
 
@@ -819,6 +873,8 @@ export class TaskStateMachine {
         break
 
       case 'LEAVE': {
+        this.historyBefore = undefined
+        this.pendingHistoryGapAfter = undefined
         const runtime: TaskRuntimeState = {
           taskId: this.state.taskId,
           phase: 'unknown',
@@ -909,6 +965,10 @@ export class TaskStateMachine {
 
     try {
       const { joinOptions, maxMessageId } = buildRecoverJoinOptions(this.state, event)
+      const gapAfterMessageId = this.pendingHistoryGapAfter ?? maxMessageId
+      if (this.pendingHistoryGapAfter !== undefined) {
+        joinOptions.afterMessageId = undefined
+      }
       const response = await this.deps.joinTask(this.state.taskId, joinOptions)
       if (this.closed || recoveryVersion !== this.recoveryVersion) {
         this.deps.leaveTask?.(this.state.taskId)
@@ -920,12 +980,49 @@ export class TaskStateMachine {
         return
       }
 
-      const subtasks = response.subtasks as TaskDetailSubtask[] | undefined
+      let subtasks = response.subtasks as TaskDetailSubtask[] | undefined
+      let streaming = response.streaming
+      const firstMessageId = subtasks?.[0]?.message_id
+      const lastMessageId = subtasks?.at(-1)?.message_id
+      if (
+        joinOptions.afterMessageId === undefined &&
+        subtasks &&
+        subtasks.length >= TASK_HISTORY_SNAPSHOT_LIMIT &&
+        gapAfterMessageId !== undefined &&
+        firstMessageId !== undefined &&
+        firstMessageId > gapAfterMessageId + 1
+      ) {
+        // Keep the full snapshot for async blocks and backfill the range it missed.
+        this.pendingHistoryGapAfter = gapAfterMessageId
+        const catchUp = await this.deps.joinTask(this.state.taskId, {
+          forceRefresh: true,
+          afterMessageId: gapAfterMessageId,
+        })
+        if (this.closed || recoveryVersion !== this.recoveryVersion) return
+        const catchUpSubtasks = catchUp.subtasks as TaskDetailSubtask[] | undefined
+        if (catchUp.error || !Array.isArray(catchUpSubtasks)) {
+          throw new Error(catchUp.error || 'Failed to load missing task messages')
+        }
+        const missed = catchUpSubtasks.filter(
+          subtask =>
+            subtask.message_id !== undefined &&
+            subtask.message_id > gapAfterMessageId &&
+            subtask.message_id < firstMessageId
+        )
+        const appended = catchUpSubtasks.filter(
+          subtask =>
+            lastMessageId !== undefined &&
+            subtask.message_id !== undefined &&
+            subtask.message_id > lastMessageId
+        )
+        subtasks = [...missed, ...subtasks, ...appended]
+        streaming = catchUp.streaming
+      }
       logRecoverJoinAck({
         state: this.state,
         maxMessageId,
         subtasks,
-        streaming: response.streaming,
+        streaming,
       })
 
       this.enterSyncing()
@@ -933,8 +1030,12 @@ export class TaskStateMachine {
       await this.syncRecoveredMessages(
         subtasks,
         event.syncUpdatedAt ?? this.state.runtime.lastStatusUpdatedAt,
-        response.streaming
+        streaming,
+        joinOptions.afterMessageId === undefined
       )
+      if (subtasks && this.state.status !== 'error') {
+        this.pendingHistoryGapAfter = undefined
+      }
     } catch (error) {
       if (this.closed || recoveryVersion !== this.recoveryVersion) {
         return
@@ -950,7 +1051,8 @@ export class TaskStateMachine {
   private async syncRecoveredMessages(
     subtasks?: TaskDetailSubtask[],
     syncUpdatedAt?: string,
-    streamRecovery?: StreamingRecoveryPayload
+    streamRecovery?: StreamingRecoveryPayload,
+    fullSnapshot = false
   ): Promise<void> {
     try {
       const result = syncMessagesFromJoinPayload({
@@ -961,6 +1063,11 @@ export class TaskStateMachine {
         streamRecovery,
       })
       this.state = result.state
+      if (fullSnapshot && subtasks?.length && this.historyBefore === undefined) {
+        // An empty snapshot leaves the history boundary unset for a later reconnect.
+        this.historyBefore =
+          subtasks.length >= TASK_HISTORY_SNAPSHOT_LIMIT ? historyCursorFor(subtasks[0]) : null
+      }
       this.applySyncCompletion(result.completion)
       this.applyPendingChunks()
     } catch (error) {

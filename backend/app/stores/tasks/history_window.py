@@ -6,8 +6,10 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Callable, Optional, Sequence
 
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from app.models.subtask import Subtask, SubtaskRole, SubtaskStatus
@@ -15,10 +17,41 @@ from app.stores.tasks.history_checkpoint import summary_checkpoint_predicate
 
 
 @dataclass(frozen=True)
+class HistoryCursor:
+    message_id: int
+    created_at: datetime
+    subtask_id: int
+
+
+@dataclass(frozen=True)
 class HistoryTaskWindow:
     task_id: int
     owner_user_id: int
     before_message_id: Optional[int] = None
+    cursor: Optional[HistoryCursor] = None
+
+
+def filter_history_window(query: Any, model: type, window: HistoryTaskWindow) -> Any:
+    if window.before_message_id is not None:
+        query = query.filter(model.message_id < window.before_message_id)
+    if window.cursor is not None:
+        cursor = window.cursor
+        query = query.filter(
+            or_(
+                model.message_id < cursor.message_id,
+                and_(
+                    model.message_id == cursor.message_id,
+                    or_(
+                        model.created_at < cursor.created_at,
+                        and_(
+                            model.created_at == cursor.created_at,
+                            model.id < cursor.subtask_id,
+                        ),
+                    ),
+                ),
+            )
+        )
+    return query
 
 
 def load_history_window(

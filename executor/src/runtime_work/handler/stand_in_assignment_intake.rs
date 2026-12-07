@@ -5,6 +5,13 @@ use crate::task_runtime::personal_stand_in::IssueIntakeTrigger;
 #[path = "project_intake_boundary_tests.rs"]
 mod tests;
 
+#[derive(Debug)]
+pub(super) struct AssignmentIntake {
+    pub(super) config: Value,
+    pub(super) issue: Value,
+    pub(super) binding: Value,
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) async fn read_assignment_intake(
         &self,
@@ -12,7 +19,7 @@ impl RuntimeWorkRpcHandler {
         user: i64,
         role: &Value,
         event: &Value,
-    ) -> Result<(Value, Value), AppIpcError> {
+    ) -> Result<AssignmentIntake, AppIpcError> {
         let storage = super::stand_in_tasks::required(event, "projectStore")?;
         let id = super::stand_in_tasks::required(event, "issueId")?;
         if storage == super::stand_in_personal_issues::INDEPENDENT {
@@ -38,7 +45,11 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
             let binding = issue["human_task_binding"].clone();
-            return Ok((issue, binding));
+            return Ok(AssignmentIntake {
+                config,
+                issue,
+                binding,
+            });
         }
         let project = super::stand_in_tasks::required(event, "projectId")?;
         let config = self
@@ -52,13 +63,28 @@ impl RuntimeWorkRpcHandler {
             )
             .await?
             .into_iter()
-            .find(|config| config["handlingPolicy"]["automatic"] == true)
+            .next()
             .ok_or_else(|| {
                 AppIpcError::new(
                     "source_removed",
                     "Issue scope is no longer automatic or connected",
                 )
             })?;
+        match config["handlingPolicy"]["automatic"].as_bool() {
+            Some(true) => {}
+            Some(false) => {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "Project source is no longer automatic or connected",
+                ));
+            }
+            None => {
+                return Err(AppIpcError::new(
+                    "source_removed",
+                    "Issue scope is no longer automatic or connected",
+                ));
+            }
+        }
         let (issue, binding) = if storage == "cloud" {
             self.read_cloud_assignment_intake(user, &config, event)
                 .await?
@@ -120,7 +146,11 @@ impl RuntimeWorkRpcHandler {
                 "The Issue no longer belongs to this role or user",
             ));
         }
-        Ok((issue, binding))
+        Ok(AssignmentIntake {
+            config,
+            issue,
+            binding,
+        })
     }
 
     async fn read_cloud_assignment_intake(

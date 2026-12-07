@@ -11,7 +11,10 @@ import {
 import { saveInstalledSourceSnapshot } from '../../e2e/desktop/modules/installed-source-snapshot.mjs'
 import { upgradeUserEnvironment } from '../../e2e/desktop/modules/upgrade-user-environment.mjs'
 import { stopProcessGroup } from '../../e2e/desktop/process-lifecycle.mjs'
-import { prepareReleaseProcess } from '../../electron/src/runtime/release-preparation-progress.mjs'
+import {
+  prepareReleaseProcess,
+  preparationPhaseProgress,
+} from '../../electron/src/runtime/release-preparation-progress.mjs'
 
 /** Generate the installed baseline with its own CLI while target programs prepare. */
 export async function prepareInstalledSourceSnapshot(source, { diagnosticsDirectory }) {
@@ -41,6 +44,9 @@ export async function prepareInstalledSourceSnapshot(source, { diagnosticsDirect
         version: source.version,
         releaseId: 'source-preparation',
         stop: stopProcessGroup,
+        onProgress: ({ phase }) => {
+          console.log(preparationPhaseProgress('source preparation', phase))
+        },
       }
     )
     await saveInstalledSourceSnapshot({

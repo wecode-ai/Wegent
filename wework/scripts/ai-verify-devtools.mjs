@@ -360,15 +360,7 @@ export async function stopPerformanceRecording(client, directory, target, output
   }
 }
 
-async function finishPerformanceRecording(
-  client,
-  command,
-  target,
-  state,
-  profile,
-  outputPath,
-  formatTrace
-) {
+export async function readCompletedPerformanceTrace(client, command, target, state) {
   const events = [...(state.events ?? [])]
   let cursor = state.after
   let lost = state.lostEvents ?? 0
@@ -386,10 +378,25 @@ async function finishPerformanceRecording(
   }
   if (!complete.params.stream) throw new Error('Trace did not return a stream')
   const trace = JSON.parse(await readProtocolStream(command, complete.params.stream))
+  return { trace, traceDataLoss: complete.params.dataLossOccurred ?? false, events, cursor, lost }
+}
+
+async function finishPerformanceRecording(
+  client,
+  command,
+  target,
+  state,
+  profile,
+  outputPath,
+  formatTrace
+) {
+  const completed = await readCompletedPerformanceTrace(client, command, target, state)
+  const { trace, traceDataLoss, events, cursor } = completed
+  let { lost } = completed
   if (formatTrace) {
     const report = {
       ...formatTrace(trace, profile),
-      traceDataLoss: complete.params.dataLossOccurred ?? false,
+      traceDataLoss,
     }
     await writeDiagnosticFile(outputPath, report)
     return report
@@ -417,7 +424,7 @@ async function finishPerformanceRecording(
     finishedAt: Date.now(),
     evidence: {
       lostEvents: lost,
-      traceDataLoss: complete.params.dataLossOccurred ?? false,
+      traceDataLoss,
       sourceMapErrors: errors,
       metadataLostEvents: state.metadataLostEvents,
     },

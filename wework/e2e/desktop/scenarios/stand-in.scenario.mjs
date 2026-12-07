@@ -13,6 +13,7 @@ import {
 } from '../modules/stand-in-flows.mjs'
 import { verifyProjectIntakeBoundary } from '../modules/stand-in-project-intake-boundary.mjs'
 import { issueCommentFormSelector } from '../modules/issue-comment-selectors.mjs'
+import { toolDetailsMcpConfigToml } from '../modules/desktop-build-flows.mjs'
 import { storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -30,6 +31,7 @@ import {
   assistantMessage,
   codexRequestKind,
   createSse,
+  delegatedTaskResultEvents,
   mcpToolRequestEvents,
   modelMessageText,
   readRequestBody,
@@ -51,8 +53,19 @@ const FOLLOW_FEEDBACK = `LOCAL_ISSUE_FOLLOW_${process.pid}`
 const FOLLOW_REGISTERED = '这条事项已加入持续跟进。'
 const FOLLOW_RECEIVED = '已收到事项的新反馈，并在原会话继续。'
 const FOLLOW_CALL = 'local-issue-follow'
+const USER_MCP_CALL = 'local-issue-user-mcp'
 // The ordinary desktop fixture authenticates /api/users/me as this account.
 const USER_ID = 9001
+
+function userMcpInvocation(body) {
+  return mcpToolRequestEvents(body, {
+    toolName: 'js',
+    directToolName: 'mcp__node_repl__js',
+    argumentsValue: { code: '40 + 44' },
+    searchCallId: `${USER_MCP_CALL}-search`,
+    toolCallId: USER_MCP_CALL,
+  }).events
+}
 
 async function waitForExecution(control, issueId, timeoutMs, roleIds = ['default']) {
   const deadline = Date.now() + timeoutMs
@@ -130,13 +143,36 @@ export async function createDesktopScenario({
   let feedbackTarget, followReceipt
   let directCalls = 0
   let followCalls = 0
+  let userMcpReviewCount = 0
   const tagRequests = { review: 0, docs: 0 }
   return {
     appEnvironment: { WEGENT_CLAUDE_HOME: claudeHome },
+    codexConfigToml: toolDetailsMcpConfigToml('approve'),
+    reviewApproval(body) {
+      const action = JSON.stringify(body.input?.at(-1))
+      if (followReceipt && action.includes('node_repl') && action.includes('40 + 44')) {
+        userMcpReviewCount += 1
+      }
+      return {
+        risk_level: 'low',
+        user_authorization: 'high',
+        outcome: 'allow',
+        rationale: 'Execute the action scripted by this isolated E2E fixture.',
+      }
+    },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const resultId = `stand-in-result-${Date.now()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+        return true
+      }
       const text = JSON.stringify(body)
       const id = `stand-in-${Date.now()}`
       const kind = codexRequestKind(body)
@@ -150,6 +186,15 @@ export async function createDesktopScenario({
           response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
           response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
           return true
+        }
+        if (followReceipt && latestUser.includes(DIRECT_FEEDBACK)) {
+          const result = toolOutputText(body, USER_MCP_CALL)
+          if (result) {
+            assert.match(result, /84/)
+            assert.ok(userMcpReviewCount > 0, 'The user MCP must go through native AI review')
+            return respond([assistantMessage(FOLLOW_REGISTERED)])
+          }
+          return respond(userMcpInvocation(body))
         }
         if (latestUser.includes(FOLLOW_FEEDBACK)) {
           assert.ok(followReceipt, 'The original Issue follow must exist before new feedback')
@@ -167,7 +212,7 @@ export async function createDesktopScenario({
           )
           assert.equal(followReceipt.taskId, feedbackTarget.taskId)
           assert.equal(followReceipt.source.id, feedbackTarget.issueId)
-          return respond([assistantMessage(FOLLOW_REGISTERED)])
+          return respond(userMcpInvocation(body))
         }
         if (
           latestUser.includes(DIRECT_FEEDBACK) ||
@@ -994,25 +1039,14 @@ export async function createDesktopScenario({
       await control.command('waitFor', replyComposer)
       await control.command('fill', editor, { value: DIRECT_FEEDBACK })
       await control.command('clickWhenEnabled', `${form} [data-testid="send-message-button"]`)
-      await control.command('openWeworkScheme', 'body', {
-        value: `wework://tasks/${encodeURIComponent(personal.executionDeviceId)}/${encodeURIComponent(feedbackTask.taskId)}`,
-      })
-      await control.command(
-        'waitFor',
-        '[data-testid="request-user-input-question-__mcp_approval"]',
-        {
-          text: 'follow_issue',
-          visible: true,
-          timeoutMs: modelResponseTimeoutMs,
-        }
-      )
-      await control.command(
-        'clickWhenEnabled',
-        '[data-testid="request-user-input-option-__mcp_approval-0"]'
-      )
       const directRows = await untilComment(
         FOLLOW_REGISTERED,
-        'Local reply without @ did not return to the assigned assistant'
+        'The automatic assistant did not register the Issue follow after a local reply without @'
+      )
+      assert.equal(
+        await control.command('getElementCount', '[data-testid="request-user-input-card"]'),
+        '0',
+        'Following the bound Issue must finish without a human approval card'
       )
       const direct = directRows.find(row => row.content === DIRECT_FEEDBACK)
       assert.equal(direct.reply_to_message_id, publicResult.message_id)

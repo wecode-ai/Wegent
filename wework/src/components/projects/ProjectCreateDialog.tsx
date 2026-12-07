@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { DialogForm } from '@/components/common/DialogForm'
 import { shouldUseNativeProjectDirectoryPicker } from '@/e2e/automation'
 import { useWorkbenchCloudDeviceRestarts } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
@@ -299,9 +300,7 @@ function ProjectCreateDialogContent({
       })
     } catch (error) {
       setProjectCreateError(
-        error instanceof Error
-          ? error.message
-          : t('workbench.project_directory_select_failed', '项目打开失败')
+        formatOperationError(error, t('workbench.project_directory_select_failed'))
       )
     }
   }
@@ -377,11 +376,7 @@ function ProjectCreateDialogContent({
       }
       onClose()
     } catch (error) {
-      setProjectCreateError(
-        error instanceof Error
-          ? error.message
-          : t('workbench.project_create_failed', '项目创建失败')
-      )
+      setProjectCreateError(formatOperationError(error, t('workbench.project_create_failed')))
     } finally {
       setSubmitting(false)
     }

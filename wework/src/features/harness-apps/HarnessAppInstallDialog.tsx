@@ -2,7 +2,7 @@ import type { HarnessAppPreview } from '@/api/local/harnessApps'
 import { Button } from '@/components/ui/button'
 import type { LocalHarnessModelOption } from '@/features/local-harness/localHarnessModels'
 import { useTranslation } from '@/hooks/useTranslation'
-import { localizeSmartAppIssue } from '@/lib/smart-app-error-message'
+import { getSmartAppErrorMessage } from '@/lib/smart-app-error-message'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import {
   SelectContent,
@@ -203,7 +203,7 @@ export function HarnessAppInstallDialog({
                   <p className="mt-1 text-sm leading-5 text-text-secondary">
                     {preview.issues
                       .map(issue =>
-                        localizeSmartAppIssue(
+                        getSmartAppErrorMessage(
                           issue,
                           t('workbench.harness_apps_preview_failed', '无法读取智能工作台发布包。'),
                           t

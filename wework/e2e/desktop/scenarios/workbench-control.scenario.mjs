@@ -5,13 +5,16 @@ import { join, normalize } from 'node:path'
 
 import { verifyLocalExecutorUsesCloudSocketUrl } from '../modules/cloud-environment.mjs'
 import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
+import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 import { waitForScenarioProgress } from '../modules/scenario-progress.mjs'
+import { waitForValue } from '../modules/wait.mjs'
 import { createWorkbenchControlCollaboration } from '../modules/workbench-control-collaboration.mjs'
 import {
   findRuntimeWorkTask,
+  waitForCompletedOwnerTaskThread,
   waitForCompletedRuntimeTaskThread,
 } from '../modules/runtime-task-evidence.mjs'
 import {
@@ -27,8 +30,10 @@ import {
 import {
   CLOUD_DEVICE_ID,
   REMOTE_DOCKER_DEVICE_ID,
+  CLOUD_PUBLIC_MODEL_LABEL,
   CLOUD_PUBLIC_MODEL_NAME,
   CLOUD_PUBLIC_MODEL_OPTIONS,
+  createSingleRootLocalProject,
   selectE2EModel,
 } from '../modules/shared.mjs'
 
@@ -47,6 +52,8 @@ const UNIFIED_HISTORY = 'WEWORK_CONTROL_UNIFIED_HISTORY_E2E'
 const REMOTE_CREATED = 'WEWORK_CONTROL_REMOTE_CREATED_E2E'
 const REMOTE_FOLLOW_UP = 'WEWORK_CONTROL_REMOTE_FOLLOW_UP_E2E'
 const REMOTE_UI_FOLLOW_UP = 'WEWORK_CONTROL_REMOTE_UI_FOLLOW_UP_E2E'
+const TEAM_TURN = 'WEWORK_CONTROL_TEAM_TURN'
+const TEAM_PUBLIC_UPSTREAM_MODEL = 'desktop-e2e-public-upstream-model'
 const SCOPED_CREATED = 'WEWORK_CONTROL_SCOPED_CREATED_E2E'
 const SCOPED_FOLLOW_UP = 'WEWORK_CONTROL_SCOPED_FOLLOW_UP_E2E'
 const CLOUD_TITLE = '发个评论帮我@control-e2e CONTROL_CLOUD_E2E'
@@ -116,21 +123,152 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
   let cloudUiFollowUpRequests = 0
   let remoteUiFollowUpRequests = 0
   let failure
+  const teamTurnRequests = new Map()
   const progress = new EventEmitter()
   const request = async (path, body) => {
     const response = await fetch(`${cloud.backendUrl}${path}`, {
-      method: 'POST',
+      method: body === undefined ? 'GET' : 'POST',
       headers: {
         Authorization: `Bearer ${cloud.authToken}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(body),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(uiTimeoutMs),
     })
     assert.ok(response.ok, `${path}: ${response.status} ${await response.clone().text()}`)
     return response.json()
   }
   const observed = []
+  async function verifyTeamFollowup(
+    control,
+    { deviceId, bindingDeviceId = deviceId, project, rpc, label },
+    team
+  ) {
+    const initial = `${TEAM_TURN}_${label}_INITIAL`
+    const followUp = `${TEAM_TURN}_${label}_FOLLOW_UP`
+    const resource = { kind: 'agent', id: team.id }
+    const issue = await request('/api/v1/loop-items', {
+      issue: {
+        title: initial,
+        description: '',
+        status: 'pending',
+        priority: 'medium',
+        assignee_id: null,
+        participants: [],
+        resource_participants: [resource],
+        assignee_resource: resource,
+        archived: false,
+        due_at: null,
+      },
+    })
+    await control.command('openWeworkScheme', 'body', {
+      value: `wework://personal-issues/${encodeURIComponent(issue.id)}`,
+    })
+    const detail = '[data-testid="independent-issue-dialog"][role="region"]'
+    await control.command('clickWhenEnabled', `${detail} [data-testid="cloud-todo-create-task"]`, {
+      timeoutMs: uiTimeoutMs,
+    })
+    const panel = '[data-testid="work-item-new-task-chat-panel"]'
+    await control.command('clickWhenEnabled', `${panel} [data-testid="project-work-button"]`, {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command(
+      'clickElementWithText',
+      '[data-testid="project-work-menu"] [data-testid^="project-option-"]:not([data-testid^="project-option-detail-"])',
+      { text: project.name, timeoutMs: uiTimeoutMs, visible: true }
+    )
+    await control.command('waitFor', `${panel} [data-testid="project-work-button"]`, {
+      text: project.name,
+      timeoutMs: uiTimeoutMs,
+    })
+    await selectE2EModel(
+      control,
+      CLOUD_PUBLIC_MODEL_NAME,
+      [CLOUD_PUBLIC_MODEL_LABEL, TEAM_PUBLIC_UPSTREAM_MODEL],
+      panel
+    )
+    await control.command('clickWhenEnabled', `${panel} [data-testid="send-message-button"]`, {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command(
+      'waitFor',
+      '[data-testid="ai-chat-modal"] [data-testid="message-assistant"]',
+      {
+        text: initial + '_DONE',
+        timeoutMs: modelResponseTimeoutMs,
+      }
+    )
+    const [binding] = await waitForValue(
+      () => request(`/api/v1/loop-items/${issue.id}/tasks`),
+      rows => rows.length === 1 && Boolean(rows[0].task_id),
+      `${label} Issue composer must bind the one created Team task`,
+      uiTimeoutMs
+    )
+    const taskId = binding.task_id
+    assert.ok(taskId)
+    assert.equal(binding.device_id, bindingDeviceId, label + ': Issue must bind the selected Executor')
+    const address = { deviceId, taskId, workspacePath: project.workspace_path }
+    const readTask = async () => {
+      const snapshot = await rpc('runtime.tasks.get', { taskId, address })
+      if (snapshot.code === 'task_not_found') return undefined
+      assert.equal(snapshot.deviceId, deviceId)
+      assert.equal(snapshot.success, true, snapshot.error)
+      assert.notEqual(snapshot.task?.status, 'failed', label + ': Team task failed')
+      return snapshot.task
+    }
+    const waitForThread = () =>
+      waitForCompletedOwnerTaskThread(readTask, taskId, modelResponseTimeoutMs)
+    const threadId = await waitForThread()
+    await control.command('clickWhenEnabled', '[data-testid="ai-chat-modal-close"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    // Project tasks may be hidden in a collapsed sidebar group. Reopen the exact
+    // Issue binding and use its real workbench action to open the conversation.
+    await control.command(
+      'clickWhenEnabled',
+      `${detail} [data-testid="cloud-todo-open-task-conversation-${binding.id}"]`,
+      { timeoutMs: uiTimeoutMs, visible: true }
+    )
+    await control.command('clickWhenEnabled', '[data-testid="ai-chat-open-runtime-task"]', {
+      timeoutMs: uiTimeoutMs,
+      visible: true,
+    })
+    const waitForReply = marker =>
+      control.command('waitFor', `${WORKBENCH} [data-testid="message-assistant"]`, {
+        text: marker + '_DONE',
+        timeoutMs: modelResponseTimeoutMs,
+      })
+    await waitForReply(initial)
+    const assertTask = async () => {
+      const task = await readTask()
+      assert.equal(task.taskId, taskId)
+      assert.equal(task.threadId, threadId)
+      assert.equal(normalize(task.workspacePath), normalize(address.workspacePath))
+      assert.equal(task.runtimeHandle.wegentTeam?.id, team.id)
+      assert.equal(task.runtimeHandle.modelSelection?.modelName, CLOUD_PUBLIC_MODEL_NAME)
+      assert.equal(task.runtimeHandle.modelSelection?.modelType, 'public')
+      const selected = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+        .workbench.currentRuntimeTask
+      assert.equal(selected.deviceId, deviceId)
+      assert.equal(selected.taskId, taskId)
+      assert.ok(task.runtimeHandle.lastTurnId, label + ': Team task needs a native turn')
+      return task.runtimeHandle.lastTurnId
+    }
+    const initialTurn = await assertTask()
+    await control.command('fill', COMPOSER, { value: followUp })
+    await control.command('clickWhenEnabled', `${WORKBENCH} [data-testid="send-message-button"]`)
+    await waitForReply(followUp)
+    await waitForThread()
+    assert.notEqual(await assertTask(), initialTurn, label + ': follow-up must start a new turn')
+    const bindings = await request(`/api/v1/loop-items/${issue.id}/tasks`)
+    assert.deepEqual(
+      bindings.map(row => row.task_id),
+      [taskId]
+    )
+    assert.equal(teamTurnRequests.get(initial), 1, label + ': Team creation must run once')
+    assert.equal(teamTurnRequests.get(followUp), 1, label + ': Team follow-up must run once')
+  }
+
   const steps = [
     [
       'get_control_context',
@@ -623,6 +761,15 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
                   }).events,
                   responseCompleted(id),
                 ]
+        } else if (serialized.includes(TEAM_TURN)) {
+          const input = modelRequestTexts(body, 'user')
+          const turn = [
+            ...input.matchAll(/WEWORK_CONTROL_TEAM_TURN_(?:LOCAL|REMOTE)_(?:INITIAL|FOLLOW_UP)/g),
+          ].at(-1)?.[0]
+          assert.ok(turn, 'The Team native request must contain its latest user message')
+          assert.equal(body.model, TEAM_PUBLIC_UPSTREAM_MODEL, `${turn} used another model route`)
+          teamTurnRequests.set(turn, (teamTurnRequests.get(turn) ?? 0) + 1)
+          events = [assistantMessage(turn + '_DONE'), responseCompleted(id)]
         } else if (serialized.includes(SCOPED_FOLLOW_UP)) {
           scopedFollowUps += 1
           events = [assistantMessage('WEWORK_CONTROL_SCOPED_RESUMED'), responseCompleted(id)]
@@ -866,6 +1013,62 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         remoteUiFollowUpRequests,
         1,
         'Desktop follow-up must send one original-task turn'
+      )
+      const remoteDevice = devices.find(device => device.device_id === REMOTE_DOCKER_DEVICE_ID)
+      assert.ok(
+        remoteDevice && remoteDevice.device_type !== 'app',
+        'Team follow-up must use non-App Socket RPC'
+      )
+      const teamBot = await request('/api/bots', {
+        name: `Control native Team bot ${process.pid}`,
+        shell_name: 'Codex',
+        agent_config: { bind_model: CLOUD_PUBLIC_MODEL_NAME, bind_model_type: 'public' },
+      })
+      const team = await request('/api/teams', {
+        name: `control-native-team-${process.pid}`,
+        namespace: 'default',
+        collaboration_model: 'pipeline',
+        bots: [{ bot_id: teamBot.id }],
+        bind_mode: ['task'],
+        requires_workspace: false,
+        is_active: true,
+      })
+      assert.ok(team.id, 'The Team follow-up fixture must be a real Backend Team')
+      const localProject = {
+        name: `Control Team Local ${process.pid}`,
+        workspace_path: workspacePath,
+      }
+      await createSingleRootLocalProject(control, workspacePath, localProject.name, uiTimeoutMs)
+      const localRpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
+      const localIdentity = await localRpc('runtime.stand_in.device_identity', {})
+      assert.equal(localIdentity.deviceId, sourceDeviceId)
+      assert.ok(localIdentity.backendDeviceId, 'The local Executor must have a registered route')
+      await verifyTeamFollowup(
+        control,
+        {
+          deviceId: sourceDeviceId,
+          bindingDeviceId: localIdentity.backendDeviceId,
+          project: localProject,
+          rpc: localRpc,
+          label: 'LOCAL',
+        },
+        team
+      )
+      const socketEnvironment = {
+        backendUrl: cloudEnvironment.socketUrl,
+        authToken: cloudEnvironment.authToken,
+      }
+      await withCloudRuntimeRequest(socketEnvironment, request =>
+        verifyTeamFollowup(
+          control,
+          {
+            deviceId: REMOTE_DOCKER_DEVICE_ID,
+            project: remoteProject,
+            rpc: (method, params) => request(method, params, REMOTE_DOCKER_DEVICE_ID),
+            label: 'REMOTE',
+          },
+          team
+        )
       )
       await control.command('click', `[data-testid="runtime-local-task-row-${createdTaskId}"]`)
       await control.command('waitFor', '[data-testid="message-assistant"]', {

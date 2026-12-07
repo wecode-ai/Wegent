@@ -155,6 +155,8 @@ pub(super) struct Metadata {
     pub modified_at: Option<i64>,
     pub sha256: String,
     pub source: Option<Source>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stored_snapshot: bool,
 }
 
 #[derive(Debug, Serialize)]

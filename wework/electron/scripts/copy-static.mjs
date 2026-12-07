@@ -69,6 +69,10 @@ await cp(
   resolve(root, 'dist/host/browser-runtime/embedded_browser_action.js')
 )
 await cp(
+  resolve(root, 'src/host/browser-runtime/embedded_browser_visibility.js'),
+  resolve(root, 'dist/host/browser-runtime/embedded_browser_visibility.js')
+)
+await cp(
   resolve(root, 'src/host/browser-runtime/embedded_browser_wait.js'),
   resolve(root, 'dist/host/browser-runtime/embedded_browser_wait.js')
 )

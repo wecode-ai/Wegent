@@ -69,7 +69,7 @@ test('shows shared files before other reads settle and isolates optional attachm
   expect(await screen.findByTestId('cloud-file-preview-file-1')).toHaveTextContent('notes.txt')
   expect(screen.queryByRole('alert')).toBeNull()
   await act(async () => delivery.reject(new Error('Delivery files unavailable')))
-  expect(screen.getByRole('alert')).toHaveTextContent('Delivery files unavailable')
+  expect(screen.getByRole('alert')).toHaveTextContent('无法加载文件，请检查连接后重试。')
   expect(screen.getByTestId('cloud-file-preview-file-1')).toBeInTheDocument()
 })
 
@@ -147,11 +147,11 @@ test('formats a load error with the current translation without refetching the c
   const { rerender } = render(
     <CollaborationFilesView {...props} api={api} t={(key, fallback) => 'zh:' + (fallback ?? key)} />
   )
-  expect(await screen.findByRole('alert')).toHaveTextContent('zh:加载文件失败')
+  expect(await screen.findByRole('alert')).toHaveTextContent('zh:无法加载文件，请检查连接后重试。')
   rerender(
     <CollaborationFilesView {...props} api={api} t={(key, fallback) => 'en:' + (fallback ?? key)} />
   )
-  expect(screen.getByRole('alert')).toHaveTextContent('en:加载文件失败')
+  expect(screen.getByRole('alert')).toHaveTextContent('en:无法加载文件，请检查连接后重试。')
   expect(api.listFiles).toHaveBeenCalledOnce()
 })
 

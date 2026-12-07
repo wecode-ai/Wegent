@@ -82,6 +82,7 @@ fn event_receipts_validate_host_facts_and_do_not_restart_accepted_execution() {
         request.extra.insert("user_id".into(), json!(user));
         apply_runtime_payload_metadata(&mut request, &payload);
         SpawnTurnRequest {
+            scoped_followup: None,
             platform_command: None,
             task_kind: None,
             local_task_id: "task".into(),
@@ -437,21 +438,19 @@ fn current_goal_identity_phase_and_read_failures_govern_wait_cancellation() {
             event_store::Scope::TaskProjection("caller"),
             |state| Ok(state["operations"].clone()),
         ).unwrap();
+        let durable = event_store::read(
+            &handler.event_subscription_path(),
+            event_store::Scope::Task("caller"),
+            |state| Ok(state["operations"].clone()),
+        ).unwrap();
         for id in ["guided-reconcile", "guided-sync"] {
-            assert_eq!(projection[id]["status"], "delivered", "{id}");
-            assert_eq!(projection[id]["operation_id"], "event-operation");
+            assert!(projection[id].is_null(), "{id}");
+            assert_eq!(durable[id]["status"], "delivered", "{id}");
+            assert_eq!(durable[id]["operation_id"], "event-operation");
         }
         for id in ["guided-replaced", "guided-previous-session"] {
             assert!(projection[id].is_null(), "{id}");
-            assert_eq!(
-                event_store::read(
-                    &handler.event_subscription_path(),
-                    event_store::Scope::Row("operations", id),
-                    |state| Ok(state["operations"][id]["status"].clone()),
-                ).unwrap(),
-                "cancelled",
-                "{id}"
-            );
+            assert_eq!(durable[id]["status"], "cancelled", "{id}");
         }
         let mut link = handler.store.get_task("caller").unwrap();
         handler.set_claude_goal(&link, &initial);

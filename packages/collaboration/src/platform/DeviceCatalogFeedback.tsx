@@ -14,7 +14,7 @@ export function DeviceCatalogFeedback({
 }) {
   return (
     <>
-      {catalog.errors.map(({ source, error, retry }) => (
+      {catalog.errors.map(({ source, retry }) => (
         <div
           key={source}
           className="flex items-center gap-3 py-3 text-sm text-text-secondary"
@@ -26,7 +26,6 @@ export function DeviceCatalogFeedback({
               `todo.device_catalog_${source}_failed`,
               source === 'local' ? '本地设备加载失败' : '云端设备加载失败'
             )}
-            {error instanceof Error ? `：${error.message}` : ''}
           </span>
           <ControlButton
             variant="unstyled"

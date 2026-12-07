@@ -132,6 +132,8 @@ Windows 工作区克隆会启用并保存 `core.longpaths=true`，确保 Git 模
 
 正式安装器、代码签名和 Electron YAML 更新清单由
 `.github/workflows/wework-app.yml` 在 `windows-latest` 上生成。
+安装器和在线更新包并行构建前，发布脚本只对暂存的 Windows Executor 执行一次启动迁移锁
+协议检查。每个包完成资源复制后，分别校验其中的 Executor 是否与组件清单的 SHA-256 一致。
 
 ## 常见问题
 

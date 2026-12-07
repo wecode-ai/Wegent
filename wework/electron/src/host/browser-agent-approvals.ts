@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { BROWSER_OPERATION_DEADLINE } from './browser-operation-timeout.js'
 
 export const BROWSER_APPROVAL_TIMEOUT_MS = 60_000
 
@@ -8,7 +9,33 @@ export interface BrowserAgentApproval {
   actionKind: string
   reason: string
   target: unknown
+  pageUrl: string | null
+  pageTitle: string | null
   expiresAtUnixMs: number
+}
+
+export interface BrowserAgentApprovalPageContext {
+  pageUrl?: string | null
+  pageTitle?: string | null
+}
+
+function sanitizeApprovalPageUrl(rawUrl: unknown): string | null {
+  if (typeof rawUrl !== 'string') return null
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    return `${parsed.origin}${parsed.pathname}`
+  } catch {
+    return null
+  }
+}
+
+function sanitizeApprovalPageTitle(rawTitle: unknown): string | null {
+  if (typeof rawTitle !== 'string') return null
+  const trimmed = rawTitle.trim()
+  return trimmed ? trimmed.slice(0, 120) : null
 }
 
 export type BrowserApprovalDecision = 'approved' | 'rejected' | 'expired' | 'cancelled'
@@ -16,6 +43,7 @@ export type BrowserApprovalDecision = 'approved' | 'rejected' | 'expired' | 'can
 interface PendingApproval {
   label: string
   payload: BrowserAgentApproval
+  createdAtUnixMs: number
   decision: Promise<BrowserApprovalDecision>
   finish: (decision: BrowserApprovalDecision) => void
 }
@@ -28,10 +56,19 @@ export class BrowserAgentApprovals {
   register(
     label: string,
     action: string,
-    result: Record<string, unknown>
+    result: Record<string, unknown>,
+    pageContext?: BrowserAgentApprovalPageContext,
+    operationDeadline?: number
   ): BrowserAgentApproval | null {
     const error = result.error as { code?: unknown } | undefined
     if (error?.code !== 'approval_required') return null
+    const remaining =
+      operationDeadline === undefined
+        ? BROWSER_APPROVAL_TIMEOUT_MS
+        : Math.min(BROWSER_APPROVAL_TIMEOUT_MS, operationDeadline - performance.now())
+    if (remaining <= 0) throw new Error('Browser operation deadline elapsed before approval')
+    const timeoutMs = Math.max(1, Math.floor(remaining))
+    const createdAtUnixMs = Date.now()
     const source = (result.approval ?? {}) as Record<string, unknown>
     const payload: BrowserAgentApproval = {
       approvalId: `browser-approval-${randomUUID()}`,
@@ -42,17 +79,20 @@ export class BrowserAgentApprovals {
           ? source.reason
           : 'This browser action may change data on the page.',
       target: source.target ?? null,
-      expiresAtUnixMs: Date.now() + BROWSER_APPROVAL_TIMEOUT_MS,
+      pageUrl: sanitizeApprovalPageUrl(pageContext?.pageUrl ?? source.pageUrl),
+      pageTitle: sanitizeApprovalPageTitle(pageContext?.pageTitle ?? source.pageTitle),
+      expiresAtUnixMs: createdAtUnixMs + timeoutMs,
     }
     let resolve!: (decision: BrowserApprovalDecision) => void
     const decision = new Promise<BrowserApprovalDecision>(complete => {
       resolve = complete
     })
-    const timer = setTimeout(() => entry.finish('expired'), BROWSER_APPROVAL_TIMEOUT_MS)
+    const timer = setTimeout(() => entry.finish('expired'), timeoutMs)
     timer.unref()
     const entry: PendingApproval = {
       label,
       payload,
+      createdAtUnixMs,
       decision,
       finish: outcome => {
         if (!this.pending.delete(payload.approvalId)) return
@@ -75,13 +115,25 @@ export class BrowserAgentApprovals {
     )
   }
 
+  activeByLabel(): Map<string, { approval: BrowserAgentApproval; createdAtUnixMs: number }> {
+    const result = new Map<string, { approval: BrowserAgentApproval; createdAtUnixMs: number }>()
+    const now = Date.now()
+    for (const entry of this.pending.values()) {
+      if (entry.payload.expiresAtUnixMs > now) {
+        result.set(entry.label, { approval: entry.payload, createdAtUnixMs: entry.createdAtUnixMs })
+      }
+    }
+    return result
+  }
+
   async wait(
     label: string,
     approvalId: string,
     signal: AbortSignal
   ): Promise<BrowserApprovalDecision> {
     const entry = this.required(label, approvalId)
-    const cancel = () => entry.finish('cancelled')
+    const cancel = () =>
+      entry.finish(signal.reason === BROWSER_OPERATION_DEADLINE ? 'expired' : 'cancelled')
     signal.addEventListener('abort', cancel, { once: true })
     if (signal.aborted) cancel()
     try {

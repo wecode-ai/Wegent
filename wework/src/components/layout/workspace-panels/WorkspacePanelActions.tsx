@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { TitlebarTooltip } from '@/components/topnav/TitlebarTooltip'
 import { Tooltip } from '@/components/ui/tooltip'
 import type { WorkspaceSessionApi } from '@/features/workbench/workbenchServices'
@@ -162,12 +163,8 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
     : codeServerEnabled
       ? t('workbench.open_project_ide')
       : t('workbench.project_ide_unavailable_tooltip')
-  const getStartFailedMessage = (error: unknown) => {
-    if (error instanceof Error && error.message) {
-      return error.message
-    }
-    return t('workbench.project_ide_start_failed_message')
-  }
+  const getStartFailedMessage = (error: unknown) =>
+    formatOperationError(error, t('workbench.project_ide_start_failed_message'))
 
   const handleOpenCodeServer = async () => {
     if (
@@ -363,6 +360,7 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
 
 interface WorkspacePanelTogglesProps {
   rightPanelOpen: boolean
+  showRightPanelExpand?: boolean
   rightPanelExpanded: boolean
   bottomPanelOpen: boolean
   onToggleRightPanel: () => void
@@ -372,6 +370,7 @@ interface WorkspacePanelTogglesProps {
 
 export const WorkspacePanelToggles = memo(function WorkspacePanelToggles({
   rightPanelOpen,
+  showRightPanelExpand = rightPanelOpen,
   rightPanelExpanded,
   bottomPanelOpen,
   onToggleRightPanel,
@@ -387,7 +386,7 @@ export const WorkspacePanelToggles = memo(function WorkspacePanelToggles({
 
   return (
     <>
-      {rightPanelOpen && (
+      {showRightPanelExpand && (
         <TitlebarTooltip label={rightPanelExpandedTitle} align="end">
           <ControlButton
             variant="unstyled"
