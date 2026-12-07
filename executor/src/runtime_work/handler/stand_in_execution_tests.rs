@@ -571,6 +571,7 @@ async fn project_background_policy_queues_once_and_routed_work_does_not_reenter_
     let events = store.stand_in_events(7).unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["kind"], "assignment");
+    assert_eq!(events[0]["source"]["name"], "Review");
     assert_eq!(events[0]["assignmentId"], binding["humanAssignmentId"]);
     assert!(handler.local_task_links(true).is_empty());
     let receipt = store
