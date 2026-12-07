@@ -96,6 +96,9 @@ async function switchAccount(control, restartDesktopApp, token, user) {
     '',
     'Logging out did not clear the previous cloud connection'
   )
+  // Flush queued renderer storage writes before restart so Windows SIGTERM
+  // (TerminateProcess) cannot cut off the cleared session state mid-write.
+  await control.command('flushRendererStorage', 'body')
   // Bootstrap authenticates this real backend token with /users/me before mounting the workbench.
   await restartDesktopApp({ appEnvironmentOverrides: { WEWORK_E2E_CLOUD_TOKEN: token } })
   await control.command('waitFor', '[data-testid="settings-button"]', {
@@ -153,6 +156,9 @@ export async function verifyBoardPreferenceIsolation(
     await selectProjectForOwner(control, reader, localProject.name, uiTimeoutMs)
     await selectProjectForOwner(control, reader, null, uiTimeoutMs)
 
+    // Flush queued renderer storage writes before restart so Windows SIGTERM
+    // (TerminateProcess) cannot cut off the latest preference update mid-write.
+    await control.command('flushRendererStorage', 'body')
     // This stops and starts Electron with the same user data directory, rather than reloading React.
     await restartDesktopApp()
     await assertProjectSelection(control, reader, null, uiTimeoutMs)

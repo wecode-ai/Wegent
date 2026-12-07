@@ -22,6 +22,7 @@ let pending: PendingStorageUpdate = {
   changes: new Map(),
 }
 let flushScheduled = false
+let drainActive = false
 let writeQueue: Promise<void> = Promise.resolve()
 let writeFailure: unknown = null
 let retryUpdate: PendingStorageUpdate | null = null
@@ -47,7 +48,7 @@ export async function initializeDesktopLocalStoragePersistence(): Promise<void> 
 
 export async function flushDesktopLocalStoragePersistence(): Promise<void> {
   if (flushScheduled) flushPendingChanges()
-  else if (writeFailure !== null) enqueueStorageUpdate()
+  else if (hasPendingUpdate() || writeFailure !== null) startDrain()
   await writeQueue
   if (writeFailure !== null) throw writeFailure
 }
@@ -55,7 +56,7 @@ export async function flushDesktopLocalStoragePersistence(): Promise<void> {
 /** Durable commands read the host snapshot, not another window's pending browser cache. */
 export async function readCommittedLocalStorageValue(key: string): Promise<string | null> {
   if (!isElectronRuntime()) return localStorage.getItem(key)
-  if (flushScheduled) flushPendingChanges()
+  if (flushScheduled || hasPendingUpdate()) flushPendingChanges()
   await writeQueue
   const entries = await invokeDesktopHost<Record<string, string>>('rendererStorage.initialize', {
     entries: {},
@@ -69,7 +70,7 @@ export async function commitLocalStorageValue(key: string, value: string): Promi
     localStorage.setItem(key, value)
     return
   }
-  if (flushScheduled) flushPendingChanges()
+  if (flushScheduled || hasPendingUpdate()) flushPendingChanges()
   const commit = writeQueue.then(async () => {
     const update = { clear: false, changes: new Map([[key, value]]) }
     const persisted = retryUpdate ? mergeUpdates(retryUpdate, update) : update
@@ -196,33 +197,52 @@ function scheduleFlush(): void {
   queueMicrotask(flushPendingChanges)
 }
 
-function flushPendingChanges(): void {
-  flushScheduled = false
+function hasPendingUpdate(): boolean {
+  return pending.clear || pending.changes.size > 0
+}
+
+function takePendingUpdate(): PendingStorageUpdate | undefined {
+  if (!hasPendingUpdate()) return undefined
   const update = pending
   pending = {
     clear: false,
     changes: new Map(),
   }
-  if (!update.clear && update.changes.size === 0) return
-  enqueueStorageUpdate(update)
+  return update
 }
 
-function enqueueStorageUpdate(update?: PendingStorageUpdate): void {
+function flushPendingChanges(): void {
+  flushScheduled = false
+  if (!hasPendingUpdate() && retryUpdate === null) return
+  startDrain()
+}
+
+function startDrain(): void {
+  if (drainActive) return
+  drainActive = true
   writeQueue = writeQueue.then(async () => {
-    const persistedUpdate =
-      retryUpdate && update ? mergeUpdates(retryUpdate, update) : (update ?? retryUpdate)
-    if (!persistedUpdate) return
-    retryUpdate = null
     try {
-      await invokeDesktopHost('rendererStorage.update', {
-        clear: persistedUpdate.clear,
-        changes: Object.fromEntries(persistedUpdate.changes),
-      })
-      writeFailure = null
-    } catch (error) {
-      retryUpdate = persistedUpdate
-      writeFailure = error
-      console.error('[Wework] Failed to persist renderer localStorage:', error)
+      while (hasPendingUpdate() || retryUpdate !== null) {
+        const update = takePendingUpdate()
+        const persistedUpdate =
+          retryUpdate && update ? mergeUpdates(retryUpdate, update) : (update ?? retryUpdate)
+        if (!persistedUpdate) break
+        retryUpdate = null
+        try {
+          await invokeDesktopHost('rendererStorage.update', {
+            clear: persistedUpdate.clear,
+            changes: Object.fromEntries(persistedUpdate.changes),
+          })
+          writeFailure = null
+        } catch (error) {
+          retryUpdate = persistedUpdate
+          writeFailure = error
+          console.error('[Wework] Failed to persist renderer localStorage:', error)
+          break
+        }
+      }
+    } finally {
+      drainActive = false
     }
   })
 }

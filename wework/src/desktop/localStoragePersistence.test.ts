@@ -201,6 +201,41 @@ describe('desktop localStorage persistence', () => {
       changes: { 'interaction-draft': 'retained reply' },
     })
   })
+
+  it('coalesces updates written across ticks while an earlier persistence RPC is in flight', async () => {
+    mocks.isElectronRuntime.mockReturnValue(true)
+    const firstWrite = Promise.withResolvers<void>()
+    let updateCalls = 0
+    mocks.invokeDesktopHost.mockImplementation(async (method: string) => {
+      if (method === 'rendererStorage.initialize') return {}
+      updateCalls += 1
+      if (updateCalls === 1) await firstWrite.promise
+      return { persisted: true }
+    })
+    const { initializeDesktopLocalStoragePersistence, flushDesktopLocalStoragePersistence } =
+      await loadPersistence()
+    await initializeDesktopLocalStoragePersistence()
+
+    localStorage.setItem('project', '271269993')
+    await vi.waitFor(() => expect(updateCalls).toBe(1))
+
+    localStorage.setItem('other', 'a')
+    await Promise.resolve()
+    localStorage.setItem('project', 'none')
+    await Promise.resolve()
+    localStorage.setItem('other', 'b')
+
+    firstWrite.resolve()
+    await flushDesktopLocalStoragePersistence()
+
+    const updatePayloads = mocks.invokeDesktopHost.mock.calls
+      .filter(([method]) => method === 'rendererStorage.update')
+      .map(([, params]) => params)
+    expect(updatePayloads).toEqual([
+      { clear: false, changes: { project: '271269993' } },
+      { clear: false, changes: { other: 'b', project: 'none' } },
+    ])
+  })
 })
 
 describe('committed localStorage commands', () => {
