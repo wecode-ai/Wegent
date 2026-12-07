@@ -6,8 +6,8 @@ from contextlib import contextmanager
 from unittest.mock import patch
 
 from fastapi import HTTPException
-from sqlalchemy import create_engine, inspect
-from sqlalchemy.engine import make_url
+from sqlalchemy import MetaData, create_engine, inspect
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session
 
 from alembic import command
@@ -23,6 +23,19 @@ from app.services.plugin_local_sync import _guard_intent_order
 from app.services.plugin_local_sync import _lookup_operation as lookup_operation
 from app.services.plugin_write_coordination import configure_plugin_session
 from tests.integration.secure_share_tokens_mysql import create_legacy_share_links
+
+KIND_HISTORY_INDEX = "idx_kinds_user_kind_ns_name"
+
+
+def create_legacy_kinds(engine: Engine) -> None:
+    """Create the stamped baseline without the later account-history index."""
+    kinds = Kind.__table__.to_metadata(MetaData())
+    index = next(index for index in kinds.indexes if index.name == KIND_HISTORY_INDEX)
+    kinds.indexes.remove(index)
+    kinds.create(engine)
+    assert KIND_HISTORY_INDEX not in {
+        index["name"] for index in inspect(engine).get_indexes("kinds")
+    }
 
 
 def verify_ordering(engine):
@@ -82,7 +95,7 @@ def verify(engine, url):
     ):
         # Provide the tables consumed by migrations after the fixture's revision.
         User.__table__.create(engine)
-        Kind.__table__.create(engine)
+        create_legacy_kinds(engine)
         create_legacy_share_links(engine)
         with engine.begin() as db:
             db.exec_driver_sql(
@@ -104,6 +117,15 @@ def verify(engine, url):
         command.stamp(config, "f3a7c9e1b2d4")
         tables = set(inspect(engine).get_table_names())
         command.upgrade(config, "head")
+        indexes = {
+            index["name"]: index for index in inspect(engine).get_indexes("kinds")
+        }
+        assert indexes[KIND_HISTORY_INDEX]["column_names"] == [
+            "user_id",
+            "kind",
+            "namespace",
+            "name",
+        ]
         assert set(inspect(engine).get_table_names()) == tables
         assert "plugin_local_sync_operations" not in tables
         assert "plugin_sync_outbox" not in tables
