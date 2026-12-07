@@ -497,7 +497,7 @@ mod tests {
         });
         let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
         let mut settings = store.personal_stand_in(7, "device-1").unwrap();
-        settings["primary"] = json!({"enabled":true});
+        settings["primary"] = json!({"enabled":true,"prompt":"","preferences":""});
         store
             .save_personal_stand_in(7, "device-1", settings)
             .unwrap();
