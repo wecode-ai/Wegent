@@ -4,9 +4,11 @@
 
 //! Authentication is business policy; the framework owns its session lifetime.
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use brz_socket_io::{Accept, ClientError, ConnectionContext};
+use http::HeaderMap;
 use serde_json::Value;
 
 use crate::socketio::auth::{self, Identity};
@@ -51,6 +53,22 @@ async fn authorize_jwt(
     })
 }
 
+fn client_ip(peer: Option<SocketAddr>, headers: &HeaderMap) -> Option<IpAddr> {
+    let peer = peer?.ip();
+    if !peer.is_loopback() {
+        return Some(peer);
+    }
+
+    // The hybrid listener is on loopback, and the gateway appends its TCP
+    // peer last. Earlier entries may have been supplied by the client.
+    let forwarded = headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.rsplit(',').next())
+        .and_then(|value| value.trim().parse().ok());
+    forwarded.or(Some(peer))
+}
+
 #[brz_socket_io::middleware]
 async fn authorize_device(
     #[payload] credential: Value,
@@ -59,8 +77,10 @@ async fn authorize_device(
     #[context] context: &ConnectionContext,
 ) -> Result<AuthenticatedUser, ClientError> {
     ensure_running(app)?;
-    // `on_connect` rate-limits the connection before verifying the token.
-    let peer = context.peer_addr().map(|address| address.ip().to_string());
+    // Python's on_connect limits the Uvicorn-resolved REMOTE_ADDR before verifying
+    // the token. Use the client as observed by the gateway for the same per-IP
+    // budget, including when devices connect through the private listener.
+    let peer = client_ip(context.peer_addr(), context.headers()).map(|address| address.to_string());
     if !runtime.allow_connection(peer.as_deref()) {
         return Err(ClientError::new(
             "CONNECT_REJECTED",
@@ -91,7 +111,7 @@ async fn authorize_runtime_read(
             "A personal device key is required",
         ));
     }
-    let peer = context.peer_addr().map(|address| address.ip().to_string());
+    let peer = client_ip(context.peer_addr(), context.headers()).map(|address| address.to_string());
     if !runtime.allow_runtime_read_connection(peer.as_deref()) {
         return Err(ClientError::new(
             "CONNECT_REJECTED",
@@ -150,7 +170,8 @@ async fn device(
     #[auth] user: &AuthenticatedUser,
     #[context] context: &ConnectionContext,
 ) -> Result<Accept<DeviceSession>, ClientError> {
-    let client_ip = context.peer_addr().map(|address| address.ip().to_string());
+    let client_ip =
+        client_ip(context.peer_addr(), context.headers()).map(|address| address.to_string());
     Ok(Accept::new(DeviceSession::new(user.identity(), client_ip))
         .join(format!("user:{}", user.identity().user_id)))
 }
@@ -211,6 +232,30 @@ async fn device_disconnected(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn uses_only_the_gateway_appended_peer_for_loopback_connections() {
+        let loopback = Some("127.0.0.1:8000".parse().unwrap());
+        let direct = Some("192.0.2.7:8000".parse().unwrap());
+        let mut headers = HeaderMap::new();
+        for client in ["192.0.2.12", "2001:db8::12"] {
+            headers.insert(
+                "x-forwarded-for",
+                format!("192.0.2.99, {client}").parse().unwrap(),
+            );
+            assert_eq!(client_ip(loopback, &headers), Some(client.parse().unwrap()));
+            assert_eq!(
+                client_ip(direct, &headers),
+                Some("192.0.2.7".parse().unwrap())
+            );
+        }
+        headers.insert("x-forwarded-for", "192.0.2.99, invalid".parse().unwrap());
+        assert_eq!(
+            client_ip(loopback, &headers),
+            Some("127.0.0.1".parse().unwrap())
+        );
+        assert_eq!(client_ip(None, &headers), None);
+    }
 
     #[test]
     fn credentials_require_a_nonempty_token_string() {

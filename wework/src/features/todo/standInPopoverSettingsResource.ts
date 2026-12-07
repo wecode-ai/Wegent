@@ -23,7 +23,7 @@ import { resolveAssistantExecutionDevice } from './personalAssistantDeviceSettin
 import {
   configuredPrimaryStandInDevice,
   resolveReachableStandInDevice,
-} from './standInAccountInstanceSource'
+} from './standInAccountDevices'
 import { availableStandInDevices } from './standInDevices'
 import { getStandInAccountStopIntent } from './standInLocalInstanceSource'
 import { projectRefKey, updateProjectSource, type ProjectSource } from './standInProjects'

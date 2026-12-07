@@ -1,4 +1,5 @@
 import { Fragment, memo, useMemo, useState } from 'react'
+import { recordComponentRenderDiagnostic } from '../conversationDiagnostics'
 import { useConversationTranslation } from '../ConversationTranslation'
 import { useToolInteractionServices } from '../ToolInteractionServices'
 import {
@@ -109,6 +110,7 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
   hiddenRequestUserInputIds,
   onOpenSubagent,
 }: ToolBlocksDisplayProps) {
+  recordComponentRenderDiagnostic('tool-blocks-display')
   const { t } = useConversationTranslation()
   const activityLabels = useMemo(
     () => ({

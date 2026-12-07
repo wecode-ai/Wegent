@@ -449,12 +449,15 @@ export async function apply(ctx) {
                   entry
                 )
           }
-          if (body.method === 'initializeObservation') {
-            // Dependency inventory uses the last registration received by the Executor.
-            if (registry.entries.get(body.providerId)?.provider.uses.length)
-              await publishHost(false, signal)
-            return initializeObservation(registry, body.providerId, body.input, { signal })
+          if (
+            (body.method === 'validate' || body.method === 'initializeObservation') &&
+            registry.entries.get(body.providerId)?.provider.uses.length
+          ) {
+            // Validation can read the local inventory before the first provider heartbeat.
+            await publishHost(false, signal)
           }
+          if (body.method === 'initializeObservation')
+            return initializeObservation(registry, body.providerId, body.input, { signal })
           if (body.method === 'collectCloudObservation') {
             if (
               !Number.isSafeInteger(body.input?.expectedOwnerId) ||

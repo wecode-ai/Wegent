@@ -6,6 +6,7 @@ import {
 } from '@/features/workbench/runtimeModelSelection'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { useDesktopPaneConnectionEvents } from './useDesktopPaneConnectionEvents'
+import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { useDesktopPaneProjectGuide } from './useDesktopPaneProjectGuide'
 import { useDesktopPanePanelActions } from './useDesktopPanePanelActions'
 import { useDesktopPaneLayout } from './useDesktopPaneLayout'
@@ -99,6 +100,10 @@ function useConversationToolCatalog(
 
 export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const paneContext = useDesktopPaneContext(props)
+  recordComponentRenderDiagnostic(
+    'desktop-workbench-pane-model',
+    paneContext.paneVisible && props.workbenchVisible
+  )
 
   const [harnessSessionPickerTarget, setHarnessSessionPickerTarget] = useState<
     'main' | 'right' | null

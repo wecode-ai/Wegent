@@ -4,7 +4,9 @@
 #![cfg(unix)]
 
 use super::*;
-use crate::local::capabilities::runtime_recovery::tests::{archive, payload, store, Packages};
+use crate::local::capabilities::runtime_recovery::tests::{
+    archive, archive_payload, payload, store, Packages,
+};
 
 // Boundary fixtures exercise legacy ownership independently of a modern install.
 // The desktop regression obtains the same state from immutable historical binaries.
@@ -30,6 +32,121 @@ fn legacy_install(root: &Path) -> (GlobalCapabilityStore, PathBuf, Value) {
     )
     .unwrap();
     (store, market, entry)
+}
+
+fn historical_link_install(root: &Path, codex_only: bool) -> (GlobalCapabilityStore, Value) {
+    let store = store(root, codex_only);
+    let package = root.join("executor/capabilities/store/plugins/41-wegent-demo-1.0");
+    extract_plugin_zip(&archive("demo"), &package).unwrap();
+    ensure_dual_plugin_manifests(&package).unwrap();
+    let codex = root.join("codex/plugins/demo-wegent");
+    let claude = root.join("claude/plugins/cache/wegent/demo/1.0");
+    for runtime in [&codex, &claude] {
+        fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&package, runtime).unwrap();
+    }
+    let market = store
+        .claude_marketplace_dir("wegent")
+        .join("plugins/demo-wegent");
+    fs::create_dir_all(market.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&package, &market).unwrap();
+    let entry = json!({
+        "managed":true,"name":"demo","key":"demo@wegent","marketplace":"wegent",
+        "installed_plugin_id":41,"version":"1.0","enabled":false,
+        "store_path":package,"runtime":{"codex_link":codex,"claude_link":claude}
+    });
+    write_json(
+        &store.manifest.path.with_file_name("manifest.json"),
+        &json!({"version":1,"plugins":{"demo@wegent":entry},"skills":{},"mcps":{}}),
+    )
+    .unwrap();
+    (store, entry)
+}
+
+#[tokio::test]
+async fn historical_native_links_materialize_only_with_independent_package_evidence() {
+    for codex_only in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, old) = historical_link_install(temp.path(), codex_only);
+        let source = Path::new(old["store_path"].as_str().unwrap());
+        let before = tree_fingerprint(source).unwrap();
+        let handler = CapabilitySyncHandler::with_package_provider(
+            "",
+            store.clone(),
+            Packages(archive("demo")),
+            std::sync::Arc::new(crate::NoRunningSessions),
+        );
+
+        let result = handler.apply_sync(payload("demo")).await.unwrap();
+
+        assert_eq!(result["success"], true, "codex_only={codex_only}: {result}");
+        let manifest = store.manifest.load().unwrap();
+        let entry = &manifest["plugins"]["demo@wegent"];
+        assert_eq!(entry["installed_plugin_id"], 41);
+        let spec = checked_spec("demo@wegent", entry).unwrap();
+        for (runtime, _) in store.plugin_runtime_targets(&spec) {
+            assert!(runtime.is_dir() && !runtime.is_symlink(), "{runtime:?}");
+            assert_eq!(
+                fs::read_to_string(runtime.join("skills/demo/SKILL.md")).unwrap(),
+                "plugin capability"
+            );
+        }
+        assert_eq!(tree_fingerprint(source).unwrap(), before);
+    }
+}
+
+#[tokio::test]
+async fn historical_native_links_do_not_authorize_aliases_or_unrelated_paths() {
+    for alteration in [
+        "package-content",
+        "outside-link",
+        "foreign-owner",
+        "parent-link",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, old) = historical_link_install(temp.path(), false);
+        let source = Path::new(old["store_path"].as_str().unwrap());
+        let runtime = Path::new(old["runtime"]["claude_link"].as_str().unwrap());
+        let mut bytes = archive("demo");
+        match alteration {
+            "package-content" => {
+                bytes = archive_payload("demo", "unrelated package");
+            }
+            "outside-link" => {
+                let outside = temp.path().join("outside");
+                copy_dir_atomic(source, &outside).unwrap();
+                remove_existing_path(runtime).unwrap();
+                std::os::unix::fs::symlink(outside, runtime).unwrap();
+            }
+            "foreign-owner" => {
+                let mut manifest = store.manifest.load().unwrap();
+                manifest["plugin_runtime_owners"] =
+                    json!({runtime.to_string_lossy().as_ref():"another@wegent"});
+                store.manifest.save(manifest).unwrap();
+            }
+            "parent-link" => {
+                let parent = runtime.parent().unwrap();
+                let outside = parent.with_file_name("other-demo");
+                fs::rename(parent, &outside).unwrap();
+                std::os::unix::fs::symlink(outside, parent).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let before = tree_fingerprint(source).unwrap();
+        let linked = fs::read_link(runtime).unwrap();
+        let handler = CapabilitySyncHandler::with_package_provider(
+            "",
+            store.clone(),
+            Packages(bytes),
+            std::sync::Arc::new(crate::NoRunningSessions),
+        );
+
+        let result = handler.apply_sync(payload("demo")).await.unwrap();
+
+        assert_eq!(result["success"], false, "{alteration}: {result}");
+        assert_eq!(fs::read_link(runtime).unwrap(), linked);
+        assert_eq!(tree_fingerprint(source).unwrap(), before);
+    }
 }
 
 fn legacy_reinstall_handler(

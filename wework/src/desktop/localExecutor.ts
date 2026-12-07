@@ -236,12 +236,13 @@ async function synchronizeBundledPluginBatch(
   const canPublish = (name: string) =>
     epoch === bundledPluginUpdateEpoch && !pausedBundledPluginUpdates.has(name)
   const task = Promise.resolve()
-    .then(() =>
-      requestLocalExecutor<BundledPluginBatchResult[]>('runtime.codex.plugin.sync_bundled', {
+    .then(() => {
+      if (epoch !== bundledPluginUpdateEpoch) return []
+      return requestLocalExecutor<BundledPluginBatchResult[]>('runtime.codex.plugin.sync_bundled', {
         pluginNames: names,
         marketplacePath: bundledMarketplaceManifestPath(marketplace.path),
       })
-    )
+    })
     .then(results => {
       const byName = new Map(results.map(result => [result.name, result]))
       let updated = false
@@ -416,12 +417,6 @@ function bundledMarketplaceManifestPath(path: string): string {
   return `${normalizedMarketplacePath(path)}/.agents/plugins/marketplace.json`
 }
 
-async function installBundledMarketplaceDefaults(
-  marketplace: BundledPluginMarketplace
-): Promise<void> {
-  await synchronizeBundledPluginBatch(marketplace.defaultPluginNames ?? [], marketplace)
-}
-
 async function reconcileBundledPluginMarketplace(
   marketplace: BundledPluginMarketplace,
   runtimeInstanceId: string | undefined
@@ -432,6 +427,7 @@ async function reconcileBundledPluginMarketplace(
     marketplace.contentHash,
   ].join(':')
   if (reconciledBundledPluginMarketplaceKey === reconciliationKey) return
+  const epoch = bundledPluginUpdateEpoch
   const reconciled = await requestLocalExecutor<{ marketplaceName: string; action: string }>(
     'runtime.codex.plugin.reconcile_bundled_marketplace',
     {
@@ -439,14 +435,18 @@ async function reconcileBundledPluginMarketplace(
       source: marketplace.path,
     }
   )
+  if (epoch !== bundledPluginUpdateEpoch) return
   if (reconciled.marketplaceName !== marketplace.id) {
     throw new Error(
       `Bundled plugin marketplace resolved to ${reconciled.marketplaceName || 'an unknown name'}`
     )
   }
-  void installBundledMarketplaceDefaults(marketplace).catch(error => {
-    console.warn('[local-ipc] bundled plugin updates failed', error)
-  })
+  // Use one background lane so workbench reads can proceed during startup.
+  void synchronizeBundledPluginBatch(marketplace.defaultPluginNames ?? [], marketplace).catch(
+    error => {
+      console.warn('[local-ipc] bundled plugin updates failed', error)
+    }
+  )
   reconciledBundledPluginMarketplaceKey = reconciliationKey
 }
 

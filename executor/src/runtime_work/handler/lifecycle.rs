@@ -267,18 +267,50 @@ impl RuntimeWorkRpcHandler {
         );
     }
 
-    pub(super) fn settle_native_request_journal(&self, task_id: &str, needs_attention: bool) {
-        let Some(link) = self.local_task_link(task_id) else {
+    pub(super) fn settle_native_request_journal(
+        &self,
+        task_id: &str,
+        completed_turn_id: Option<&str>,
+        needs_attention: bool,
+    ) {
+        let goal_active = self.store.read_task(task_id, |link| {
+            link.goal_status.as_deref() == Some("active")
+        });
+        if goal_active != Some(true) {
+            if goal_active.is_some() {
+                self.clear_active_goal_turn(task_id);
+            }
             return;
-        };
-        if link.goal_status.as_deref() != Some("active") {
-            self.clear_active_goal_turn(task_id);
-        } else if needs_attention {
-            self.mark_active_goal_turn_needs_attention(task_id);
-        } else if !native_execution_state(&link)
-            .is_some_and(|state| state.phase != NativeExecutionPhase::Idle)
-        {
-            self.clear_active_goal_turn(task_id);
+        }
+        // Order active Goal cleanup against its next native turn.
+        let _delivery = self
+            .codex_notification_delivery
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let settle = self.store.read_task(task_id, |link| {
+            link.goal_status.as_deref() == Some("active")
+                && native_execution_state(link).is_none_or(|state| {
+                    let latest_turn = state.latest_turn_id.as_deref();
+                    if completed_turn_id
+                        .zip(latest_turn)
+                        .is_some_and(|(completed, latest)| completed != latest)
+                    {
+                        return false;
+                    }
+                    // The final request result can beat its queued native completion.
+                    state.phase == NativeExecutionPhase::Idle
+                        || (needs_attention
+                            && state.phase == NativeExecutionPhase::Running
+                            && completed_turn_id.is_some()
+                            && state.turn_id.as_deref() == completed_turn_id)
+                })
+        });
+        if settle == Some(true) {
+            if needs_attention {
+                self.mark_active_goal_turn_needs_attention(task_id);
+            } else {
+                self.clear_active_goal_turn(task_id);
+            }
         }
     }
 
@@ -399,6 +431,7 @@ impl RuntimeWorkRpcHandler {
             ],
         );
         let mut changed = false;
+        let mut goal_recovered = false;
         let updated = self.store.update_task(task_id, |link| {
             if thread_id.is_some() && thread_id != link.thread_id {
                 return;
@@ -492,6 +525,17 @@ impl RuntimeWorkRpcHandler {
             if started {
                 clear_preparation_failure(link);
             }
+            if started
+                && link.goal_status.as_deref() == Some("active")
+                && link.goal_execution_status.as_deref() == Some("needsAttention")
+                && link
+                    .thread_id
+                    .as_deref()
+                    .is_some_and(|thread_id| self.bind_active_goal_thread(task_id, thread_id))
+            {
+                link.goal_execution_status = Some("running".to_owned());
+                goal_recovered = true;
+            }
             project_native_execution(link, &state);
             changed = true;
         });
@@ -506,6 +550,9 @@ impl RuntimeWorkRpcHandler {
                     ("native_result_present", result.is_some().to_string()),
                 ],
             );
+        }
+        if goal_recovered {
+            self.persist_active_goal_thread(task_id);
         }
         let terminal_snapshot = owned_turn.then(|| link.clone());
         self.publish_native_execution(task_id, request, link);

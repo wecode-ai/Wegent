@@ -625,7 +625,7 @@ test('model picker reads do not wait for runtime preparation or restart the app 
   )
 })
 
-test('execution prepares a pending local catalog before publishing creation profiles', async () => {
+test.each([false, true])('pending catalog already loaded: %s', async alreadyLoaded => {
   localStorage.clear()
   clearLocalModelConfigs()
   resetLocalRuntimeChatStreamsForTests()
@@ -643,6 +643,7 @@ test('execution prepares a pending local catalog before publishing creation prof
   })
   const ensure = vi.fn(async () => status)
   const request = vi.fn().mockImplementation(async (method: string) => {
+    if (method === 'runtime.codex.catalog.custom.write') return { alreadyLoaded }
     if (method === 'runtime.codex.app_server.restart') return { restarted: true }
     return { data: [], models: [] }
   })
@@ -667,7 +668,7 @@ test('execution prepares a pending local catalog before publishing creation prof
   expect(ensure).toHaveBeenCalled()
   expect(request.mock.calls.map(([method]) => method)).toEqual([
     'runtime.codex.catalog.custom.write',
-    'runtime.codex.app_server.restart',
+    ...(alreadyLoaded ? [] : ['runtime.codex.app_server.restart']),
     'runtime.models.sync_creation_profiles',
   ])
   expect(request).toHaveBeenCalledWith('runtime.models.sync_creation_profiles', {

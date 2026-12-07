@@ -41,6 +41,7 @@ import {
 } from '../modules/response-protocol.mjs'
 import {
   COLLABORATION_EXP_RHYTHM_MARKER,
+  COLLABORATION_EXP_RHYTHM_ROLE,
   createCollaborationExpRhythmFixture,
 } from '../modules/collaboration-exp-rhythm.mjs'
 
@@ -267,11 +268,10 @@ export function createDesktopScenario({
       return true
     },
     async verify(control) {
-      await initializeFixtureAssistant(
-        cloud.backendUrl,
-        cloud.authToken,
-        JSON.parse(await control.command('getLocalExecutorStatus', 'body')).deviceId
+      const { deviceId: localDeviceId } = JSON.parse(
+        await control.command('getLocalExecutorStatus', 'body')
       )
+      await initializeFixtureAssistant(cloud.backendUrl, cloud.authToken, localDeviceId)
       const initialPreferences = JSON.parse(await control.command('getAppPreferences', 'body'))
       let previousSize
       const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
@@ -805,6 +805,24 @@ export function createDesktopScenario({
           localProject,
           secondIssue,
           cloudUser.id
+        )
+        assert.equal(
+          runningAddress.deviceId,
+          localDeviceId,
+          'The local Issue must keep its owning desktop when a remote Executor is available'
+        )
+        const profile = await rpc('runtime.stand_in.personal.get', { userId: cloudUser.id })
+        assert.equal(profile.userId, cloudUser.id, 'The rhythm role must keep its account owner')
+        const role = profile.roles.find(role => role.id === COLLABORATION_EXP_RHYTHM_ROLE)
+        assert.ok(role, 'The running role must persist in the owning desktop profile')
+        assert.deepEqual(
+          { name: role.name, prompt: role.prompt, deviceId: role.executionDeviceId },
+          {
+            name: 'Integration assistant',
+            prompt: COLLABORATION_EXP_RHYTHM_MARKER,
+            deviceId: runningAddress.deviceId,
+          },
+          'Dispatch must preserve the saved native role definition and execution device'
         )
 
         const logPath = join(resultDir, 'app.log')

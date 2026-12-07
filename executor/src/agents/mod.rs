@@ -84,16 +84,25 @@ pub use codex::{
 };
 pub use dify::{build_dify_config, saved_dify_task_id, DifyEngine};
 pub use image_validator::ImageValidatorEngine;
+mod shutdown;
+pub use codex::AgentShutdownError;
 pub(crate) use instance_home::{
     task_skills_directory, task_skills_directory_at, TaskSkillsDirectory,
 };
+pub use shutdown::{agent_shutdown_deadline, remaining_shutdown_budget};
 
 /// Terminates every agent process owned by this executor.
 ///
 /// Call this when the executor's owner goes away, so the agents it was driving
 /// cannot outlive it. Returns the number of confirmed terminations.
-pub async fn terminate_agent_processes() -> Result<usize, String> {
+pub async fn terminate_agent_processes() -> Result<usize, AgentShutdownError> {
     codex::terminate_shared_codex_app_servers().await
+}
+
+/// Call after dropping the async runtime so cancelled startups have queued cleanup.
+#[cfg(windows)]
+pub fn confirm_dropped_agent_processes_exited() -> Result<(), String> {
+    codex::confirm_dropped_codex_processes_exited()
 }
 
 const DEFAULT_CLAUDE_CODE_PROCESS_TIMEOUT_SECONDS: u64 = 24 * 60 * 60;

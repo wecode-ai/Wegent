@@ -1792,6 +1792,7 @@ describe('createLocalAppServices', () => {
       request.mock.calls.filter(([method]) => method === 'runtime.codex.catalog.custom.write')
     ).toHaveLength(1)
     expect(request).toHaveBeenCalledWith('runtime.codex.catalog.custom.write', {
+      checkLoaded: true,
       models: [expect.objectContaining({ slug: catalogEntry.slug })],
     })
   })

@@ -1,3 +1,21 @@
+import {
+  getAssistantContentPresentation,
+  isCancelledAssistantMessage,
+  projectRuntimeAssistantDisplay,
+} from '../../../packages/chat-core/src/runtime-turn-projection'
+import { finalizeBlocks } from './mobileProcessingBlocks'
+import {
+  getToolActivityKind as getDesktopToolActivityKind,
+  isWebSearchToolName,
+  summarizeToolBlocks,
+  type ToolActivityKind as DesktopToolActivityKind,
+} from '../../../packages/collaboration/src/conversation/blocks/toolBlockActivity'
+import {
+  isContextCompactionToolName,
+  isGuidanceToolName,
+  isPatchApplyToolName,
+} from '../../../packages/collaboration/src/conversation/blocks/toolBlockKinds'
+import { formatDuration } from '../../../packages/collaboration/src/conversation/blocks/processingDuration'
 import { fileChangesSourceKey, mergeFileChangesSummaries } from './mobileFileChanges'
 import {
   getGeneratedImages,
@@ -13,8 +31,7 @@ import type {
   ChatToolBlock,
 } from '@/types/runtime'
 
-export type ToolActivityKind =
-  'web' | 'file' | 'search' | 'command' | 'create' | 'edit' | 'guidance' | 'tool'
+export type ToolActivityKind = DesktopToolActivityKind | 'web'
 
 export type MessageDisplayRow =
   | { type: 'narrative'; id: string; block: ChatNarrativeBlock }
@@ -43,35 +60,7 @@ export interface ProcessingActivityStats {
   other: number
 }
 
-const COMMAND_TOOLS = new Set([
-  'bash',
-  'exec',
-  'exec_command',
-  'execute_command',
-  'functions.exec',
-  'functions.exec_command',
-  'run_terminal_command',
-])
-const FILE_TOOLS = new Set(['read', 'read_file'])
-const CREATE_TOOLS = new Set(['write', 'create_file', 'write_file'])
-const EDIT_TOOLS = new Set([
-  'edit',
-  'edit_file',
-  'multi_edit',
-  'multiedit',
-  'notebook_edit',
-  'notebookedit',
-  'str_replace',
-  'str_replace_editor',
-  'apply_patch',
-  'functions.apply_patch',
-])
-const PATCH_TOOLS = new Set(['apply_patch', 'functions.apply_patch'])
-const GUIDANCE_TOOLS = new Set(['conversation_guidance', 'user_guidance'])
-const CONTEXT_COMPACTION_TOOLS = new Set(['context_compaction', 'contextcompaction'])
 const HIDDEN_TOOLS = new Set(['write_stdin', 'functions.write_stdin'])
-const SEARCH_COMMANDS = new Set(['rg', 'grep', 'find', 'fd', 'ls', 'tree', 'ag', 'ack'])
-const FILE_COMMANDS = new Set(['cat', 'sed', 'head', 'tail', 'wc', 'nl', 'stat', 'file'])
 
 export function buildMessageDisplayRows(
   blocks: ChatProcessingBlock[] | undefined,
@@ -152,6 +141,21 @@ export function buildMessageDisplayRows(
   return rows
 }
 
+export function projectAssistantTimeline(message: ChatMessage) {
+  const { content } = getAssistantContentPresentation(message)
+  const source = isCancelledAssistantMessage(message)
+    ? finalizeBlocks(message.blocks, 'done')
+    : message.blocks
+  const blocks = (source ?? []).filter(
+    block =>
+      block.type !== 'thinking' &&
+      block.type !== 'subagent' &&
+      (block.type !== 'text' ||
+        (Boolean(block.content.trim()) && block.content.trim() !== content.trim()))
+  )
+  return projectRuntimeAssistantDisplay(message, blocks)
+}
+
 export function buildMessageDisplaySegments(
   blocks: ChatProcessingBlock[] | undefined,
   finalContent: string
@@ -203,7 +207,7 @@ export function processingSegmentTitle(rows: MessageDisplayRow[]): string {
   const toolCount = stats.command + stats.file + stats.search + stats.other
   const onlyEdits = stats.edit > 0 && toolCount === 0
   if (onlyEdits) return `编辑 ${stats.edit} 个文件`
-  if (stats.edit > 0) return `编辑 ${stats.edit} 个文件，调用 ${toolCount} 个工具`
+  if (stats.edit > 0) return `调用 ${toolCount} 个工具，编辑 ${stats.edit} 个文件`
   return `调用 ${toolCount} 个工具`
 }
 
@@ -214,51 +218,25 @@ export function generatedImagesFromBlocks(
 }
 
 export function getToolActivityKind(block: ChatToolBlock): ToolActivityKind {
-  const name = normalizeToolName(block.toolName)
-  if (name === 'web_search') return 'web'
-  if (matchesToolName(name, FILE_TOOLS)) return 'file'
-  if (matchesToolName(name, CREATE_TOOLS)) return 'create'
-  if (matchesToolName(name, EDIT_TOOLS)) return 'edit'
-  if (matchesToolName(name, GUIDANCE_TOOLS)) return 'guidance'
-  if (['search', 'grep', 'glob'].some(hint => name.includes(hint))) return 'search'
-  if (isNodeReplTool(name)) return 'command'
-  if (matchesToolName(name, COMMAND_TOOLS)) return commandActivityKind(commandFrom(block))
-  return 'tool'
+  return isWebSearchToolName(block.toolName) ? 'web' : getDesktopToolActivityKind(block)
 }
 
 export function summarizeToolActivity(blocks: ChatToolBlock[]): string {
-  if (
-    blocks.length > 0 &&
-    blocks.every(block => normalizeToolName(block.toolName) === 'web_search')
-  ) {
-    return '已搜索网页'
-  }
-
-  const labels: string[] = []
-  const counts = activityCounts(blocks)
-  if (counts.file) labels.push(`已读取 ${counts.file} 个文件`)
-  if (counts.search) labels.push('已搜索代码')
-  if (counts.create) labels.push(`已新增 ${counts.create} 个文件`)
-  if (counts.edit) labels.push(`已编辑 ${counts.edit} 个文件`)
-  if (counts.guidance) labels.push('已引导对话')
-  if (counts.command) labels.push(`已运行 ${counts.command} 条命令`)
-  if (counts.tool) labels.push(`已调用 ${counts.tool} 个工具`)
-  if (counts.failedCommand) labels.push(`运行失败 ${counts.failedCommand} 条命令`)
-  if (counts.failedTool) labels.push(`执行失败 ${counts.failedTool} 个工具`)
-  return labels.join(' ') || `已调用 ${blocks.length} 个工具`
+  return summarizeToolBlocks(blocks)
 }
 
 export function processingDurationLabel(
   blocks: ChatProcessingBlock[] | undefined,
   messageCreatedAt: number,
-  messageCompletedAt?: number
+  messageCompletedAt?: number,
+  duration?: number
 ): string {
   const visible = blocks?.filter(block => block.type !== 'thinking') ?? []
   const first = visible[0]?.createdAt ?? messageCreatedAt
   const last = visible.at(-1)
   const end = messageCompletedAt ?? last?.completedAt ?? last?.createdAt ?? first
-  const durationMs = Math.max(0, end - first)
-  return durationMs < 1000 ? '已处理' : `已处理 ${formatDuration(durationMs)}`
+  const durationMs = duration ?? Math.max(0, end - first)
+  return durationMs < 1000 ? '处理完成' : `用时 ${formatDuration(durationMs)}`
 }
 
 export function shouldCollapseCompletedProcessing(
@@ -308,31 +286,6 @@ export function fileChangeLabel(file: ChatFileChangeItem, running: boolean): str
   return `已编辑 ${filename}`
 }
 
-function activityCounts(blocks: ChatToolBlock[]) {
-  const counts = {
-    file: 0,
-    search: 0,
-    command: 0,
-    create: 0,
-    edit: 0,
-    guidance: 0,
-    tool: 0,
-    failedCommand: 0,
-    failedTool: 0,
-  }
-  for (const block of blocks) {
-    const kind = getToolActivityKind(block)
-    if (block.status === 'error') {
-      if (kind === 'command') counts.failedCommand += 1
-      else counts.failedTool += 1
-      continue
-    }
-    if (kind === 'web' || kind === 'search') counts.search += 1
-    else counts[kind] += 1
-  }
-  return counts
-}
-
 function getGroupKind(blocks: ChatToolBlock[]): ToolActivityKind {
   const kinds = blocks.map(getToolActivityKind)
   const primary = kinds.filter(kind => kind !== 'tool')
@@ -347,12 +300,11 @@ function toolActivityGroupKey(block: ChatToolBlock): string {
 }
 
 function isCompletedPatchTool(block: ChatToolBlock): boolean {
-  return block.status === 'done' && matchesToolName(normalizeToolName(block.toolName), PATCH_TOOLS)
+  return block.status === 'done' && isPatchApplyToolName(block.toolName)
 }
 
 function isStandaloneTool(block: ChatToolBlock): boolean {
-  const name = normalizeToolName(block.toolName)
-  if (matchesToolName(name, CONTEXT_COMPACTION_TOOLS)) return true
+  if (isContextCompactionToolName(block.toolName)) return true
   const payload = asRecord(block.renderPayload)
   return payload.kind === 'request_user_input' || payload.kind === 'image_generation'
 }
@@ -360,36 +312,12 @@ function isStandaloneTool(block: ChatToolBlock): boolean {
 function isCollapsibleToolBlock(block: ChatProcessingBlock): boolean {
   if (block.type === 'file_changes') return true
   if (block.type !== 'tool') return false
-  const name = normalizeToolName(block.toolName)
-  return !matchesToolName(name, GUIDANCE_TOOLS) && !matchesToolName(name, CONTEXT_COMPACTION_TOOLS)
+  return !isGuidanceToolName(block.toolName) && !isContextCompactionToolName(block.toolName)
 }
 
 function isHiddenTool(block: ChatToolBlock): boolean {
   const name = normalizeToolName(block.toolName)
   return HIDDEN_TOOLS.has(name) || (name === 'runtime_reconnecting' && block.status === 'done')
-}
-
-function commandActivityKind(command?: string): ToolActivityKind {
-  const executable = command
-    ?.trim()
-    .replace(/^\/?bin\/[^\s]+\s+-lc\s+['"]?/, '')
-    .split(/\s+/)[0]
-    ?.split('/')
-    .pop()
-    ?.toLowerCase()
-  if (!executable) return 'command'
-  if (SEARCH_COMMANDS.has(executable)) return 'search'
-  if (FILE_COMMANDS.has(executable)) return 'file'
-  if (executable === 'git' && /\s(?:grep|ls-files)(?:\s|$)/.test(command ?? '')) return 'search'
-  return 'command'
-}
-
-function commandFrom(block: ChatToolBlock): string | undefined {
-  for (const key of ['command', 'cmd', 'commandLine', 'code']) {
-    const value = block.toolInput?.[key]
-    if (typeof value === 'string') return value
-  }
-  return undefined
 }
 
 function mergeFileChangesBlocks(blocks: ChatFileChangesBlock[]): ChatFileChangesBlock {
@@ -405,30 +333,8 @@ function mergeFileChangesBlocks(blocks: ChatFileChangesBlock[]): ChatFileChanges
   }
 }
 
-function formatDuration(durationMs: number): string {
-  const seconds = Math.floor(durationMs / 1000)
-  if (seconds < 60) return `${seconds} 秒`
-  const minutes = Math.floor(seconds / 60)
-  const remainingSeconds = seconds % 60
-  if (minutes < 60)
-    return remainingSeconds ? `${minutes} 分 ${remainingSeconds} 秒` : `${minutes} 分钟`
-  const hours = Math.floor(minutes / 60)
-  const remainingMinutes = minutes % 60
-  return remainingMinutes ? `${hours} 小时 ${remainingMinutes} 分钟` : `${hours} 小时`
-}
-
 function basename(path: string): string {
   return path.replace(/\\/g, '/').split('/').filter(Boolean).at(-1) ?? path
-}
-
-function isNodeReplTool(name: string): boolean {
-  return name === 'node_repl.js' || name === 'node_repl__js' || name.endsWith('__node_repl__js')
-}
-
-function matchesToolName(name: string, names: Set<string>): boolean {
-  if (names.has(name)) return true
-  const suffix = name.split(/__|\./).at(-1)
-  return suffix ? names.has(suffix) : false
 }
 
 function normalizeToolName(name: string): string {

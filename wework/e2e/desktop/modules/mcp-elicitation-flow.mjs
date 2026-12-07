@@ -213,20 +213,20 @@ async function verifyUnansweredToolApproval(control, runtime, taskId, evidencePa
   )
 }
 
-async function expandLauncherWithPendingForm(control, formSelector) {
-  await control.command('click', '[data-testid="toggle-right-workspace-panel-button"]')
+async function expandWorkspaceLauncher(control) {
+  await control.command('clickWhenEnabled', '[data-testid="toggle-right-workspace-panel-button"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await control.command('waitFor', '[data-testid="right-workspace-launcher"]', {
     visible: true,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  await control.command('click', '[data-testid="toggle-right-workspace-panel-expanded-button"]')
-  await control.command('finishAnimations', 'body')
-  await control.command('waitFor', formSelector, {
-    text: '访问范围',
-    visible: true,
-    stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="toggle-right-workspace-panel-expanded-button"]',
+    { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  )
   await control.command(
     'waitFor',
     '[data-testid="restore-conversation-from-expanded-workspace-button"]',
@@ -269,21 +269,25 @@ async function verifyFollowUpElicitationRecovery(control, runtime, taskId, evide
     'The previous answer was reused for the new pending form'
   )
 
-  await expandLauncherWithPendingForm(control, formSelector)
-  await captureVerificationScreenshot(control, 'permission-10-mcp-pending-panel-visible.png')
-
-  await reloadMainWindow(control, 'The WebView did not reconnect with an unanswered MCP form')
+  await expandWorkspaceLauncher(control)
   await control.command('waitFor', formSelector, {
     text: '访问范围',
     visible: true,
     stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  await waitForWorkbenchDebugState(
-    control,
-    state => state.workbench?.currentRuntimeTask?.taskId === taskId,
-    'Reload did not restore the chat owning the pending MCP form'
-  )
+
+  await reloadMainWindow(control, 'The WebView did not reconnect with an unanswered MCP form')
+  // Reopen the launcher while checking the restored request: its deadline is still running.
+  const [, secondForm] = await Promise.all([
+    waitForWorkbenchDebugState(
+      control,
+      state => state.workbench?.currentRuntimeTask?.taskId === taskId,
+      'Reload did not restore the chat owning the pending MCP form'
+    ),
+    readPendingElicitation(control, taskId, runtime.transcript),
+    expandWorkspaceLauncher(control),
+  ])
   assert.equal(
     (await readElicitationEvidence(evidencePath)).filter(
       record => record.event === 'elicitation_result'
@@ -291,13 +295,11 @@ async function verifyFollowUpElicitationRecovery(control, runtime, taskId, evide
     1,
     'Reload answered the pending form without user input'
   )
-  await captureVerificationScreenshot(control, 'permission-11-mcp-pending-reloaded.png')
-  const secondForm = await readPendingElicitation(control, taskId, runtime.transcript)
-
-  // Reload restores the chat with the workspace panel closed. Expand it again
-  // so the second response also exercises answering above an expanded panel.
-  await expandLauncherWithPendingForm(control, formSelector)
-  await control.command('click', '[data-testid="request-user-input-option-audience-1"]')
+  await control.command(
+    'clickWhenEnabled',
+    `${formSelector} [data-testid="request-user-input-option-audience-1"]`,
+    { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  )
   await waitForWorkbenchDebugState(
     control,
     state =>

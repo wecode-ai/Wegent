@@ -3,7 +3,8 @@
 export async function readRuntimeTranscript<T>(
   params: Record<string, unknown>,
   request: (params: Record<string, unknown>) => Promise<unknown>,
-  decodeGzip: (chunks: Uint8Array<ArrayBuffer>[]) => Promise<string> = decodeBrowserGzip
+  decodeGzip: (chunks: Uint8Array<ArrayBuffer>[]) => Promise<string> = decodeBrowserGzip,
+  decodeBase64: (payload: string) => Uint8Array<ArrayBuffer> = decodeBrowserBase64
 ): Promise<T> {
   const query = { ...params, transcriptProtocolVersion: 2 }
   let response = await request(query)
@@ -36,11 +37,7 @@ export async function readRuntimeTranscript<T>(
     totalBytes ??= transfer.totalBytes
     if (transfer.snapshotId !== snapshotId || transfer.totalBytes !== totalBytes)
       throw invalidTransfer()
-    const binary = atob(transfer.payload)
-    const bytes = new Uint8Array(binary.length)
-    for (let index = 0; index < binary.length; index += 1) {
-      bytes[index] = binary.charCodeAt(index)
-    }
+    const bytes = decodeBase64(transfer.payload)
     if (!bytes.length || bytes.length > 360 * 1024) throw invalidTransfer()
     offset += bytes.length
     if (offset > totalBytes) throw invalidTransfer()
@@ -58,6 +55,15 @@ export async function readRuntimeTranscript<T>(
   // The platform decoder must verify gzip integrity before exposing the complete page.
   const packed: unknown = JSON.parse(await decodeGzip(chunks))
   return unpackTranscript(packed) as T
+}
+
+function decodeBrowserBase64(payload: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(payload)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index)
+  }
+  return bytes
 }
 
 async function decodeBrowserGzip(chunks: Uint8Array<ArrayBuffer>[]): Promise<string> {

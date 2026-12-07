@@ -350,34 +350,290 @@ async function verifyBackgroundCompletionRestore({
   await control.command('waitFor', `[data-testid="${taskRowTestId}"]`, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+  await verifySidebarShortcutNumbering({
+    composerSelector,
+    control,
+    newChatSelector,
+    taskRowTestId,
+  })
+}
+
+async function expandVisibleProjectTaskLists(control) {
+  const expandSelector =
+    '[data-testid^="project-runtime-tasks-expand-"]:not([inert] *, [aria-hidden="true"] *)'
+  for (let step = 0; step < 6; step++) {
+    if (Number(await control.command('getElementCount', expandSelector)) === 0) return
+    await control.command('click', expandSelector)
+  }
+}
+
+async function getVisibleShortcutTaskTestIds(control, viewport) {
+  const ordered = JSON.parse(await control.command('getTestIdOrder', viewport))
+  const candidates = ordered.filter(
+    testId =>
+      testId.startsWith('runtime-local-task-open-') ||
+      testId.startsWith('local-harness-session-row-')
+  )
+  const visible = []
+  for (const testId of candidates) {
+    const count = Number(
+      await control.command(
+        'getElementCount',
+        `[data-testid="${testId}"][data-sidebar-shortcut-task]:not([inert] *, [aria-hidden="true"] *)`
+      )
+    )
+    if (count > 0) visible.push(testId)
+  }
+  return visible
+}
+
+async function ensureMinimumVisibleShortcutTasks({
+  composerSelector,
+  control,
+  minimumCount,
+  newChatSelector,
+}) {
+  const visibleTaskSelector = '[data-sidebar-shortcut-task]:not([inert] *, [aria-hidden="true"] *)'
+  const createdTaskIds = []
+  for (let attempt = 0; attempt < minimumCount + 4; attempt++) {
+    await expandVisibleProjectTaskLists(control)
+    if (Number(await control.command('getElementCount', visibleTaskSelector)) >= minimumCount) {
+      return createdTaskIds
+    }
+    const createdRowTestId = await createCheckpointTaskFixture(
+      control,
+      composerSelector,
+      newChatSelector
+    )
+    const createdTaskId = createdRowTestId.replace('runtime-local-task-row-', '')
+    createdTaskIds.push(createdTaskId)
+    await waitForSnapshot(
+      control,
+      snapshot => !snapshot.testIds.includes(`runtime-local-task-running-${createdTaskId}`),
+      `Shortcut boundary fixture task ${createdTaskId} did not settle`
+    )
+  }
+  await expandVisibleProjectTaskLists(control)
+  const finalCount = Number(await control.command('getElementCount', visibleTaskSelector))
+  assert.ok(
+    finalCount >= minimumCount,
+    `Expected at least ${minimumCount} visible shortcut tasks, found ${finalCount}`
+  )
+  return createdTaskIds
+}
+
+async function assertNumberedBoundary({
+  control,
+  firstTask,
+  ninthSelector,
+  numberedTaskSelector,
+  tenthSelector,
+}) {
+  assert.equal(
+    Number(await control.command('getElementCount', numberedTaskSelector)),
+    9,
+    'Holding the modifier should number only the first nine visible tasks'
+  )
+  assert.match(
+    await control.command('getComputedStyleValue', firstTask, {
+      target: '::before',
+      value: 'content',
+    }),
+    /counter\(/,
+    'Holding the modifier should display the task position'
+  )
+  assert.match(
+    await control.command('getComputedStyleValue', ninthSelector, {
+      target: '::before',
+      value: 'content',
+    }),
+    /counter\(/,
+    'Holding the modifier should display a badge on the ninth task'
+  )
+  assert.equal(
+    await control.command('getComputedStyleValue', tenthSelector, {
+      target: '::before',
+      value: 'content',
+    }),
+    'none',
+    'Holding the modifier should not display a badge on the tenth task'
+  )
+}
+
+async function verifySidebarShortcutNumbering({
+  composerSelector,
+  control,
+  newChatSelector,
+  taskRowTestId,
+}) {
   const firstTask = '[data-sidebar-shortcut-task]:not([inert] *, [aria-hidden="true"] *)'
+  const numberedTaskSelector =
+    '[data-sidebar-shortcut-task][data-sidebar-shortcut-numbered]:not([inert] *, [aria-hidden="true"] *)'
+  const sidebar = '[data-testid="desktop-sidebar"]'
+  const viewport = '[data-testid="sidebar-worklists-scroll"]:not([inert] *, [aria-hidden="true"] *)'
+  const primary = process.platform === 'darwin' ? 'Meta' : 'Control'
+  const timeout = { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+
+  const createdTaskIds = await ensureMinimumVisibleShortcutTasks({
+    composerSelector,
+    control,
+    minimumCount: 10,
+    newChatSelector,
+  })
+  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('waitFor', composerSelector, timeout)
+  await control.command('waitFor', `[data-testid="${taskRowTestId}"]`, {
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
+
+  const visibleTaskIds = await getVisibleShortcutTaskTestIds(control, viewport)
+  assert.ok(
+    visibleTaskIds.length >= 10,
+    `Expected at least 10 visible shortcut tasks, found ${visibleTaskIds.length}`
+  )
   const buttonId = await control.command('getAttribute', firstTask, { value: 'data-testid' })
   assert.ok(buttonId.startsWith('runtime-local-task-open-'), 'Expected a numbered conversation')
-  const primary = process.platform === 'darwin' ? 'Meta' : 'Control'
-  const viewport = '[data-testid="sidebar-worklists-scroll"]:not([inert] *, [aria-hidden="true"] *)'
-  const timeout = { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  assert.equal(buttonId, visibleTaskIds[0], 'Expected first shortcut task to match DOM order')
+  const ninthButtonId = visibleTaskIds[8]
+  const ninthSelector = `[data-testid="${ninthButtonId}"]`
+  const tenthSelector = `[data-testid="${visibleTaskIds[9]}"]`
+
   for (const dismiss of ['release', 'blur']) {
     await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
+    try {
+      await control.command('waitFor', `${viewport}[data-show-task-numbers]`, timeout)
+      await assertNumberedBoundary({
+        control,
+        firstTask,
+        ninthSelector,
+        numberedTaskSelector,
+        tenthSelector,
+      })
+      if (dismiss === 'blur') await control.command('blurMainWindow', 'body')
+      else await control.command('nativeKeyUp', composerSelector, { key: primary })
+      await control.command('waitFor', `${viewport}:not([data-show-task-numbers])`, timeout)
+      assert.equal(
+        Number(await control.command('getElementCount', numberedTaskSelector)),
+        0,
+        'Dismissing the modifier should clear numbered task markers'
+      )
+    } finally {
+      if (dismiss === 'blur') {
+        await control.command('nativeKeyUp', composerSelector, { key: primary })
+      }
+    }
+  }
+
+  const topNineTaskIds = visibleTaskIds
+    .slice(0, 9)
+    .filter(id => id.startsWith('runtime-local-task-open-'))
+    .map(id => id.replace('runtime-local-task-open-', ''))
+  const shiftTaskId = createdTaskIds.find(id => topNineTaskIds.includes(id)) ?? topNineTaskIds[0]
+  assert.ok(shiftTaskId, 'Expected a top-nine runtime task to exercise live list changes')
+  const shiftRowSelector = `[data-testid="runtime-local-task-row-${shiftTaskId}"]`
+  const shiftArchiveSelector = `[data-testid="runtime-local-task-archive-${shiftTaskId}"]`
+  const shiftToastSelector = `[data-testid="runtime-local-task-archive-toast-${shiftTaskId}"]`
+  const shiftUndoSelector = `[data-testid="runtime-local-task-archive-undo-${shiftTaskId}"]`
+
+  await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
+  try {
     await control.command('waitFor', `${viewport}[data-show-task-numbers]`, timeout)
+    await control.command('scrollIntoView', shiftRowSelector)
+    await control.command('hover', shiftRowSelector)
+    await control.command('clickWhenEnabled', shiftArchiveSelector, timeout)
+    await control.command('waitFor', shiftToastSelector, timeout)
+    await control.command('waitFor', `${tenthSelector}[data-sidebar-shortcut-numbered]`, timeout)
     assert.match(
-      await control.command('getComputedStyleValue', firstTask, {
+      await control.command('getComputedStyleValue', tenthSelector, {
         target: '::before',
         value: 'content',
       }),
       /counter\(/,
-      'Holding the modifier should display the task position'
+      'Removing a task while holding the modifier should promote the tenth task into slot nine'
     )
-    if (dismiss === 'blur') await control.command('blurMainWindow', 'body')
-    else await control.command('nativeKeyUp', composerSelector, { key: primary })
-    await control.command('waitFor', `${viewport}:not([data-show-task-numbers])`, timeout)
-    if (dismiss === 'blur') await control.command('nativeKeyUp', composerSelector, { key: primary })
+    assert.equal(
+      Number(await control.command('getElementCount', numberedTaskSelector)),
+      9,
+      'Live list updates while holding the modifier should preserve the nine-task limit'
+    )
+    await control.command('clickWhenEnabled', shiftUndoSelector, timeout)
+    await control.command(
+      'waitFor',
+      `${tenthSelector}:not([data-sidebar-shortcut-numbered])`,
+      timeout
+    )
+    assert.equal(
+      await control.command('getComputedStyleValue', tenthSelector, {
+        target: '::before',
+        value: 'content',
+      }),
+      'none',
+      'Restoring the task while holding the modifier should remove the badge from the tenth task'
+    )
+    assert.equal(
+      Number(await control.command('getElementCount', numberedTaskSelector)),
+      9,
+      'Restoring a task while holding the modifier should keep nine numbered tasks'
+    )
+  } finally {
+    await control.command('nativeKeyUp', composerSelector, { key: primary })
   }
+  await control.command('waitFor', `${viewport}:not([data-show-task-numbers])`, timeout)
+
+  let sidebarCollapsed = false
+  try {
+    await control.command('toggleSidebar', '')
+    sidebarCollapsed = true
+    await control.command('waitFor', `${sidebar}[aria-hidden="true"]`, timeout)
+    await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
+    try {
+      await control.command(
+        'waitFor',
+        `${sidebar} [data-testid="sidebar-worklists-scroll"][data-show-task-numbers]`,
+        timeout
+      )
+      assert.equal(
+        Number(
+          await control.command('getElementCount', `${sidebar} [data-sidebar-shortcut-numbered]`)
+        ),
+        0,
+        'Collapsed sidebar tasks should not be numbered while hidden'
+      )
+      await control.command('toggleSidebar', '')
+      sidebarCollapsed = false
+      await control.command('waitFor', `${sidebar}:not([aria-hidden="true"])`, timeout)
+      await control.command('waitFor', `${viewport} [data-sidebar-shortcut-numbered]`, timeout)
+      await assertNumberedBoundary({
+        control,
+        firstTask,
+        ninthSelector,
+        numberedTaskSelector,
+        tenthSelector,
+      })
+    } finally {
+      await control.command('nativeKeyUp', composerSelector, { key: primary })
+    }
+    await control.command('waitFor', `${viewport}:not([data-show-task-numbers])`, timeout)
+    await control.command('finishAnimations', 'body')
+  } finally {
+    if (sidebarCollapsed) {
+      await control.command('toggleSidebar', '')
+      await control.command('waitFor', `${sidebar}:not([aria-hidden="true"])`, timeout)
+      await control.command('finishAnimations', 'body')
+    }
+  }
+
   await control.command('nativePress', composerSelector, { key: `${primary}+1` })
-  await control.command('waitFor', `[aria-current="page"] > [data-testid="${buttonId}"]`, {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
+  await control.command('waitFor', `[aria-current="page"] > [data-testid="${buttonId}"]`, timeout)
+  await control.command('waitFor', composerSelector, timeout)
+  await control.command('nativePress', composerSelector, { key: `${primary}+9` })
+  await control.command(
+    'waitFor',
+    `[aria-current="page"] > [data-testid="${ninthButtonId}"]`,
+    timeout
+  )
   await control.command('click', newChatSelector)
-  await control.command('waitFor', composerSelector, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await control.command('waitFor', composerSelector, timeout)
 }
 
 async function waitForTaskRowByText(control, expectedText) {

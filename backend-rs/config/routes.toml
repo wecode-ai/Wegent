@@ -588,10 +588,11 @@ path = "/api/v1/responses/:response_id"
 #[[routes]]
 #methods = ["POST"]
 #path = "/api/mcp/knowledge/sse"
-# Subscription tools remain Python-owned until preview and creation are migrated.
-#[[routes]]
-#methods = ["GET"]
-#path = "/api/mcp/subscription/sse"
+# The stateless GET stream is independent of the Python subscription tools.
+[[routes]]
+methods = ["GET"]
+path = "/api/mcp/subscription/sse"
+# Subscription tool calls remain Python-owned until their bodies are migrated.
 #[[routes]]
 #methods = ["POST"]
 #path = "/api/mcp/subscription/sse"
@@ -1166,12 +1167,13 @@ path = "/api/v1/responses/:response_id" # app/api/endpoints/openapi_responses.py
 #[[routes]]
 #methods = ["POST"]
 #path = "/mcp/subscription/sse" # app/mcp_server/server.py:1032
+# Both Engine.IO path spellings use the same Rust Socket.IO service.
 [[routes]]
-methods = ["GET"]
-path = "/socket.io/" # app/main.py:984
+methods = ["GET", "POST"]
+path = "/socket.io"
 [[routes]]
-methods = ["POST"]
-path = "/socket.io/" # app/main.py:984
+methods = ["GET", "POST"]
+path = "/socket.io/"
 
 # New APIs implemented directly in Rust.
 [[routes]]
