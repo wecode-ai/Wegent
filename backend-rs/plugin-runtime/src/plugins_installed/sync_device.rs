@@ -367,8 +367,19 @@ async fn acquire_sync_installations<'a>(
     user_id: i64,
     installed_ids: Option<&[i64]>,
 ) -> MysqlResult<PluginWriteLease<'a, brz_redis::RedisService>> {
+    let started = tokio::time::Instant::now();
     super::plugin_sync_protocol::ensure_sync_state(&state.mysql, state.redis.as_ref(), user_id)
-        .await?;
+        .await
+        .inspect_err(|error| {
+            super::write_coordination::log_write_stage_error(
+                error,
+                user_id,
+                "sync_installations",
+                "sync_state",
+                started,
+                None,
+            );
+        })?;
     PluginWriteLease::acquire_installed(&state.mysql, state.redis.as_ref(), user_id, installed_ids)
         .await
 }

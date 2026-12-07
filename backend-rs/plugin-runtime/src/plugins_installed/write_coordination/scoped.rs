@@ -158,11 +158,33 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         user_id: i64,
         ids: Option<&[i64]>,
     ) -> MysqlResult<Self> {
+        let started = Instant::now();
         let (names, ids) = mysql
             .with_transaction(async |tx| installation_scope(tx, user_id, ids).await)
-            .await?;
+            .await
+            .inspect_err(|error| {
+                log_write_stage_error(
+                    error,
+                    user_id,
+                    "installation_acquire",
+                    "scope_mysql",
+                    started,
+                    None,
+                );
+            })?;
+        let started = Instant::now();
         Ok(Self::acquire_names(redis, user_id, names)
-            .await?
+            .await
+            .inspect_err(|error| {
+                log_write_stage_error(
+                    error,
+                    user_id,
+                    "installation_acquire",
+                    "redis_group",
+                    started,
+                    None,
+                );
+            })?
             .for_installations(ids))
     }
 
@@ -187,17 +209,39 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         deadline: Instant,
     ) -> MysqlResult<Self> {
         let single_installation = matches!(ids, Some([_]));
+        let started = Instant::now();
         let (names, ids) = tokio::time::timeout_at(
             deadline,
             mysql.with_transaction(async |tx| installation_scope(tx, user_id, ids).await),
         )
         .await
-        .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")))?;
+        .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")))
+        .inspect_err(|error| {
+            log_write_stage_error(
+                error,
+                user_id,
+                "installation_acquire",
+                "scope_mysql",
+                started,
+                Some(deadline),
+            );
+        })?;
+        let started = Instant::now();
         let lease = if single_installation {
-            Self::acquire_receipt_names_until(redis, user_id, names, deadline).await?
+            Self::acquire_receipt_names_until(redis, user_id, names, deadline).await
         } else {
-            Self::acquire_names_until(redis, user_id, names, ACQUIRE_WAIT, deadline).await?
-        };
+            Self::acquire_names_until(redis, user_id, names, ACQUIRE_WAIT, deadline).await
+        }
+        .inspect_err(|error| {
+            log_write_stage_error(
+                error,
+                user_id,
+                "installation_acquire",
+                "redis_group",
+                started,
+                Some(deadline),
+            );
+        })?;
         Ok(lease.for_installations(ids))
     }
 

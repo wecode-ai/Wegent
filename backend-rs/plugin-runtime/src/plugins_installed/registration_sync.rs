@@ -94,7 +94,20 @@ async fn prepare_registration_plugins(
 ) -> brz_mysql::MysqlResult<()> {
     // Catalog repair and pending device rows share the selected installation
     // leases and commit their parent revisions in one short transaction.
-    ensure_registration_state(state, user_id, deadline).await?;
+    let started = Instant::now();
+    ensure_registration_state(state, user_id, deadline)
+        .await
+        .inspect_err(|error| {
+            super::write_coordination::log_write_stage_error(
+                error,
+                user_id,
+                "registration_prepare",
+                "sync_state",
+                started,
+                Some(deadline),
+            );
+        })?;
+    let started = Instant::now();
     let mut lease = super::write_coordination::PluginWriteLease::acquire_installed_until(
         &state.mysql,
         state.redis.as_ref(),
@@ -102,8 +115,19 @@ async fn prepare_registration_plugins(
         None,
         deadline,
     )
-    .await?;
+    .await
+    .inspect_err(|error| {
+        super::write_coordination::log_write_stage_error(
+            error,
+            user_id,
+            "registration_prepare",
+            "installation_acquire",
+            started,
+            Some(deadline),
+        );
+    })?;
     lease.deadline = lease.deadline.min(deadline);
+    let started = Instant::now();
     let outcome = tokio::time::timeout_at(
         deadline,
         state.mysql.with_transaction_options(
@@ -148,6 +172,16 @@ async fn prepare_registration_plugins(
             "plugin_write_busy",
         ))
     });
+    if let Err(error) = &outcome {
+        super::write_coordination::log_write_stage_error(
+            error,
+            user_id,
+            "registration_prepare",
+            "catalog_pending_transaction",
+            started,
+            Some(deadline),
+        );
+    }
     lease.release().await;
     outcome
 }
