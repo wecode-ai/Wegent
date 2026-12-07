@@ -143,7 +143,11 @@ export function IssueDetailWorkSummary({
             )}
             {activeTitle}
           </span>
-          <span className="desktop-issue-work-task-name">{activeTask.task.task_title}</span>
+          <span className="desktop-issue-work-task-name">
+            {activeTask.status === 'waiting_approval'
+              ? (props.renderTaskApprovalSummary?.(activeTask.task) ?? activeTask.task.task_title)
+              : activeTask.task.task_title}
+          </span>
           <div className="desktop-issue-work-actions">
             {props.onOpenTaskConversation ? (
               <ControlButton

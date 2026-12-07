@@ -4746,6 +4746,7 @@
     "source_unavailable": "来源会话不可用，已收录的内容仍可保留或移除。"
   },
   "todo": {
+    "issue_approval_run_command": "运行",
     "aitable_save_failed": "字段未保存，请重试。",
     "aitable_empty_value": "未填写",
     "aitable_edit_field": "编辑{{field}}",

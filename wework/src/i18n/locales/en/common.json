@@ -4756,6 +4756,7 @@
     "source_unavailable": "The source conversation is unavailable. Existing messages can still be kept or removed."
   },
   "todo": {
+    "issue_approval_run_command": "Run",
     "aitable_save_failed": "Could not save the field. Try again.",
     "aitable_empty_value": "Not set",
     "aitable_edit_field": "Edit {{field}}",

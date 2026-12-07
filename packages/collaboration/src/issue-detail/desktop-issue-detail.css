@@ -1,5 +1,6 @@
 .desktop-issue-detail {
   --issue-control-height: 28px;
+  --issue-metadata-height: 24px;
   --issue-line: rgb(var(--color-text-primary) / 10%);
   --issue-subtle: rgb(var(--color-text-primary) / 3%);
   --issue-hover: rgb(var(--color-text-primary) / 6%);
@@ -312,12 +313,6 @@
   white-space: nowrap;
 }
 
-.desktop-issue-board-position {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .desktop-issue-detail .task-detail-property-secondary {
   order: 0;
 }
@@ -561,26 +556,6 @@
 
 .desktop-issue-work-progress i[data-state='done'] {
   background: rgb(var(--color-text-primary) / 45%);
-}
-
-.desktop-issue-participants-trigger {
-  display: inline-flex;
-  min-height: 24px;
-  align-items: center;
-  gap: 6px;
-  padding-inline: 4px;
-  border-radius: 6px;
-  white-space: nowrap;
-}
-
-.desktop-issue-participants-trigger:hover {
-  background: var(--issue-hover);
-}
-
-@media (max-width: 767px) {
-  .desktop-issue-participants-trigger {
-    min-height: 44px;
-  }
 }
 
 .todo-panel-stack.has-conversation.has-issue-detail .task-conversation-workspace-panel {
@@ -852,11 +827,6 @@
 }
 
 @media (min-width: 768px) {
-  .desktop-issue-detail .task-detail-property-secondary [data-testid='cloud-issue-security-level'],
-  .desktop-issue-detail .task-detail-workspace-properties-toggle {
-    min-height: 24px;
-  }
-
   .desktop-issue-detail .task-detail-new-comment [data-composer-primary-action] {
     width: 28px;
     min-width: 28px;
@@ -886,11 +856,6 @@
 
 .desktop-issue-detail .task-detail-primary-metadata:empty {
   display: none;
-}
-
-.desktop-issue-detail .desktop-issue-board-position {
-  min-height: 24px;
-  padding-inline: 4px;
 }
 
 .desktop-issue-detail
@@ -997,7 +962,7 @@
   border-radius: 6px;
 }
 
-.desktop-issue-inline-action:hover {
+.desktop-issue-inline-action:is(a, button):hover {
   background: var(--issue-hover);
 }
 
@@ -1010,6 +975,7 @@
 @media (max-width: 767px) {
   .desktop-issue-detail {
     --issue-control-height: 44px;
+    --issue-metadata-height: 44px;
   }
 
   .desktop-issue-detail .task-detail-left-inner .task-detail-comment-editor {
@@ -1061,5 +1027,103 @@
 
   .desktop-issue-work-actions {
     margin-inline-start: auto;
+  }
+}
+
+.desktop-issue-facepile {
+  display: inline-flex;
+  padding-inline-end: 1.5px;
+}
+
+.desktop-issue-facepile > span {
+  width: 16px;
+  height: 16px;
+  box-shadow: 0 0 0 1.5px rgb(var(--color-bg-base));
+}
+
+.desktop-issue-facepile > span + span {
+  margin-inline-start: -4px;
+}
+
+.desktop-issue-facepile-overflow {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--issue-subtle);
+  font-size: var(--text-2xs);
+}
+
+.desktop-issue-detail
+  :is(
+    .desktop-issue-board-position,
+    .desktop-issue-participants-trigger,
+    .task-detail-workspace-properties-toggle
+  ) {
+  white-space: nowrap;
+}
+
+.desktop-issue-detail
+  :is(
+    .task-detail-primary-metadata,
+    .task-detail-property-secondary,
+    .task-detail-expanded-properties
+  )
+  .desktop-issue-inline-action,
+.desktop-issue-detail .task-detail-property-secondary [data-testid='cloud-issue-security-level'] {
+  min-height: var(--issue-metadata-height);
+}
+
+@media (max-width: 420px) {
+  .desktop-issue-detail .task-detail-title-state {
+    display: grid;
+    grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  }
+
+  .desktop-issue-detail .desktop-issue-primary-chips,
+  .desktop-issue-detail .task-detail-expanded-properties:has([aria-expanded='true']),
+  .desktop-issue-detail .task-detail-state-metrics {
+    grid-column: 1 / -1;
+  }
+
+  .desktop-issue-detail .desktop-issue-primary-chips {
+    order: -1;
+  }
+
+  .desktop-issue-detail .task-detail-primary-metadata:not(:empty) {
+    display: contents;
+  }
+
+  .desktop-issue-detail
+    .task-detail-title-state:has(.task-detail-property-secondary:not(:empty))
+    .task-detail-primary-metadata::before {
+    content: none;
+  }
+
+  .desktop-issue-detail .task-detail-property-secondary {
+    grid-column: auto;
+  }
+
+  .desktop-issue-detail .task-detail-primary-metadata > .task-detail-rail-prop {
+    grid-column: auto;
+
+    order: 1;
+  }
+
+  .desktop-issue-detail .desktop-issue-board-position {
+    order: 2;
+  }
+
+  .desktop-issue-detail .task-detail-expanded-properties {
+    grid-column: auto;
+    order: 3;
+  }
+
+  .desktop-issue-detail .desktop-issue-participants-trigger {
+    max-width: 100%;
+  }
+
+  .desktop-issue-detail .desktop-issue-participants-trigger > span:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }

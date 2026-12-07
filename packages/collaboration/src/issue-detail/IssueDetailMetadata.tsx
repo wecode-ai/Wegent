@@ -1,4 +1,4 @@
-import { ChevronDown, Eye, History, List, Tag } from 'lucide-react'
+import { ChevronDown, Columns2, Eye, History, Tag } from 'lucide-react'
 import { useClock } from '../clock'
 import { SelectField } from '../controls/SelectField'
 import { Tooltip } from '../controls/Tooltip'
@@ -261,8 +261,11 @@ export function IssueDetailMetadata({ model }: { model: IssueDetailViewModel }) 
           {!desktopIssueLayout && tagsProperty}
           {railProps}
           {desktopIssueLayout && commentActions?.boardName ? (
-            <span className="desktop-issue-board-position">
-              <List size={14} aria-hidden="true" />
+            <span
+              className="desktop-issue-board-position desktop-issue-inline-action"
+              data-testid="issue-board-summary"
+            >
+              <Columns2 size={14} aria-hidden="true" />
               {commentActions.boardName}
               {' · '}
               {commentActions.currentColumns.join(' · ') || t('todo.comment_board_unmatched')}
@@ -274,7 +277,10 @@ export function IssueDetailMetadata({ model }: { model: IssueDetailViewModel }) 
             <ControlButton
               variant="unstyled"
               type="button"
-              className="task-detail-workspace-properties-toggle"
+              className={cn(
+                'task-detail-workspace-properties-toggle',
+                desktopIssueLayout && 'desktop-issue-inline-action'
+              )}
               data-testid="cloud-todo-more-properties"
               aria-expanded={propertiesExpanded}
               aria-controls={propertiesId}
@@ -359,7 +365,7 @@ export function IssueDetailMetadata({ model }: { model: IssueDetailViewModel }) 
               />
             </Tooltip>
           ) : desktopIssueLayout && project?.project_store === 'backend' ? (
-            <span className="inline-flex items-center gap-1.5">
+            <span className="desktop-issue-inline-action">
               <Eye size={15} aria-hidden="true" />
               {issueSecurityLabel}
             </span>

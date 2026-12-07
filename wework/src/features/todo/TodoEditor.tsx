@@ -35,6 +35,7 @@ import { Send } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { AITableTaskFields } from './AITableTaskFields'
+import { IssueTaskApprovalSummary } from './IssueTaskApprovalSummary'
 import { AssignmentChainPopover } from './AssignmentChainPopover'
 import { CloudFilePreviewDialog } from './CloudFilePreviewDialog'
 import { isLoopItemExecutionActive } from './cloudMyWorkModel'
@@ -474,6 +475,20 @@ export function TodoEditor(props: TodoEditorProps) {
     onCreateTask: props.onCreateTask,
     onAddAssigneeMember: props.onAddAssigneeMember,
     onAddAssigneeAgent: props.onAddAssigneeAgent,
+    renderTaskApprovalSummary: (task: SharedIssueDetailTaskBinding) => (
+      <IssueTaskApprovalSummary
+        task={task}
+        project={
+          props.mode === 'edit' && props.project
+            ? {
+                store: props.project.project_store,
+                projectId: String(props.project.id),
+                issueId: props.item.id,
+              }
+            : undefined
+        }
+      />
+    ),
     onReviewTaskApproval: props.onReviewTaskApproval
       ? (task: SharedIssueDetailTaskBinding) =>
           props.onReviewTaskApproval?.(task as unknown as LoopItemTaskBinding)

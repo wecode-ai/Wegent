@@ -800,6 +800,25 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     if (isCreate) void attachmentActions.stageFiles(event.dataTransfer.files)
     else if (editable) void attachmentActions.addAttachments(event.dataTransfer.files)
   }
+  const resourcePeople = item?.resource_participants
+  const participantDisplay = useMemo(() => {
+    if (!workspacePanel || !props.desktopIssueLayout) return null
+    const faces = collaborators.slice(0, 4).map(person => ({
+      key: 'user:' + person.id,
+      name: person.user_name,
+    }))
+    let teams = 0
+    let people = collaborators.length
+    for (const resource of resourcePeople ?? []) {
+      if (resource.kind === 'group') {
+        teams++
+      } else {
+        people++
+        if (faces.length < 4) faces.push({ key: 'agent:' + resource.id, name: resource.name })
+      }
+    }
+    return { faces, people, teams }
+  }, [collaborators, props.desktopIssueLayout, resourcePeople, workspacePanel])
   return {
     ...assigneeController,
     ...attachmentActions,
@@ -856,6 +875,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     selectedDelivery,
     setSelectedDelivery,
     collaborators,
+    participantDisplay,
     projectMembers,
     projectAgents,
     projectGroups,

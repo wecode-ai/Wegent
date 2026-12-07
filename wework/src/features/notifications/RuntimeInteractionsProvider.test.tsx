@@ -392,6 +392,21 @@ describe('unified human response', () => {
     )
   })
 
+  it('indexes the pending command by its task and device', async () => {
+    view({
+      ...interactionQuestion,
+      interactionKind: 'approval',
+      approvalKind: 'command',
+      command: 'pnpm test',
+    })
+    await waitFor(() => expect(context!.pending).toHaveLength(1))
+    const address = context!.pending[0].task.address
+    expect(context!.commandApprovalSummary?.(address)).toBe('pnpm test')
+    expect(
+      context!.commandApprovalSummary?.({ ...address, deviceId: 'another-device' })
+    ).toBeUndefined()
+  })
+
   it('never turns an execution approval into an ordinary reply', async () => {
     view({ ...interactionQuestion, approvalKind: 'command' })
     await waitFor(() => expect(context!.pending).toHaveLength(1))

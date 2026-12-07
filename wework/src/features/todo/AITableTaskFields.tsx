@@ -1,4 +1,6 @@
 import { createAsyncResource, getIdleResourceSnapshot } from '@wegent/chat-core/async-resource'
+import { AvatarMark } from '@wegent/collaboration'
+import { useClock } from '@wegent/collaboration/clock'
 import { Checkbox } from '@wegent/collaboration/controls/Checkbox'
 import {
   SelectContent,
@@ -13,6 +15,7 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  FileText,
   Loader2,
   LockKeyhole,
   Pencil,
@@ -116,6 +119,21 @@ function externalHttpUrl(value: unknown) {
 
 function FieldValue({ field, value }: { field: AITableField; value: unknown }) {
   const text = textValue(value)
+  if (field.type === 'member' || field.type === 'person') {
+    const names = (Array.isArray(value) ? value : [value]).map(textValue).filter(Boolean)
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1.5">
+        {names.map((name, index) => (
+          <span key={index} className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true">
+              <AvatarMark name={name} index={index + 2} size="xs" />
+            </span>
+            {name}
+          </span>
+        ))}
+      </span>
+    )
+  }
   if (field.type === 'checkbox')
     return <span>{value === true || value === 'true' ? '是' : '否'}</span>
   const link =
@@ -130,7 +148,7 @@ function FieldValue({ field, value }: { field: AITableField; value: unknown }) {
         rel="noreferrer"
         className="inline-flex max-w-full items-center gap-1 break-all text-focus hover:underline"
       >
-        {text || '打开链接'} <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+        <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> {text || '打开链接'}
       </a>
     )
   }
@@ -384,6 +402,41 @@ function PropertyItem({
   )
 }
 
+function AITableSyncTime({ syncedAt }: { syncedAt?: number }) {
+  const { t, i18n } = useTranslation('common')
+  const now = useClock(syncedAt !== undefined, { resolutionMs: 60_000 })
+  if (syncedAt === undefined) return null
+  const minutes = Math.floor(Math.max(0, now - syncedAt) / 60_000)
+  const relative = new Intl.RelativeTimeFormat(i18n.resolvedLanguage, { numeric: 'auto' }).format(
+    minutes >= 60 ? -Math.floor(minutes / 60) : -minutes,
+    minutes >= 60 ? 'hour' : 'minute'
+  )
+  return (
+    <time
+      dateTime={new Date(syncedAt).toISOString()}
+      title={new Date(syncedAt).toLocaleString(i18n.resolvedLanguage)}
+    >
+      {t('todo.aitable_loaded', '已同步')} {relative}
+    </time>
+  )
+}
+
+async function loadAITableIssue(
+  api: AITableApi,
+  projectId: string,
+  recordId: string,
+  signal: AbortSignal
+) {
+  await Promise.resolve()
+  signal.throwIfAborted()
+  if (!api.getRecord) throw new Error('字段加载失败')
+  const [description, record] = await Promise.all([
+    api.describe(projectId),
+    api.getRecord(projectId, recordId),
+  ])
+  return { fields: description.fields, record, syncedAt: Date.now() }
+}
+
 export function AITableTaskFields({
   api,
   project,
@@ -398,16 +451,9 @@ export function AITableTaskFields({
   const recordId = item.id.split(':').at(-1) ?? ''
   const resource = useMemo(
     () =>
-      createAsyncResource(JSON.stringify([project.id, recordId]), async signal => {
-        await Promise.resolve()
-        signal.throwIfAborted()
-        if (!api.getRecord) throw new Error('字段加载失败')
-        const [description, record] = await Promise.all([
-          api.describe(project.id),
-          api.getRecord(project.id, recordId),
-        ])
-        return { fields: description.fields, record }
-      }),
+      createAsyncResource(JSON.stringify([project.id, recordId]), signal =>
+        loadAITableIssue(api, project.id, recordId, signal)
+      ),
     [api, project.id, recordId]
   )
   const snapshot = useSyncExternalStore(
@@ -448,9 +494,7 @@ export function AITableTaskFields({
       if (leftMapped >= 0 || rightMapped >= 0) {
         return (leftMapped < 0 ? 999 : leftMapped) - (rightMapped < 0 ? 999 : rightMapped)
       }
-      const leftEmpty = textValue(record.cells[left.id]) ? 0 : 1
-      const rightEmpty = textValue(record.cells[right.id]) ? 0 : 1
-      return leftEmpty - rightEmpty
+      return 0
     })
     return {
       content,
@@ -523,25 +567,29 @@ export function AITableTaskFields({
     <section className="mt-7" data-testid="aitable-task-fields">
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1 pb-2 text-xs text-text-secondary">
         <h2 className="font-medium">{t('todo.aitable_fields', '表格字段')}</h2>
-        <span className="ml-auto">
+        <span>
           {t('todo.aitable_record_source', '来自钉钉 AI 表格')} ·
-          {refreshing
-            ? t('todo.aitable_refreshing', '正在刷新')
-            : t('todo.aitable_loaded', '已同步')}
+          {refreshing ? (
+            t('todo.aitable_refreshing', '正在刷新')
+          ) : (
+            <AITableSyncTime syncedAt={snapshot.data?.syncedAt} />
+          )}
         </span>
-        {refresh}
-        {sourceUrl && (
-          <a
-            href={sourceUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="desktop-issue-inline-action"
-            data-testid="aitable-detail-open-source"
-          >
-            {t('todo.aitable_open_source')}
-            <ExternalLink size={14} aria-hidden="true" />
-          </a>
-        )}
+        <span className="ml-auto inline-flex items-center gap-1">
+          {refresh}
+          {sourceUrl && (
+            <a
+              href={sourceUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="desktop-issue-inline-action"
+              data-testid="aitable-detail-open-source"
+            >
+              {t('todo.aitable_open_source')}
+              <ExternalLink size={14} aria-hidden="true" />
+            </a>
+          )}
+        </span>
       </header>
       {layout.content.length > 0 ? (
         <div data-testid="aitable-detail-content-blocks">

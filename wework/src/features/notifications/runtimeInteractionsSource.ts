@@ -815,6 +815,24 @@ export function createRuntimeInteractionsSource(
   }
 
   let pending: RuntimeInteraction[] = []
+  let pendingCommandApprovals = new Map<string, string>()
+  const commandApprovalKey = (
+    address: RuntimeInteraction['task']['address'],
+    project?: RuntimeInteraction['project']
+  ) =>
+    JSON.stringify([
+      address.deviceId,
+      address.taskId,
+      project?.store,
+      project?.projectId,
+      project?.issueId,
+    ])
+  const commandApprovalSummary: RuntimeInteractionsValue['commandApprovalSummary'] = (
+    address,
+    project
+  ) =>
+    pendingCommandApprovals.get(commandApprovalKey(address, project)) ??
+    pendingCommandApprovals.get(commandApprovalKey(address))
   let pendingInputs: unknown[] = []
   let persistedPending: RuntimeInteraction[] | undefined
   let nativeItems: RuntimeInteraction[] = []
@@ -853,7 +871,25 @@ export function createRuntimeInteractionsSource(
     if (changed(pendingInputs, nextPendingInputs)) {
       pendingInputs = nextPendingInputs
       const next = computePending()
-      if (changed(pending, next)) pending = next
+      if (changed(pending, next)) {
+        pending = next
+        pendingCommandApprovals = new Map()
+        for (const item of next) {
+          if (
+            item.answered ||
+            item.cached ||
+            item.replyUnavailable ||
+            item.task.workspace?.available === false ||
+            (item.payload.interactionKind ?? item.payload.interaction_kind) !== 'approval' ||
+            (item.payload.approvalKind ?? item.payload.approval_kind) !== 'command' ||
+            !item.payload.command
+          )
+            continue
+          const key = commandApprovalKey(item.task.address, item.project)
+          if (!pendingCommandApprovals.has(key))
+            pendingCommandApprovals.set(key, item.payload.command)
+        }
+      }
     }
     const nextNativeInputs = [loaded, issueDiscovery.items]
     if (changed(nativeInputs, nextNativeInputs)) {
@@ -866,6 +902,7 @@ export function createRuntimeInteractionsSource(
       valueInputs = nextValueInputs
       value = {
         pending,
+        commandApprovalSummary,
         history,
         errors: { ...errors, ...issueDiscovery.errors },
         busy,

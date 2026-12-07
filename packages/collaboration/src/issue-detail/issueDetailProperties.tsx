@@ -141,6 +141,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     tagSuggestions,
     deliveries,
     collaborators,
+    participantDisplay,
     projectMembers,
     projectAgents,
     projectGroups,
@@ -807,6 +808,14 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     label: t('todo.select_project_member', '搜索并选择参与者'),
     addLabel: t('common.add', '添加'),
   }
+  const participantFaces = participantDisplay?.faces ?? []
+  const participantCount = participantDisplay?.people ?? collaborators.length
+  const teamCount = participantDisplay?.teams ?? 0
+  const participantSummary =
+    t('todo.participant_count', '{{count}} 位参与者', { count: participantCount }) +
+    (teamCount > 0
+      ? ' · ' + t('todo.participant_team_count', '{{count}} 个团队', { count: teamCount })
+      : '')
   const railProps = (
     <>
       {item && !(workspacePanel && props.desktopIssueLayout) ? (
@@ -822,23 +831,23 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         {workspacePanel && props.desktopIssueLayout ? (
           <Popover>
             <PopoverTrigger
-              className="desktop-issue-participants-trigger"
+              className="desktop-issue-participants-trigger desktop-issue-inline-action"
               data-testid="cloud-todo-collaborators"
               aria-label={t('todo.collaborators', '参与者')}
             >
-              {collaboratorPreview.map((collaborator, index) => (
-                <AvatarMark
-                  key={collaborator.id}
-                  name={collaborator.user_name}
-                  index={index + 1}
-                  size="sm"
-                />
-              ))}
-              <span>
-                {t('todo.participant_count', '{{count}} 位参与者', {
-                  count: collaborators.length + (item?.resource_participants?.length ?? 0),
-                })}
-              </span>
+              {participantFaces.length > 0 && (
+                <span className="desktop-issue-facepile" aria-hidden="true">
+                  {participantFaces.map((face, index) => (
+                    <AvatarMark key={face.key} name={face.name} index={index + 1} size="xs" />
+                  ))}
+                  {participantCount > participantFaces.length && (
+                    <span className="desktop-issue-facepile-overflow">
+                      +{participantCount - participantFaces.length}
+                    </span>
+                  )}
+                </span>
+              )}
+              <span>{participantSummary}</span>
             </PopoverTrigger>
             <PopoverContent className="min-w-44 p-2">
               <PopoverTitle className="px-2 py-1 text-xs text-text-secondary">
@@ -993,9 +1002,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
           {
             key: 'members',
             label: t('todo.collaborators', '参与者'),
-            value: t('todo.participant_count', '{{count}} 位参与者', {
-              count: collaborators.length + (item.resource_participants?.length ?? 0),
-            }),
+            value: participantSummary,
           },
           {
             key: 'created',

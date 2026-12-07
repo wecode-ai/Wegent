@@ -24,6 +24,10 @@ export interface RuntimeInteractionsValue {
   pendingProjectCount?: number | null
   projectIssues?: ReturnType<typeof usePendingProjectIssues>
   pending: RuntimeInteraction[]
+  commandApprovalSummary?: (
+    address: RuntimeInteraction['task']['address'],
+    project?: RuntimeInteraction['project']
+  ) => string | undefined
   history: InteractionHistory[]
   errors: Record<string, string>
   drafts: Record<string, string>
