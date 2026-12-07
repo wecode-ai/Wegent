@@ -4756,7 +4756,16 @@
     "source_unavailable": "The source conversation is unavailable. Existing messages can still be kept or removed."
   },
   "todo": {
+    "issue_approval_open_task": "Open approval",
+    "issue_approval_confirm": "Approve",
     "issue_approval_run_command": "Run",
+    "aitable_member_unknown": "Incomplete member identity",
+    "aitable_member_remove": "Remove {{name}}",
+    "aitable_member_identity_hint": "Enter the DingTalk user ID and organization ID.",
+    "aitable_member_user_id": "DingTalk user ID",
+    "aitable_member_corp_id": "DingTalk organization ID",
+    "aitable_member_add": "Add member",
+    "aitable_member_select": "Select member",
     "aitable_save_failed": "Could not save the field. Try again.",
     "aitable_empty_value": "Not set",
     "aitable_edit_field": "Edit {{field}}",

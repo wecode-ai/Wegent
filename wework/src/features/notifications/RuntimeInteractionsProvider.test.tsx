@@ -401,9 +401,9 @@ describe('unified human response', () => {
     })
     await waitFor(() => expect(context!.pending).toHaveLength(1))
     const address = context!.pending[0].task.address
-    expect(context!.commandApprovalSummary?.(address)).toBe('pnpm test')
+    expect(context!.pendingCommandApproval?.(address)?.payload.command).toBe('pnpm test')
     expect(
-      context!.commandApprovalSummary?.({ ...address, deviceId: 'another-device' })
+      context!.pendingCommandApproval?.({ ...address, deviceId: 'another-device' })
     ).toBeUndefined()
   })
 

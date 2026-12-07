@@ -162,17 +162,11 @@ export function IssueDetailWorkSummary({
                   : t('todo.issue_open_conversation', '打开会话')}
               </ControlButton>
             ) : null}
-            {activeTask.status === 'waiting_approval' && props.onReviewTaskApproval ? (
-              <ControlButton
-                type="button"
-                variant="unstyled"
-                className="desktop-issue-open-conversation desktop-issue-primary-action"
-                data-testid="issue-work-summary-review-approval"
-                onClick={() => props.onReviewTaskApproval?.(activeTask.task)}
-              >
-                {t('todo.issue_review_approval', '前往批准')}
-              </ControlButton>
-            ) : null}
+            {activeTask.status === 'waiting_approval' &&
+              props.renderTaskApprovalAction?.(
+                activeTask.task,
+                props.onReviewTaskApproval && (() => props.onReviewTaskApproval?.(activeTask.task))
+              )}
           </div>
         </div>
       ) : showIdle ? (

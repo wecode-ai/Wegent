@@ -815,7 +815,7 @@ export function createRuntimeInteractionsSource(
   }
 
   let pending: RuntimeInteraction[] = []
-  let pendingCommandApprovals = new Map<string, string>()
+  let pendingCommandApprovals = new Map<string, RuntimeInteraction>()
   const commandApprovalKey = (
     address: RuntimeInteraction['task']['address'],
     project?: RuntimeInteraction['project']
@@ -827,7 +827,7 @@ export function createRuntimeInteractionsSource(
       project?.projectId,
       project?.issueId,
     ])
-  const commandApprovalSummary: RuntimeInteractionsValue['commandApprovalSummary'] = (
+  const pendingCommandApproval: RuntimeInteractionsValue['pendingCommandApproval'] = (
     address,
     project
   ) =>
@@ -886,8 +886,7 @@ export function createRuntimeInteractionsSource(
           )
             continue
           const key = commandApprovalKey(item.task.address, item.project)
-          if (!pendingCommandApprovals.has(key))
-            pendingCommandApprovals.set(key, item.payload.command)
+          if (!pendingCommandApprovals.has(key)) pendingCommandApprovals.set(key, item)
         }
       }
     }
@@ -902,7 +901,7 @@ export function createRuntimeInteractionsSource(
       valueInputs = nextValueInputs
       value = {
         pending,
-        commandApprovalSummary,
+        pendingCommandApproval,
         history,
         errors: { ...errors, ...issueDiscovery.errors },
         busy,

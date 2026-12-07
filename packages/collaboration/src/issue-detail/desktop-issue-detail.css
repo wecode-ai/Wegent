@@ -1087,6 +1087,7 @@
 
   .desktop-issue-detail .desktop-issue-primary-chips {
     order: -1;
+    margin-bottom: 8px;
   }
 
   .desktop-issue-detail .task-detail-primary-metadata:not(:empty) {

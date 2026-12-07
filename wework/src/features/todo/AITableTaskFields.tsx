@@ -30,6 +30,8 @@ import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
 import { cn } from '@/lib/utils'
 import { track } from '@/telemetry/client'
 import { useTranslation } from '@/hooks/useTranslation'
+import { AITableMemberEditor } from './AITableMemberEditor'
+import { aitableMemberLabels, isAITableMemberField } from './aitableMemberIdentity'
 
 const READONLY_TYPES = new Set([
   'formula',
@@ -83,10 +85,15 @@ function fieldOptions(field: AITableField): string[] {
 }
 
 function editableField(field: AITableField): boolean {
-  return EDITABLE_TYPES.has(field.type) && !READONLY_TYPES.has(field.type) && !field.ai_config
+  return (
+    (isAITableMemberField(field.type) || EDITABLE_TYPES.has(field.type)) &&
+    !READONLY_TYPES.has(field.type) &&
+    !field.ai_config
+  )
 }
 
 function contentField(field: AITableField, value: unknown, descriptionFieldId?: string): boolean {
+  if (isAITableMemberField(field.type)) return false
   const text = textValue(value)
   return (
     field.id === descriptionFieldId ||
@@ -119,8 +126,8 @@ function externalHttpUrl(value: unknown) {
 
 function FieldValue({ field, value }: { field: AITableField; value: unknown }) {
   const text = textValue(value)
-  if (field.type === 'member' || field.type === 'person') {
-    const names = (Array.isArray(value) ? value : [value]).map(textValue).filter(Boolean)
+  if (isAITableMemberField(field.type)) {
+    const names = aitableMemberLabels(value)
     return (
       <span className="inline-flex flex-wrap items-center gap-1.5">
         {names.map((name, index) => (
@@ -354,9 +361,12 @@ function PropertyItem({
 }) {
   const [editing, setEditing] = useState(false)
   const { t } = useTranslation('common')
+  const memberField = isAITableMemberField(field.type)
   const editable = canEdit && editableField(field)
   const isLink = field.type === 'url'
-  const valueContent = textValue(value) ? (
+  const valueContent = (
+    memberField ? aitableMemberLabels(value).length > 0 : Boolean(textValue(value))
+  ) ? (
     <FieldValue field={field} value={value} />
   ) : (
     <span className="text-text-secondary">{t('todo.aitable_empty_value')}</span>
@@ -371,7 +381,7 @@ function PropertyItem({
       onClick={() => setEditing(true)}
     >
       {isLink ? <Pencil size={14} aria-hidden="true" /> : valueContent}
-      {!isLink && ['singleSelect', 'date'].includes(field.type) && (
+      {!isLink && (memberField || ['singleSelect', 'date'].includes(field.type)) && (
         <ChevronDown size={12} aria-hidden="true" />
       )}
     </ControlButton>
@@ -383,12 +393,21 @@ function PropertyItem({
       </span>
       <div className="flex min-h-8 min-w-0 items-center gap-1 text-sm">
         {editing ? (
-          <FieldEditor
-            field={field}
-            value={value}
-            onCancel={() => setEditing(false)}
-            onSave={onSave}
-          />
+          memberField ? (
+            <AITableMemberEditor
+              value={value}
+              multiple={field.config?.multiple !== false}
+              onSave={onSave}
+              onCancel={() => setEditing(false)}
+            />
+          ) : (
+            <FieldEditor
+              field={field}
+              value={value}
+              onCancel={() => setEditing(false)}
+              onSave={onSave}
+            />
+          )
         ) : editable && !isLink ? (
           editAction
         ) : (
