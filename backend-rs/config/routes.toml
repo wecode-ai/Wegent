@@ -585,10 +585,11 @@ path = "/api/v1/responses/:response_id"
 #[[routes]]
 #methods = ["POST"]
 #path = "/api/mcp/knowledge/sse"
-# Subscription tools remain Python-owned until preview and creation are migrated.
-#[[routes]]
-#methods = ["GET"]
-#path = "/api/mcp/subscription/sse"
+# The stateless GET stream is independent of the Python subscription tools.
+[[routes]]
+methods = ["GET"]
+path = "/api/mcp/subscription/sse"
+# Subscription tool calls remain Python-owned until their bodies are migrated.
 #[[routes]]
 #methods = ["POST"]
 #path = "/api/mcp/subscription/sse"

@@ -25,7 +25,7 @@
 //! capabilities because FastMCP registers its prompt, resource, and tool
 //! handlers for every server.
 
-use std::sync::Arc;
+use std::{borrow::Cow, ops::Deref, sync::Arc};
 
 use brz_http_server::{Response, StatusCode};
 use serde_json::json;
@@ -36,6 +36,9 @@ use crate::protocol::{self, InboundMessage, RpcRequest};
 use crate::subscription_read;
 use crate::tools::{self, Literal, Param, ParamKind, Tool};
 use crate::transport;
+
+mod security;
+use security::SubscriptionMcpSecurity;
 
 /// The source's `preview_subscription` parameter definitions
 /// (`app/mcp_server/tools/subscription.py`).
@@ -321,14 +324,66 @@ pub(crate) static SUBSCRIPTION_TOOLS: &[Tool] = &[
 /// `_SUBSCRIPTION_MCP_SPEC.service_name` and the FastMCP server name.
 const SERVER_NAME: &str = "wegent-subscription-mcp";
 
+struct McpHeader<'a>(Cow<'a, str>);
+
+impl<'a> brz_http_server::FromHeader<'a> for McpHeader<'a> {
+    fn from_header(value: &'a [u8]) -> Result<Self, brz_http_server::ExtractError> {
+        // Starlette exposes request headers as Latin-1 strings.
+        let value = if value.is_ascii() {
+            Cow::Borrowed(str::from_utf8(value).expect("ASCII header"))
+        } else {
+            Cow::Owned(value.iter().copied().map(char::from).collect())
+        };
+        Ok(Self(value))
+    }
+}
+
+impl Deref for McpHeader<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref()
+    }
+}
+
+pub(super) fn initialize_sse_get_security() {
+    SubscriptionMcpSecurity::initialize();
+}
+
 /// `GET /api/mcp/subscription/sse`: open the server-to-client SSE stream.
 #[brz_http_server::get("/api/mcp/subscription/sse", access = public)]
 async fn subscription_sse_get(
-    #[header("accept")] accept: Option<&str>,
-    #[header("mcp-protocol-version")] protocol_version: Option<&str>,
-    #[header("origin")] origin: Option<&str>,
+    #[header("host")] host: Option<McpHeader<'_>>,
+    #[header("accept")] accept: Option<McpHeader<'_>>,
+    #[header("mcp-protocol-version")] protocol_version: Option<McpHeader<'_>>,
+    #[header("last-event-id")] last_event_id: Option<McpHeader<'_>>,
+    #[header("origin")] origin: Option<McpHeader<'_>>,
 ) -> Response {
-    let response = if !transport::accepts_sse(accept) {
+    let origin = origin.as_deref();
+    let Some(security) = SubscriptionMcpSecurity::configured() else {
+        return transport::source_cors(internal_server_error(), origin);
+    };
+    subscription_sse_get_response(
+        security,
+        host.as_deref(),
+        accept.as_deref(),
+        protocol_version.as_deref(),
+        last_event_id.as_deref(),
+        origin,
+    )
+}
+
+fn subscription_sse_get_response(
+    security: &SubscriptionMcpSecurity,
+    host: Option<&str>,
+    accept: Option<&str>,
+    protocol_version: Option<&str>,
+    last_event_id: Option<&str>,
+    origin: Option<&str>,
+) -> Response {
+    let response = if let Some(rejection) = security.reject(host, origin) {
+        rejection
+    } else if !transport::accepts_sse(accept) {
         transport::json_response(
             StatusCode::NOT_ACCEPTABLE,
             protocol::server_error_body(
@@ -338,10 +393,19 @@ async fn subscription_sse_get(
         )
     } else if !protocol::protocol_version_supported(protocol_version) {
         transport::unsupported_protocol_version(protocol_version)
+    } else if last_event_id.is_some_and(|id| !id.is_empty()) {
+        // With no event store, the SDK returns without starting a response.
+        // The mounted Starlette app renders that as a plain-text 500.
+        internal_server_error()
     } else {
         transport::sse_stream_response()
     };
     transport::source_cors(response, origin)
+}
+
+fn internal_server_error() -> Response {
+    Response::owned_bytes(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
+        .content_type("text/plain; charset=utf-8")
 }
 
 /// `POST /api/mcp/subscription/sse`: exchange one JSON-RPC message.
@@ -532,50 +596,100 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_requires_the_event_stream_accept_header() {
-        let rejected =
-            subscription_sse_get(Some("application/json"), Some("2025-11-25"), None).await;
+    async fn get_validates_accept_and_protocol_before_the_resume_cursor() {
+        let security = SubscriptionMcpSecurity::default();
+        let get = |accept, version, cursor| {
+            subscription_sse_get_response(&security, None, accept, version, cursor, None)
+        };
+        let rejected = get(Some("application/json"), Some("1999-01-01"), Some("1"));
         assert_eq!(rejected.status(), StatusCode::NOT_ACCEPTABLE);
         assert_eq!(
-            serde_json::from_slice::<Value>(body_bytes(&rejected)).unwrap()["error"]["code"],
-            json!(-32600)
+            serde_json::from_slice::<Value>(body_bytes(&rejected)).unwrap(),
+            json!({"jsonrpc": "2.0", "id": "server-error", "error": {
+                "code": -32600, "message": "Not Acceptable: Client must accept text/event-stream"
+            }})
         );
 
-        let opened =
-            subscription_sse_get(Some("text/event-stream"), Some("2025-11-25"), None).await;
+        let response = get(Some("text/event-stream"), Some("1999-01-01"), Some("1"));
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body: Value = serde_json::from_slice(body_bytes(&response)).unwrap();
+        assert_eq!(
+            body["error"]["message"],
+            "Bad Request: Unsupported protocol version: 1999-01-01. Supported versions: 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25"
+        );
+
+        let resume = get(Some("text/event-stream"), None, Some("1"));
+        assert_eq!(resume.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body_bytes(&resume), b"Internal Server Error");
+
+        let opened = get(Some("application/json, text/event-stream"), None, Some(""));
         assert_eq!(opened.status(), StatusCode::OK);
+        assert!(matches!(
+            opened.body(),
+            brz_http_server::ResponseBody::Stream(_)
+        ));
     }
 
     #[tokio::test]
-    async fn get_rejects_an_unsupported_protocol_version() {
-        let response =
-            subscription_sse_get(Some("text/event-stream"), Some("1999-01-01"), None).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let body: Value = serde_json::from_slice(body_bytes(&response)).unwrap();
-        assert!(
-            body["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("Unsupported protocol version: 1999-01-01")
+    async fn get_enforces_the_mcp_host_and_origin_allowlists_before_accept() {
+        let security = SubscriptionMcpSecurity::from_allowlists(
+            Some(r#"["mcp.example:*", "exact.example", 123]"#),
+            Some("https://mcp.example, https://[::1]:*"),
         );
+        let get = |host, origin, accept| {
+            subscription_sse_get_response(&security, host, accept, None, None, origin)
+        };
+        for host in [None, Some("mcp.example"), Some("mcp.example.invalid:443")] {
+            let rejected = get(host, Some("https://invalid.example"), None);
+            assert_eq!(rejected.status(), StatusCode::MISDIRECTED_REQUEST);
+            assert_eq!(body_bytes(&rejected), b"Invalid Host header");
+        }
+        let rejected = get(
+            Some("mcp.example:443"),
+            Some("https://invalid.example"),
+            None,
+        );
+        assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
+        assert_eq!(body_bytes(&rejected), b"Invalid Origin header");
+
+        for (host, origin) in [
+            ("mcp.example:443", Some("https://mcp.example")),
+            ("exact.example", Some("https://[::1]:8443")),
+            ("exact.example", None),
+            ("123", None),
+        ] {
+            assert_eq!(
+                get(Some(host), origin, Some("text/event-stream")).status(),
+                StatusCode::OK
+            );
+        }
     }
 
     #[tokio::test]
     async fn headerless_requests_do_not_vary_by_origin() {
         let state = test_state().await;
-        let headerless =
-            subscription_sse_get(Some("text/event-stream"), Some("2025-11-25"), None).await;
+        let security = SubscriptionMcpSecurity::default();
+        let headerless = subscription_sse_get_response(
+            &security,
+            None,
+            Some("text/event-stream"),
+            Some("2025-11-25"),
+            None,
+            None,
+        );
         assert_eq!(
             headerless.cors_policy(),
             brz_http_server::ResponseCors::Skip
         );
 
-        let cross_origin = subscription_sse_get(
+        let cross_origin = subscription_sse_get_response(
+            &security,
+            None,
             Some("text/event-stream"),
             Some("2025-11-25"),
+            None,
             Some("https://a.example"),
-        )
-        .await;
+        );
         assert_eq!(
             cross_origin.cors_policy(),
             brz_http_server::ResponseCors::Apply
