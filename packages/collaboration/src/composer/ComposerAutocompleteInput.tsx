@@ -92,6 +92,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   rows,
   textareaRef,
   className,
+  ariaLabel,
   scrollContainerClassName,
   nativeEmptyCaret = false,
   skillMenuClassName = 'w-[min(28rem,calc(100vw-2rem))]',
@@ -903,6 +904,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
         disabled={disabled}
         prediction={predictionHidden ? null : prediction}
         placeholder={placeholder}
+        ariaLabel={ariaLabel}
         testId={testId}
         rows={rows}
         textareaRef={textareaRef}

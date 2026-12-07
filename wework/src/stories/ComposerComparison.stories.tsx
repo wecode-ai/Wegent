@@ -2,7 +2,7 @@ import {
   ComposerMessageSequenceEditor,
   type ComposerMessageStep,
 } from '@/components/chat/composer/ComposerMessageSequenceEditor'
-import { ListOrdered, Plus } from 'lucide-react'
+import { ListOrdered } from 'lucide-react'
 import { TextInputDialog } from '@wegent/collaboration/controls/TextInputDialog'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { composerIconActionDensity } from '@wegent/collaboration/controls/recipes'
@@ -328,7 +328,21 @@ function MessageSequencePreview() {
 
   return (
     <AppPreferencesContext.Provider
-      value={{ preferences: { ...defaultAppPreferences, quickPhrases: groups }, loaded: true }}
+      value={{
+        preferences: {
+          ...defaultAppPreferences,
+          quickPhrases: [
+            {
+              id: 'review-diff',
+              title: '审查变更',
+              mode: 'normal',
+              content: '审查当前变更并指出风险。',
+            },
+            ...groups,
+          ],
+        },
+        loaded: true,
+      }}
     >
       <ComposerCatalogContext.Provider value={catalog}>
         <section className="mx-auto flex min-h-[60vh] w-full max-w-3xl flex-col">
@@ -368,7 +382,8 @@ function MessageSequencePreview() {
             requireText
             variant="desktop"
             presentation="chat"
-            placeholder={open ? '输入内容，发送键将其加入这组草稿' : '随心输入'}
+            hideDraftEditor={open}
+            placeholder="随心输入"
             inputTestId="sequence-composer-input"
             alwaysShowComposerToolbar
             showProjectWorkBar={false}
@@ -428,70 +443,28 @@ function MessageSequencePreview() {
             }
             inputLeadingContext={
               open && (
-                <section
+                <ComposerMessageSequenceEditor
                   id="sequence-draft-panel"
-                  className="w-full min-w-0 border-b border-border pb-2"
-                  aria-label="顺序发送草稿"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-sm font-semibold">
-                      消息组{' '}
-                      <span className="ml-1 text-xs font-normal tabular-nums text-text-secondary">
-                        {steps.length} 条
-                      </span>
-                    </h2>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      data-testid="sequence-return"
-                      onClick={() => {
-                        setOpen(false)
-                        input.current?.focus()
-                      }}
-                    >
-                      返回输入框
-                    </Button>
-                  </div>
-                  <ComposerMessageSequenceEditor steps={steps} onChange={setSteps} />
-                  <div className="flex flex-wrap items-center gap-1.5 pt-2">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      data-testid="sequence-add"
-                      onClick={() => setSteps(current => [...current, sequenceStep()])}
-                    >
-                      <Plus />
-                      添加消息
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      data-testid="sequence-save"
-                      disabled={!valid}
-                      onClick={() => setDialog({ kind: 'save' })}
-                    >
-                      保存为快捷短语
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="ml-auto"
-                      data-testid="sequence-submit"
-                      disabled={!valid}
-                      onClick={() => {
-                        enqueue(steps)
-                        setSteps([])
-                        setOpen(false)
-                        setStatus('消息组已加入发送队列。')
-                      }}
-                    >
-                      确认发送整组
-                    </Button>
-                  </div>
-                </section>
+                  steps={steps}
+                  valid={valid}
+                  onChange={setSteps}
+                  onReturn={() => {
+                    setOpen(false)
+                    window.requestAnimationFrame(() => input.current?.focus())
+                  }}
+                  onAdd={() => {
+                    const step = sequenceStep()
+                    setSteps(current => [...current, step])
+                    return step.id
+                  }}
+                  onSave={() => setDialog({ kind: 'save' })}
+                  onSubmit={() => {
+                    enqueue(steps)
+                    setSteps([])
+                    setOpen(false)
+                    setStatus('消息组已加入发送队列。')
+                  }}
+                />
               )
             }
           />

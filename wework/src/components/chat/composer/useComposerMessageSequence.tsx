@@ -1,11 +1,13 @@
+import { appendConversationMentionContext } from '@/lib/conversation-mentions'
 import { getNativeFilePath } from '@/desktop/nativeFilePaths'
 import { useCallback, useId, useState, useSyncExternalStore } from 'react'
-import { ListOrdered, Plus } from 'lucide-react'
+import { ListOrdered } from 'lucide-react'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { TextInputDialog } from '@wegent/collaboration/controls/TextInputDialog'
 import { composerIconActionDensity } from '@wegent/collaboration/controls/recipes'
 import {
   normalizeQuickPhraseStep,
+  type QuickPhrase,
   type QuickPhraseGroup,
   type QuickPhraseMode,
 } from '@wegent/chat-core/composer-quick-phrases'
@@ -29,6 +31,7 @@ import { createComposerDocument } from './composerProseMirrorModel'
 import {
   ComposerMessageSequenceEditor,
   type ComposerMessageStep,
+  type SequenceEditorContext,
 } from './ComposerMessageSequenceEditor'
 
 export interface ComposerMessageSequenceTarget {
@@ -132,6 +135,9 @@ export function useComposerMessageSequence({
   clearDraft,
   mode,
   attachments,
+  editorContext,
+  projectPhrases,
+  onReturn,
 }: {
   target?: ComposerMessageSequenceTarget
   disabled: boolean
@@ -139,6 +145,9 @@ export function useComposerMessageSequence({
   clearDraft: (scope: string, expected: string, attachmentIds: number[], revision: number) => void
   mode: QuickPhraseMode
   attachments: Attachment[]
+  editorContext: SequenceEditorContext
+  projectPhrases?: QuickPhrase[]
+  onReturn: () => void
 }) {
   const { t } = useTranslation('common')
   const panelId = useId()
@@ -157,20 +166,25 @@ export function useComposerMessageSequence({
   useSyncExternalStore(subscribeAdmission, readAdmission, readAdmission)
   const [saving, setSaving] = useState(false)
   const visible = target && draft?.scope === target.scope ? draft : null
+  const updateSteps = useCallback(
+    (update: (steps: ComposerMessageStep[]) => ComposerMessageStep[]) => {
+      setDraft(current => {
+        if (!current || current.scope !== admissionScope) return current
+        const steps = update(current.steps)
+        return steps === current.steps ? current : { ...current, id: crypto.randomUUID(), steps }
+      })
+    },
+    [admissionScope, setDraft]
+  )
   if (!target) return null
   const { scope, draftOwner } = target
   const admission = readSequenceAdmission(draftOwner, scope)
   const busy = Boolean(admission)
 
-  function updateSteps(steps: ComposerMessageStep[]) {
-    setDraft(current =>
-      current?.scope === scope ? { ...current, id: crypto.randomUUID(), steps } : current
-    )
-  }
-
   function toggle() {
     if (visible?.open) {
       setDraft({ ...visible, open: false })
+      onReturn()
       return
     }
     if (visible?.steps.length) {
@@ -214,6 +228,7 @@ export function useComposerMessageSequence({
         id,
         content: content.trim(),
         mode: stepMode,
+        additionalContext: appendConversationMentionContext(content, undefined),
         attachments: stepAttachments,
       })),
     }
@@ -273,69 +288,26 @@ export function useComposerMessageSequence({
     </Button>
   )
   const panel = visible?.open ? (
-    <section
-      id={panelId}
-      className="w-full min-w-0 border-b border-border pb-2"
-      aria-label={label}
-      aria-busy={busy}
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold">
-          {t('workbench.message_sequence_group')}{' '}
-          <span className="ml-1 text-xs font-normal tabular-nums text-text-secondary">
-            {t('workbench.quick_phrase_message_count', { count: visible.steps.length })}
-          </span>
-        </h2>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-testid="sequence-return"
-          disabled={busy}
-          onClick={toggle}
-        >
-          {t('workbench.message_sequence_return')}
-        </Button>
-      </div>
+    <>
       <ComposerMessageSequenceEditor
+        id={panelId}
         steps={visible.steps}
         allowFiles={Boolean(target.prepare)}
-        disabled={disabled || busy}
+        disabled={disabled}
+        busy={busy}
+        valid={Boolean(valid)}
         onChange={updateSteps}
+        editorContext={editorContext}
+        projectPhrases={projectPhrases}
+        onReturn={toggle}
+        onAdd={() => {
+          const step = newMessage()
+          updateSteps(steps => [...steps, step])
+          return step.id
+        }}
+        onSave={() => setSaving(true)}
+        onSubmit={() => void submit(visible)}
       />
-      <div className="flex flex-wrap items-center gap-1.5 pt-2">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-testid="sequence-add"
-          disabled={disabled || busy}
-          onClick={() => updateSteps([...visible.steps, newMessage()])}
-        >
-          <Plus />
-          {t('workbench.message_sequence_add')}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-testid="sequence-save"
-          disabled={!valid || busy}
-          onClick={() => setSaving(true)}
-        >
-          {t('workbench.message_sequence_save')}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          className="ml-auto"
-          data-testid="sequence-submit"
-          disabled={!valid || disabled || busy}
-          onClick={() => void submit(visible)}
-        >
-          {t('workbench.message_sequence_submit')}
-        </Button>
-      </div>
       <TextInputDialog
         open={saving}
         title={t('workbench.message_sequence_save')}
@@ -380,7 +352,7 @@ export function useComposerMessageSequence({
           })
         }}
       />
-    </section>
+    </>
   ) : null
   const pending: LocalConversationQueueProps | undefined = admission
     ? {

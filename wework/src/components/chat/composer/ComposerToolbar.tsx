@@ -75,6 +75,7 @@ interface ComposerToolbarProps extends Pick<
   sendButtonLabel?: string
   showSubmitButton?: boolean
   showAttachmentActions?: boolean
+  showDraftActions?: boolean
   leadingContext?: ReactNode
   onListLocalApps?: () => Promise<LocalDeviceApp[]>
   workspaceTarget?: WorkspaceTarget | null
@@ -96,6 +97,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
   const {
     disabled = false,
     showExecutionTools = true,
+    showDraftActions = true,
     showPluginPicker = true,
     pluginPickerIconOnly = false,
     onListLocalApps,
@@ -128,18 +130,22 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
         }
         renderFeatureMenus={(compact, permissionSelector) => (
           <>
-            {!voiceActive && <DshMenuActions disabled={disabled} location="composer.toolbar" />}
+            {showDraftActions && !voiceActive && (
+              <DshMenuActions disabled={disabled} location="composer.toolbar" />
+            )}
             {showExecutionTools && !voiceActive ? (
               <>
-                <QuickPhraseMenu
-                  disabled={disabled}
-                  compact={compact}
-                  projectPhrases={projectPhrases}
-                  onSelect={onQuickPhraseSelect}
-                  onSelectGroup={onSelectQuickPhraseGroup}
-                />
+                {showDraftActions && (
+                  <QuickPhraseMenu
+                    disabled={disabled}
+                    compact={compact}
+                    projectPhrases={projectPhrases}
+                    onSelect={onQuickPhraseSelect}
+                    onSelectGroup={onSelectQuickPhraseGroup}
+                  />
+                )}
                 {permissionSelector}
-                {showPluginPicker && (
+                {showDraftActions && showPluginPicker && (
                   <PluginPickerMenu
                     disabled={disabled}
                     iconOnly={compact || pluginPickerIconOnly}
@@ -151,24 +157,28 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
             ) : null}
           </>
         )}
-        renderTrailingActions={compact => (
-          <div className="contents" data-testid="composer-extension-actions">
-            <DshContributionSlotSurface
-              key={props.composerScopeKey}
-              entryId={voiceActive ? 'voice-input' : undefined}
-              attachedClassName="contents"
-              props={{
-                compact,
-                onActiveChange: onVoiceActiveChange,
-                disabled,
-                workspaceTarget,
-                captureInsertion: props.captureInsertion,
-                sessionId: props.composerScopeKey,
-              }}
-              slot={WEWORK_DSH_SLOTS.composerAction}
-            />
-          </div>
-        )}
+        renderTrailingActions={
+          showDraftActions
+            ? compact => (
+                <div className="contents" data-testid="composer-extension-actions">
+                  <DshContributionSlotSurface
+                    key={props.composerScopeKey}
+                    entryId={voiceActive ? 'voice-input' : undefined}
+                    attachedClassName="contents"
+                    props={{
+                      compact,
+                      onActiveChange: onVoiceActiveChange,
+                      disabled,
+                      workspaceTarget,
+                      captureInsertion: props.captureInsertion,
+                      sessionId: props.composerScopeKey,
+                    }}
+                    slot={WEWORK_DSH_SLOTS.composerAction}
+                  />
+                </div>
+              )
+            : undefined
+        }
       />
     </>
   )

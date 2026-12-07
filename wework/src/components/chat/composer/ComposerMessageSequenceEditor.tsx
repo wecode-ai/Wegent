@@ -1,11 +1,41 @@
-import { useRef } from 'react'
-import { ArrowDown, ArrowUp, Paperclip, Trash2 } from 'lucide-react'
+import { memo, useCallback, useRef, useState } from 'react'
+import { ArrowDown, ArrowLeft, ArrowUp, Paperclip, Plus } from 'lucide-react'
+import { DeleteIconButton } from '@wegent/collaboration/controls/DeleteIconButton'
+import { IconButton } from '@wegent/collaboration/controls/IconButton'
+import { composerActionDensity } from '@wegent/collaboration/controls/recipes'
 import { SelectField } from '@wegent/collaboration/controls/SelectField'
-import { Textarea } from '@wegent/collaboration/controls/Textarea'
+import {
+  ComposerPredictionContext,
+  ComposerPredictionPendingContext,
+  PROJECT_CHAT_EDITOR_CLASS,
+  PROJECT_CHAT_SCROLL_CONTAINER_CLASS,
+} from '@wegent/collaboration/composer'
+import { useEditorFocusRequest } from '@wegent/collaboration/dom-events'
+import { applyQuickPhrase } from '@wegent/collaboration/composer/applyQuickPhrase'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import type { QuickPhraseStep } from '@wegent/chat-core/composer-quick-phrases'
+import type { QuickPhrase, QuickPhraseStep } from '@wegent/chat-core/composer-quick-phrases'
 import type { Attachment } from '@/types/api'
 import { useTranslation } from '@/hooks/useTranslation'
+import { ComposerTextarea, type ComposerTextareaHandle } from './ComposerTextarea'
+import type { ComposerTextareaProps } from './composerTextareaTypes'
+import { QuickPhraseMenu } from './QuickPhraseMenu'
+
+export type SequenceEditorContext = Pick<
+  ComposerTextareaProps,
+  | 'onOpenSkillFile'
+  | 'workspaceTarget'
+  | 'workspaceFileApi'
+  | 'cloudMentionCandidates'
+  | 'externalMentionCandidates'
+  | 'mentionScope'
+  | 'getConversationMentionCandidates'
+  | 'cloudProjectCandidates'
+  | 'cloudSpaceEnabled'
+  | 'onSelectExternalMention'
+  | 'onSelectCloudProject'
+  | 'onListLocalSkills'
+  | 'onListLocalApps'
+>
 
 export type ComposerMessageStep = QuickPhraseStep & {
   id: string
@@ -14,140 +44,303 @@ export type ComposerMessageStep = QuickPhraseStep & {
 }
 
 export function ComposerMessageSequenceEditor({
+  id,
   steps,
   onChange,
+  onReturn,
+  onAdd,
+  onSave,
+  onSubmit,
+  valid,
   disabled = false,
+  busy = false,
+  editorContext,
+  projectPhrases,
   allowFiles = false,
 }: {
+  id: string
   steps: ComposerMessageStep[]
+  valid: boolean
+  editorContext?: SequenceEditorContext
+  projectPhrases?: QuickPhrase[]
+  busy?: boolean
   disabled?: boolean
   allowFiles?: boolean
-  onChange: (steps: ComposerMessageStep[]) => void
+  onChange: (update: (steps: ComposerMessageStep[]) => ComposerMessageStep[]) => void
+  onReturn: () => void
+  onAdd: () => string
+  onSave: () => void
+  onSubmit: () => void
 }) {
   const { t } = useTranslation('common')
-  const fileInputs = useRef(new Map<string, HTMLInputElement>())
+  const [focusStep, setFocusStep] = useState<string | undefined>(() => steps[0]?.id)
+  const clearFocusRequest = useCallback(() => setFocusStep(undefined), [])
+
+  return (
+    <section
+      id={id}
+      className="flex w-full min-w-0 flex-col gap-2"
+      aria-label={t('workbench.message_sequence_action')}
+      aria-busy={busy}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-x-2">
+        <h2 className="flex flex-wrap items-baseline gap-x-2 px-1 text-sm font-medium">
+          {t('workbench.message_sequence_group')}
+          <span className="text-xs font-normal tabular-nums text-text-secondary">
+            {t('workbench.quick_phrase_message_count', { count: steps.length })}
+          </span>
+        </h2>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className={composerActionDensity}
+          data-testid="sequence-return"
+          disabled={busy}
+          onClick={onReturn}
+        >
+          <ArrowLeft aria-hidden="true" />
+          {t('workbench.message_sequence_return')}
+        </Button>
+      </div>
+      <ComposerPredictionContext.Provider value={null}>
+        <ComposerPredictionPendingContext.Provider value={null}>
+          <ol className="max-h-64 divide-y divide-border overflow-y-auto">
+            {steps.map((step, index) => (
+              <SequenceStep
+                key={step.id}
+                step={step}
+                number={index + 1}
+                last={index === steps.length - 1}
+                disabled={disabled || busy}
+                allowFiles={allowFiles}
+                editorContext={editorContext}
+                projectPhrases={projectPhrases}
+                onChange={onChange}
+                focusRequested={focusStep === step.id}
+                onFocused={clearFocusRequest}
+              />
+            ))}
+          </ol>
+        </ComposerPredictionPendingContext.Provider>
+      </ComposerPredictionContext.Provider>
+      <div className="flex flex-wrap items-center gap-1">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className={composerActionDensity}
+          data-testid="sequence-add"
+          disabled={disabled || busy}
+          onClick={() => setFocusStep(onAdd())}
+        >
+          <Plus aria-hidden="true" />
+          {t('workbench.message_sequence_add')}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className={composerActionDensity}
+          data-testid="sequence-save"
+          disabled={!valid || busy}
+          onClick={onSave}
+        >
+          {t('workbench.message_sequence_save')}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          className={composerActionDensity + ' ml-auto'}
+          data-testid="sequence-submit"
+          disabled={!valid || disabled || busy}
+          onClick={onSubmit}
+        >
+          {t('workbench.message_sequence_submit')}
+        </Button>
+      </div>
+    </section>
+  )
+}
+
+const SequenceStep = memo(function SequenceStep({
+  step,
+  number,
+  last,
+  disabled,
+  allowFiles,
+  editorContext,
+  projectPhrases,
+  focusRequested,
+  onFocused,
+  onChange,
+}: {
+  step: ComposerMessageStep
+  number: number
+  last: boolean
+  disabled: boolean
+  allowFiles: boolean
+  editorContext?: SequenceEditorContext
+  projectPhrases?: QuickPhrase[]
+  onChange: (update: (steps: ComposerMessageStep[]) => ComposerMessageStep[]) => void
+  focusRequested: boolean
+  onFocused: () => void
+}) {
+  const { t } = useTranslation('common')
+  const fileInput = useRef<HTMLInputElement>(null)
+  const textarea = useRef<HTMLElement>(null)
+  const editor = useRef<ComposerTextareaHandle>(null)
+  useEditorFocusRequest(editor, focusRequested, {
+    enabled: focusRequested && !disabled,
+    animationFrame: true,
+    onFocused,
+  })
   const stepModes = [
     { value: 'normal', label: t('workbench.quick_phrase_mode_normal', '普通') },
     { value: 'plan', label: t('workbench.quick_phrase_mode_plan', '计划模式') },
     { value: 'goal', label: 'Goal' },
   ] as const
+  const update = (patch: (current: ComposerMessageStep) => Partial<ComposerMessageStep>) =>
+    onChange(steps =>
+      steps.map(current => (current.id === step.id ? { ...current, ...patch(current) } : current))
+    )
+  const move = (offset: -1 | 1) =>
+    onChange(steps => {
+      const from = steps.findIndex(item => item.id === step.id)
+      const to = from + offset
+      if (from < 0 || to < 0 || to >= steps.length) return steps
+      const next = [...steps]
+      const [moved] = next.splice(from, 1)
+      next.splice(to, 0, moved)
+      return next
+    })
+  const addFiles = (files: File[]) =>
+    update(current => ({ files: [...(current.files ?? []), ...files] }))
 
   return (
-    <ol className="max-h-64 divide-y divide-border overflow-y-auto">
-      {steps.map((step, index) => {
-        const number = index + 1
-        const update = (patch: Partial<ComposerMessageStep>) =>
-          onChange(steps.map(item => (item.id === step.id ? { ...item, ...patch } : item)))
-        const move = (to: number) => {
-          const next = [...steps]
-          next.splice(index, 1)
-          next.splice(to, 0, step)
-          onChange(next)
-        }
-        return (
-          <li
-            key={step.id}
-            className="grid grid-cols-[1.25rem_auto_minmax(0,1fr)] items-start gap-2 py-2 md:grid-cols-[1.25rem_6.5rem_minmax(0,1fr)_auto]"
-          >
-            <span className="pt-2 text-center text-xs tabular-nums text-text-muted">{number}</span>
-            <SelectField
-              value={step.mode}
-              options={stepModes}
-              onChange={mode => update({ mode })}
-              density="dense"
-              disabled={disabled}
-              accessibleLabel={t('workbench.message_sequence_step_mode', { number })}
-              testId={`sequence-mode-${number}`}
-            />
-            <div className="min-w-0">
-              <Textarea
-                value={step.content}
-                onChange={event => update({ content: event.target.value })}
-                rows={2}
-                disabled={disabled}
-                aria-label={t('workbench.message_sequence_step', { number })}
-                placeholder={t('workbench.message_sequence_input')}
-                className="min-h-11 resize-y px-2 py-1.5 md:min-h-10"
-                data-testid={`sequence-content-${number}`}
+    <li className="min-w-0 px-1 py-1">
+      <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5">
+        <span className="w-5 shrink-0 text-center text-xs tabular-nums text-text-secondary">
+          {number}
+        </span>
+        <SelectField
+          value={step.mode}
+          options={stepModes}
+          onChange={mode => update(() => ({ mode }))}
+          density="dense"
+          appearance="composer"
+          disabled={disabled}
+          accessibleLabel={t('workbench.message_sequence_step_mode', { number })}
+          testId={`sequence-mode-${number}`}
+        />
+        <div className="ml-auto flex items-center gap-0.5">
+          <QuickPhraseMenu
+            testId={`sequence-phrase-${number}`}
+            disabled={disabled}
+            projectPhrases={projectPhrases}
+            onSelect={phrase => {
+              if (!editor.current) return
+              applyQuickPhrase(phrase, editor.current, {})
+              update(current => ({
+                mode: phrase.mode,
+                attachmentPaths: [
+                  ...(current.attachmentPaths ?? []),
+                  ...(phrase.attachmentPaths ?? []),
+                ],
+              }))
+            }}
+          />
+          {allowFiles && (
+            <>
+              <input
+                type="file"
+                multiple
+                hidden
+                data-testid={`sequence-files-${number}`}
+                ref={fileInput}
+                onChange={event => {
+                  const files = Array.from(event.currentTarget.files ?? [])
+                  event.currentTarget.value = ''
+                  if (files.length) addFiles(files)
+                }}
               />
-              {step.attachments?.length || step.attachmentPaths?.length || step.files?.length ? (
-                <span className="mt-1 block truncate text-xs text-text-secondary">
-                  {[
-                    ...(step.files?.map(file => file.name) ?? []),
-                    ...(step.attachments?.map(attachment => attachment.filename) ?? []),
-                    ...(step.attachmentPaths?.map(path => path.split(/[\\/]/).at(-1)) ?? []),
-                  ].join(' · ')}
-                </span>
-              ) : null}
-            </div>
-            <div className="col-start-3 flex justify-end gap-1 md:col-start-4">
-              {allowFiles && (
-                <>
-                  <input
-                    type="file"
-                    multiple
-                    hidden
-                    data-testid={`sequence-files-${number}`}
-                    ref={element => {
-                      if (element) fileInputs.current.set(step.id, element)
-                      else fileInputs.current.delete(step.id)
-                    }}
-                    onChange={event => {
-                      const files = Array.from(event.currentTarget.files ?? [])
-                      event.currentTarget.value = ''
-                      if (files.length) update({ files: [...(step.files ?? []), ...files] })
-                    }}
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    aria-label={t('workbench.message_sequence_attach', { number })}
-                    data-testid={`sequence-attach-${number}`}
-                    disabled={disabled}
-                    onClick={() => fileInputs.current.get(step.id)?.click()}
-                  >
-                    <Paperclip />
-                  </Button>
-                </>
-              )}
-              <Button
+              <IconButton
                 type="button"
-                variant="ghost"
-                size="icon"
-                aria-label={t('workbench.message_sequence_move_up', { number })}
-                data-testid={`sequence-up-${number}`}
-                disabled={disabled || index === 0}
-                onClick={() => move(index - 1)}
-              >
-                <ArrowUp />
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label={t('workbench.message_sequence_move_down', { number })}
-                data-testid={`sequence-down-${number}`}
-                disabled={disabled || number === steps.length}
-                onClick={() => move(index + 1)}
-              >
-                <ArrowDown />
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label={t('workbench.message_sequence_remove', { number })}
-                data-testid={`sequence-remove-${number}`}
+                density="compact"
+                aria-label={t('workbench.message_sequence_attach', { number })}
+                data-testid={`sequence-attach-${number}`}
                 disabled={disabled}
-                onClick={() => onChange(steps.filter(item => item.id !== step.id))}
+                onClick={() => fileInput.current?.click()}
               >
-                <Trash2 />
-              </Button>
-            </div>
-          </li>
-        )
-      })}
-    </ol>
+                <Paperclip aria-hidden="true" />
+              </IconButton>
+            </>
+          )}
+          <IconButton
+            type="button"
+            density="compact"
+            aria-label={t('workbench.message_sequence_move_up', { number })}
+            data-testid={`sequence-up-${number}`}
+            disabled={disabled || number === 1}
+            onClick={() => move(-1)}
+          >
+            <ArrowUp aria-hidden="true" />
+          </IconButton>
+          <IconButton
+            type="button"
+            density="compact"
+            aria-label={t('workbench.message_sequence_move_down', { number })}
+            data-testid={`sequence-down-${number}`}
+            disabled={disabled || last}
+            onClick={() => move(1)}
+          >
+            <ArrowDown aria-hidden="true" />
+          </IconButton>
+          <DeleteIconButton
+            type="button"
+            density="compact"
+            aria-label={t('workbench.message_sequence_remove', { number })}
+            data-testid={`sequence-remove-${number}`}
+            disabled={disabled}
+            onClick={() => onChange(steps => steps.filter(item => item.id !== step.id))}
+          />
+        </div>
+      </div>
+      <div className="min-w-0">
+        <ComposerTextarea
+          {...editorContext}
+          ref={editor}
+          textareaRef={textarea}
+          bindDesktopComposer={false}
+          value={step.content}
+          onChange={content => update(() => ({ content }))}
+          onPasteFiles={allowFiles ? addFiles : undefined}
+          onSetPlanMode={() => update(() => ({ mode: 'plan' }))}
+          onSetGoal={() => update(() => ({ mode: 'goal' }))}
+          planModeActive={step.mode === 'plan'}
+          sendKey="cmd_enter"
+          canSend={false}
+          onSubmit={() => {}}
+          rows={2}
+          disabled={disabled}
+          ariaLabel={t('workbench.message_sequence_step', { number })}
+          placeholder={t('workbench.message_sequence_input')}
+          className={
+            PROJECT_CHAT_EDITOR_CLASS + ' rounded-md data-[composer-focus-visible]:bg-muted/40'
+          }
+          scrollContainerClassName={PROJECT_CHAT_SCROLL_CONTAINER_CLASS}
+          testId={`sequence-content-${number}`}
+        />
+        {step.attachments?.length || step.attachmentPaths?.length || step.files?.length ? (
+          <span className="block truncate px-2 pb-1 text-xs text-text-secondary">
+            {[
+              ...(step.files?.map(file => file.name) ?? []),
+              ...(step.attachments?.map(attachment => attachment.filename) ?? []),
+              ...(step.attachmentPaths?.map(path => path.split(/[\\/]/).at(-1)) ?? []),
+            ].join(' · ')}
+          </span>
+        ) : null}
+      </div>
+    </li>
   )
-}
+})
