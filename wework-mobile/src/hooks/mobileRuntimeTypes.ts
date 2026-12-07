@@ -52,7 +52,7 @@ export interface MobileRuntimeState {
   listSnapshotReady: boolean
   conversationLoading: boolean
   historyLoaded: boolean
-  hasMoreMessagesBefore: boolean
+  beforeCursor: string | null
   loadingMoreMessagesBefore: boolean
   refreshing: boolean
   sending: boolean
