@@ -13,7 +13,7 @@ import {
   supersededTurnIdsByConversation,
 } from '../runtimeConversationCacheStore'
 import { RuntimeMessageReceipts } from './RuntimeMessageReceipts'
-import { readStoredTaskKeys, serializeTaskKeys } from './taskKeyStorage'
+import { PersistedTaskKeys, readStoredTaskKeys, serializeTaskKeys } from './taskKeyStorage'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import { suppressesRuntimeTaskCompletionReminder } from '@/lib/runtime-task-visibility'
 import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
@@ -97,22 +97,18 @@ export class RuntimeTaskLifecycleStore {
   private readonly machines = new Map<string, RuntimeTaskMachine>()
   private readonly deviceAliases = new Map<string, string>()
   private readonly unreadStateByTask: Map<string, TaskUnreadState>
-  private readonly previousRunningTaskKeys: Set<string>
-  private readonly deferredCompletionTaskKeys: Set<string>
+  private readonly previousRunningTaskKeys: PersistedTaskKeys
+  private readonly deferredCompletionTaskKeys: PersistedTaskKeys
   private readonly listeners = new Set<Listener>()
   private readonly taskListeners = new Map<string, Set<TaskListener>>()
   private readonly taskChangesListeners = new Set<TaskChangesListener>()
   private removedTaskKeys = new Set<string>()
   private aliasesChanged = false
   private readonly unreadStorageKey: string
-  private readonly runningStorageKey: string
-  private readonly deferredCompletionStorageKey: string
   private currentTaskKey: string | null = null
   private windowFocused = true
   private persistedUnreadSerialized: string | null = null
   private unreadPersistenceDirty = false
-  private persistedRunningSerialized: string | null = null
-  private persistedDeferredCompletionSerialized: string | null = null
   private unreadRevision = 0
   private version = 0
   private snapshot = EMPTY_STORE_SNAPSHOT
@@ -130,18 +126,20 @@ export class RuntimeTaskLifecycleStore {
     this.notificationScope = storageScope
     this.messageReceipts = new RuntimeMessageReceipts(`${storageScope}.messages.v1`)
     this.unreadStorageKey = `${storageScope}.unread.v2`
-    this.runningStorageKey = `${storageScope}.running.v2`
-    this.deferredCompletionStorageKey = `${storageScope}.deferredCompletion.v1`
     // Task snapshots may arrive separately, after device aliases and other events.
     const unreadKeys = readStoredTaskKeys(this.unreadStorageKey)
     this.unreadStateByTask = new Map(
       [...unreadKeys].map(key => [key, { unread: true, revision: 0 }])
     )
     this.persistedUnreadSerialized = serializeTaskKeys(unreadKeys)
-    this.previousRunningTaskKeys = readStoredTaskKeys(this.runningStorageKey)
-    this.persistedRunningSerialized = serializeTaskKeys(this.previousRunningTaskKeys)
-    this.deferredCompletionTaskKeys = readStoredTaskKeys(this.deferredCompletionStorageKey)
-    this.persistedDeferredCompletionSerialized = serializeTaskKeys(this.deferredCompletionTaskKeys)
+    this.previousRunningTaskKeys = new PersistedTaskKeys(
+      `${storageScope}.running.v2`,
+      'Failed to persist runtime task running state'
+    )
+    this.deferredCompletionTaskKeys = new PersistedTaskKeys(
+      `${storageScope}.deferredCompletion.v1`,
+      'Failed to persist deferred runtime task completion'
+    )
   }
 
   subscribe = (listener: Listener): (() => void) => {
@@ -1086,8 +1084,8 @@ export class RuntimeTaskLifecycleStore {
     }
     const projectedAt = measure ? performance.now() : 0
     this.persistUnreadKeys()
-    this.persistRunningKeys()
-    this.persistDeferredCompletionKeys()
+    this.previousRunningTaskKeys.persist()
+    this.deferredCompletionTaskKeys.persist()
     const persistedAt = measure ? performance.now() : 0
     const migratedListeners = this.reindexTaskListeners()
     this.listeners.forEach(listener => listener())
@@ -1147,30 +1145,6 @@ export class RuntimeTaskLifecycleStore {
       this.unreadPersistenceDirty = false
     } catch (error) {
       console.warn('Failed to persist runtime task unread state', error)
-    }
-  }
-
-  private persistRunningKeys(): void {
-    if (typeof window === 'undefined') return
-    const serialized = serializeTaskKeys(this.previousRunningTaskKeys)
-    if (serialized === this.persistedRunningSerialized) return
-    try {
-      window.localStorage.setItem(this.runningStorageKey, serialized)
-      this.persistedRunningSerialized = serialized
-    } catch (error) {
-      console.warn('Failed to persist runtime task running state', error)
-    }
-  }
-
-  private persistDeferredCompletionKeys(): void {
-    if (typeof window === 'undefined') return
-    const serialized = serializeTaskKeys(this.deferredCompletionTaskKeys)
-    if (serialized === this.persistedDeferredCompletionSerialized) return
-    try {
-      window.localStorage.setItem(this.deferredCompletionStorageKey, serialized)
-      this.persistedDeferredCompletionSerialized = serialized
-    } catch (error) {
-      console.warn('Failed to persist deferred runtime task completion', error)
     }
   }
 }
