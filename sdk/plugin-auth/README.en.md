@@ -6,7 +6,7 @@ title: Python plugin account authentication SDK
 # Python plugin account authentication SDK
 
 This dependency-free Python 3.9+ SDK implements `accountAuth` draft protocol v1.
-SDK version `0.7.2` is vendored into each plugin. The company email adapter uses it.
+SDK version `0.8.0` is vendored into each plugin. The company email adapter uses it.
 
 Optional `accountAuth.localEnvironment` declares non-secret source settings, for
 example `{"DWS_CONFIG_DIR":{"type":"directory"},"DWS_DISABLE_KEYCHAIN":{"type":"enum","values":["1"]}}`.
