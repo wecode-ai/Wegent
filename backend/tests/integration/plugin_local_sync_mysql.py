@@ -102,6 +102,7 @@ def verify(engine, url):
                 "created_at DATETIME NOT NULL,"
                 "sort_order INTEGER NOT NULL DEFAULT 0,"
                 "user_id INTEGER,"
+                "metadata JSON,"
                 "loop_item_id VARCHAR(64))"
             )
             db.exec_driver_sql(
