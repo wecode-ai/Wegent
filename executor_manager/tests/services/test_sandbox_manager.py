@@ -715,10 +715,11 @@ class TestSandboxManager:
         restore.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_create_sandbox_remains_running_when_archive_restore_fails(
-        self, sandbox_manager_with_mock_redis, mock_redis_client, mocker
+    @pytest.mark.parametrize("skill_error", [None, "Skill sync failed"])
+    async def test_create_sandbox_handles_failed_archive_restore(
+        self, sandbox_manager_with_mock_redis, mock_redis_client, mocker, skill_error
     ):
-        """Test archive restore failure does not block a healthy sandbox."""
+        """Preserve best effort for a usable activation and retry a failed one."""
         from executor_manager.models.sandbox import SandboxStatus
 
         manager = sandbox_manager_with_mock_redis
@@ -726,6 +727,7 @@ class TestSandboxManager:
 
         async def start_container(sandbox, *, lease=None):
             sandbox.set_running("http://sandbox.example:8080")
+            return skill_error
 
         mocker.patch.object(
             manager,
@@ -753,9 +755,17 @@ class TestSandboxManager:
             metadata={"task_id": 99999},
         )
 
-        assert error is None
-        assert sandbox.status == SandboxStatus.RUNNING
-        assert sandbox.error_message is None
+        assert error == skill_error
+        if skill_error:
+            assert sandbox.status is SandboxStatus.FAILED
+            assert sandbox.base_url is None
+            callback = mocker.patch.object(manager, "_post_workspace_archive_callback")
+            result = await manager._archive_sandbox_before_cleanup(sandbox)
+            assert result.name == "EMPTY"
+            callback.assert_not_awaited()
+        else:
+            assert sandbox.status is SandboxStatus.RUNNING
+        assert sandbox.error_message == skill_error
         restore.assert_awaited_once_with(sandbox)
 
     @pytest.mark.asyncio

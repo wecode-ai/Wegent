@@ -498,7 +498,13 @@ class SandboxManager(metaclass=SingletonMeta):
                 sandbox.set_failed(error)
                 sandbox.base_url = None
             elif not lease.lost.is_set():
-                await self._restore_sandbox_after_create(sandbox)
+                restored = await self._restore_sandbox_after_create(sandbox)
+                if error and not restored:
+                    # This activation must retry restore before the Sandbox can be reused.
+                    sandbox.set_failed(error)
+                    sandbox.base_url = None
+                    # Cleanup must preserve the prior archive over any partial restore.
+                    sandbox.cleanup_archive = _SandboxArchiveOutcome.EMPTY.name
 
         if lease.lost.is_set() or not self._repository.save_sandbox(
             sandbox, lease_owner=owner, previous_runtime=reservation
