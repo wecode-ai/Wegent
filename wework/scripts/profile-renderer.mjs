@@ -1013,6 +1013,7 @@ async function measureConcurrentTasks({
   finishConcurrent,
   streamMilestones,
   capturePendingProcesses,
+  pendingTrace,
 }) {
   const origin = await control.command('getLocationOrigin', 'body')
   const rpc = (method, params, requestId) =>
@@ -1136,6 +1137,7 @@ async function measureConcurrentTasks({
     '[data-testid="workspace-tab-select-pending-interactions"]'
   )
   await control.command('waitFor', pendingIssueSelector, { timeoutMs: uiTimeoutMs })
+  await pendingTrace?.start()
   const pendingStartMetrics = await readRendererMetrics?.()
   assert.ok(
     [...concurrentResponses.values()].every(response => !response.writableEnded),
@@ -1181,6 +1183,8 @@ async function measureConcurrentTasks({
   pendingSamples.push(await sampleCpu())
   await mark('concurrent-pending-end')
   const pendingEndMetrics = await readRendererMetrics?.()
+  await pendingTrace?.stop()
+  await pendingTrace?.cleanup()
   await pendingProcessSamples
   return {
     boundRefresh: { databaseIssueCount, refreshes },
@@ -1564,8 +1568,7 @@ export function createDesktopScenario({
         return result.value
       }
       const mark = phase =>
-        (capture ||
-          (enforceBudgets && (phase.startsWith('idle-') || phase.startsWith('single-task-')))) &&
+        (capture || (enforceBudgets && /^(idle|single-task|concurrent-pending)-/.test(phase))) &&
         evaluate(`{
           performance.mark(${JSON.stringify(`wework-profile:${phase}`)});
           globalThis[Symbol.for('wework:component-render-diagnostics')]?.phase(${JSON.stringify(phase)});
@@ -1681,28 +1684,21 @@ export function createDesktopScenario({
       const readRendererMetrics = enforceBudgets
         ? () => readRendererCpuDiagnostics(command)
         : undefined
-      const idleGcTrace = enforceBudgets
-        ? createRendererPhaseTrace({
-            client,
-            command,
-            target,
-            pids,
-            formatTrace: formatRendererThreadTiming,
-            phase: 'idle',
-            rendererOrigin,
-          })
-        : undefined
-      const singleTaskTrace = enforceBudgets
-        ? createRendererPhaseTrace({
-            client,
-            command,
-            target,
-            pids,
-            formatTrace: formatRendererThreadTiming,
-            phase: 'single-task',
-            rendererOrigin,
-          })
-        : undefined
+      const createPhaseTrace = phase =>
+        enforceBudgets
+          ? createRendererPhaseTrace({
+              client,
+              command,
+              target,
+              pids,
+              formatTrace: formatRendererThreadTiming,
+              phase,
+              rendererOrigin,
+            })
+          : undefined
+      const idleGcTrace = createPhaseTrace('idle')
+      const singleTaskTrace = createPhaseTrace('single-task')
+      const pendingTrace = createPhaseTrace('concurrent-pending')
       const allocationSampling =
         capture && threadTiming
           ? createRendererAllocationSampling(command, rendererOrigin)
@@ -2035,6 +2031,7 @@ export function createDesktopScenario({
           finishConcurrent,
           streamMilestones,
           capturePendingProcesses,
+          pendingTrace,
         })
         concurrentCpuEvidence = concurrentCpuSamples
         await sampleHeap('ten-tasks')
@@ -2118,6 +2115,7 @@ export function createDesktopScenario({
           concurrentCpuSamples,
           foregroundRendererMetrics,
           pendingRendererMetrics,
+          pendingRendererTrace: pendingTrace?.result,
           turnUpdates,
           heapSamples: samples,
           processSamples,
@@ -2191,6 +2189,8 @@ export function createDesktopScenario({
           await idleGcTrace?.cleanup()
           await singleTaskTrace?.stop()
           await singleTaskTrace?.cleanup()
+          await pendingTrace?.stop()
+          await pendingTrace?.cleanup()
           await allocationSampling?.cleanup()
           if (performanceMetricsEnabled) {
             try {

@@ -200,7 +200,7 @@ test('requires a real native foreground window even when the renderer reports fo
 })
 
 test.each(
-  ['idle', 'single-task'].flatMap(phase =>
+  ['idle', 'single-task', 'concurrent-pending'].flatMap(phase =>
     ['start', 'finish', 'finish-response', 'export', 'events', 'byte-limit'].map(failure => [
       phase,
       failure,
