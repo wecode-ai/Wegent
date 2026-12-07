@@ -194,6 +194,11 @@ export function assertBuiltinLifecycleSnapshot(snapshot, expected) {
       assert.equal(kinds[0].install_state, 'uninstalled', 'The uninstall tombstone was overwritten')
       assert.equal(accounts.length, 0, 'An uninstalled builtin returned to the account inventory')
       assert.equal(runtimes.length, 0, 'An uninstalled builtin returned to the active runtime')
+      assert.equal(
+        receiptsById.has(plugin.id),
+        false,
+        'An uninstalled builtin retained an unfinished device receipt'
+      )
       continue
     }
     assert.equal(accounts.length, 1, `${plugin.name} has duplicate active account installs`)
