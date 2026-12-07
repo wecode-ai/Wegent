@@ -788,7 +788,12 @@
 }
 
 .desktop-issue-detail .task-detail-new-comment [data-composer-primary-action]:disabled {
-  opacity: 0.25;
+  background: color-mix(
+    in srgb,
+    rgb(var(--color-text-primary)) 25%,
+    rgb(var(--color-bg-base))
+  );
+  opacity: 1;
 }
 
 .desktop-issue-detail .task-detail-new-comment [data-composer-send-group] [aria-haspopup] {
