@@ -79,7 +79,7 @@ export const ComposerTextarea = forwardRef<ComposerInputHandle, ComposerTextarea
         <ComposerAutocompleteInput
           {...props}
           skillMenuClassName={props.skillMenuClassName ?? 'w-[var(--anchor-width)]'}
-          slashMenuClassName="w-80"
+          slashMenuClassName="w-[28rem]"
           onDraw={props.onDraw ?? openDrawing}
           ref={ref}
           translate={translate}
