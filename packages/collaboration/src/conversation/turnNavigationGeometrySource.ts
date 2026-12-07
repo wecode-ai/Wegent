@@ -10,10 +10,7 @@ import {
   getTurnVisibilityBounds,
   equalStringArrays,
 } from './turnNavigationUtils'
-import {
-  getScrollViewportBounds,
-  getContentPositionForViewportY,
-} from './conversationViewportScroll'
+import { getScrollViewportBounds } from './conversationViewportScroll'
 import { getSelfLayoutResizingHost, onLayoutResizingSettled } from '../layoutResizing'
 
 /** Anchors, visible markers and pending loads share one committed conversation viewport. */
@@ -38,9 +35,10 @@ export function createTurnNavigationGeometrySource() {
   let observedContent: HTMLElement | null = null
   const listeners = new Set<() => void>()
   const publish = () => listeners.forEach(listener => listener())
-  const updateActiveMarkers = (markers: MessageTurnMarker[]) => {
-    const scroller = scrollRef.current
-    const viewport = scroller ? getScrollViewportBounds(scroller) : null
+  const updateActiveMarkers = (
+    markers: MessageTurnMarker[],
+    viewport: ReturnType<typeof getScrollViewportBounds> | null
+  ) => {
     const ids = viewport
       ? markers
           .filter(
@@ -67,12 +65,16 @@ export function createTurnNavigationGeometrySource() {
       return
     }
 
+    const viewport = getScrollViewportBounds(scroller)
+    const viewportTop = scroller.getBoundingClientRect().top
+    const toContentY = (viewportY: number) =>
+      Math.max(0, viewport.startPx + viewportY - viewportTop)
     const anchorByMessageId = getMessageAnchorById(content)
     const visibilityByTurnId = getTurnVisibilityBounds(
       userTurns,
       messages.current,
       anchorByMessageId,
-      scroller
+      toContentY
     )
     const nextMarkers = userTurns.map(turn => {
       const anchor = anchorByMessageId.get(turn.id)
@@ -88,14 +90,13 @@ export function createTurnNavigationGeometrySource() {
       }
 
       const anchorRect = anchor.getBoundingClientRect()
-      const targetTop = getContentPositionForViewportY(scroller, anchorRect.top)
+      const targetTop = toContentY(anchorRect.top)
       return {
         ...turn,
         loaded: true,
         targetTop,
         visibleTop: visibleBounds?.top ?? targetTop,
-        visibleBottom:
-          visibleBounds?.bottom ?? getContentPositionForViewportY(scroller, anchorRect.bottom),
+        visibleBottom: visibleBounds?.bottom ?? toContentY(anchorRect.bottom),
       }
     })
 
@@ -104,7 +105,7 @@ export function createTurnNavigationGeometrySource() {
       clientHeight: scroller.clientHeight,
     }
     snapshot = { ...snapshot, markers: nextMarkers }
-    updateActiveMarkers(nextMarkers)
+    updateActiveMarkers(nextMarkers, viewport)
     publish()
   }
   const schedule = (reason: string) => {
@@ -150,6 +151,7 @@ export function createTurnNavigationGeometrySource() {
       attributes: true,
       attributeFilter: ['style'],
       childList: true,
+      characterData: true,
       subtree: true,
     })
     const resize =
@@ -222,7 +224,7 @@ export function createTurnNavigationGeometrySource() {
         return
       }
       const previous = snapshot
-      updateActiveMarkers(snapshot.markers)
+      updateActiveMarkers(snapshot.markers, scroller ? getScrollViewportBounds(scroller) : null)
       if (snapshot !== previous) publish()
     },
     subscribe(

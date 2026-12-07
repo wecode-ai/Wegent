@@ -18,7 +18,7 @@ export function ChatMessage({
 }: Omit<ComponentProps<typeof IssueChatMessage>, 'translate' | 'onOpenUrl'> & {
   executionTurnId?: string
 }) {
-  const { status } = useActivityExecutionDisplayStatus(props.message, executionTurnId)
+  const status = useActivityExecutionDisplayStatus(props.message, executionTurnId)
   const inherited = useMarkdownServices()
   const markdown = useCollaborationMarkdownServices()
   const services = useMemo(

@@ -147,13 +147,21 @@ export function createReplyPredictionFeed(
         if (owner?.scope !== source.scope) {
           owners.set(key, { scope: source.scope, release: service.retain(source.scope) })
         }
-        const predictionKey = replyPredictionKey(source)
         let current = tasks.get(source.scope)
+        // Lifecycle snapshots reuse the model for unrelated task updates.
+        const predictionKey =
+          current?.source.revision === source.revision &&
+          current.source.modelSelection === source.modelSelection
+            ? current.key
+            : replyPredictionKey(source)
         if (!current || current.key !== predictionKey || current.source.busy !== source.busy) {
           current = { source, key: predictionKey, requested: false, prediction: null }
           tasks.set(source.scope, current)
           changedScopes.add(source.scope)
           if (source.busy) service.invalidate(source.scope)
+        } else {
+          // An equivalent model snapshot can have a new reference after an RPC.
+          current.source = source
         }
         // A historical task retains its scope but starts no backlog request.
         if (source.busy || !observedActivity.has(key) || current.requested) continue

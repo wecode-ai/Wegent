@@ -366,6 +366,12 @@ export function dependencyPlan(definition, inventory, satisfies) {
 }
 
 export class ConnectionRegistry {
+  #revision = 0
+
+  get revision() {
+    return this.#revision
+  }
+
   constructor({ inventory, satisfies, context }) {
     this.inventory = inventory
     this.satisfies = satisfies
@@ -397,10 +403,14 @@ export class ConnectionRegistry {
       return { id, definition, provider, implementation, controller: new AbortController() }
     })
     for (const entry of entries) this.entries.set(entry.id, entry)
+    this.#revision++
     const dispose = () => {
       for (const entry of entries) {
         entry.controller.abort()
-        if (this.entries.get(entry.id) === entry) this.entries.delete(entry.id)
+        if (this.entries.get(entry.id) === entry) {
+          this.entries.delete(entry.id)
+          this.#revision++
+        }
       }
     }
     try {
@@ -653,6 +663,7 @@ export class ConnectionRegistry {
 
   dispose() {
     for (const entry of this.entries.values()) entry.controller.abort()
+    if (this.entries.size > 0) this.#revision++
     this.entries.clear()
   }
 }

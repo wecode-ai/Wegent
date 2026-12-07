@@ -4,6 +4,7 @@ import {
   enrichComposerApps,
 } from '@wegent/chat-core/composer-plugin-metadata'
 import {
+  cloudPluginInstallationKey,
   isCloudManagedInstalledPlugin,
   mergeInstalledPlugins,
 } from '@wegent/chat-core/installed-plugin-merge'
@@ -30,15 +31,24 @@ import {
 export async function hydratePluginInventoryLogos(
   cacheKey: string,
   snapshot: PluginMarketplaceCacheSnapshot,
+  localMaterializations: ReadonlyMap<string, InstalledPlugin>,
   readDetail: (plugin: InstalledPlugin) => Promise<InstalledPlugin>,
   isCurrent: () => boolean
 ): Promise<void> {
+  if (!isCurrent() || !pluginInventoryReadIsCurrent(cacheKey, snapshot)) return
   const candidates = snapshot.installedPlugins.filter(installedPluginHasRelativeLogo)
   if (!candidates.length) return
   const details = await Promise.allSettled(
-    candidates.map(plugin => Promise.resolve().then(() => readDetail(plugin)))
+    candidates.map(plugin =>
+      Promise.resolve().then(() => {
+        const source = isCloudManagedInstalledPlugin(plugin)
+          ? localMaterializations.get(cloudPluginInstallationKey(plugin))
+          : plugin
+        return source && readDetail(source)
+      })
+    )
   )
-  if (!isCurrent()) return
+  if (!isCurrent() || !pluginInventoryReadIsCurrent(cacheKey, snapshot)) return
   const current = getPluginMarketplaceCache(cacheKey)
   if (!current || current.deviceId !== snapshot.deviceId) return
   const updates = new Map(
@@ -438,6 +448,7 @@ export async function loadPluginInventory(options: {
   isCurrent: () => boolean
   partial?: boolean
   cloudMembershipAuthoritative?: boolean
+  localMaterializations?: Map<string, InstalledPlugin>
 }): Promise<PluginMarketplaceCacheSnapshot | null> {
   const initial = getPluginMarketplaceCache(options.cacheKey)
   const [localRead, cloudRead] = await Promise.all([
@@ -468,7 +479,8 @@ export async function loadPluginInventory(options: {
     local,
     options.deviceId,
     // A disk refresh may reuse an already verified account snapshot.
-    options.cloudMembershipAuthoritative
+    options.cloudMembershipAuthoritative,
+    options.localMaterializations
   )
   publishPluginInvocationCatalog(options.deviceId, local, cloud)
   return writePluginInventory(options.cacheKey, options.deviceId, {

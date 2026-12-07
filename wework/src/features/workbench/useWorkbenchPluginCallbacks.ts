@@ -21,11 +21,12 @@ import {
 import { sameLocalPluginSources } from '@/features/plugins/pluginInventorySources'
 import { publishPluginInvocationCatalog } from '@/features/plugins/pluginInvocationTelemetry'
 import {
+  capturePluginMarketplaceScope,
   getPluginMarketplaceCache,
   pluginMarketplaceCacheKey,
   type PluginMarketplaceCacheSnapshot,
 } from '@/features/plugins/pluginMarketplaceCache'
-import type { LocalDeviceApp } from '@/types/api'
+import type { InstalledPlugin, LocalDeviceApp } from '@/types/api'
 import { beginPluginRefreshDiagnostics } from '@/lib/plugin-refresh-diagnostics'
 import {
   isWegentManagedStorePlugin,
@@ -104,6 +105,7 @@ export function useListLocalApps({
           }
           return (await cloudPluginApi.listInstalledPlugins(deviceId)).items
         })()
+        const localMaterializations = new Map<string, InstalledPlugin>()
         const snapshot = await loadPluginInventory({
           cacheKey,
           deviceId,
@@ -112,8 +114,10 @@ export function useListLocalApps({
           isCurrent,
           partial: true,
           cloudMembershipAuthoritative: cloudConnection.isConnected,
+          localMaterializations,
         })
         if (!snapshot || !isCurrent()) return []
+        const isLogoScopeCurrent = capturePluginMarketplaceScope(cacheKey, deviceId)
         const apps = projectSnapshot(snapshot)
 
         // Enrich the same domain cache asynchronously. Remote catalogs must not
@@ -168,19 +172,9 @@ export function useListLocalApps({
               hydratePluginInventoryLogos(
                 cacheKey,
                 snapshot,
-                plugin => {
-                  const labels = plugin.metadata.labels
-                  const id =
-                    labels && typeof labels === 'object'
-                      ? (labels as Record<string, unknown>).id
-                      : null
-                  return localPluginApi.readInstalledPluginForTrial(
-                    typeof id === 'string' || typeof id === 'number'
-                      ? id
-                      : String(plugin.metadata.name)
-                  )
-                },
-                isCurrent
+                localMaterializations,
+                plugin => localPluginApi.readInstalledPluginDetail(plugin),
+                () => isCurrent() && isLogoScopeCurrent()
               ).catch(error => {
                 if (isCurrent())
                   console.warn('[Wework] Failed to enrich composer plugin logos.', error)

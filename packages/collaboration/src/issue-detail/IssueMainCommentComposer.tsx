@@ -17,6 +17,7 @@ import {
   useCallback,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -49,6 +50,8 @@ export interface IssueMainCommentTestIds {
   file: string
   attach: string
 }
+
+const noAssignmentShortcuts: NonNullable<CommentAssignment['shortcuts']> = []
 
 const desktopTestIds: IssueMainCommentTestIds = {
   form: 'task-comment-form',
@@ -124,13 +127,19 @@ export function IssueMainCommentComposer({
   )
   const [settingsOpen, setSettingsOpen] = useState(false)
   const transfer = useCommentAssignment(value, assignment, onSubmit, issueActions)
-  const shortcuts = transfer.mode === 'current' ? (assignment?.shortcuts ?? []) : []
+  const shortcuts =
+    (transfer.mode === 'current' ? assignment?.shortcuts : undefined) ?? noAssignmentShortcuts
   const selectedShortcut = shortcuts.find(shortcut => shortcut.value === transfer.target)
-  const assigneeOptions = issueAssignmentOptions(
-    shortcuts,
-    [{ value: '', label: translate('todo.keep_assignee') }, ...transfer.options],
-    `${testIds.form}-assignee`,
-    translate
+  const candidates = assignment?.options
+  const assigneeOptions = useMemo(
+    () =>
+      issueAssignmentOptions(
+        shortcuts,
+        [{ value: '', label: translate('todo.keep_assignee') }, ...(candidates ?? [])],
+        `${testIds.form}-assignee`,
+        translate
+      ),
+    [candidates, shortcuts, testIds.form, translate]
   )
   const blocked = disabled || sending || transfer.busy
   const inlineError =

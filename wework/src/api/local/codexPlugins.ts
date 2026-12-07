@@ -65,7 +65,6 @@ import {
 import { remotePluginInstallation } from './codexPluginInstallation'
 import {
   ensureBundledPluginMarketplaceRegistered,
-  ensureBundledPluginInstalled,
   initializeBundledPluginMarketplace,
   ensureLocalExecutorAvailable,
   ensureLocalExecutorStarted,
@@ -396,7 +395,6 @@ export interface LocalCodexPluginApi {
   selectMarketplace(id: string): Promise<LocalCodexPluginsState>
   /** Persist the active marketplace without reconciling plugin/list. */
   rememberMarketplaceSelection(id: string): void
-  readInstalledPluginForTrial(id: string | number): Promise<InstalledPlugin>
   /**
    * Enrich one installed summary via `plugin/read` only. Never calls `plugin/list`
    * / full `readState` — safe for composer send preflight.
@@ -1250,32 +1248,6 @@ function installedPluginId(plugin: InstalledPlugin): unknown {
   const labels = plugin.metadata.labels
   if (!labels || typeof labels !== 'object') return null
   return (labels as Record<string, unknown>).id
-}
-
-function matchesInstalledPluginTrialLookup(
-  plugin: InstalledPlugin,
-  lookupId: string | number
-): boolean {
-  const normalized = String(lookupId).trim()
-  if (!normalized) return false
-  const labelId = installedPluginId(plugin)
-  if (labelId != null && String(labelId) === normalized) return true
-
-  const payload = plugin.spec.sourcePayload
-  const payloadRecord = payload && typeof payload === 'object' ? payload : {}
-  const cloudInstalledId = payloadRecord.cloudInstalledPluginId
-  if (cloudInstalledId != null && String(cloudInstalledId) === normalized) return true
-
-  const pluginKey = plugin.spec.source.pluginKey.trim()
-  const marketplace =
-    (typeof payloadRecord.marketplaceName === 'string' && payloadRecord.marketplaceName.trim()) ||
-    (typeof plugin.metadata.namespace === 'string' && plugin.metadata.namespace.trim()) ||
-    plugin.spec.source.marketplace ||
-    plugin.spec.source.providerKey
-  if (pluginKey && typeof marketplace === 'string' && marketplace.trim()) {
-    if (`${pluginKey}@${marketplace.trim()}` === normalized) return true
-  }
-  return pluginKey.toLowerCase() === normalized.toLowerCase()
 }
 
 export async function writeCodexPluginEnabled(
@@ -3729,37 +3701,6 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
     },
     async readInstalledPluginDetail(plugin, options) {
       return readDetailForInstalledPlugin(plugin, options)
-    },
-    async readInstalledPluginForTrial(id) {
-      const findInstalled = (plugins: InstalledPlugin[]) =>
-        plugins.find(plugin => matchesInstalledPluginTrialLookup(plugin, id))
-
-      // Prefer membership-only sources. Chat/composer must never wait on
-      // plugin/list (~10s) just to resolve connector localAuth for one plugin.
-      const peeked =
-        peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true }) ||
-        peekLocalCodexPluginsReadState()
-      let installed =
-        (cachedState ? findInstalled(cachedState.installedPlugins) : null) ||
-        (peeked ? findInstalled(peeked.installedPlugins) : null) ||
-        null
-      if (!installed) {
-        const loaded = await loadInstalledPluginsOnly()
-        installed = findInstalled(loaded.installedPlugins) ?? null
-      }
-      if (!installed) throw new Error('Codex plugin is not installed')
-      if (installedPluginMarketplaceId(installed) === WEWORK_PERSONAL_MARKETPLACE_ID) {
-        const marketplace =
-          getInitializedBundledPluginMarketplace() ?? (await initializeBundledPluginMarketplace())
-        const name = installed.spec.source.pluginKey
-        if (marketplace.defaultPluginNames?.includes(name)) {
-          await ensureBundledPluginInstalled(name)
-          clearLocalCodexPluginsReadStateCache()
-          installed = findInstalled((await loadInstalledPluginsOnly()).installedPlugins) ?? null
-          if (!installed) throw new Error('Updated bundled plugin was not returned by app-server')
-        }
-      }
-      return readDetailForInstalledPlugin(installed)
     },
     async listConfiguredMarketplaces() {
       const accountEpoch = getPluginMarketplaceAccountEpoch()

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { installedItem } from '@/features/plugins/pluginMarketplaceCache.test-fixtures'
 
 const mocks = vi.hoisted(() => ({
   deviceId: 'device-a',
@@ -104,6 +105,63 @@ afterEach(async () => {
 })
 
 describe('persistent installed source recovery', () => {
+  test('hydrates a reconciled cloud row logo from its local marketplace', async () => {
+    const { hydratePluginInventoryLogos, loadPluginInventory, writePluginInventory } =
+      await import('@/features/plugins/pluginInventory')
+    const cacheKey = 'account-a'
+    const cloud = installedItem('75', 'wegent', 'icon-tool').raw
+    cloud.spec.source.type = 'marketplace'
+    cloud.spec.pluginId = 42
+    cloud.spec.releaseId = 1
+    cloud.spec.interface = { logo: './logo.svg' }
+    const local = installedItem('42-wegent-icon-tool-1.0.0', 'device-market', 'icon-tool').raw
+    local.spec.source.type = 'marketplace'
+    local.spec.sourcePayload = { cloudPluginId: 42, marketplacePath: '/local/device-market' }
+    writePluginInventory(cacheKey, mocks.deviceId, {
+      installedPlugins: [
+        {
+          ...cloud,
+          spec: {
+            ...cloud.spec,
+            sourcePayload: {
+              codexInstallationReceipt: { awaitingMembership: true, acceptedAt: Date.now() },
+            },
+          },
+        },
+      ],
+    })
+    const localMaterializations = new Map<string, typeof local>()
+    const snapshot = await loadPluginInventory({
+      cacheKey,
+      deviceId: mocks.deviceId,
+      readLocalInstalledPlugins: async () => ({ items: [local] }),
+      listCloudInstalledPlugins: async () => [cloud],
+      isCurrent: () => true,
+      localMaterializations,
+    })
+    expect(
+      snapshot?.installedPlugins[0].spec.sourcePayload?.codexInstallationReceipt
+    ).toMatchObject({ awaitingMembership: false })
+    const readDetail = vi.fn(async (source: typeof local) => ({
+      ...source,
+      spec: { ...source.spec, interface: { logo: '/local/device-market/icon-tool/logo.svg' } },
+    }))
+    await hydratePluginInventoryLogos(
+      cacheKey,
+      snapshot!,
+      localMaterializations,
+      readDetail,
+      () => true
+    )
+
+    expect(readDetail).toHaveBeenCalledExactlyOnceWith(local)
+    const published = (
+      await import('@/features/plugins/pluginMarketplaceCache')
+    ).getPluginMarketplaceCache(cacheKey)?.installedPlugins[0]
+    expect(published?.spec.pluginId).toBe(42)
+    expect(published?.spec.interface?.logo).toBe('/local/device-market/icon-tool/logo.svg')
+  })
+
   test('rebuilds personal absence from disk across repeated renderer restarts', async () => {
     mocks.emptyCodex = true
     mocks.personalInstalled = true

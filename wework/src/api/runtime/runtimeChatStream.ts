@@ -44,6 +44,7 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
   let nativeSubscribePromise: Promise<void> | null = null
   let batchDeadline = 0
   let pendingStreamEvent: LocalExecutorEvent | null = null
+  let pendingStreamMerge: StreamEventMerge | undefined
   let streamEventFlushTimer: ReturnType<typeof globalThis.setTimeout> | null = null
 
   function processNativeEvent(event: LocalExecutorEvent): void {
@@ -223,6 +224,7 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
     }
     const event = pendingStreamEvent
     pendingStreamEvent = null
+    pendingStreamMerge = undefined
     if (event) processNativeEvent(event)
   }
 
@@ -231,7 +233,8 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
   }
 
   function queueNativeEvent(event: LocalExecutorEvent): void {
-    if (!isBatchableRuntimeStreamEvent(event)) {
+    const merge = streamEventMerge(event)
+    if (!merge) {
       flushPendingStreamEvent()
       processNativeEvent(event)
       return
@@ -247,11 +250,12 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
 
     if (!pendingStreamEvent) {
       pendingStreamEvent = event
+      pendingStreamMerge = merge
       streamEventFlushTimer = globalThis.setTimeout(flushPendingStreamEvent, remaining)
       return
     }
 
-    const merged = mergeBatchableRuntimeStreamEvents(pendingStreamEvent, event)
+    const merged = pendingStreamMerge === merge ? merge(pendingStreamEvent, event) : null
     if (merged) {
       pendingStreamEvent = merged
       return
@@ -383,32 +387,35 @@ function logRuntimeChatTerminalEvent(
   })
 }
 
-function isBatchableRuntimeStreamEvent(event: LocalExecutorEvent): boolean {
-  return (
-    isRuntimeTextDeltaEvent(event) ||
-    isRuntimeBlockContentDeltaEvent(event) ||
-    isRuntimeBlockContentSnapshotEvent(event)
-  )
-}
-
-function mergeBatchableRuntimeStreamEvents(
+type StreamEventMerge = (
   current: LocalExecutorEvent,
   next: LocalExecutorEvent
-): LocalExecutorEvent | null {
-  if (isRuntimeTextDeltaEvent(current) && isRuntimeTextDeltaEvent(next)) {
-    return mergeRuntimeTextDeltaEvents(current, next)
-  }
-  if (isRuntimeBlockContentDeltaEvent(current) && isRuntimeBlockContentDeltaEvent(next)) {
-    return mergeRuntimeBlockContentDeltas(current, next)
-  }
-  if (isRuntimeBlockContentSnapshotEvent(current) && isRuntimeBlockContentSnapshotEvent(next)) {
-    return mergeRuntimeBlockContentSnapshots(current, next)
-  }
-  return null
-}
+) => LocalExecutorEvent | null
 
-function isRuntimeTextDeltaEvent(event: LocalExecutorEvent): boolean {
-  return event.event === 'response.output_text.delta' || event.event === 'response.refusal.delta'
+function streamEventMerge(event: LocalExecutorEvent): StreamEventMerge | undefined {
+  if (event.event === 'response.output_text.delta' || event.event === 'response.refusal.delta') {
+    return mergeRuntimeTextDeltaEvents
+  }
+  if (event.event !== 'response.block.updated') return undefined
+
+  const data = asRecord(asRecord(event.payload).data)
+  if (Object.keys(asRecord(data.block)).length > 0) return undefined
+  const updates = asRecord(data.updates)
+  if (updates.status !== undefined && updates.status !== 'streaming') return undefined
+  const keys = Object.keys(updates)
+  if (
+    typeof (updates.contentDelta ?? updates.content_delta) === 'string' &&
+    keys.every(key => key === 'contentDelta' || key === 'content_delta' || key === 'status')
+  ) {
+    return mergeRuntimeBlockContentDeltas
+  }
+  if (
+    typeof updates.content === 'string' &&
+    keys.every(key => key === 'content' || key === 'status')
+  ) {
+    return mergeRuntimeBlockContentSnapshots
+  }
+  return undefined
 }
 
 function mergeRuntimeTextDeltaEvents(
@@ -468,18 +475,6 @@ function sameRuntimeTextDeltaIdentity(
   )
 }
 
-function isRuntimeBlockContentDeltaEvent(event: LocalExecutorEvent): boolean {
-  if (event.event !== 'response.block.updated') return false
-  const data = asRecord(asRecord(event.payload).data)
-  if (Object.keys(asRecord(data.block)).length > 0) return false
-  const updates = asRecord(data.updates)
-  if (typeof (updates.contentDelta ?? updates.content_delta) !== 'string') return false
-  if (updates.status !== undefined && updates.status !== 'streaming') return false
-  return Object.keys(updates).every(
-    key => key === 'contentDelta' || key === 'content_delta' || key === 'status'
-  )
-}
-
 function mergeRuntimeBlockContentDeltas(
   current: LocalExecutorEvent,
   next: LocalExecutorEvent
@@ -521,16 +516,6 @@ function mergeRuntimeBlockContentDeltas(
       },
     },
   }
-}
-
-function isRuntimeBlockContentSnapshotEvent(event: LocalExecutorEvent): boolean {
-  if (event.event !== 'response.block.updated') return false
-  const data = asRecord(asRecord(event.payload).data)
-  if (Object.keys(asRecord(data.block)).length > 0) return false
-  const updates = asRecord(data.updates)
-  if (typeof updates.content !== 'string') return false
-  if (updates.status !== undefined && updates.status !== 'streaming') return false
-  return Object.keys(updates).every(key => key === 'content' || key === 'status')
 }
 
 function mergeRuntimeBlockContentSnapshots(

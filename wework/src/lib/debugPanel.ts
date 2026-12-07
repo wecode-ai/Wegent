@@ -303,6 +303,7 @@ export type RuntimePaneDebugSnapshotInput = Omit<
 let workbenchSnapshotProvider: (() => WorkbenchDebugSnapshotInput | null) | null = null
 let paneSnapshotProvider: (() => RuntimePaneDebugSnapshotInput | null) | null = null
 const debugLogs: DebugLogEntry[] = []
+let nextDebugLogIndex = 0
 const sanitizedRuntimeWorkspaces = new WeakMap<
   RuntimeDeviceWorkspace,
   RuntimeDeviceWorkspaceDebug
@@ -465,7 +466,8 @@ export function recordRuntimePaneLifecycleTransition(
 }
 
 export function clearWorkbenchDebugLogs() {
-  debugLogs.splice(0, debugLogs.length)
+  debugLogs.length = 0
+  nextDebugLogIndex = 0
   clearRuntimePaneTransitions()
 }
 
@@ -479,7 +481,10 @@ export function getWorkbenchDebugSnapshot(): WorkbenchDebugSnapshot {
     updatedAt: new Date().toISOString(),
     workbench,
     pane,
-    logs: [...debugLogs],
+    logs:
+      debugLogs.length < DEBUG_LOG_LIMIT || nextDebugLogIndex === 0
+        ? debugLogs.slice()
+        : debugLogs.slice(nextDebugLogIndex).concat(debugLogs.slice(0, nextDebugLogIndex)),
     logLimit: DEBUG_LOG_LIMIT,
     paneTransitions: getRuntimePaneTransitions(),
   }
@@ -801,23 +806,22 @@ export function compareMessageStyles(messages: WorkbenchMessage[]): MessageStyle
 }
 
 function recordDebugLog(args: unknown[]) {
-  const serializedArgs = args.map(arg =>
-    truncateDebugLogValue(serializeLogArgument(arg), DEBUG_LOG_ARGUMENT_LIMIT)
-  )
-  const entryLength = serializedArgs.reduce((total, arg) => total + arg.length, 0)
+  let entryLength = 0
+  const serializedArgs = args.map(arg => {
+    const serialized = truncateDebugLogValue(serializeLogArgument(arg), DEBUG_LOG_ARGUMENT_LIMIT)
+    entryLength += serialized.length
+    return serialized
+  })
 
-  debugLogs.push({
+  debugLogs[nextDebugLogIndex] = {
     id: ++debugLogSequence,
     timestamp: new Date().toISOString(),
     args:
       entryLength <= DEBUG_LOG_ENTRY_LIMIT
         ? serializedArgs
         : trimDebugLogEntry(serializedArgs, DEBUG_LOG_ENTRY_LIMIT),
-  })
-
-  if (debugLogs.length > DEBUG_LOG_LIMIT) {
-    debugLogs.splice(0, debugLogs.length - DEBUG_LOG_LIMIT)
   }
+  nextDebugLogIndex = (nextDebugLogIndex + 1) % DEBUG_LOG_LIMIT
 }
 
 function createMessageStyleSample(label: string, message: WorkbenchMessage): MessageStyleSample {

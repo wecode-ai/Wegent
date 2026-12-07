@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DeviceInfo, RuntimeTaskAddress, RuntimeTaskSummary } from '@/types/api'
 import { RuntimeTaskLifecycleStore } from './RuntimeTaskLifecycleStore'
 import { getRuntimeTaskLifecycleKey } from './RuntimeTaskMachine'
+import { PersistedTaskKeys } from './taskKeyStorage'
 
 const userId = 'persistence-recovery'
 const storageScope = `wework.runtimeTaskLifecycle.${userId}`
@@ -55,6 +56,29 @@ function taskKeys(...addresses: RuntimeTaskAddress[]): Set<string> {
 
 describe('runtime task lifecycle persistence during startup', () => {
   beforeEach(() => localStorage.clear())
+
+  it('retries a failed membership write on the next unchanged publication', () => {
+    const storageKey = `${storageScope}.running.v2`
+    const keys = new PersistedTaskKeys(storageKey, 'Could not persist running keys')
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+      throw new Error('Storage unavailable')
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      keys.add('running-task')
+      keys.persist()
+      expect(localStorage.getItem(storageKey)).toBeNull()
+
+      keys.persist()
+      keys.add('running-task')
+      keys.persist()
+      expect(localStorage.getItem(storageKey)).toBe('["running-task"]')
+      expect(write).toHaveBeenCalledTimes(2)
+    } finally {
+      write.mockRestore()
+      warn.mockRestore()
+    }
+  })
 
   it('retains both unread tasks when device aliases load before task snapshots', () => {
     const previous = new RuntimeTaskLifecycleStore(userId)

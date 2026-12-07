@@ -72,6 +72,45 @@ describe('runtime execution snapshot', () => {
       runtimeExecutionSnapshot(address, transcript(status))?.turns[0].status,
     ).toBe(expected)
   })
+  it('keeps canonical user IDs and the first source status for duplicate turn IDs', () => {
+    const history = transcript('done')
+    const first = history.turns[0]
+    const hidden = {
+      id: 'hidden-user',
+      role: 'user' as const,
+      content: 'Suppressed correction',
+      suppressed_user_message: true,
+    }
+    const runtimeTurn = {
+      ...first,
+      status: 'running',
+      items: [
+        ...first.items,
+        {
+          id: 'hidden-item',
+          type: 'user_message' as const,
+          message: { ...hidden, suppressed_user_message: false },
+        },
+      ],
+    }
+
+    expect(
+      runtimeExecutionSnapshot(address, {
+        ...history,
+        messages: [hidden],
+        turns: [first, { ...first, status: 'failed' }],
+        runtimeTurns: [runtimeTurn],
+      })?.turns,
+    ).toEqual([
+      {
+        id: 'turn-1',
+        status: 'done',
+        userMessageIds: ['trigger-1', 'native-user'],
+        completedAt: first.completedAt,
+      },
+    ])
+  })
+
   it('does not call a paginated page a complete history', () => {
     expect(
       runtimeExecutionSnapshot(address, {

@@ -181,6 +181,10 @@ describe('resolveWorkspaceTarget', () => {
         },
       })
     ).toEqual({
+      source: {
+        workspace: expect.objectContaining({ id: 22 }),
+        task: expect.objectContaining({ taskId: 'runtime-1' }),
+      },
       project,
       workspaceTarget: {
         deviceId: 'device-b',
@@ -235,6 +239,10 @@ describe('resolveWorkspaceTarget', () => {
         },
       })
     ).toEqual({
+      source: {
+        workspace: expect.objectContaining({ id: 22 }),
+        task: expect.objectContaining({ taskId: 'runtime-1' }),
+      },
       project,
       workspaceTarget: null,
     })
@@ -307,6 +315,10 @@ describe('resolveWorkspaceTarget', () => {
         },
       })
     ).toEqual({
+      source: {
+        workspace: expect.objectContaining({ id: 22 }),
+        task: expect.objectContaining({ taskId: 'runtime-1' }),
+      },
       project,
       workspaceTarget: {
         deviceId: 'runtime-cloud-device',

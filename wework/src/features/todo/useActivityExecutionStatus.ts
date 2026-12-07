@@ -4,7 +4,7 @@ import {
   resolveActivityExecutionTurn,
 } from '@wegent/chat-core/activity-execution-turn'
 export { resolveActivityExecutionTurn } from '@wegent/chat-core/activity-execution-turn'
-import { useCallback, useState, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type { ProjectChatMessage } from '@/api/backend/projectChatSocket'
@@ -17,39 +17,24 @@ import {
 
 const EMPTY_TURNS: RuntimeConversationTurn[] = []
 
-/** Read execution facts without changing the comment's business state. */
-export function useActivityExecutionStatus(
+function createActivityExecutionReader(
   message: ProjectChatMessage | undefined,
-  turnId?: string,
-  allowSingleTurn = false,
-  onTurnIdentified?: (turnId: string) => void,
-  onExecutionRead?: (turns: RuntimeConversationTurn[], turn: RuntimeConversationTurn | null) => void
+  turnId: string | undefined,
+  allowSingleTurn: boolean
 ) {
   const address = message?.runtimeAddress
-  const subscribe = useCallback(
-    (listener: () => void) => {
-      if (!address) return () => {}
-      const identify = () => {
-        const turns = getRuntimeConversationTurns(address)
-        const turn = resolveActivityExecutionTurn(message, turns, turnId, allowSingleTurn)
-        onExecutionRead?.(turns, turn ?? null)
-        if (turn?.id) onTurnIdentified?.(turn.id)
-      }
-      const release = subscribeRuntimeConversation(address, () => {
-        identify()
-        listener()
-      })
-      identify()
-      return release
-    },
-    [address, message, turnId, allowSingleTurn, onTurnIdentified, onExecutionRead]
-  )
-  const getSnapshot = useCallback(
-    () => (address ? getRuntimeConversationTurns(address) : EMPTY_TURNS),
-    [address]
-  )
-  const turns = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-  return resolveActivityExecutionTurn(message, turns, turnId, allowSingleTurn)
+  let cached:
+    | { turns: RuntimeConversationTurn[]; turn: RuntimeConversationTurn | undefined }
+    | undefined
+  return () => {
+    const turns = address ? getRuntimeConversationTurns(address) : EMPTY_TURNS
+    if (cached?.turns === turns) return cached
+    cached = {
+      turns,
+      turn: resolveActivityExecutionTurn(message, turns, turnId, allowSingleTurn),
+    }
+    return cached
+  }
 }
 
 function executionKey(message: ProjectChatMessage) {
@@ -91,7 +76,9 @@ export function useActivityExecutionDisplayStatus(
   allowSingleTurn = false,
   onTurnIdentified?: (turnId: string) => void
 ) {
-  const lifecycle = useRuntimeTaskLifecycle(message?.runtimeAddress)
+  const address = message?.runtimeAddress
+  const lifecycle = useRuntimeTaskLifecycle(address)
+  const idle = Boolean(lifecycle?.execution.known && !lifecycle.derived.isBusy)
   const reportExecutionRead = useCallback(
     (turns: RuntimeConversationTurn[], turn: RuntimeConversationTurn | null) => {
       const config = getDesktopE2ERuntimeConfig()
@@ -117,23 +104,32 @@ export function useActivityExecutionDisplayStatus(
     },
     [message, turnId, lifecycle]
   )
-  const turn = useActivityExecutionStatus(
-    message,
-    turnId,
-    allowSingleTurn,
-    onTurnIdentified,
-    reportExecutionRead
+  const readExecution = useMemo(
+    () => createActivityExecutionReader(message, turnId, allowSingleTurn),
+    [message, turnId, allowSingleTurn]
   )
-  const turns = message?.runtimeAddress
-    ? getRuntimeConversationTurns(message.runtimeAddress)
-    : EMPTY_TURNS
-  return {
-    turn,
-    status: activityExecutionDisplayStatus(
-      message,
-      turns,
-      turn,
-      Boolean(lifecycle?.execution.known && !lifecycle.derived.isBusy)
-    ),
-  }
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!address) return () => {}
+      const observe = () => {
+        const { turns, turn } = readExecution()
+        reportExecutionRead(turns, turn ?? null)
+        if (turn?.id) onTurnIdentified?.(turn.id)
+      }
+      const release = subscribeRuntimeConversation(address, () => {
+        observe()
+        listener()
+      })
+      observe()
+      return release
+    },
+    [address, onTurnIdentified, readExecution, reportExecutionRead]
+  )
+  const getSnapshot = useCallback(() => {
+    const { turns, turn } = readExecution()
+    return activityExecutionDisplayStatus(message, turns, turn, idle)
+  }, [readExecution, message, idle])
+  // The activity controls observe execution status. The expanded transcript has
+  // its own subscription for streaming content.
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }

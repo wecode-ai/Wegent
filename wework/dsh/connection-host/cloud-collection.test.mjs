@@ -34,6 +34,9 @@ test('the DSH host collects through the registered provider and commits with one
   const calls = []
   const cleanups = []
   let host
+  const initialHost = Promise.withResolvers()
+  const dependency = { marketplaceId: 'local', pluginId: 'documents' }
+  let inventoryPublications = 0
   let service
   let handler
   let stops = 0
@@ -127,12 +130,40 @@ test('the DSH host collects through the registered provider and commits with one
           accountKey: owner,
         }
       }
+      if (method === 'runtime.connections.dependencies.inventory') {
+        assert.deepEqual(params, { localOnly: true, sources: [dependency] })
+        assert.ok(
+          host.dependencyReferences.some(
+            reference =>
+              reference.marketplaceId === dependency.marketplaceId &&
+              reference.pluginId === dependency.pluginId
+          ),
+          'Inventory may only expose the already registered dependency'
+        )
+        return {
+          marketplaces: [
+            {
+              name: dependency.marketplaceId,
+              plugins: [
+                {
+                  id: dependency.pluginId,
+                  installed: true,
+                  enabled: true,
+                  localVersion: '1.0.0',
+                },
+              ],
+            },
+          ],
+        }
+      }
       assert.equal(
         method,
         'runtime.connections.host',
         'Collection must not invoke a model or task RPC'
       )
       host = params
+      if (!params.poll) inventoryPublications++
+      initialHost.resolve()
       return { success: true }
     },
   })
@@ -189,6 +220,8 @@ test('the DSH host collects through the registered provider and commits with one
   }
   try {
     await apply(ctx)
+    await initialHost.promise
+    assert.deepEqual(host.dependencyReferences, [])
     const manifest = join(root, 'package.json')
     await writeFile(
       manifest,
@@ -197,12 +230,12 @@ test('the DSH host collects through the registered provider and commits with one
         wework: {
           connections: {
             apiVersion: 1,
-            dependencies: {},
+            dependencies: { documents: { kind: 'codexPlugin', source: dependency, version: '*' } },
             providers: [
               {
                 id: 'document',
                 displayName: 'Documents',
-                uses: [],
+                uses: ['documents'],
                 resourceKinds: ['document'],
                 resourceLabels: { document: 'Document' },
                 collectionModes: ['poll'],
@@ -238,6 +271,18 @@ test('the DSH host collects through the registered provider and commits with one
         },
       },
     })
+    const beforeInventory = inventoryPublications
+    const checkProvider = async () => {
+      const response = await fetch(`http://127.0.0.1:${server.address().port}${BASE_PATH}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${host.token}` },
+        body: JSON.stringify({ method: 'check', providerId: source.providerId }),
+      })
+      assert.deepEqual(await response.json(), { ok: true, result: { status: 'ready' } })
+    }
+    await checkProvider()
+    await checkProvider()
+    assert.equal(inventoryPublications, beforeInventory + 1)
     const validate = async input => {
       const response = await fetch(`http://127.0.0.1:${server.address().port}${BASE_PATH}`, {
         method: 'POST',

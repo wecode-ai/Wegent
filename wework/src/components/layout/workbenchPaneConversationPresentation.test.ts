@@ -16,6 +16,30 @@ test('only an append within an established streaming reply is transcript-only', 
   const updated = { ...turn, items: [next] }
 
   expect(isTranscriptOnlyStreamingUpdate(previous, { ...previous, turns: [updated] })).toBe(true)
+  const authorization = {
+    id: 'reply',
+    role: 'assistant' as const,
+    status: 'streaming' as const,
+    createdAt: text.createdAt,
+    content: `${next.content}\n\nconnector_auth_required\npluginKey=github\nconnectorSlug=wework-github-cli`,
+  }
+  expect(
+    isTranscriptOnlyStreamingUpdate(previous, {
+      turns: [
+        {
+          ...updated,
+          items: [
+            {
+              ...next,
+              content: authorization.content,
+              streamTextOffset: authorization.content.length,
+            },
+          ],
+        },
+      ],
+      messages: [authorization],
+    })
+  ).toBe(false)
   for (const changed of [
     { ...updated, status: 'done' as const },
     { ...updated, items: [{ ...next, id: 'other' }] },

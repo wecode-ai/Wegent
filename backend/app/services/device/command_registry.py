@@ -1473,7 +1473,7 @@ DEFAULT_LOCAL_DEVICE_COMMANDS: dict[str, LocalDeviceCommandDefinition] = {
         command=GIT_BRANCH_DIFF_SHORTSTAT_COMMAND
     ),
     "git_status_porcelain": LocalDeviceCommandDefinition(
-        command="git status --porcelain"
+        command="git --no-optional-locks status --porcelain"
     ),
     "git_remote_url": LocalDeviceCommandDefinition(command="git remote get-url origin"),
     "git_push_remote_url": LocalDeviceCommandDefinition(

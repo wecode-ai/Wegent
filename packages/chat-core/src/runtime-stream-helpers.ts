@@ -279,7 +279,7 @@ export function debugRuntimeStreamEvent(
   address: RuntimeTaskAddress,
   payload: { taskId?: string; deviceId?: string; subtaskId?: string },
   matched: boolean,
-  details: Record<string, unknown> = {},
+  details?: () => Record<string, unknown>,
 ) {
   if (!diagnostics?.isEnabled()) return;
   console.info(`[Wework runtime] ${label}`, {
@@ -288,6 +288,6 @@ export function debugRuntimeStreamEvent(
     payloadDeviceId: payload.deviceId ?? null,
     payloadTaskId: payload.taskId ?? null,
     payloadSubtaskId: payload.subtaskId ?? null,
-    ...details,
+    ...details?.(),
   });
 }

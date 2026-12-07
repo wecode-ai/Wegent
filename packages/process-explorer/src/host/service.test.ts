@@ -135,7 +135,52 @@ describe('ProcessExplorerService', () => {
     expect(current.processes.filter(row => row.source === 'electron').map(row => row.pid)).toEqual([
       10, 30,
     ])
-    expect(metrics).toHaveBeenCalledTimes(2)
+    expect(metrics).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not include an Electron helper launched after the ancestry sample', async () => {
+    let helperStarted = false
+    const metrics = () => [
+      metric(10, 'Browser'),
+      ...(helperStarted ? [metric(44, 'Utility')] : []),
+    ]
+    const { service } = createService({
+      metrics,
+      systemTable: {
+        async read() {
+          helperStarted = true
+          return { processes: [], degraded: [] }
+        },
+      },
+    })
+
+    const snapshot = await service.snapshot({ fresh: true })
+
+    expect(snapshot.processes.map(row => row.pid)).toEqual([10])
+  })
+
+  it('drops a vanished helper and preserves an unresolved live identity', async () => {
+    let enumerated = false
+    const { service } = createService({
+      metrics: () => [
+        metric(10, 'Browser'),
+        metric(45, 'Utility'),
+        ...(enumerated ? [] : [metric(44, 'Utility')]),
+      ],
+      systemTable: {
+        async read() {
+          enumerated = true
+          return { processes: [], degraded: [] }
+        },
+      },
+    })
+
+    const snapshot = await service.snapshot({ fresh: true })
+
+    expect(snapshot.processes.map(row => [row.pid, row.parentPid])).toEqual([
+      [10, null],
+      [45, null],
+    ])
   })
 
   it('discards an external process-table read started before a fresh request', async () => {

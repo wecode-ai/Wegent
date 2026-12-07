@@ -85,6 +85,13 @@ import {
   type ActivityExecutionDetail,
   type TaskCardQueuedReply,
 } from './taskActivityTypes'
+
+const EMPTY_TASK_BINDINGS: NonNullable<TaskActivityViewProps['taskBindings']> = []
+const EMPTY_LOCAL_PROJECTS: NonNullable<TaskActivityViewProps['localProjects']> = []
+const EMPTY_PROJECT_MEMBERS: NonNullable<TaskActivityViewProps['projectMembers']> = []
+const EMPTY_ACTIVITY_MEMBERS: NonNullable<TaskActivityViewProps['members']> = []
+const EMPTY_ACTIVITY_AGENTS: NonNullable<TaskActivityViewProps['agents']> = []
+
 export function useTaskActivityController({
   commentActions,
   assignmentReceipts,
@@ -96,20 +103,20 @@ export function useTaskActivityController({
   onTaskRead,
   onTaskUpdated,
   projectChatAgentApi,
-  localProjects = [],
+  localProjects = EMPTY_LOCAL_PROJECTS,
   selfManagedExecution = false,
   rail = false,
   linear = false,
   deviceNamesById,
-  taskBindings = [],
+  taskBindings = EMPTY_TASK_BINDINGS,
   statusHistory = EMPTY_STATUS_HISTORY,
-  projectMembers = [],
+  projectMembers = EMPTY_PROJECT_MEMBERS,
   issueTimeline = false,
   onOpenTask,
   onOpenRuntimeTask,
   onRefreshExecutionArtifacts,
-  members = [],
-  agents = [],
+  members = EMPTY_ACTIVITY_MEMBERS,
+  agents = EMPTY_ACTIVITY_AGENTS,
   focusedCommentId = null,
   focusedCommentRequestKey = null,
   onStartHumanTaskFromReply,
@@ -201,9 +208,10 @@ export function useTaskActivityController({
   ])
   const [executionDetail, setExecutionDetail] = useState<ActivityExecutionDetail | null>(null)
   const notificationEntity = useNotificationEntity()
+  const { status: taskStatus, version: taskVersion } = task
   const activityInput = useMemo(
     () => ({
-      task,
+      task: { status: taskStatus, version: taskVersion },
       lifecycleTrace: { issueTimeline, linear },
       bindings: taskBindings,
       notification: notificationEntity,
@@ -215,7 +223,8 @@ export function useTaskActivityController({
       t,
     }),
     [
-      task,
+      taskStatus,
+      taskVersion,
       issueTimeline,
       linear,
       taskBindings,

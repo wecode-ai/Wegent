@@ -33,6 +33,7 @@ import {
   boundVisibleRuntimeProcessingBlocks,
   settleProcessingBlocks,
   settleRuntimeReconnectingBlocks,
+  retainSettledReconnects,
   hasAssistantChunkProgress,
   isRuntimeReconnectingBlock,
   mergeProcessingBlockUpdate,
@@ -219,6 +220,7 @@ export function mergeRuntimeConversationTurns(
   const emittedLocalIndexes = new Set<number>();
   const retainedLocalIndexes = new Set<number>();
   const canonicalLocalTurnIds = new Map<number, string | null>();
+  const snapshotTurnIds = new Set(snapshotTurns.map((turn) => turn.id));
   const snapshotUserMessageIds = new Set(
     snapshotTurns.flatMap(runtimeConversationTurnClientUserMessageIds),
   );
@@ -266,10 +268,7 @@ export function mergeRuntimeConversationTurns(
     ) {
       return;
     }
-    if (
-      turn.id === null ||
-      !snapshotTurns.some((snapshotTurn) => snapshotTurn.id === turn.id)
-    ) {
+    if (turn.id === null || !snapshotTurnIds.has(turn.id)) {
       retainedLocalIndexes.add(index);
     }
   });
@@ -385,6 +384,24 @@ function applyRuntimeBlockSnapshot(
           ? undefined
           : turn.streamingThinkingContent,
   };
+}
+
+// An update replaces block values without changing their positions. Consecutive
+// deltas for the same block can reuse its positions, including duplicates.
+const updatedBlockPositions = new WeakMap<
+  RuntimeConversationItem[],
+  { blockId: string; positions: number[] }
+>();
+
+function positionsForBlock(items: RuntimeConversationItem[], blockId: string) {
+  const cached = updatedBlockPositions.get(items);
+  if (cached?.blockId === blockId) return cached;
+  const positions: number[] = [];
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index];
+    if (item.type === "block" && item.id === blockId) positions.push(index);
+  }
+  return { blockId, positions };
 }
 
 export function reduceRuntimeConversationTurns(
@@ -528,19 +545,18 @@ export function reduceRuntimeConversationTurns(
         const snapshot =
           previous.status === "cancelled" ? undefined : action.snapshotBlock;
         const turn = snapshot ? applyRuntimeBlockSnapshot(previous, snapshot) : previous;
-        const blockIndex = turn.items.findIndex(
-          (item) => item.type === "block" && item.id === action.blockId,
-        );
+        const status = action.updates.status;
+        const isTerminal =
+          status !== undefined && isTerminalProcessingBlockStatus(status);
+        if (turn.status === "cancelled" && !isTerminal) return turn;
+        const matching = positionsForBlock(turn.items, action.blockId);
+        const blockIndex = matching.positions[0] ?? -1;
         const previousBlock = turn.items[blockIndex];
         const command =
           previousBlock?.type === "block" &&
           commandExecutionPayload(previousBlock.block);
-        const status = action.updates.status;
-        const isTerminal =
-          status !== undefined && isTerminalProcessingBlockStatus(status);
         // A command can exit after the turn has already been cancelled.
-        if (turn.status === "cancelled" && (!command || !isTerminal))
-          return turn;
+        if (turn.status === "cancelled" && !command) return turn;
         const currentItems =
           turn.status === "cancelled" ||
           (snapshot && !isRuntimeReconnectingBlock(snapshot)) ||
@@ -549,12 +565,12 @@ export function reduceRuntimeConversationTurns(
             ? turn.items
             : settleRuntimeReconnectingBlocks(turn.items);
         const items = blockIndex < 0 ? currentItems : currentItems.slice();
-        // Settlement preserves positions. Start at the block already found for
-        // the state transition, including any duplicate IDs in loaded history.
-        for (let index = blockIndex; index >= 0 && index < items.length; index++) {
+        // Settlement can replace reconnect blocks, but preserves positions and IDs.
+        let changedReconnect = false;
+        for (const index of matching.positions) {
           const item = items[index];
-          if (item.type !== "block" || item.id !== action.blockId) continue;
-          items[index] = mergeRuntimeConversationItem(
+          if (item.type !== "block") continue;
+          const updated = mergeRuntimeConversationItem(
             item,
             {
               ...item,
@@ -562,7 +578,11 @@ export function reduceRuntimeConversationTurns(
             },
             false,
           );
+          items[index] = updated;
+          changedReconnect ||= isRuntimeReconnectingBlock(updated.block);
         }
+        if (!changedReconnect) retainSettledReconnects(currentItems, items);
+        updatedBlockPositions.set(items, matching);
         const next: RuntimeConversationTurn = {
           ...turn,
           items,

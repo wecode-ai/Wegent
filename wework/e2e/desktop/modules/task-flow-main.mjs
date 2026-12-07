@@ -21,7 +21,10 @@ import {
   flushProcessOutput,
 } from '../process-output.mjs'
 import { processIsAlive } from '../process-lifecycle.mjs'
-import { launchWindowsOwnedApplication } from '../windows-owned-process.mjs'
+import {
+  waitForOwnedWindowsApplicationReady,
+  launchWindowsOwnedApplication,
+} from '../windows-owned-process.mjs'
 import { simulatedDeviceApplicationId } from './simulated-device-identity.mjs'
 import { UPGRADE_DIAGNOSTIC_CHECKPOINTS } from '../upgrade-suite.mjs'
 import { waitForColdPackageStartup } from './cold-package-startup.mjs'
@@ -1784,7 +1787,11 @@ async function main() {
       )
       const readyCountBeforeRestart = control.readyCount
       const forceSnapshot = options?.forceStop
-        ? JSON.parse(await control.command('getOwnedProcessSnapshot', 'body'))
+        ? JSON.parse(
+            await control.command('getOwnedProcessSnapshot', 'body', {
+              value: JSON.stringify({ fresh: true }),
+            })
+          )
         : null
       if (forceSnapshot) {
         await writeFile(
@@ -1860,19 +1867,26 @@ async function main() {
     desktopScenario?.setRestartDesktopApp?.(restartDesktopApp)
 
     const readiness = control.awaitReady()
+    const startupTimeoutMs =
+      ownedApplicationStartupDeadline === null
+        ? DESKTOP_READY_TIMEOUT_MS
+        : Math.max(0, ownedApplicationStartupDeadline - Date.now())
+    const startupTimeoutMessage =
+      'Timed out waiting for the real Electron application to connect to the Desktop E2E controller'
     // Release-pair diagnostics retain their previously certified startup deadline.
     const ready =
       usesReleasePackageRuntimeAssets && !usesDefaultUserData
         ? await waitForColdPackageStartup(readiness, appLogPath, {
             phaseTimeoutMs: DESKTOP_READY_TIMEOUT_MS,
           })
-        : await withTimeout(
-            readiness,
-            ownedApplicationStartupDeadline === null
-              ? DESKTOP_READY_TIMEOUT_MS
-              : Math.max(0, ownedApplicationStartupDeadline - Date.now()),
-            'Timed out waiting for the real Electron application to connect to the Desktop E2E controller'
-          )
+        : app.launcher
+          ? await waitForOwnedWindowsApplicationReady(
+              app,
+              readiness,
+              startupTimeoutMs,
+              startupTimeoutMessage
+            )
+          : await withTimeout(readiness, startupTimeoutMs, startupTimeoutMessage)
     assert.match(
       String(ready.location ?? ''),
       /^https?:/,

@@ -130,6 +130,7 @@ export interface MessageListProps {
 }
 
 const EMPTY_TURNS: RuntimeConversationTurn[] = []
+const EMPTY_MEASUREMENT_SIGNATURES = new Map<string, string>()
 const EMPTY_DEVICES: NonNullable<MessageListProps['devices']> = []
 const VIRTUAL_MESSAGE_OVERSCAN = 2
 const FULLY_RENDERED_MESSAGE_COUNT = VIRTUAL_MESSAGE_OVERSCAN * 2 + 1
@@ -326,11 +327,11 @@ export const MessageList = memo(function MessageList({
     virtualMessages && conversationKey != null ? String(conversationKey) : null
   const measurementSignatures = useMemo(
     () =>
-      new Map(
-        virtualMessages
-          ? visibleMessages.map(message => [message.id, getMessageLayoutSignature(message)])
-          : []
-      ),
+      virtualMessages
+        ? new Map(
+            visibleMessages.map(message => [message.id, getMessageLayoutSignature(message)])
+          )
+        : EMPTY_MEASUREMENT_SIGNATURES,
     [visibleMessages, virtualMessages]
   )
   const measurementLayout = useMemo(
@@ -353,29 +354,35 @@ export const MessageList = memo(function MessageList({
     : 'mx-auto flex w-full min-w-0 max-w-3xl shrink-0 flex-col gap-4 px-6 pb-2 pt-8'
   const forcedVirtualMessageIndex = useMemo(
     () =>
-      forceVirtualMessageId === null
+      !virtualMessages || forceVirtualMessageId === null
         ? -1
         : visibleMessages.findIndex(message => message.id === forceVirtualMessageId),
-    [forceVirtualMessageId, visibleMessages]
+    [forceVirtualMessageId, virtualMessages, visibleMessages]
   )
   const streamingVirtualMessageIndex = useMemo(
-    () => findLastIndex(visibleMessages, message => message.status === 'streaming'),
-    [visibleMessages]
+    () =>
+      virtualMessages
+        ? findLastIndex(visibleMessages, message => message.status === 'streaming')
+        : -1,
+    [virtualMessages, visibleMessages]
   )
   const sizingKey = (message: WorkbenchMessage) =>
     message.status === 'streaming' ? undefined : measurementLayout.messages.get(message.id)
   const readRows = () =>
-    visibleMessages.map(message => ({
-      id: message.id,
-      size: sizingKey(message),
-    }))
+    virtualMessages
+      ? visibleMessages.map(message => ({
+          id: message.id,
+          size: sizingKey(message),
+        }))
+      : []
   const [previousRows, setRows] = useState(readRows)
   const rowsChanged =
-    previousRows.length !== visibleMessages.length ||
-    visibleMessages.some(
-      (message, index) =>
-        message.id !== previousRows[index].id || sizingKey(message) !== previousRows[index].size
-    )
+    previousRows.length !== (virtualMessages ? visibleMessages.length : 0) ||
+    (virtualMessages &&
+      visibleMessages.some(
+        (message, index) =>
+          message.id !== previousRows[index].id || sizingKey(message) !== previousRows[index].size
+      ))
   const geometryRows = rowsChanged ? readRows() : previousRows
   if (rowsChanged) setRows(geometryRows)
   // TanStack rebuilds its geometry when the key reader changes. Streamed text

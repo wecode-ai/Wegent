@@ -31,7 +31,10 @@ import {
 import { mergeRuntimeWorkLists as mergeRuntimeWorkPair } from '@/features/workbench/runtimeWorkMerge'
 import { createBackendWorkbenchServices } from '@/api/backend/backendServices'
 import { runtimeExecutionSnapshot } from '@wegent/chat-core/runtime-execution-snapshot'
-import { logRuntimeExecutionProjection } from './runtimeExecutionProjectionDiagnostics'
+import {
+  logRuntimeExecutionProjection,
+  runtimeExecutionProjectionDiagnosticsEnabled,
+} from './runtimeExecutionProjectionDiagnostics'
 import { ApiError, createHttpClient } from '@/api/http'
 import { createPluginApi } from '@/api/plugins'
 import {
@@ -489,6 +492,12 @@ export function createHybridWorkbenchServices(
   const localRuntimeProjectKeys = new Set<string>()
   let rememberedCloudDevices: DeviceInfo[] = []
   let rememberedAppDeviceRegistrations: DeviceInfo[] = []
+  let appRegistrationRoutes: {
+    localDevices: DeviceInfo[]
+    registrations: DeviceInfo[]
+    current: DeviceInfo[]
+    ids: Set<string>
+  } | null = null
   let rememberedCloudDevicesRevision = 0
   let nextCloudDevicesRevision = 1
   let unscopedLocalDevicesRequest: Promise<DeviceInfo[]> | null = null
@@ -605,16 +614,31 @@ export function createHybridWorkbenchServices(
   }
   const deviceMatchesId = (device: RuntimeDeviceInfo, deviceId: string) =>
     getWorkbenchDeviceIds(device).includes(deviceId)
-  const currentAppDeviceRegistrations = () =>
-    rememberedAppDeviceRegistrations.filter(device =>
+  const currentAppRegistrationRoutes = () => {
+    if (
+      appRegistrationRoutes?.localDevices === rememberedLocalDevices &&
+      appRegistrationRoutes.registrations === rememberedAppDeviceRegistrations
+    ) {
+      return appRegistrationRoutes
+    }
+    const current = rememberedAppDeviceRegistrations.filter(device =>
       rememberedLocalDevices.some(local => workbenchDevicesShareRuntimeIdentity(local, device))
     )
+    appRegistrationRoutes = {
+      localDevices: rememberedLocalDevices,
+      registrations: rememberedAppDeviceRegistrations,
+      current,
+      ids: new Set(current.flatMap(getWorkbenchDeviceIds)),
+    }
+    return appRegistrationRoutes
+  }
+  const currentAppDeviceRegistrations = () => currentAppRegistrationRoutes().current
   const isLocalDeviceId = (deviceId?: string | null) =>
     Boolean(
       deviceId &&
       (deviceId === 'local-device' ||
         localDeviceIds.has(deviceId) ||
-        currentAppDeviceRegistrations().some(device => deviceMatchesId(device, deviceId)))
+        currentAppRegistrationRoutes().ids.has(deviceId))
     )
   const isKnownCloudDeviceId = (deviceId?: string | null) =>
     Boolean(deviceId && rememberedCloudDevices.some(device => deviceMatchesId(device, deviceId)))
@@ -1237,19 +1261,22 @@ export function createHybridWorkbenchServices(
         const response = await (options
           ? api.getRuntimeTranscript(data, options)
           : api.getRuntimeTranscript(data))
-        const snapshot = runtimeExecutionSnapshot(data, response)
-        logRuntimeExecutionProjection('read', data, response, snapshot)
-        if (
-          snapshot &&
+        const client = cloudServices.projectChatClient
+        const reconcile =
           response.origin?.projectStore !== 'local' &&
           (data.runtimeHandle?.origin as { projectStore?: string } | undefined)?.projectStore !==
-            'local' &&
-          cloudServices.projectChatClient?.reconcileExecutionSnapshot
-        ) {
+            'local'
+            ? client?.reconcileExecutionSnapshot
+            : undefined
+        if (!reconcile && !runtimeExecutionProjectionDiagnosticsEnabled()) return response
+
+        const snapshot = runtimeExecutionSnapshot(data, response)
+        logRuntimeExecutionProjection('read', data, response, snapshot)
+        if (snapshot && reconcile) {
           // Cloud write-back must not prevent an offline local history read.
           // A failed report is retried on the next read, never cached as saved.
-          void cloudServices.projectChatClient
-            .reconcileExecutionSnapshot(snapshot)
+          void reconcile
+            .call(client, snapshot)
             .then(messages => {
               logRuntimeExecutionProjection('acknowledged', data, response, snapshot, messages)
             })

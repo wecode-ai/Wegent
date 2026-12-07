@@ -34,12 +34,12 @@ import { getRuntimeConversationQueueController } from '@/features/workbench/runt
 import {
   EMPTY_PANE_GUIDANCE_MESSAGES,
   resolveRuntimeTranscriptPageSize,
-  runtimeTaskLoadTargetFromAddress,
   isPendingGoalVisibleForRuntimeTarget,
   isUnboundPendingGoalState,
 } from './workbenchPaneSessionHelpers'
 
 import type { PaneSessionState } from './workbenchPaneSessionState'
+import type { RuntimeTaskLoadTarget } from './workbenchPaneSessionTypes'
 import type { RuntimeTranscriptLoader } from '@/types/workbench'
 import {
   EMPTY_RUNTIME_CONVERSATION_SNAPSHOT,
@@ -66,6 +66,7 @@ export interface PaneTranscriptReader {
 export function createPaneSessionFrame(
   external: PaneSessionExternal,
   state: PaneSessionState,
+  currentRuntimeTaskLoadTarget: RuntimeTaskLoadTarget | null,
   reader: PaneTranscriptReader,
   readConversation: typeof getRuntimeConversationSnapshot
 ) {
@@ -157,8 +158,6 @@ export function createPaneSessionFrame(
   const pendingGoalState = state.pendingGoalState
   const goalDraftActive = projectChat.goalDraftActiveByScope?.[inputScopeKey] ?? false
   const setGoalDraftActiveForScope = projectChat.setGoalDraftActiveForScope
-  const currentRuntimeTaskLoadTarget = (() =>
-    currentRuntimeTask ? runtimeTaskLoadTargetFromAddress(currentRuntimeTask) : null)()
   const retainedRuntimeTaskLoadTarget = state.retainedRuntimeTaskLoadTarget
   const candidateRuntimeTaskLoadTarget =
     currentRuntimeTaskLoadTarget ?? retainedRuntimeTaskLoadTarget

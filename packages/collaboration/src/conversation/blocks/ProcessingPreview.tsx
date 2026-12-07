@@ -18,7 +18,7 @@ import {
   type ProcessingSummaryTiming,
 } from './useProcessingSummaryDuration'
 
-export function ProcessingSummaryHeader({
+export const ProcessingSummaryHeader = memo(function ProcessingSummaryHeader({
   canToggle,
   timing,
   expanded,
@@ -97,7 +97,7 @@ export function ProcessingSummaryHeader({
       ) : null}
     </div>
   )
-}
+})
 
 function ToolActivityStats({
   stats,
@@ -141,7 +141,7 @@ function ToolActivityStats({
   )
 }
 
-export function LiveProcessingPreview({
+export const LiveProcessingPreview = memo(function LiveProcessingPreview({
   rows,
   showThinking,
   thinkingContent,
@@ -267,7 +267,7 @@ export function LiveProcessingPreview({
       </div>
     </div>
   )
-}
+})
 
 const LiveProcessingPreviewRow = memo(function LiveProcessingPreviewRow({
   block,

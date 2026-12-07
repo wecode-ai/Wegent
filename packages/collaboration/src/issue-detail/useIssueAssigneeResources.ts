@@ -11,6 +11,8 @@ import {
 import type { CollaborationOwnedAgent, CollaborationProject } from '../types'
 import type { SharedIssueDetailPort } from './createSharedIssueDetailPort'
 
+const EMPTY_ASSIGNEE_RESOURCES: CollaborationOwnedAgent[] = []
+
 export function useIssueAssigneeResources(
   port: SharedIssueDetailPort,
   project: CollaborationProject | undefined,
@@ -50,5 +52,5 @@ export function useIssueAssigneeResources(
     resource.getSnapshot,
     getIdleResourceSnapshot
   )
-  return query.data ?? []
+  return query.data ?? EMPTY_ASSIGNEE_RESOURCES
 }

@@ -2,15 +2,38 @@ import { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifec
 import { EMPTY_CLOUD_WORK_STATUS } from '@/features/workbench/workbenchCloudStatus'
 import { createWorkbenchDebugPublisher } from '@/features/workbench/workbenchDebugPublisher'
 import { initialWorkbenchState } from '@/features/workbench/workbenchReducer'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
+  clearWorkbenchDebugLogs,
   getWorkbenchDebugSnapshot,
+  installDebugPanelLogCapture,
   summarizeMessages,
   updateWorkbenchDebugSnapshot,
 } from './debugPanel'
 import type { WorkbenchMessage } from '@/types/workbench'
 
 describe('device debug snapshot security', () => {
+  it('keeps the most recent logs in order across rollover and clear', () => {
+    const consoleDebug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    try {
+      clearWorkbenchDebugLogs()
+      installDebugPanelLogCapture()
+      const { logLimit } = getWorkbenchDebugSnapshot()
+      for (let index = 0; index < logLimit + 2; index++) console.debug(index)
+      const { logs } = getWorkbenchDebugSnapshot()
+      expect(logs.map(entry => entry.args[0])).toEqual(
+        Array.from({ length: logLimit }, (_, index) => String(index + 2))
+      )
+
+      clearWorkbenchDebugLogs()
+      console.debug('after clear')
+      expect(getWorkbenchDebugSnapshot().logs.map(entry => entry.args)).toEqual([['after clear']])
+    } finally {
+      clearWorkbenchDebugLogs()
+      consoleDebug.mockRestore()
+    }
+  })
+
   it('distinguishes image payload loss without recording file references or generated content', () => {
     const message = {
       id: 'image-message',
