@@ -1,7 +1,7 @@
 import { usePanelResizeDrag } from '@/components/layout/usePanelResizeDrag'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
-import { createAsyncResource } from '@wegent/chat-core/async-resource'
+import { createAsyncResource, type AsyncResourceSnapshot } from '@wegent/chat-core/async-resource'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { useDocumentEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -459,22 +459,32 @@ let nextSnapshotSequence = 0
 
 function createProcessSnapshotSource(client: ProcessExplorerClient, refreshIntervalMs: number) {
   let completeOnResume = false
+  let resumePreview: AsyncResourceSnapshot<SnapshotRead> | undefined
+  const listeners = new Set<() => void>()
   const resource = createAsyncResource<SnapshotRead>(
     'process-explorer-snapshot',
-    async (signal, publishPreview) => {
+    async signal => {
       const sequence = ++nextSnapshotSequence
       const startedAt = Date.now()
       traceSnapshotLoad('requested', sequence, startedAt)
       try {
         const complete = completeOnResume
         if (complete) {
+          const loading = resource.getSnapshot()
           void client.snapshot({ waitForSystemProcesses: false }).then(
-            preview =>
-              publishPreview({
-                snapshot: { ...preview, collectingSystemProcesses: true },
-                sequence,
-                startedAt,
-              }),
+            preview => {
+              if (signal.aborted || resource.getSnapshot() !== loading) return
+              resumePreview = {
+                ...loading,
+                error: undefined,
+                data: {
+                  snapshot: { ...preview, collectingSystemProcesses: true },
+                  sequence,
+                  startedAt,
+                },
+              }
+              listeners.forEach(listener => listener())
+            },
             () => {
               // The complete request owns error reporting.
             }
@@ -519,7 +529,20 @@ function createProcessSnapshotSource(client: ProcessExplorerClient, refreshInter
     }
   )
   return {
-    ...resource,
+    getSnapshot: () => resumePreview ?? resource.getSnapshot(),
+    reload: resource.reload,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      const unsubscribe = resource.subscribe(() => {
+        resumePreview = undefined
+        listener()
+      })
+      return () => {
+        unsubscribe()
+        listeners.delete(listener)
+        if (!listeners.size) resumePreview = undefined
+      }
+    },
     resume() {
       completeOnResume = true
       return resource.reload()

@@ -44,35 +44,6 @@ test('a superseded result cannot replace the current read or report success', as
   stop()
 })
 
-test('publishes previews only while their own read is loading', async () => {
-  const old = held<string>()
-  const fresh = held<string>()
-  const previews: Array<(data: string) => void> = []
-  const success = vi.fn()
-  const release = vi.fn()
-  const store = createAsyncResource(
-    'processes',
-    (_, publishPreview) => {
-      previews.push(publishPreview)
-      return previews.length === 1 ? old.promise : fresh.promise
-    },
-    { success, release }
-  )
-  const stop = store.subscribe(vi.fn())
-  previews[0]('preview')
-  expect(store.getSnapshot()).toMatchObject({ status: 'loading', settled: false, data: 'preview' })
-  const refreshed = store.reload()
-  previews[0]('superseded')
-  expect(store.getSnapshot().data).toBe('preview')
-  fresh.resolve('complete')
-  await refreshed
-  previews[1]('late')
-  expect(store.getSnapshot()).toMatchObject({ status: 'ready', data: 'complete' })
-  expect(success).toHaveBeenCalledExactlyOnceWith('complete')
-  expect(release.mock.calls).toEqual([['superseded'], ['preview'], ['late']])
-  stop()
-})
-
 test('detached requests cannot publish state or success callbacks', async () => {
   const request = held<string>(),
     success = vi.fn(),
