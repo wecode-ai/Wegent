@@ -346,7 +346,7 @@ export function DesktopWorkbenchLayoutView({
             }}
           />
         )}
-        <div style={{ display: settingsOpen ? 'none' : 'contents' }} aria-hidden={settingsOpen}>
+        <div style={{ display: settingsOpen ? 'none' : 'contents' }} inert={settingsOpen}>
           {standInRetention.visited && (
             <div
               ref={standInSurface}
