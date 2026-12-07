@@ -250,15 +250,14 @@ async fn serve_runtime_plan(
             .await
             .map_err(AppError::Server),
         (Some(http_server), Some(local_sidecar)) => {
-            // Restored turns need the actual loopback port before they configure the model router.
+            // Restored turns can configure the model router as soon as the sidecar starts.
             let listener = server::bind(http_server.server_config())
                 .await
                 .map_err(AppError::Server)?;
+            let local_sidecar_future = serve_local_sidecar(config, local_sidecar, desktop_recovery);
             tokio::select! {
                 result = server::serve_bound(listener) => result.map_err(AppError::Server),
-                result = serve_local_sidecar(config, local_sidecar, desktop_recovery) => {
-                    result.map_err(AppError::Server)
-                }
+                result = local_sidecar_future => result.map_err(AppError::Server),
             }
         }
         (None, None) => Err(AppError::Server(

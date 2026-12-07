@@ -44,6 +44,7 @@ export interface CloudBackgroundRefreshOptions {
   projects: ProjectWithTasks[]
   trigger?: 'bootstrap' | 'manual-refresh' | 'device-event'
   refreshDevices?: boolean
+  localWorkReady?: Promise<void>
   isCancelled?: () => boolean
 }
 

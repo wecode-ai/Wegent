@@ -117,6 +117,7 @@ export type WorkbenchAction =
     }
   | {
       type: 'devices_refreshed'
+      authoritative?: boolean
       devices: DeviceInfo[]
       user?: User
       standaloneDeviceId?: string | null
@@ -364,7 +365,9 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
       return reuseSnapshot(state, refreshedState)
     }
     case 'devices_refreshed': {
-      const devices = keepDevicesOnTransientEmpty(state.devices, action.devices)
+      const devices = action.authoritative
+        ? reuseSnapshot(state.devices, action.devices)
+        : keepDevicesOnTransientEmpty(state.devices, action.devices)
       return reuseSnapshot(state, {
         ...state,
         user: userForNavigationRefresh(state.user, action.user),
