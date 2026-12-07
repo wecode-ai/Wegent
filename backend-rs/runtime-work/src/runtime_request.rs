@@ -81,6 +81,136 @@ pub struct RuntimeRequestIdentity<'a> {
     pub personal_device_read: bool,
 }
 
+pub async fn handle_device_role_request(
+    app: &RuntimeRequestServices<'_>,
+    identity: RuntimeRequestIdentity<'_>,
+    sender: [&str; 2],
+    socket_id: &str,
+    data: Value,
+) -> Result<Value, ClientError> {
+    let deny = || {
+        ipc_error(
+            &request_id_from(&data),
+            "permission_denied",
+            "The registered device is not a participant in this assistant task route",
+            None,
+            None,
+        )
+    };
+    if !device_role_request_matches(identity.user_id, sender, &data) {
+        return Ok(deny());
+    }
+    let online = crate::device_online_state::read_online_state::<Value>(
+        app.transport.redis,
+        identity.user_id,
+        sender[0],
+    )
+    .await
+    .map_err(|_| internal_error())?;
+    if online
+        .as_ref()
+        .and_then(|device| device["socket_id"].as_str())
+        != Some(socket_id)
+    {
+        return Ok(deny());
+    }
+    handle(app, identity, &Ownership::default(), data).await
+}
+
+fn device_role_request_matches(user: i64, sender: [&str; 2], data: &Value) -> bool {
+    let params = &data["params"];
+    let intent = &params["intent"];
+    // The envelope scopes both task kinds. Primary task IDs also bind the
+    // owner in their intent, while specialist intents may rely on the envelope.
+    let intent_owner_matches = match intent.get("userId") {
+        Some(owner) => owner.as_i64() == Some(user),
+        None => intent["roleId"]
+            .as_str()
+            .is_some_and(|role| !role.is_empty() && role != "@primary"),
+    };
+    let target = intent["targetDevice"].as_str().filter(|id| !id.is_empty());
+    let source = intent["sourceRoute"].as_str().filter(|id| !id.is_empty());
+    let (from, to) = match data["method"].as_str() {
+        Some("runtime.stand_in.role_task.verify") => (target, source),
+        Some(
+            "runtime.stand_in.role_task.start"
+            | "runtime.stand_in.role_task.status"
+            | "runtime.stand_in.role_task.accept_cancel",
+        ) => (source, target),
+        _ => return false,
+    };
+    user > 0
+        && params["userId"].as_i64() == Some(user)
+        && intent_owner_matches
+        && from.is_some_and(|from| sender.contains(&from))
+        && to.is_some_and(|to| !sender.contains(&to) && data["device_id"] == to)
+}
+
+#[cfg(test)]
+#[test]
+fn device_role_requests_are_bound_to_the_account_and_route_direction() {
+    let mut request = json!({
+        "method":"runtime.stand_in.role_task.start", "device_id":"cloud",
+        "params":{"userId":7,"intent":{"roleId":"@primary","userId":7,"sourceRoute":"remote","targetDevice":"cloud"}}
+    });
+    assert!(device_role_request_matches(
+        7,
+        ["remote-live", "remote"],
+        &request
+    ));
+    assert!(!device_role_request_matches(
+        8,
+        ["remote-live", "remote"],
+        &request
+    ));
+    assert!(!device_role_request_matches(
+        7,
+        ["other", "other"],
+        &request
+    ));
+    assert!(!device_role_request_matches(
+        7,
+        ["cloud-live", "cloud"],
+        &request
+    ));
+    let intent = &mut request["params"]["intent"];
+    intent.as_object_mut().unwrap().remove("userId");
+    assert!(!device_role_request_matches(
+        7,
+        ["remote-live", "remote"],
+        &request
+    ));
+    request["params"]["intent"]["roleId"] = json!("specialist");
+    assert!(device_role_request_matches(
+        7,
+        ["remote-live", "remote"],
+        &request
+    ));
+    request["params"]["intent"]["userId"] = json!(8);
+    assert!(!device_role_request_matches(
+        7,
+        ["remote-live", "remote"],
+        &request
+    ));
+    request["params"]["intent"]
+        .as_object_mut()
+        .unwrap()
+        .remove("userId");
+    request["method"] = json!("runtime.stand_in.role_task.verify");
+    request["device_id"] = json!("remote");
+    assert!(device_role_request_matches(
+        7,
+        ["cloud-live", "cloud"],
+        &request
+    ));
+    request["method"] = json!("runtime.tasks.send");
+    assert!(!device_role_request_matches(
+        7,
+        ["cloud-live", "cloud"],
+        &request
+    ));
+}
+
 /// One failed command relay.
 enum CommandFailure {
     /// A source `RuntimeRpcError` raised by the route/policy step.

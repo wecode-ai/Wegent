@@ -975,8 +975,9 @@ async fn review_actual_replies(provider_id: &'static str, kind: &'static str, de
             handler
                 .automation_store
                 .pending_memory_evaluation_ids(7)
-                .unwrap(),
-            [run.id.clone()]
+                .unwrap()
+                .as_slice(),
+            std::slice::from_ref(&run.id)
         );
         assert!(report().await.unwrap()["lastBackgroundVerifiedAt"].is_null());
         let contexts = handler.arrangement_contexts(&store).unwrap();

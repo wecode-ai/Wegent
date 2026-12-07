@@ -299,6 +299,8 @@ pub(crate) fn stand_in_mcp_client_config(
         .and_then(Value::as_str)
         .map(str::to_owned);
     let origin = &request.extra["origin"];
+    context.stand_in_model_catalog = super::stand_in_tasks::supports_model_catalog(origin)
+        && context.stand_in_caller_command.is_some();
     let source_policy = request
         .extra
         .get("standInDelegation")
@@ -411,6 +413,14 @@ fn profile_settings_schema() -> Value {
 }
 
 pub(super) fn tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
+    let mut tools = scoped_tools(context);
+    if context.stand_in_model_catalog {
+        tools.push(super::stand_in_tasks::model_catalog_tool());
+    }
+    tools
+}
+
+fn scoped_tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
     if context
         .stand_in
         .as_ref()
@@ -599,13 +609,14 @@ pub(super) async fn call(
     };
     if tools(context).iter().any(|tool| tool["name"] == name)
         && (name != "list_memory_forgetting_rules" || identity.memory_review)
-        && super::stand_in_tasks::tools()
-            .into_iter()
-            .chain(super::stand_in_tasks::schedule_tools())
-            .chain(super::stand_in_tasks::memory_review_tools())
-            .chain(super::stand_in_tasks::role_delegation_tools())
-            .chain(super::stand_in_tasks::issue_follow_tools())
-            .any(|tool| tool["name"] == name)
+        && (name == "list_models"
+            || super::stand_in_tasks::tools()
+                .into_iter()
+                .chain(super::stand_in_tasks::schedule_tools())
+                .chain(super::stand_in_tasks::memory_review_tools())
+                .chain(super::stand_in_tasks::role_delegation_tools())
+                .chain(super::stand_in_tasks::issue_follow_tools())
+                .any(|tool| tool["name"] == name))
     {
         return match super::stand_in_tasks::call_with_command(
             identity.clone(),

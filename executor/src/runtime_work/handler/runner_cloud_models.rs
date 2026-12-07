@@ -31,11 +31,12 @@ pub(super) fn restore_stand_in_gateway_credential(
     let Some(owner) = connection.authenticated_user_id.filter(|id| *id > 0) else {
         return;
     };
+    let issue_origin =
+        crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin);
     let supported_origin = matches!(
         origin["type"].as_str(),
         Some("stand_in_identity" | "stand_in_task")
-    )
-        || crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin);
+    ) || issue_origin;
     if !supported_origin
         || origin["userId"] != owner
         || request.extra.get("user_id") != Some(&json!(owner))
@@ -47,8 +48,24 @@ pub(super) fn restore_stand_in_gateway_credential(
     else {
         return;
     };
-    if config["base_url"] != gateway {
-        return;
+    let rebind_gateway = config["base_url"] != gateway;
+    if rebind_gateway {
+        use super::turns::ControlAccountScope;
+        let origin_scope = origin["backendUrl"]
+            .as_str()
+            .and_then(|backend| ControlAccountScope::new(owner, backend));
+        if !issue_origin
+            || !super::stand_in_task_results::is_stand_in_result_command(
+                request
+                    .extra
+                    .get("runtime_command_id")
+                    .unwrap_or(&Value::Null),
+            )
+            || origin_scope.is_none()
+            || origin_scope != ControlAccountScope::from_connection(connection)
+        {
+            return;
+        }
     }
     let Some(selection) = request
         .extra
@@ -78,8 +95,16 @@ pub(super) fn restore_stand_in_gateway_credential(
         return;
     }
     let claude = config.pointer("/runtime_config/codex").is_none();
-    request.model_config["default_headers"] =
-        cloud_gateway_headers(model_type, namespace, resource_owner.to_string(), claude);
+    let headers = cloud_gateway_headers(model_type, namespace, resource_owner.to_string(), claude);
+    if rebind_gateway {
+        // A saved result profile can carry the backend compiler's gateway address.
+        // Rebind it to the task's verified backend before installing its bearer.
+        crate::agents::bind_backend_model_gateway(request, &connection.backend_url);
+        if request.model_config["base_url"] != gateway {
+            return;
+        }
+    }
+    request.model_config["default_headers"] = headers;
     request.model_config["api_key"] = json!(connection.auth_token);
 }
 
@@ -590,6 +615,33 @@ mod tests {
         );
         restore_stand_in_gateway_credential(&mut issue_request, &connection);
         assert_eq!(issue_request.model_config["api_key"], "active-session");
+
+        let mut result = issue_request;
+        result
+            .model_config
+            .as_object_mut()
+            .unwrap()
+            .remove("api_key");
+        result.model_config["base_url"] = json!(format!("http://compiler.internal{GATEWAY_PATH}"));
+        result.extra.get_mut("origin").unwrap()["backendUrl"] = json!(connection.backend_url);
+        result.extra.insert(
+            "runtime_command_id".into(),
+            json!("stand-in-role-result:receipt"),
+        );
+        let mut foreign = result.clone();
+        foreign.extra.get_mut("origin").unwrap()["backendUrl"] = json!("https://other.example");
+        restore_stand_in_gateway_credential(&mut foreign, &connection);
+        assert!(foreign.model_config["api_key"].is_null());
+        let mut direct = result.clone();
+        direct.model_config["base_url"] = json!("https://direct-provider.example/v1");
+        restore_stand_in_gateway_credential(&mut direct, &connection);
+        assert!(direct.model_config["api_key"].is_null());
+        restore_stand_in_gateway_credential(&mut result, &connection);
+        assert_eq!(result.model_config["api_key"], "active-session");
+        assert_eq!(
+            result.model_config["base_url"],
+            format!("https://connected.example{GATEWAY_PATH}")
+        );
 
         restore_stand_in_gateway_credential(&mut request, &connection);
         assert_eq!(request.model_config["api_key"], "active-session");

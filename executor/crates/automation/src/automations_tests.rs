@@ -252,8 +252,11 @@ fn memory_evaluation_survives_settlement_restart_and_run_pruning() {
         .unwrap()
         .is_none());
     assert_eq!(
-        reopened.pending_memory_evaluation_ids(7).unwrap(),
-        [run.id.clone()]
+        reopened
+            .pending_memory_evaluation_ids(7)
+            .unwrap()
+            .as_slice(),
+        std::slice::from_ref(&run.id)
     );
     let pending = reopened
         .pending_memory_evaluation(7, &run.id)

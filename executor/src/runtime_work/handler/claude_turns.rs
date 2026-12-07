@@ -360,14 +360,18 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn prepare_claude_shell(
         &self,
-        local_task_id: String,
-        mut request: ExecutionRequest,
+        turn: SpawnTurnRequest,
         restore_startup: Option<Arc<RestoreStartupGate>>,
         requires_task_link: bool,
         permission_revision: Option<uuid::Uuid>,
         delivered_policy: Option<Value>,
-        edit: Option<ClaudeEditIntent>,
     ) -> Option<PreparedShell<'_>> {
+        let SpawnTurnRequest {
+            local_task_id,
+            mut request,
+            claude_edit: edit,
+            ..
+        } = turn;
         let owner = ReservationOwner::from_request(&request);
         let protected = request.stand_in_task_permissions.is_some();
         let delivered_policy = apply_claude_stand_in_policy_update(&mut request)

@@ -33,9 +33,28 @@ pub(super) fn reconcile_interrupted_runs(
     }
 }
 
+pub(super) fn automation_for_client(mut automation: Automation) -> Automation {
+    remove_schedule_account_scope(&mut automation);
+    automation
+}
+
+fn remove_schedule_account_scope(automation: &mut Automation) {
+    if let Some(owner) = automation
+        .task_request
+        .get_mut("standInOwner")
+        .and_then(Value::as_object_mut)
+    {
+        owner.remove("accountScope");
+    }
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) async fn list_automations(&self) -> Result<Value, AppIpcError> {
-        Ok(json!({"items": self.automation_store.list()}))
+        let mut items = self.automation_store.list();
+        for automation in &mut items {
+            remove_schedule_account_scope(automation);
+        }
+        Ok(json!({"items": items}))
     }
 
     pub(super) async fn get_automation(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -44,7 +63,7 @@ impl RuntimeWorkRpcHandler {
             .automation_store
             .get(&automation_id)
             .ok_or_else(|| AppIpcError::new("not_found", "automation not found"))?;
-        Ok(json!({"automation": automation}))
+        Ok(json!({"automation": automation_for_client(automation)}))
     }
 
     pub(super) async fn create_automation(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -77,7 +96,7 @@ impl RuntimeWorkRpcHandler {
             .create(automation)
             .map_err(automation_store_error)?;
         self.emit_automations_changed(&automation.id, "created");
-        Ok(json!({"automation": automation}))
+        Ok(json!({"automation": automation_for_client(automation)}))
     }
 
     pub(super) async fn verified_schedule_account(
@@ -144,7 +163,7 @@ impl RuntimeWorkRpcHandler {
             .update(automation)
             .map_err(automation_store_error)?;
         self.emit_automations_changed(&automation.id, "updated");
-        Ok(json!({"automation": automation}))
+        Ok(json!({"automation": automation_for_client(automation)}))
     }
 
     pub(super) async fn delete_automation(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -178,7 +197,7 @@ impl RuntimeWorkRpcHandler {
             .toggle(&automation_id, enabled)
             .map_err(automation_store_error)?;
         self.emit_automations_changed(&automation.id, "updated");
-        Ok(json!({"automation": automation}))
+        Ok(json!({"automation": automation_for_client(automation)}))
     }
 
     pub(super) async fn run_automation_now(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -543,6 +562,24 @@ mod tests {
             "taskRequest":{"standInOwner":{"userId":7,"roleId":"@primary",
                 "accountScope":{"controlUserId":7,"controlBackendUrl":"https://second.example"}}}
         }})).await.unwrap();
+        let public_owner = json!({"userId": 7, "roleId": "@primary"});
+        assert_eq!(
+            created["automation"]["taskRequest"]["standInOwner"],
+            public_owner
+        );
+        let listed = handler.list_automations().await.unwrap();
+        assert_eq!(
+            listed["items"][0]["taskRequest"]["standInOwner"],
+            public_owner
+        );
+        let read = handler
+            .get_automation(json!({"automationId": "scope-check"}))
+            .await
+            .unwrap();
+        assert_eq!(
+            read["automation"]["taskRequest"]["standInOwner"],
+            public_owner
+        );
         let saved = handler.automation_store.get("scope-check").unwrap();
         assert_eq!(
             saved.task_request["standInOwner"]["accountScope"]["controlBackendUrl"],

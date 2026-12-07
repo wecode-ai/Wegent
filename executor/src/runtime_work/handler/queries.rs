@@ -941,7 +941,6 @@ impl RuntimeWorkRpcHandler {
                     AppIpcError::new("runtime_storage_unavailable", error.to_string())
                 })?,
                 messages,
-                None,
                 local_execution_running,
                 limit,
                 before_cursor.as_deref(),
@@ -1109,7 +1108,6 @@ impl RuntimeWorkRpcHandler {
                         AppIpcError::new("runtime_storage_unavailable", error.to_string())
                     })?,
                     messages,
-                    None,
                     local_execution_running,
                     limit,
                     None,

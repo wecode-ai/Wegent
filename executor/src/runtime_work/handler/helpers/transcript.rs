@@ -2,7 +2,6 @@ fn cached_transcript_response(
     link: &RuntimeTaskLink,
     shell_revisions: Vec<String>,
     mut messages: Vec<Value>,
-    context_usage: Option<Value>,
     running: bool,
     limit: Option<usize>,
     before_cursor: Option<&str>,
@@ -27,7 +26,7 @@ fn cached_transcript_response(
         workspace_path: link.workspace_path.clone(),
         runtime: link.runtime.clone(),
         messages,
-        context_usage,
+        context_usage: None,
         running,
         pagination: if runtime_has_provider_transcript_reader(&link.runtime) {
             let (before_cursor, after_cursor) =

@@ -1406,8 +1406,16 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: Value,
     ) -> Result<Value, AppIpcError> {
-        self.send_message_with_task_gate(payload, None, true, None, None, false, None)
-            .await
+        self.send_message_with_task_gate(
+            payload,
+            MessageSendContext {
+                from_event: true,
+                ..Default::default()
+            },
+            None,
+            false,
+        )
+        .await
     }
 
     pub(super) async fn send_control_continuation(
@@ -1417,12 +1425,12 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         self.send_message_with_task_gate(
             payload,
-            Some(OwnerMessage::AuthenticatedControl(scope)),
+            MessageSendContext {
+                owner_message: Some(OwnerMessage::AuthenticatedControl(scope)),
+                ..Default::default()
+            },
+            None,
             false,
-            None,
-            None,
-            false,
-            None,
         )
         .await
     }
@@ -1550,8 +1558,16 @@ impl RuntimeWorkRpcHandler {
                 .advance_personal_pipeline(&task, Some(&payload["expectedStage"]))
                 .await;
         }
-        self.send_message_with_task_gate(payload, owner, false, submitted, None, false, None)
-            .await
+        self.send_message_with_task_gate(
+            payload,
+            MessageSendContext {
+                owner_message: owner,
+                ..Default::default()
+            },
+            submitted,
+            false,
+        )
+        .await
     }
 
     pub(super) async fn send_stand_in_followup(
@@ -1562,8 +1578,16 @@ impl RuntimeWorkRpcHandler {
         let saved_interface = payload["executionRequest"]
             .get(super::submitted_model::BINDING_KEY)
             .is_some();
-        self.send_message_with_task_gate(payload, None, false, None, scope, saved_interface, None)
-            .await
+        self.send_message_with_task_gate(
+            payload,
+            MessageSendContext {
+                stand_in_admission: scope.map(StandInSendAdmission::ScopedFollowup),
+                ..Default::default()
+            },
+            None,
+            saved_interface,
+        )
+        .await
     }
 
     pub(super) async fn send_portable_continuation(
@@ -1604,12 +1628,13 @@ impl RuntimeWorkRpcHandler {
             .map(|generation| (scope.to_owned(), generation.to_owned()));
         self.send_message_with_task_gate(
             send.clone(),
-            Some(OwnerMessage::Direct),
-            false,
+            MessageSendContext {
+                owner_message: Some(OwnerMessage::Direct),
+                portable_scope: proof,
+                ..Default::default()
+            },
             None,
-            None,
             false,
-            proof,
         )
         .await
     }
@@ -1617,12 +1642,9 @@ impl RuntimeWorkRpcHandler {
     async fn send_message_with_task_gate(
         &self,
         mut payload: Value,
-        owner_message: Option<OwnerMessage>,
-        from_event: bool,
+        mut context: MessageSendContext,
         submitted: Option<super::submitted_model::SubmittedInterfaceSource<'_>>,
-        scope: Option<ScopedFollowupAdmission>,
         saved_interface: bool,
-        portable_scope: Option<(String, String)>,
     ) -> Result<Value, AppIpcError> {
         let local_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
@@ -1633,7 +1655,11 @@ impl RuntimeWorkRpcHandler {
         let _binding = self
             .stage_submitted_send(&mut payload, submitted, &local_task_id)
             .await?;
-        if scope.is_none() && !saved_interface && !from_event && prepared.is_none() {
+        if context.stand_in_admission.is_none()
+            && !saved_interface
+            && !context.from_event
+            && prepared.is_none()
+        {
             if let Some(receipt) = self
                 .append_followup_to_message_sequence(&local_task_id, &payload)
                 .await?
@@ -1641,18 +1667,9 @@ impl RuntimeWorkRpcHandler {
                 return Ok(receipt);
             }
         }
-        self.send_message_with_activity_checks(
-            payload,
-            MessageSendContext {
-                owner_message,
-                from_event,
-                prepared,
-                portable_scope,
-                stand_in_admission: scope.map(StandInSendAdmission::ScopedFollowup),
-                ..Default::default()
-            },
-        )
-        .await
+        context.prepared = prepared;
+        self.send_message_with_activity_checks(payload, context)
+            .await
     }
 
     pub(super) fn consume_cancelled_pending_send(

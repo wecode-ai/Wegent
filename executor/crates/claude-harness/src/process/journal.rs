@@ -317,7 +317,7 @@ fn read_input_from_end(
     file.seek(SeekFrom::Start(end)).ok()?;
     let mut newline = [0];
     file.read_exact(&mut newline).ok()?;
-    if newline != [b'\n'] {
+    if newline != *b"\n" {
         return None;
     }
     let mut chunk = [0; 16 * 1024];

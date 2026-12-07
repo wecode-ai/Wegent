@@ -36,7 +36,8 @@ mod runtime_work_transcript_response;
 
 pub use mcp_app_ownership::Ownership;
 pub use runtime_request::{
-    RuntimeRequestIdentity, handle as handle_runtime_request, sync_runtime_auth_file,
+    RuntimeRequestIdentity, handle as handle_runtime_request, handle_device_role_request,
+    sync_runtime_auth_file,
 };
 pub use runtime_rpc::{
     CallFailure, RuntimeRpcError, call as call_owned_runtime, relay_role_result_ready,

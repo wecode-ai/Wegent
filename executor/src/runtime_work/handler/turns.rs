@@ -3008,13 +3008,11 @@ impl RuntimeWorkRpcHandler {
                     }
                 };
                 return self.prepare_claude_shell(
-                    turn.local_task_id,
-                    turn.request,
+                    turn,
                     restore_startup,
                     has_task_link,
                     permission_revision,
                     delivered_policy,
-                    turn.claude_edit,
                 );
             }
             name => {

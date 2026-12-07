@@ -43,6 +43,9 @@ pub struct CodexRuntimeReadiness {
 /// Native transport guard. It is never carried in a Runtime RPC payload.
 pub type SocketConnectionBinding = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
+pub type DeviceRoleRelay =
+    dyn Fn(Value, std::time::Duration) -> BoxFuture<'static, Result<Value, String>> + Send + Sync;
+
 pub enum AppIpcRuntimeResult {
     Json(Value),
     Serialized(std::sync::Arc<serde_json::value::RawValue>),
@@ -50,6 +53,8 @@ pub enum AppIpcRuntimeResult {
 
 pub trait RuntimeWorkHandler: Send + Sync {
     fn backend_connection_changed(&self) {}
+
+    fn bind_device_role_relay(&self, _backend: String, _relay: std::sync::Weak<DeviceRoleRelay>) {}
 
     fn handle_socket_role_result_ready(
         &self,

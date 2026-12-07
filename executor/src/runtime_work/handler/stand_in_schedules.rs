@@ -492,7 +492,10 @@ impl RuntimeWorkRpcHandler {
         let gate = self.task_send_gate(&format!("stand-in-schedule:{id}"));
         let _guard = gate.lock().await;
         if let Some(automation) = self.automation_store.get(&id) {
-            return Ok(json!({"automation":automation,"alreadyExists":true}));
+            return Ok(json!({
+                "automation": super::automation_rpc::automation_for_client(automation),
+                "alreadyExists": true
+            }));
         }
         let schedule = schedule_from_args(args)?;
         if args.get("taskId").is_some() {

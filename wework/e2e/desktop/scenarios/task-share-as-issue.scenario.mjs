@@ -1002,6 +1002,10 @@ export function createDesktopScenario({
         saved.roles[0].independentIssuesEnabledAfter,
         'Enable the assistant rule before assigning'
       )
+      await click(control, selector('workspace-tab-select-fixed-board'))
+      await click(control, selector('collaboration-primary-home'))
+      await wait(control, selector('personal-home-empty'), { visible: true })
+
       await request(`/v1/personal-issues/${issue.id}`, {
         method: 'PATCH',
         body: {
@@ -1016,6 +1020,10 @@ export function createDesktopScenario({
         },
       })
       await wait(control, badge, { text: '1' })
+      await wait(control, selector('personal-home-items-region'), {
+        text: revoked.title,
+        visible: true,
+      })
       await captureScreenshot(control, '11-assignee-collaboration-tab.png')
       await click(control, selector('workspace-tab-select-fixed-board'))
       await click(control, selector('collaboration-primary-issues-assigned'))

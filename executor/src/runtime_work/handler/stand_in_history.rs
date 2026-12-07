@@ -888,7 +888,8 @@ impl RuntimeWorkRpcHandler {
             return Ok(page);
         }
         let cursor = args["cursor"].as_str().unwrap_or("");
-        let page = self.visible_history_page(identity, &scope, &store, cursor, limit, since, until);
+        let page =
+            self.visible_history_page(identity, &scope, &store, cursor, limit, (since, until));
         let has_more = page.len() > limit;
         let page = &page[..page.len().min(limit)];
         let next = has_more
@@ -908,8 +909,7 @@ impl RuntimeWorkRpcHandler {
         store: &LocalTaskStore,
         cursor: &str,
         limit: usize,
-        since: Option<i64>,
-        until: Option<i64>,
+        (since, until): (Option<i64>, Option<i64>),
     ) -> Vec<RuntimeTaskLink> {
         use std::ops::Bound::{Excluded, Unbounded};
 
