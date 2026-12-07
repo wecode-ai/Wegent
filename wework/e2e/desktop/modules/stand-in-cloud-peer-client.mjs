@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { stopProcessGroup } from '../process-lifecycle.mjs'
 import { appendProcessOutput } from '../process-output.mjs'
 import { DesktopE2EServer } from './desktop-server.mjs'
+import { captureFailureFollowup, failedWaitCondition } from './failure-followup.mjs'
 import { resolveElectronLaunchArguments } from './electron-launch-arguments.mjs'
 import { prepareNativeKeychainPreferences } from './native-keychain-preferences.mjs'
 import { ensureExperimentalFeaturesEnabled } from './preferences-automation-flows.mjs'
@@ -301,7 +302,17 @@ export function createStandInCloudPeerClient({
         )
         await observeDevice(peerControl, CLOUD_DEVICE_ID, '离线')
         await reloadMainWindow(peerControl)
-        await peerControl.command('waitFor', testId('stand-in-instance-stopping'))
+        await peerControl
+          .command('waitFor', testId('stand-in-instance-stopping'))
+          .catch(async error => {
+            const failedAt = Date.now()
+            const condition = failedWaitCondition(error, peerControl.commandHistory)
+            const evidenceDir = join(resultDir, 'peer-offline-stop-evidence')
+            await mkdir(evidenceDir, { recursive: true })
+              .then(() => captureFailureFollowup(peerControl, evidenceDir, { condition, failedAt }))
+              .catch(() => {})
+            throw error
+          })
         await cloud.restartCloudExecutor()
         await observeDevice(control, CLOUD_DEVICE_ID, '在线')
         await control.command('waitFor', testId('stand-in-instance-stopping'))

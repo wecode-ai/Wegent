@@ -312,6 +312,7 @@ export function StandInOverviewPage({
   const conversationScope = sharedScope ?? teamScope
   const primaryDefinition = account?.definitions.find(entry => entry.roleId === '@primary')
   const definition = account?.definitions.find(entry => entry.roleId === (roleId ?? '@primary'))
+  const deviceManagedByRecovery = deviceStopped && (roleId ?? '@primary') === '@primary'
   const primaryBoundDevice =
     primaryDeviceId ?? primaryDefinition?.bot.spec?.execution_policy?.environment_id
   const boundDevice = roleId
@@ -388,6 +389,7 @@ export function StandInOverviewPage({
     else action()
   }
   const bindPrimaryDevice = useStableEvent(async (device: string) => {
+    if (deviceManagedByRecovery) return
     if (definition && onBindDevice) {
       setBindingPending(true)
       setBindingError('')
@@ -1343,10 +1345,10 @@ export function StandInOverviewPage({
                         }
                         currentDeviceId={state.currentDeviceId}
                         devices={props.devices}
-                        disabled={bindingPending || !onBindDevice}
+                        disabled={deviceManagedByRecovery || bindingPending || !onBindDevice}
                         testId="personal-assistant-execution-device"
                         onChange={device => {
-                          if (!onBindDevice || bindingPending) return
+                          if (deviceManagedByRecovery || !onBindDevice || bindingPending) return
                           setBindingPending(true)
                           setBindingError('')
                           void onBindDevice(definition.roleId, device)
@@ -1401,7 +1403,10 @@ export function StandInOverviewPage({
                     services={props.services}
                     devices={props.devices}
                     executionDeviceId={conversationDevice}
-                    deviceReadOnly={!!primaryDeviceId && !(definition && onBindDevice)}
+                    deviceReadOnly={
+                      deviceManagedByRecovery ||
+                      (!!primaryDeviceId && !(definition && onBindDevice))
+                    }
                     onSelectDevice={device => leavePanel(() => void bindPrimaryDevice(device))}
                     onClose={() => {
                       setProfile(null)
@@ -1508,12 +1513,14 @@ export function StandInOverviewPage({
         devices: props.devices,
         services: props.services,
         executionDeviceId: onSelectAssistantDevice ? deviceId : undefined,
-        onSelectDevice: primaryDeviceId
-          ? onSelectAssistantDevice
-          : device => {
-              if (onSelectLocation) onSelectLocation(device)
-              else state.setDeviceId(device)
-            },
+        onSelectDevice: deviceStopped
+          ? undefined
+          : primaryDeviceId
+            ? onSelectAssistantDevice
+            : device => {
+                if (onSelectLocation) onSelectLocation(device)
+                else state.setDeviceId(device)
+              },
         onSave: value =>
           state.save(value, {
             kind: 'update',

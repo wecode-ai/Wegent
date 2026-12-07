@@ -87,7 +87,7 @@ export default function AssistantWorkspace(props: AssistantWorkspaceProps) {
               localDeviceId: props.localDeviceId,
               devices: props.devices,
               executionDeviceId: props.binding.deviceId,
-              onSelectDevice: props.onSelectDevice,
+              onSelectDevice: props.stoppedContent ? undefined : props.onSelectDevice,
               services,
               onSave: onboarding.save,
               onReload: onboarding.reload,

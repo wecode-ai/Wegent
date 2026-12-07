@@ -202,8 +202,28 @@ export function createDesktopScenario({
       modelResponseTimeoutMs
     )
     await stop(control)
-    // The stop helper opens the default assistant's settings. Reopen the role
-    // whose completed history is under test.
+    await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+    await openStandInSettings(control)
+    const panel = testId('stand-in-profile-panel')
+    const deviceSelect = `${panel} ${testId('personal-assistant-execution-device')}`
+    const executionSettings = `${panel} ${testId('stand-in-primary-execution-toggle')}`
+    await control.command('waitFor', `${deviceSelect}, ${executionSettings}`, {
+      timeoutMs: uiTimeoutMs,
+    })
+    if (Number(await control.command('getElementCount', executionSettings))) {
+      await control.command('clickWhenEnabled', executionSettings)
+      await control.command('waitFor', executionSettings, {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+    }
+    assert.equal(
+      await control.command('getElementCount', `${deviceSelect}:enabled`),
+      '0',
+      'The stopped primary assistant must use the confirmed recovery flow to change devices'
+    )
+    await control.command('clickWhenEnabled', testId('stand-in-primary-profile-close'))
+    // Reopen the role whose completed history is under test.
     const roleButton = testId(`stand-in-overview-role-${roleId}`)
     await control.command('clickWhenEnabled', roleButton, { timeoutMs: uiTimeoutMs })
     await control.command('waitFor', `${roleButton}[aria-current="page"]`, {
