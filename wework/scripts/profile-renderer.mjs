@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { SourceMap } from 'node:module'
 import { availableParallelism, freemem, loadavg } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
@@ -33,6 +34,8 @@ import {
 import { waitForLogPattern, withTimeout } from '../e2e/desktop/modules/shared.mjs'
 import {
   createDevtoolsClient,
+  readLocalSourceMap,
+  readProtocolStream,
   startPerformanceRecording,
   stopPerformanceRecording,
   writeDiagnosticFile,
@@ -41,6 +44,8 @@ import {
   archiveRendererAssets,
   readRendererCatalogActivity,
   readRendererCpuDiagnostics,
+  resolveRendererLongFrames,
+  resolveRendererSingleTaskHotspots,
   sanitizeRendererCpuProfile,
   rendererCpuFrame,
   rendererTaskEventNames,
@@ -48,7 +53,12 @@ import {
 } from './renderer-profile-diagnostics.mjs'
 
 import { measureBoundRefresh, seedIssueHistory } from './profile-renderer-bound-refresh.mjs'
-import { concurrentPercent, cpuPercent, cpuSnapshot } from './profile-renderer-cpu.mjs'
+import {
+  concurrentPercent,
+  cpuPercent,
+  cpuSnapshot,
+  peakTenSecondCpuWindow,
+} from './profile-renderer-cpu.mjs'
 import { createRendererPhaseTrace } from './renderer-idle-gc-trace.mjs'
 import { createRendererAllocationSampling } from './renderer-allocation-sampling.mjs'
 import {
@@ -89,6 +99,7 @@ const measuredToolBatch = 2
 const concurrentClockTask = '05'
 const measuredReasoningTasks = new Set(['01', '02', '03'])
 const measuredReasoningPieces = 25
+const localProfileUserId = 0
 const limits = {
   idleCpuPercent: 3,
   singleTaskCpuPercent: 15,
@@ -177,12 +188,12 @@ export function formatRendererThreadTiming(trace, rendererPids, profile, rendere
   const markers = rendererEvents.filter(
     ({ name, ph, ts }) => ph === 'I' && rendererTimingMarkers.has(name) && Number.isFinite(ts)
   )
-  const idleStart = markers.find(({ name }) => name === 'wework-profile:idle-start')?.ts
-  const idleEnd = markers.findLast(({ name }) => name === 'wework-profile:idle-end')?.ts
   const start = markers.find(({ name }) => name === 'wework-profile:single-task-start')?.ts
   const end = markers.findLast(({ name }) => name === 'wework-profile:single-task-end')?.ts
   const turnStart = markers.find(({ name }) => name === 'wework-profile:turn-started')?.ts
   const turnEnd = markers.findLast(({ name }) => name === 'wework-profile:turn-settled')?.ts
+  const idleStart = markers.find(({ name }) => name === 'wework-profile:idle-start')?.ts
+  const idleEnd = markers.findLast(({ name }) => name === 'wework-profile:idle-end')?.ts
   let evidenceStart = turnStart === undefined ? start : Math.min(turnStart, start ?? turnStart)
   let evidenceEnd = turnEnd === undefined ? end : Math.max(turnEnd, end ?? turnEnd)
   const turnMarks = markers.filter(({ name }) => /^wework-profile:turn-/.test(name)).slice(-8)
@@ -217,7 +228,7 @@ export function formatRendererThreadTiming(trace, rendererPids, profile, rendere
     { start: evidenceStart, end: evidenceEnd },
     concurrentConversationWindowUs,
     concurrentPendingWindowUs,
-  ].filter(window => Number.isFinite(window.start) && Number.isFinite(window.end))
+  ].filter(({ start, end }) => Number.isFinite(start) && Number.isFinite(end) && end > start)
   const overlapsWindow = ({ ts, dur = 0 }) =>
     Number.isFinite(ts) &&
     Number.isFinite(dur) &&
@@ -291,6 +302,7 @@ export function formatRendererThreadTiming(trace, rendererPids, profile, rendere
       (!rendererTimingEvents.has(name) && !/^V8\.GC[A-Z0-9_a-z]+$/.test(name)) ||
       !Number.isFinite(ts) ||
       !Number.isFinite(dur) ||
+      dur < 0 ||
       !overlapsWindow({ ts, dur })
     )
       return []
@@ -327,6 +339,398 @@ export function formatRendererThreadTiming(trace, rendererPids, profile, rendere
     concurrentPendingWindowUs,
     traceEvents,
     ...(profile && { cpuProfile: sanitizeRendererCpuProfile(profile, rendererOrigin) }),
+  }
+}
+
+// The names and source contents in a profile/map may contain arbitrary values.
+// Identify functions by verified repository locations, never by raw V8 names/URLs.
+async function repositorySource(source, repositoryRoot) {
+  if (typeof source !== 'string' || /[?#\0]/.test(source)) return null
+  let path = source.replaceAll('\\', '/')
+  if (path.startsWith('file:')) {
+    try {
+      path = fileURLToPath(path)
+    } catch {
+      return null
+    }
+  } else if (/^[a-z]+:/i.test(path)) return null
+  if (!isAbsolute(path)) {
+    path = path.replace(/^(?:\.\.\/)+/, '')
+    if (path.startsWith('src/')) path = 'wework/' + path
+    path = resolve(repositoryRoot, path)
+  }
+  try {
+    const actual = await realpath(path)
+    const within = relative(repositoryRoot, actual).replaceAll('\\', '/')
+    if (
+      !/^(?:wework\/(?:src|scripts|e2e)\/|packages\/[\w-]+\/)[\w./-]+\.[cm]?[jt]sx?$/.test(
+        within
+      ) ||
+      within.split('/').includes('..')
+    )
+      return null
+    return within
+  } catch {
+    return null
+  }
+}
+
+async function rendererFunctionMaps(
+  client,
+  target,
+  profile,
+  metadata,
+  root,
+  deadline,
+  applicationUrl
+) {
+  const maps = new Map()
+  const used = new Set(profile?.nodes?.map(node => node.callFrame?.scriptId) ?? [])
+  const scripts = new Map(
+    metadata
+      .filter(event => event.method === 'Debugger.scriptParsed')
+      .map(event => [event.params.scriptId, event.params])
+  )
+  const frames = new Map(
+    metadata
+      .filter(event => event.method === 'Runtime.executionContextCreated')
+      .map(event => [event.params.context.id, event.params.context.auxData?.frameId])
+  )
+  let unavailable = 0
+  let loaded = 0
+  const sourceCache = new Map()
+  for (const id of used) {
+    if (!id || id === '0') continue
+    const script = scripts.get(id)
+    if (!script?.sourceMapURL) {
+      unavailable++
+      continue
+    }
+    if (loaded >= 32 || performance.now() >= deadline) {
+      unavailable++
+      continue
+    }
+    loaded++
+    try {
+      const url = new URL(script.sourceMapURL, script.url)
+      let text
+      if (url.protocol === 'data:' && url.href.length < 16_000_000) {
+        const comma = url.href.indexOf(',')
+        text = /;base64,/.test(url.href)
+          ? Buffer.from(url.href.slice(comma + 1), 'base64').toString('utf8')
+          : decodeURIComponent(url.href.slice(comma + 1))
+      } else if (url.protocol === 'file:') {
+        text = await readLocalSourceMap(url, root)
+      } else {
+        const base = new URL(script.url)
+        const ownedOrigin = applicationUrl && new URL(applicationUrl).origin === url.origin
+        if (
+          !['http:', 'https:'].includes(url.protocol) ||
+          (!ownedOrigin && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) ||
+          url.origin !== base.origin ||
+          url.username ||
+          url.password ||
+          url.search ||
+          url.hash ||
+          !/\/assets\/[\w.-]+\.js\.map$/.test(url.pathname)
+        )
+          throw new Error('Unavailable map')
+        const boundedCommand = (method, params) =>
+          withTimeout(
+            client({ action: 'command', target, method, params }),
+            Math.max(1, deadline - performance.now()),
+            'Renderer source map unavailable'
+          )
+        const { resource } = await boundedCommand('Network.loadNetworkResource', {
+          frameId: frames.get(script.executionContextId),
+          url: url.href,
+          options: { disableCache: false, includeCredentials: false },
+        })
+        if (!resource.success || !resource.stream) throw new Error('Unavailable map')
+        text = await readProtocolStream(boundedCommand, resource.stream)
+      }
+      const payload = JSON.parse(text)
+      const sources = []
+      for (const original of payload.sources ?? []) {
+        const source = (payload.sourceRoot ?? '') + original
+        if (!sourceCache.has(source) && performance.now() < deadline)
+          sourceCache.set(source, await repositorySource(source, root))
+        sources.push(sourceCache.get(source) ?? '')
+      }
+      // Omit sourcesContent and original names even from the in-memory mapping.
+      maps.set(
+        script.scriptId,
+        new SourceMap({ version: 3, sources, names: [], mappings: payload.mappings })
+      )
+    } catch {
+      unavailable++
+    }
+  }
+  return { maps, unavailable }
+}
+
+export function summarizeRendererFunctions(trace, rendererPids, profile, maps = new Map()) {
+  const timing = formatRendererThreadTiming(trace, rendererPids)
+  const nodes = new Map(
+    (Array.isArray(profile?.nodes) ? profile.nodes : []).map(node => [node.id, node])
+  )
+  const valid =
+    profile &&
+    Number.isFinite(profile.startTime) &&
+    Number.isFinite(profile.endTime) &&
+    profile.endTime > profile.startTime &&
+    Array.isArray(profile.samples) &&
+    Array.isArray(profile.timeDeltas) &&
+    profile.samples.length === profile.timeDeltas.length &&
+    Array.isArray(profile.nodes) &&
+    nodes.size === profile.nodes.length &&
+    profile.timeDeltas.every(delta => Number.isFinite(delta) && delta >= 0) &&
+    profile.samples.every(id => nodes.has(id))
+  const parents = new Map()
+  for (const node of nodes.values())
+    for (const child of node.children ?? []) parents.set(child, node.id)
+  const location = frame => {
+    if (
+      !frame ||
+      !Number.isInteger(frame.lineNumber) ||
+      frame.lineNumber < 0 ||
+      !Number.isInteger(frame.columnNumber) ||
+      frame.columnNumber < 0
+    )
+      return null
+    const entry = maps.get(String(frame.scriptId))?.findEntry(frame.lineNumber, frame.columnNumber)
+    if (
+      !entry?.originalSource ||
+      !/^(?:wework\/(?:src|scripts|e2e)\/|packages\/[\w-]+\/)[\w./-]+\.[cm]?[jt]sx?$/.test(
+        entry.originalSource
+      ) ||
+      entry.originalSource.split('/').includes('..')
+    )
+      return null
+    return {
+      source: entry.originalSource,
+      line: entry.originalLine + 1,
+      column: entry.originalColumn + 1,
+    }
+  }
+  const phases = {}
+  for (const [phase, window] of Object.entries({
+    idle: timing.idleWindowUs,
+    singleTask: timing.singleTaskWindowUs,
+  })) {
+    const { start, end } = window
+    const status =
+      !Number.isFinite(start) || !Number.isFinite(end) || end <= start
+        ? 'missing-window'
+        : !profile
+          ? 'no-profile'
+          : !valid
+            ? 'invalid-profile'
+            : profile.startTime > start || profile.endTime < end
+              ? 'stale-profile'
+              : 'available'
+    const costs = new Map()
+    let samples = 0
+    let repoSamples = 0
+    let unmappedCalls = 0
+    const cost = loc => {
+      const key = `${loc.source}:${loc.line}:${loc.column}`
+      if (!costs.has(key))
+        costs.set(key, {
+          ...loc,
+          samples: 0,
+          sampledSelfMs: 0,
+          sampledInclusiveMs: 0,
+          calls: 0,
+          callWallMs: 0,
+          callThreadMs: 0,
+          callsWithoutThreadTime: 0,
+        })
+      return costs.get(key)
+    }
+    if (status === 'available') {
+      let clock = profile.startTime
+      for (const [index, id] of profile.samples.entries()) {
+        const next = clock + profile.timeDeltas[index]
+        const duration = Math.max(0, Math.min(next, end) - Math.max(clock, start))
+        clock = next
+        if (!duration) continue
+        samples++
+        let cursor = id
+        const visited = new Set()
+        const locations = new Set()
+        while (cursor !== undefined && !visited.has(cursor)) {
+          visited.add(cursor)
+          const loc = location(nodes.get(cursor)?.callFrame)
+          if (loc) {
+            const row = cost(loc)
+            const key = `${loc.source}:${loc.line}:${loc.column}`
+            if (!locations.has(key)) row.sampledInclusiveMs += duration / 1000
+            locations.add(key)
+            if (cursor === id) {
+              row.samples++
+              row.sampledSelfMs += duration / 1000
+              repoSamples++
+            }
+          }
+          cursor = parents.get(cursor)
+        }
+      }
+    }
+    if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+      for (const event of trace.traceEvents) {
+        if (
+          !rendererPids.includes(event.pid) ||
+          event.ph !== 'X' ||
+          event.name !== 'FunctionCall' ||
+          !Number.isFinite(event.ts) ||
+          !Number.isFinite(event.dur) ||
+          event.dur < 0 ||
+          event.ts < start ||
+          event.ts + event.dur > end
+        )
+          continue
+        const data = event.args?.data
+        const loc = location({
+          scriptId: data?.scriptId,
+          lineNumber: data?.lineNumber - 1,
+          columnNumber: data?.columnNumber - 1,
+        })
+        if (!loc) {
+          unmappedCalls++
+          continue
+        }
+        const row = cost(loc)
+        row.calls++
+        row.callWallMs += event.dur / 1000
+        if (Number.isFinite(event.tdur)) row.callThreadMs += event.tdur / 1000
+        else row.callsWithoutThreadTime++
+      }
+    }
+    phases[phase] = {
+      status,
+      samples,
+      repoSamples,
+      unmappedSamples: samples - repoSamples,
+      unmappedCalls,
+      functions: [...costs.values()].sort((a, b) => b.sampledSelfMs - a.sampledSelfMs).slice(0, 40),
+    }
+  }
+  return phases
+}
+
+/** Consume the existing stop/export seam; no recorder is started or extended here. */
+export async function stopRendererThreadTiming(
+  client,
+  directory,
+  target,
+  outputPath,
+  rendererPids,
+  idleCpuWindow,
+  repositoryRoot = resolve(fileURLToPath(new URL('../..', import.meta.url))),
+  applicationUrl,
+  concurrentCpuSamples = null,
+  { componentRenderDiagnostics = null, allocations = null, idleCaretComparison = null } = {}
+) {
+  const rendererOrigin = applicationUrl ? new URL(applicationUrl).origin : undefined
+  const state = JSON.parse(await readFile(join(directory, `performance-${target}.json`), 'utf8'))
+  assert.equal(state.target, target, 'The recording belongs to another renderer')
+  const metadata = [...(state.metadata ?? [])]
+  let profile
+  let maps = new Map()
+  let sourceMapsUnavailable = 0
+  let protocolLostEvents = state.lostEvents ?? 0
+  let debuggerEnabled = false
+  let mappingDeadline
+  const recordingClient = async input => {
+    const result = await client(input)
+    if (input.method === 'Profiler.stop') profile = result.profile
+    if (input.method === 'Tracing.end' && Array.isArray(profile?.nodes)) {
+      mappingDeadline = performance.now() + 4000
+      try {
+        debuggerEnabled = true
+        await withTimeout(
+          client({ action: 'command', target, method: 'Debugger.enable' }),
+          Math.max(1, mappingDeadline - performance.now()),
+          'Renderer source map metadata unavailable'
+        )
+      } catch {
+        sourceMapsUnavailable++
+      }
+    }
+    if (input.action === 'events') {
+      protocolLostEvents += result.lost ?? 0
+      metadata.push(
+        ...result.events.filter(event =>
+          ['Debugger.scriptParsed', 'Runtime.executionContextCreated'].includes(event.method)
+        )
+      )
+    }
+    if (input.method === 'IO.close' && Array.isArray(profile?.nodes)) {
+      const loaded = await rendererFunctionMaps(
+        client,
+        target,
+        profile,
+        metadata,
+        await realpath(repositoryRoot),
+        mappingDeadline,
+        applicationUrl
+      )
+      maps = loaded.maps
+      sourceMapsUnavailable += loaded.unavailable
+    }
+    return result
+  }
+  try {
+    return await stopPerformanceRecording(
+      recordingClient,
+      directory,
+      target,
+      outputPath,
+      async (trace, stoppedProfile) => {
+        const timing = formatRendererThreadTiming(
+          trace,
+          rendererPids,
+          Array.isArray(stoppedProfile?.nodes) ? stoppedProfile : undefined,
+          rendererOrigin
+        )
+        const bundleMaps = new Map()
+        for (const { callFrame } of profile?.nodes ?? []) {
+          const map = maps.get(String(callFrame?.scriptId))
+          if (!map) continue
+          const { asset } = rendererCpuFrame(callFrame, rendererOrigin)
+          if (asset) bundleMaps.set(asset, map)
+        }
+        return {
+          ...timing,
+          concurrentCpuSamples,
+          idleCpuWindow: idleCpuWindow ?? null,
+          idleCaretComparison,
+          componentRenderDiagnostics,
+          allocations,
+          functions: summarizeRendererFunctions(trace, rendererPids, profile, maps),
+          evidence: {
+            protocolLostEvents,
+            metadataLostEvents: state.metadataLostEvents ?? 0,
+            sourceMapsUnavailable,
+          },
+          notes: [
+            'Function identities are repository locations. Samples are not invocation counts.',
+            'Sampled and nested call costs must not be summed; missing thread time is reported separately.',
+            'Capture is diagnostic and cannot establish a passing performance budget.',
+          ],
+          singleTaskHotspots: resolveRendererSingleTaskHotspots(timing, bundleMaps),
+        }
+      }
+    )
+  } finally {
+    profile = undefined
+    if (debuggerEnabled)
+      await withTimeout(
+        client({ action: 'command', target, method: 'Debugger.disable' }),
+        1000,
+        'Renderer debugger cleanup unavailable'
+      ).catch(() => {})
   }
 }
 
@@ -608,7 +1012,7 @@ async function measureConcurrentTasks({
   startConcurrent,
   finishConcurrent,
   streamMilestones,
-  capturePendingExecutor,
+  capturePendingProcesses,
 }) {
   const origin = await control.command('getLocationOrigin', 'body')
   const rpc = (method, params, requestId) =>
@@ -640,7 +1044,7 @@ async function measureConcurrentTasks({
       executionRequest: {
         task_id: taskId,
         subtask_id: taskId + '-first-turn',
-        user_id: 9001,
+        user_id: localProfileUserId,
         prompt,
         new_session: true,
         origin: {
@@ -738,7 +1142,7 @@ async function measureConcurrentTasks({
     'All ten streams must still be running when the pending Issues measurement starts'
   )
   await mark('concurrent-pending-start')
-  const pendingExecutorSample = capturePendingExecutor?.()
+  const pendingProcessSamples = capturePendingProcesses?.()
   const pendingSamples = [await sampleCpu()]
   const refreshes = []
   const boundIssues = issues.slice(0, taskIds.length)
@@ -777,7 +1181,7 @@ async function measureConcurrentTasks({
   pendingSamples.push(await sampleCpu())
   await mark('concurrent-pending-end')
   const pendingEndMetrics = await readRendererMetrics?.()
-  await pendingExecutorSample
+  await pendingProcessSamples
   return {
     boundRefresh: { databaseIssueCount, refreshes },
     concurrentCpuSamples: { foreground: foregroundSamples, pending: pendingSamples },
@@ -788,10 +1192,6 @@ async function measureConcurrentTasks({
 }
 
 async function preparePendingIssues(control, rpc, timeoutMs) {
-  const profileResponse = await fetch(new URL('/api/users/me', control.url))
-  assert.ok(profileResponse.ok)
-  const { id: userId } = await profileResponse.json()
-  assert.ok(Number.isInteger(userId) && userId > 0)
   const project = await rpc('projects.create', { name: 'Renderer profile project' })
   const issues = []
   for (let offset = 0; offset < projectIssueCount; offset += 8) {
@@ -803,7 +1203,7 @@ async function preparePendingIssues(control, rpc, timeoutMs) {
           project_id: project.id,
           todo: {
             title: `Renderer profile issue ${position + 1}`,
-            assignee_user_id: userId,
+            assignee_user_id: localProfileUserId,
             status: open ? 'inbox' : 'completed',
           },
         })
@@ -877,6 +1277,14 @@ export function createDesktopScenario({
   const countReasoningDelta = () => reasoningDeltasSent++
   const measuredBatches = new Map()
   return {
+    // The model fixture serves local turns. Seeding it as a Backend starts cloud polling
+    // and reconnect timers even though this scenario provides no cloud service.
+    appEnvironment: {
+      WEWORK_E2E_CLOUD_BACKEND_URL: '',
+      VITE_WEWORK_E2E_CLOUD_BACKEND_URL: '',
+      WEWORK_E2E_CLOUD_TOKEN: '',
+      VITE_WEWORK_E2E_CLOUD_TOKEN: '',
+    },
     async prepareApp() {
       const runtimeWork = join(executorHome, 'runtime-work')
       await mkdir(runtimeWork, { recursive: true })
@@ -1069,6 +1477,12 @@ export function createDesktopScenario({
         .flatMap(workspace => workspace.tasks)
         .filter(task => task.taskId.startsWith('renderer-profile-saved-')).length
       assert.equal(savedTaskCount, persistedTaskCount, 'The profile must load the saved tasks')
+      const backend = await requestExecutor(control, 'executor.backend.status', {}, uiTimeoutMs)
+      assert.equal(
+        backend.configured,
+        false,
+        'The local performance fixture must not configure a Backend'
+      )
       if (onlyExecutor) {
         await control.command('fill', composer, { value: warmupPrompt })
         await control.command('clickWhenEnabled', pane + ' [data-testid="send-message-button"]', {
@@ -1188,6 +1602,8 @@ export function createDesktopScenario({
         resultDir,
         threadTiming ? 'renderer-performance-timing.json' : 'renderer-performance.json'
       )
+      let idleCpuWindow
+      let idleCaretComparison
       let concurrentCpuEvidence = null
       let componentRenderCaptureStarted = false
       const finishRecording = async () => {
@@ -1197,20 +1613,24 @@ export function createDesktopScenario({
             )
           : null
         componentRenderCaptureStarted = false
-        const report = await stopPerformanceRecording(
-          client,
-          resultDir,
-          target,
-          reportPath,
-          threadTiming
-            ? (trace, profile) => ({
-                ...formatRendererThreadTiming(trace, pids, profile, rendererOrigin),
-                concurrentCpuSamples: concurrentCpuEvidence,
+        const report = threadTiming
+          ? await stopRendererThreadTiming(
+              client,
+              resultDir,
+              target,
+              reportPath,
+              pids,
+              idleCpuWindow,
+              undefined,
+              rendererTarget.url,
+              concurrentCpuEvidence,
+              {
                 componentRenderDiagnostics,
                 allocations: allocationSampling?.result ?? null,
-              })
-            : undefined
-        )
+                idleCaretComparison,
+              }
+            )
+          : await stopPerformanceRecording(client, resultDir, target, reportPath)
         if (threadTiming) {
           try {
             const inventory = await archiveRendererAssets(report, {
@@ -1382,16 +1802,6 @@ export function createDesktopScenario({
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
         sampleCpu = () => cpuSnapshot(pids, executorPid)
-        if (capture && threadTiming) {
-          rendererNativeSample = sampleNativeProcess(
-            rendererTarget.pid,
-            25,
-            resultDir,
-            'renderer-single'
-          )
-          if (!(await rendererNativeSample.ready))
-            console.warn('[renderer-profile] Renderer native sample was not ready')
-        }
         await idleGcTrace?.start()
         let idleStart
         let idleStartMetrics
@@ -1406,14 +1816,95 @@ export function createDesktopScenario({
             await delay(sampleIntervalMs)
           }
           idleEnd = await sampleCpu()
+          idleCpuWindow = { start: idleStart, end: idleEnd }
           await mark('idle-end')
           idleEndMetrics = await readRendererMetrics?.()
         } finally {
           await idleGcTrace?.stop()
           await idleGcTrace?.cleanup()
         }
+        // Inspect compositor activity after the CPU samples and phase trace have ended.
+        const idlePresentation = enforceBudgets
+          ? await evaluate(`(() => {
+            const animations = document.getAnimations().filter(
+              animation => animation.pending || animation.playState === 'running'
+            );
+            const focused = document.activeElement;
+            return {
+              atUnixMs: Date.now(),
+              focusTag: focused?.localName ?? null,
+              editableFocused: focused?.isContentEditable ?? false,
+              activeAnimationCount: animations.length,
+              animations: animations.slice(0, 32).map(animation => {
+                const effect = animation.effect;
+                const target = effect?.target;
+                const timing = effect?.getComputedTiming();
+                return {
+                  name: animation.animationName ?? animation.transitionProperty ?? null,
+                  tag: target?.localName ?? null,
+                  pseudoElement: effect?.pseudoElement ?? null,
+                  hasVisibleBox: target?.checkVisibility() ?? false,
+                  durationMs: typeof timing?.duration === 'number' ? timing.duration : null,
+                  infinite: timing?.iterations === Infinity,
+                };
+              }),
+            };
+          })()`).catch(error => ({ unavailable: true, error: error.name }))
+          : undefined
         const idleMaintenanceEnd = await readStartupMaintenance(control, readCatalogActivity)
+        if (threadTiming && !enforceBudgets) {
+          // This comparison runs in the post-failure capture with the composer still focused.
+          try {
+            const paused = await evaluate(`(async () => {
+            const key = Symbol.for('wework:profile-paused-carets');
+            const animations = document.getAnimations().filter(
+              animation =>
+                animation.animationName === 'local-skill-caret-blink' &&
+                animation.effect?.target?.classList.contains('composer-empty-caret') &&
+                animation.playState === 'running'
+            );
+            globalThis[key] = animations;
+            for (const animation of animations) animation.pause();
+            await Promise.all(animations.map(animation => animation.ready));
+            return animations.length;
+          })()`)
+            if (paused > 0) {
+              const start = await sampleCpu()
+              for (let index = 0; index < idleSamples; index++) {
+                await sampleHeap('idle-caret-paused')
+                await delay(sampleIntervalMs)
+              }
+              const end = await sampleCpu()
+              idleCaretComparison = {
+                paused,
+                baselineCpuPercent: cpuPercent(idleStart, idleEnd),
+                pausedCpuPercent: cpuPercent(start, end),
+                pausedWindow: { start, end },
+              }
+            }
+          } catch (error) {
+            idleCaretComparison = { unavailable: true, error: error.name }
+          } finally {
+            await evaluate(`(() => {
+              const key = Symbol.for('wework:profile-paused-carets');
+              for (const animation of globalThis[key] ?? []) animation.play();
+              delete globalThis[key];
+            })()`).catch(error => {
+              idleCaretComparison = { unavailable: true, restoreError: error.name }
+            })
+          }
+        }
         if (measureProcesses) await sampleProcesses('idle')
+        if (capture && threadTiming) {
+          rendererNativeSample = sampleNativeProcess(
+            rendererTarget.pid,
+            25,
+            resultDir,
+            'renderer-single'
+          )
+          if (!(await rendererNativeSample.ready))
+            console.warn('[renderer-profile] Renderer native sample was not ready')
+        }
         assert.ok(
           await evaluate("PerformanceObserver.supportedEntryTypes.includes('longtask')"),
           'The renderer does not support long-task timing'
@@ -1507,8 +1998,13 @@ export function createDesktopScenario({
         await sampleHeap('settled')
         if (measureProcesses) await sampleProcesses('settled')
         // Stack sampling runs only in the separate post-failure capture.
-        const capturePendingExecutor = threadTiming
-          ? () => sampleNativeProcess(executorPid, 18, resultDir, 'executor-pending').completed
+        const capturePendingProcesses = threadTiming
+          ? () =>
+              Promise.all([
+                sampleNativeProcess(executorPid, 18, resultDir, 'executor-pending').completed,
+                sampleNativeProcess(rendererTarget.pid, 18, resultDir, 'renderer-pending')
+                  .completed,
+              ])
           : undefined
         const {
           boundRefresh,
@@ -1538,7 +2034,7 @@ export function createDesktopScenario({
           startConcurrent,
           finishConcurrent,
           streamMilestones,
-          capturePendingExecutor,
+          capturePendingProcesses,
         })
         concurrentCpuEvidence = concurrentCpuSamples
         await sampleHeap('ten-tasks')
@@ -1610,6 +2106,7 @@ export function createDesktopScenario({
             start: { ...idleStart, ...idleStartMetrics },
             end: { ...idleEnd, ...idleEndMetrics },
             gcTrace: idleGcTrace?.result,
+            presentation: idlePresentation,
           },
           singleTaskWindow: {
             start: { ...start, ...singleTaskStartMetrics },
@@ -1644,6 +2141,33 @@ export function createDesktopScenario({
             'utf8'
           ).catch(() => '')
           report.turnDeliveryTimings = readTurnDeliveryTimings(runtimeLog, turnUpdates)
+        }
+        const singleCpuExceeded = measurements.singleTaskCpuPercent >= limits.singleTaskCpuPercent
+        const concurrentCpuExceeded = measurements.tenTaskCpuPercent >= limits.tenTaskCpuPercent
+        if (enforceBudgets && (singleCpuExceeded || concurrentCpuExceeded)) {
+          const windows = Object.fromEntries(
+            Object.entries(concurrentCpuSamples)
+              .map(([phase, samples]) => [phase, peakTenSecondCpuWindow(samples)])
+              .filter(([, window]) => window.percent >= limits.tenTaskCpuPercent)
+          )
+          const log = await readFile(
+            join(resultDir, 'electron-user-data', 'logs', 'runtime-launch.log'),
+            'utf8'
+          ).catch(() => '')
+          if (singleCpuExceeded) {
+            report.singleTaskLongFrames = await resolveRendererLongFrames(log, rendererOrigin, [
+              start,
+              end,
+            ]).catch(() => [])
+          }
+          report.concurrentLongFrames = Object.fromEntries(
+            await Promise.all(
+              Object.entries(windows).map(async ([phase, { start, end }]) => [
+                phase,
+                await resolveRendererLongFrames(log, rendererOrigin, [start, end]).catch(() => []),
+              ])
+            )
+          )
         }
         await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), report)
         console.log('[renderer-profile]', JSON.stringify(measurements))

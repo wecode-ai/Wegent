@@ -28,6 +28,39 @@ import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 const GOAL = 'WEWORK_OVERLOADED_GOAL'
 const RECOVERED = 'WEWORK_OVERLOADED_GOAL_RECOVERED'
 
+async function readGoalPauseFailure(control, action, address) {
+  const options = { timeoutMs: 2_000 }
+  const read = (command, selector) =>
+    control
+      .command(command, selector, options)
+      .then(JSON.parse)
+      .catch(() => null)
+  const [debug, pane, surface] = await Promise.all([
+    read('getWorkbenchDebugSnapshot', 'body'),
+    read('snapshot', ACTIVE_WORKBENCH_SELECTOR),
+    read('snapshot', 'body'),
+  ])
+  const goalControls = snapshot =>
+    snapshot?.testIds?.filter(id =>
+      ['goal-status-bar', 'pause-goal-button', 'resume-goal-button'].includes(id)
+    ) ?? null
+  const lifecycle = debug?.workbench?.activeLifecycle
+  const execution = lifecycle?.execution ?? debug?.pane?.status?.taskExecution
+  return {
+    action,
+    activeTaskMatches: debug
+      ? debug.workbench?.currentRuntimeTask?.taskId === address.taskId
+      : null,
+    goalStatus: debug?.pane?.goal?.status ?? null,
+    lifecycleGoalStatus: lifecycle?.goalStatus ?? null,
+    executionStatus:
+      typeof execution === 'string' ? execution : (execution?.status ?? execution?.phase ?? null),
+    busy: debug?.pane?.status?.isBusy ?? null,
+    paneControls: goalControls(pane),
+    surfaceControls: goalControls(surface),
+  }
+}
+
 export function createDesktopScenario(options) {
   const existing = createOverloadRecovery(options)
   const admission = createGoalAdmissionRecovery(options)
@@ -37,6 +70,7 @@ export function createDesktopScenario(options) {
   let releaseContinuation
   let recoveredHeld
   let continuationHeld
+  let goalPauseFailure
   const reset = () => {
     requests = 0
     recoveredHeld = new Promise(resolve => {
@@ -180,8 +214,10 @@ export function createDesktopScenario(options) {
           assert.equal(before.threadId, stopped.pane.goal.threadId)
           if (continuing) {
             await existing.overloadTerminalGate.release()
-            if (action === 'resume')
-              await rpc('runtime.tasks.goal.set', { address, status: 'active' })
+            if (action === 'resume') {
+              const resumed = await rpc('runtime.tasks.goal.set', { address, status: 'active' })
+              assert.equal(resumed.goal.status, 'active', 'Explicit Goal resume did not activate')
+            }
             await waitForWorkbenchDebugState(
               control,
               snapshot =>
@@ -198,10 +234,20 @@ export function createDesktopScenario(options) {
             assert.equal(after.tokenBudget, before.tokenBudget)
             assert.ok(after.tokensUsed >= before.tokensUsed)
             assert.ok(after.timeUsedSeconds >= before.timeUsedSeconds)
-            await control.command(
-              'waitFor',
-              `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="pause-goal-button"]`
-            )
+            try {
+              await control.command(
+                'waitFor',
+                `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="pause-goal-button"]`
+              )
+            } catch (error) {
+              // Capture Goal state before cleanup clears it and releases the model stream.
+              goalPauseFailure = await readGoalPauseFailure(control, action, address).catch(
+                () => null
+              )
+              // The cloud checkpoint invokes this scenario as a nested helper.
+              console.error('[desktop-e2e] Goal Pause state:', JSON.stringify(goalPauseFailure))
+              throw error
+            }
             releaseRecovered()
             await waitForWorkbenchDebugState(
               control,
@@ -244,8 +290,12 @@ export function createDesktopScenario(options) {
               .split('\n')
               .filter(line => line.includes(` thread_id=${before.threadId} `))
               .join('\n')
-            assert.ok(threadLog.includes('codex overloaded turn recovery'))
-            assertOverloadRetryTiming(threadLog)
+            // Explicit activation can win admission before the failed turn
+            // schedules its native retry. Only unattended continuation must
+            // prove the automatic backoff was used.
+            if (action === 'continue' || threadLog.includes('codex overloaded turn recovery')) {
+              assertOverloadRetryTiming(threadLog)
+            }
             assert.equal((await rpc('runtime.tasks.goal.get', { address })).goal.status, 'complete')
           }
           await rpc('runtime.tasks.goal.clear', { address })
@@ -263,7 +313,12 @@ export function createDesktopScenario(options) {
       }
     },
     diagnostics() {
-      return { ...existing.diagnostics(), goalRequests: requests, goalActive: active }
+      return {
+        ...existing.diagnostics(),
+        goalRequests: requests,
+        goalActive: active,
+        ...(goalPauseFailure && { goalPauseFailure }),
+      }
     },
   }
   return scenario

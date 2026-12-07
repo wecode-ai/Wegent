@@ -420,7 +420,7 @@ async function finishPerformanceRecording(
   let { lost } = completed
   if (formatTrace) {
     const report = {
-      ...formatTrace(trace, profile),
+      ...(await formatTrace(trace, profile)),
       traceDataLoss,
     }
     await writeDiagnosticFile(outputPath, report)

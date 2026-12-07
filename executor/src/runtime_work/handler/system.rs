@@ -957,9 +957,30 @@ impl RuntimeWorkRpcHandler {
             .get("models")
             .and_then(Value::as_array)
             .ok_or_else(|| AppIpcError::new("invalid_request", "models must be an array"))?;
-        let count = crate::server::codex_model_catalog::write_custom_models(entries)
+        let models = crate::server::codex_model_catalog::write_custom_models(entries)
             .map_err(|error| AppIpcError::new("invalid_model_catalog", error))?;
-        Ok(json!({"saved": true, "modelCount": count}))
+        let already_loaded = if payload["checkLoaded"] == true {
+            match crate::server::codex_model_catalog::catalog_inputs_revision(&models) {
+                Ok(revision) => {
+                    self.codex_app_server
+                        .has_loaded_catalog_inputs_revision(revision)
+                        .await
+                        // An override save may publish while the process state lock is pending.
+                        && crate::server::codex_model_catalog::catalog_inputs_revision(&models)
+                            .is_ok_and(|current| current == revision)
+                }
+                Err(error) => {
+                    log_executor_event(
+                        "codex model catalog revision unavailable",
+                        &[("error", error)],
+                    );
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        Ok(json!({"saved": true, "modelCount": models.len(), "alreadyLoaded": already_loaded}))
     }
 
     pub(super) async fn restart_codex_app_server(

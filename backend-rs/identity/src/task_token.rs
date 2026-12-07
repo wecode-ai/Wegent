@@ -16,10 +16,15 @@
 //! Both the runtime-user endpoint and the MCP servers authenticate with this
 //! contract.
 
+use std::collections::HashSet;
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::config::AuthConfig;
+use crate::jwt_compat::{TaskTokenValidationError, decode_task_with_key_index};
 
 /// `verify_task_token`'s required `type` claim value.
 const TASK_TOKEN_TYPE: &str = "task_token";
@@ -116,6 +121,26 @@ pub fn verify(config: &AuthConfig, authorization: Option<&str>) -> Option<TaskTo
     })
 }
 
+/// Verify an extracted MCP task token with PyJWT semantics and identify its signing key.
+/// Legacy keys participate when the deployment configures them.
+pub fn verify_mcp_task_token(
+    config: &AuthConfig,
+    token: &str,
+) -> Result<(Value, usize), TaskTokenValidationError> {
+    // The source checks the token purpose before running a signature check.
+    // This only rules out non-task tokens. Authentication uses verified claims.
+    let task_token = token
+        .split('.')
+        .nth(1)
+        .and_then(|payload| URL_SAFE_NO_PAD.decode(payload).ok())
+        .and_then(|payload| serde_json::from_slice::<Value>(&payload).ok())
+        .is_some_and(|claims| claims.get("type").and_then(Value::as_str) == Some(TASK_TOKEN_TYPE));
+    if !task_token {
+        return Err(TaskTokenValidationError::Invalid);
+    }
+    decode_task_with_key_index(token, decoding_keys(config), algorithm(config))
+}
+
 /// Personal connection grants belong to the caller only in a personal execution.
 pub fn verify_personal_connector(
     config: &AuthConfig,
@@ -134,22 +159,23 @@ fn decode_task_token(config: &AuthConfig, token: &str) -> Option<TaskTokenClaims
     validation.validate_nbf = true;
     validation.leeway = 0;
     validation.required_spec_claims.clear();
-    decoding_keys(config).into_iter().find_map(|key_bytes| {
-        decode::<TaskTokenClaims>(token, &DecodingKey::from_secret(&key_bytes), &validation)
+    decoding_keys(config).find_map(|key_bytes| {
+        decode::<TaskTokenClaims>(token, &DecodingKey::from_secret(key_bytes), &validation)
             .ok()
             .map(|data| data.claims)
     })
 }
 
 /// Decode keys derived from the active key and legacy decode-only keys.
-fn decoding_keys(config: &AuthConfig) -> Vec<Vec<u8>> {
-    let mut keys = vec![config.jwt_key.as_bytes().to_vec()];
-    for key in &config.legacy_jwt_keys {
-        if !keys.iter().any(|existing| existing == key.as_bytes()) {
-            keys.push(key.as_bytes().to_vec());
-        }
-    }
-    keys
+fn decoding_keys(config: &AuthConfig) -> impl Iterator<Item = &[u8]> {
+    let active = config.jwt_key.as_str();
+    let mut seen = HashSet::new();
+    let legacy = config
+        .legacy_jwt_keys
+        .iter()
+        .map(String::as_str)
+        .filter(move |key| *key != active && seen.insert(*key));
+    std::iter::once(active).chain(legacy).map(str::as_bytes)
 }
 
 /// Algorithm from settings (`ALGORITHM`, default `HS256`).
@@ -286,5 +312,50 @@ mod tests {
         let key = EncodingKey::from_secret(b"legacy-key");
         let token = jsonwebtoken::encode(&header, &task_claims(), &key).unwrap();
         assert!(verify(&config, Some(&format!("Bearer {token}"))).is_some());
+        let (identity, key_index) = verify_mcp_task_token(&config, &token).unwrap();
+        assert_eq!(identity["user_id"], 5831);
+        assert_eq!(key_index, 1);
+        let (_, key_index) = verify_mcp_task_token(&config, &token_for(task_claims())).unwrap();
+        assert_eq!(key_index, 0);
+    }
+
+    #[test]
+    fn mcp_timestamp_errors_require_a_verified_task_signature() {
+        let mut claims = task_claims();
+        claims["exp"] = serde_json::Value::Null;
+        let token = token_for(claims.clone());
+        assert_eq!(
+            verify_mcp_task_token(&config(), &token).err(),
+            Some(TaskTokenValidationError::InvalidTimestampType)
+        );
+
+        let mut wrong_key = config();
+        wrong_key.jwt_key = "other-key".to_string();
+        assert_eq!(
+            verify_mcp_task_token(&wrong_key, &token).err(),
+            Some(TaskTokenValidationError::Invalid)
+        );
+
+        claims["type"] = serde_json::json!("skill_identity");
+        assert_eq!(
+            verify_mcp_task_token(&config(), &token_for(claims)).err(),
+            Some(TaskTokenValidationError::Invalid)
+        );
+    }
+
+    #[test]
+    fn mcp_task_tokens_use_python_claim_shapes_and_validation_order() {
+        let mut claims = task_claims();
+        claims["exp"] = serde_json::json!("4102444800");
+        claims["project_group_execution"] = Value::Null;
+        assert!(verify_mcp_task_token(&config(), &token_for(claims.clone())).is_ok());
+
+        claims["iat"] = Value::Null;
+        claims["exp"] = serde_json::json!(1);
+        claims["aud"] = serde_json::json!("other-service");
+        assert_eq!(
+            verify_mcp_task_token(&config(), &token_for(claims)).err(),
+            Some(TaskTokenValidationError::InvalidTimestampType)
+        );
     }
 }

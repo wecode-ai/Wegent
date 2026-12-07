@@ -197,6 +197,10 @@ export async function verifyUnconfiguredAssignment(control, request, options) {
     timeoutMs,
   })
   await control.command('click', scoped('[data-testid="cloud-todo-detail-close"]'))
+  await control.command('waitFor', scoped('[data-testid="collaboration-issue-detail"]'), {
+    visible: false,
+    timeoutMs,
+  })
   await control.command(
     'waitFor',
     scoped(

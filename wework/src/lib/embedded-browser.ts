@@ -404,12 +404,15 @@ function observeBrowserLongFrames(): () => void {
       }
       logRuntimeTaskCreateStage('browser-long-frame', {
         startTime: frame.startTime,
+        startedAtUnixMs: performance.timeOrigin + frame.startTime,
         duration: frame.duration,
         blockingDuration: frame.blockingDuration,
-        scripts: (frame.scripts ?? []).map(script => ({
+        scriptCount: frame.scripts?.length ?? 0,
+        // Keep the serialized frame below the runtime log's per-line limit.
+        scripts: (frame.scripts ?? []).slice(0, 8).map(script => ({
           duration: script.duration,
-          source: script.sourceURL?.split(/[?#]/)[0].split('/').at(-1),
-          functionName: script.sourceFunctionName,
+          source: script.sourceURL?.split(/[?#]/)[0].split('/').at(-1)?.slice(0, 64),
+          functionName: script.sourceFunctionName?.slice(0, 64),
           position: script.sourceCharPosition,
         })),
       })

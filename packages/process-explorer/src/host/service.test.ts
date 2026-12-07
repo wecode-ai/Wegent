@@ -169,6 +169,49 @@ describe('ProcessExplorerService', () => {
     ])
   })
 
+  it('does not introduce an unparented helper born after the fresh system table was read', async () => {
+    const table = deferredSystemTable()
+    let utilityStarted = false
+    const metrics = () => [
+      metric(10, 'Browser'),
+      ...(utilityStarted ? [metric(44, 'Utility')] : []),
+    ]
+    const { service } = createService({ metrics, systemTable: table, platform: 'win32' })
+    const pending = service.snapshot({ fresh: true })
+    await vi.waitFor(() => expect(table.read).toHaveBeenCalledOnce())
+    utilityStarted = true
+    table.complete()
+
+    const snapshot = await pending
+    expect(snapshot.processes).toEqual([
+      expect.objectContaining({ pid: 10 }),
+      expect.objectContaining({ pid: 40, parentPid: 10 }),
+    ])
+  })
+
+  it('does not mark a newer Electron process exited after an older fresh read resumes', async () => {
+    const table = deferredSystemTable()
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({ processes: [], degraded: [] })
+      .mockImplementation(table.read)
+    let utilityStarted = false
+    const { service, advance } = createService({
+      metrics: () => [metric(10, 'Browser'), ...(utilityStarted ? [metric(44, 'Utility')] : [])],
+      systemTable: { read },
+    })
+    await service.snapshot()
+    advance(1000)
+    const older = service.snapshot({ fresh: true })
+    await vi.waitFor(() => expect(table.read).toHaveBeenCalledOnce())
+    utilityStarted = true
+    const newer = await service.snapshot({ waitForSystemProcesses: false })
+    expect(newer.processes.some(row => row.pid === 44)).toBe(true)
+    table.complete()
+
+    expect((await older).recentlyExited).toEqual([])
+  })
+
   it('bounds fresh waits without accumulating external collectors behind a hung read', async () => {
     vi.useFakeTimers()
     try {

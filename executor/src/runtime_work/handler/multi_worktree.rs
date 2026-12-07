@@ -652,6 +652,16 @@ pub(super) async fn prepare_deferred_worktrees_with_ledger(
     let Some(taken) = take_deferred_worktree_specs(&mut turn.request)? else {
         return Ok(None);
     };
+    let primary_source_path = taken
+        .specs
+        .first()
+        .map(|spec| spec.source_path.clone())
+        .unwrap_or_default();
+    let explicit_start_ref = taken.specs.iter().any(|spec| {
+        spec.git_ref
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+    });
     let worktree_id = turn.local_task_id.clone();
     let worktrees_bg = worktrees.clone();
     let task_id_bg = worktree_id.clone();
@@ -805,7 +815,9 @@ pub(super) async fn prepare_deferred_worktrees_with_ledger(
                 "runtime worktree permission roots resolved",
                 &[
                     ("local_task_id", turn.local_task_id.clone()),
+                    ("source_path", primary_source_path),
                     ("workspace_path", primary_scoped_path),
+                    ("explicit_start_ref", explicit_start_ref.to_string()),
                     ("managed_worktree_paths", json!(managed_paths).to_string()),
                     (
                         "runtime_workspace_roots",

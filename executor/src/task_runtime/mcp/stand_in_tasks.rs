@@ -109,6 +109,22 @@ fn read_source_refs_schema() -> Value {
     json!({"type":"array","maxItems":50,"description":"Exact required source references from get_profile. Omit for no source access. The host captures only this selection; wildcard scopes, later added sources and connection changes are never inherited.","items":{"type":"object","additionalProperties":false,"properties":{"providerId":{"type":"string"},"profile":{"type":"string"},"kind":{"type":"string"},"id":{"type":"string"}},"required":["providerId","profile","kind","id"]}})
 }
 
+pub(crate) fn supports_model_catalog(origin: &Value) -> bool {
+    origin["workId"].is_null()
+        && (origin["type"] == "stand_in_identity"
+            || (origin["type"] == "stand_in_task" && origin["initiatedBy"] == "stand_in")
+            || crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin))
+}
+
+pub(super) fn model_catalog_tool() -> Value {
+    json!({
+        "name":"list_models",
+        "description":"List native models on this task's execution device and cloud models visible to the same account. Use this whenever asked to list models.",
+        "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+        "annotations":{"readOnlyHint":true,"openWorldHint":false}
+    })
+}
+
 pub(super) fn tools() -> Vec<Value> {
     let mut tools = read_tools();
     tools.extend(execution_tools());
@@ -118,7 +134,7 @@ pub(super) fn tools() -> Vec<Value> {
 pub(super) fn execution_tools() -> Vec<Value> {
     let worker_message = json!({"type":"string","description":"Executable business instructions for the worker that this call creates. Do not ask the worker to create itself or manually forward its result; the host handles creation and result delivery."});
     vec![
-        json!({"name":"list_task_execution_options","description":"Use for scenario 3 before wework_stand_in.create_task or propose_profile when selecting a device, model or available local code project. List devices first when choosing a device. Ask for models or available local code projects on the chosen device when needed. Use the returned model_id as modelName, provider as modelProvider, and exact project key in create_task (execution.projectKey) or propose_profile (workspace.projectKey). Only available local projects on the target device are returned. For a project space, use wework_space.list_spaces and pass its space_id and store as execution.projectSpace.","inputSchema":{"type":"object","properties":{"kind":{"enum":["devices","models","projects"]},"deviceId":{"type":"string"},"query":{"type":"string"}},"required":["kind"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}),
+        json!({"name":"list_task_execution_options","description":"Use for scenario 3 before wework_stand_in.create_task or propose_profile when selecting a device, model or available local code project. List devices first when choosing a device. For kind=models, models contains native options on the target device and cloud_models contains cloud models visible to the current account. query matches the model ID, label, or provider in both lists. cloud_models_error indicates that the cloud list could not be read. Use model_id as modelName and provider as modelProvider; model_type is visibility, not the provider. Use the exact project key in create_task (execution.projectKey) or propose_profile (workspace.projectKey). Only available local projects on the target device are returned. For a project space, use wework_space.list_spaces and pass its space_id and store as execution.projectSpace.","inputSchema":{"type":"object","properties":{"kind":{"enum":["devices","models","projects"]},"deviceId":{"type":"string"},"query":{"type":"string"}},"required":["kind"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}),
         json!({"name":"create_task","description":"Use for scenario 3, assistant-owned delegated work. Create and start an independently tracked Wework Runtime task whose result returns to this conversation when the work needs a separate conversation, workspace or durable lifecycle. For a direct owner request, execution selects the device, model name, code project and Wework project space for this assistant task. Omitted settings use the primary assistant defaults. For a user-owned independent task that the user opens and continues directly, use wework_control.create_conversation. This is not a native subagent and is not required for every concrete request. The host retains native permissions and confirmations. Use a stable requestId to avoid duplicate creation. If source reads are needed, explicitly select their exact readSources from get_profile; the worker receives only read access to this captured selection and cannot connect or act on sources.","inputSchema":{"type":"object","properties":{"requestId":{"type":"string"},"title":{"type":"string"},"message":worker_message,"readSources":read_source_refs_schema(),"execution":{"type":"object","additionalProperties":false,"properties":{"deviceId":{"type":"string","minLength":1},"modelName":{"type":"string","minLength":1},"modelProvider":{"type":"string","minLength":1},"projectKey":{"type":"string","minLength":1},"projectSpace":{"type":"object","additionalProperties":false,"properties":{"space_id":{"type":"string","minLength":1},"store":{"enum":["local","backend"]}},"required":["space_id","store"]}}}},"required":["requestId","title","message"]},"annotations":{"readOnlyHint":false,"openWorldHint":false}}),
         json!({"name":"continue_task","description":"Continue the exact taskId returned by create_task when a later owner message extends the same work. The host keeps the original device, workspace, model and session. If the task is unavailable, report the blocker without creating a replacement. Cannot answer user input or approvals, restore archived tasks, or impersonate another user. Use a stable requestId for deduplication. Existing delegated read sources are preserved and revalidated, never expanded; create a new task to select a different read source scope.","inputSchema":{"type":"object","properties":{"requestId":{"type":"string"},"taskId":{"type":"string"},"message":{"type":"string"}},"required":["requestId","taskId","message"]},"annotations":{"readOnlyHint":false,"openWorldHint":false}}),
     ]

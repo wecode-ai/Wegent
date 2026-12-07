@@ -142,22 +142,18 @@ async fn expired_and_failed_calls_release_their_captured_state() {
         .connect()
         .await
         .unwrap();
-    let expired_state = Arc::new(());
-    let captured = expired_state.clone();
+    let (expired_state, expired) = oneshot::channel::<()>();
     client
         .emit_with_ack("unanswered", json!({}), Duration::ZERO, move |_, _| {
-            let captured = captured.clone();
-            async move { drop(captured) }.boxed()
+            let _ = &expired_state;
+            panic!("the fixture never replies to this request");
         })
         .await
         .unwrap();
-    client
-        .emit_with_ack("next", json!({}), Duration::from_secs(10), |_, _| {
-            async {}.boxed()
-        })
+    assert!(tokio::time::timeout(Duration::from_secs(2), expired)
         .await
-        .unwrap();
-    let expired_references = Arc::strong_count(&expired_state);
+        .expect("idle connections must release expired ACK callbacks")
+        .is_err());
     client.disconnect().await.unwrap();
     let failed_state = Arc::new(());
     let captured = failed_state.clone();
@@ -173,10 +169,7 @@ async fn expired_and_failed_calls_release_their_captured_state() {
         )
         .await;
     assert!(result.is_err());
-    assert_eq!(
-        (expired_references, Arc::strong_count(&failed_state)),
-        (1, 1)
-    );
+    assert_eq!(Arc::strong_count(&failed_state), 1);
     server.await.unwrap();
 }
 
