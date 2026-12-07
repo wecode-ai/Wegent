@@ -207,9 +207,31 @@ for (const platform of ["linux-amd64", "linux-arm64"]) {
   });
 }
 
+test("Unix installer rejects a runtime bundle release missing its SHA-256 checksum asset", () => {
+  const withoutChecksum = releases.map((release) =>
+    release.tag_name === "v2.0.25"
+      ? {
+          ...release,
+          assets: [
+            ...release.assets,
+            {
+              name: "wegent-executor-runtime-linux-amd64.tar.gz",
+              browser_download_url:
+                "https://github.com/wecode-ai/Wegent/releases/download/v2.0.25/wegent-executor-runtime-linux-amd64.tar.gz",
+            },
+          ],
+        }
+      : release,
+  );
+  const result = resolve([withoutChecksum], { platform: "linux-amd64" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /missing required checksum/i);
+});
+
 test("Unix installer verifies SHA-256 and installs executor, dws, and connection-runtime atomically", () => {
   const installFunctions = [
     "fetch_url",
+    "fetch_optional_asset",
     "verify_archive_checksum",
     "install_runtime_archive",
     "install_standalone_binary",
@@ -437,6 +459,122 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
       readFileSync(join(customHome, "bin", ".install-mode"), "utf8").trim(),
       "standalone",
     );
+
+    // Explicit --version flow: transient HTTP 503 must NOT downgrade to standalone.
+    const transientDir = join(workDir, "transient-bin");
+    mkdirSync(transientDir, { recursive: true });
+    const runOptionalFlow = ({ targetDir, archiveCode, checksumCode = "200", hideHashTools = false }) =>
+      spawnSync(
+        "bash",
+        [
+          "-c",
+          `
+          set -euo pipefail
+          BINARY_NAME=wegent-executor
+          INSTALL_DIR="$TEST_INSTALL_DIR"
+          INSTALL_ASSET_KIND="runtime-archive-or-binary"
+          DOWNLOAD_URL="https://example.invalid/wegent-executor-runtime-linux-amd64.tar.gz"
+          CHECKSUM_URL="https://example.invalid/wegent-executor-runtime-linux-amd64.tar.gz.sha256"
+          FALLBACK_DOWNLOAD_URL="https://example.invalid/wegent-executor-linux-amd64"
+          print_info() { :; }
+          print_success() { :; }
+          print_warning() { printf '%s\\n' "$*" >&2; }
+          print_error() { printf '%s\\n' "$*" >&2; }
+          command() {
+            if [[ "$TEST_HIDE_HASH_TOOLS" == "true" && "$1" == -v ]] && [[ "$2" == sha256sum || "$2" == shasum || "$2" == openssl ]]; then
+              return 1
+            fi
+            builtin command "$@"
+          }
+          curl() {
+            local out="" url="" write_code=false
+            while [[ $# -gt 0 ]]; do
+              case "$1" in
+                -o) out="$2"; shift 2 ;;
+                -w) write_code=true; shift 2 ;;
+                -*) shift ;;
+                *) url="$1"; shift ;;
+              esac
+            done
+            if [[ "$url" == *.tar.gz ]]; then
+              if [[ "$TEST_ARCHIVE_CODE" == "200" ]]; then
+                cp "$TEST_ARCHIVE" "$out"
+              fi
+              if [[ "$write_code" == true ]]; then
+                printf '%s' "$TEST_ARCHIVE_CODE"
+                return 0
+              fi
+              [[ "$TEST_ARCHIVE_CODE" == "200" ]]
+              return $?
+            fi
+            if [[ "$url" == *.sha256 ]]; then
+              if [[ "$TEST_CHECKSUM_CODE" == "200" ]]; then
+                cp "$TEST_CHECKSUM" "$out"
+                return 0
+              fi
+              return 22
+            fi
+            cp "$TEST_STANDALONE" "$out"
+            return 0
+          }
+          ${installFunctions}
+          download_binary
+          verify_installation
+        `,
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            TEST_INSTALL_DIR: targetDir,
+            TEST_ARCHIVE: archivePath,
+            TEST_CHECKSUM: checksumPath,
+            TEST_STANDALONE: standaloneSource,
+            TEST_ARCHIVE_CODE: archiveCode,
+            TEST_CHECKSUM_CODE: checksumCode,
+            TEST_HIDE_HASH_TOOLS: String(hideHashTools),
+          },
+        },
+      );
+
+    const transientFailure = runOptionalFlow({ targetDir: transientDir, archiveCode: "503" });
+    assert.notEqual(transientFailure.status, 0);
+    assert.match(transientFailure.stderr, /refusing to downgrade/i);
+    assert.equal(existsSync(join(transientDir, "wegent-executor")), false);
+    assert.equal(existsSync(join(transientDir, ".install-mode")), false);
+
+    // Explicit --version flow: confirmed HTTP 404 falls back to standalone cleanly.
+    const notFoundDir = join(workDir, "notfound-bin");
+    mkdirSync(notFoundDir, { recursive: true });
+    const confirmedFallback = runOptionalFlow({ targetDir: notFoundDir, archiveCode: "404" });
+    assert.equal(confirmedFallback.status, 0, confirmedFallback.stderr);
+    assert.equal(existsSync(join(notFoundDir, "wegent-executor")), true);
+    assert.equal(readFileSync(join(notFoundDir, ".install-mode"), "utf8").trim(), "standalone");
+
+    // Explicit --version flow: missing .sha256 checksum must fail without installing.
+    const missingChecksumDir = join(workDir, "missing-checksum-bin");
+    mkdirSync(missingChecksumDir, { recursive: true });
+    const missingChecksum = runOptionalFlow({
+      targetDir: missingChecksumDir,
+      archiveCode: "200",
+      checksumCode: "404",
+    });
+    assert.notEqual(missingChecksum.status, 0);
+    assert.match(missingChecksum.stderr, /Failed to download checksum/i);
+    assert.equal(existsSync(join(missingChecksumDir, "wegent-executor")), false);
+
+    // Missing all SHA-256 tools must fail without installing the unverified runtime archive.
+    const noHashToolsDir = join(workDir, "no-hash-tools-bin");
+    mkdirSync(noHashToolsDir, { recursive: true });
+    const noHashTools = runOptionalFlow({
+      targetDir: noHashToolsDir,
+      archiveCode: "200",
+      checksumCode: "200",
+      hideHashTools: true,
+    });
+    assert.notEqual(noHashTools.status, 0);
+    assert.match(noHashTools.stderr, /Cannot verify SHA-256 checksum/i);
+    assert.equal(existsSync(join(noHashToolsDir, "wegent-executor")), false);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

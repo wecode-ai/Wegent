@@ -532,6 +532,59 @@ fetch_url() {
     fi
 }
 
+# Fetch an optional release asset, returning:
+#   0  - download succeeded
+#   44 - asset confirmed absent (HTTP 404)
+#   1  - transient, transport, or non-404 HTTP error
+fetch_optional_asset() {
+    local url="$1" output="$2" http_code="" status=0 err_file="" last_http_line=""
+    if command -v curl &> /dev/null; then
+        http_code="$(curl -sSL -w '%{http_code}' -o "$output" "$url")" || status=$?
+        if [[ "$status" -eq 0 ]]; then
+            case "$http_code" in
+                2??)
+                    return 0
+                    ;;
+                000)
+                    if [[ "$url" == file://* ]]; then
+                        return 0
+                    fi
+                    rm -f "$output"
+                    return 1
+                    ;;
+                404)
+                    rm -f "$output"
+                    return 44
+                    ;;
+                *)
+                    rm -f "$output"
+                    return 1
+                    ;;
+            esac
+        fi
+        rm -f "$output"
+        if [[ "$http_code" == "404" ]]; then
+            return 44
+        fi
+        return 1
+    elif command -v wget &> /dev/null; then
+        err_file="$(mktemp)" || return 1
+        if wget -q -S -O "$output" "$url" 2>"$err_file"; then
+            rm -f "$err_file"
+            return 0
+        fi
+        last_http_line="$(grep -E '^[[:space:]]*HTTP/[0-9.]+' "$err_file" | tail -n 1 || true)"
+        rm -f "$err_file" "$output"
+        if [[ "$last_http_line" =~ HTTP/[0-9.]+[[:space:]]+404([[:space:]]|$) ]]; then
+            return 44
+        fi
+        return 1
+    else
+        print_error "Neither curl nor wget found. Please install one of them." >&2
+        return 1
+    fi
+}
+
 resolve_latest_platform_version() {
     local page=1 releases resolved status
     local runtime_archive="${BINARY_NAME}-runtime-${PLATFORM}.tar.gz"
@@ -547,8 +600,10 @@ resolve_latest_platform_version() {
             if (release) {
                 const names = new Set((release.assets ?? []).map(asset => asset?.name).filter(Boolean))
                 if (names.has(runtimeArchive)) {
-                    const checksum = names.has(checksumAsset) ? checksumAsset : ""
-                    process.stdout.write(`${release.tag_name}\t${runtimeArchive}\t${checksum}`)
+                    if (!names.has(checksumAsset)) {
+                        throw new Error(`Platform release ${release.tag_name} is missing required checksum ${checksumAsset} for ${runtimeArchive}`)
+                    }
+                    process.stdout.write(`${release.tag_name}\t${runtimeArchive}\t${checksumAsset}`)
                 } else if (names.has(binaryAsset)) {
                     process.stdout.write(`${release.tag_name}\t${binaryAsset}\t`)
                 } else {
@@ -590,10 +645,12 @@ get_download_url() {
         fi
         DOWNLOAD_URL="${base_url}/download/${VERSION}/${resolved_asset}"
         if [[ "$resolved_asset" == "$runtime_archive" ]]; then
-            INSTALL_ASSET_KIND="runtime-archive"
-            if [[ -n "$resolved_checksum" ]]; then
-                CHECKSUM_URL="${base_url}/download/${VERSION}/${resolved_checksum}"
+            if [[ -z "$resolved_checksum" ]]; then
+                print_error "Runtime bundle ${resolved_asset} for ${VERSION} is missing required SHA-256 checksum metadata"
+                return 1
             fi
+            INSTALL_ASSET_KIND="runtime-archive"
+            CHECKSUM_URL="${base_url}/download/${VERSION}/${resolved_checksum}"
         fi
     else
         INSTALL_ASSET_KIND="runtime-archive-or-binary"
@@ -616,18 +673,21 @@ create_install_dir() {
 verify_archive_checksum() {
     local archive_path="$1"
     local checksum_url="$2"
-    local required="${3:-true}"
     local tmp_checksum expected actual
 
-    tmp_checksum="$(mktemp)"
+    if [[ -z "$checksum_url" ]]; then
+        print_error "Missing SHA-256 checksum URL for ${archive_path}"
+        return 1
+    fi
+
+    tmp_checksum="$(mktemp)" || {
+        print_error "Failed to create temporary checksum file"
+        return 1
+    }
     if ! fetch_url "$checksum_url" "$tmp_checksum"; then
         rm -f "$tmp_checksum"
-        if [[ "$required" == "true" ]]; then
-            print_error "Failed to download checksum from ${checksum_url}"
-            return 1
-        fi
-        print_warning "Checksum file unavailable at ${checksum_url}; skipping SHA-256 verification."
-        return 0
+        print_error "Failed to download checksum from ${checksum_url}"
+        return 1
     fi
 
     expected="$(awk 'NR==1 { print $1 }' "$tmp_checksum")"
@@ -638,16 +698,22 @@ verify_archive_checksum() {
     fi
 
     if command -v sha256sum &> /dev/null; then
-        actual="$(sha256sum "$archive_path" | awk '{ print $1 }')"
+        actual="$(sha256sum "$archive_path" | awk '{ print $1 }')" || return 1
     elif command -v shasum &> /dev/null; then
-        actual="$(shasum -a 256 "$archive_path" | awk '{ print $1 }')"
+        actual="$(shasum -a 256 "$archive_path" | awk '{ print $1 }')" || return 1
+    elif command -v openssl &> /dev/null; then
+        actual="$(openssl dgst -sha256 "$archive_path" | awk '{ print $NF }')" || return 1
     else
-        print_warning "Neither sha256sum nor shasum found; skipping SHA-256 verification."
-        return 0
+        print_error "Cannot verify SHA-256 checksum: none of sha256sum, shasum, or openssl is installed."
+        return 1
     fi
 
     actual="$(printf '%s' "$actual" | tr '[:upper:]' '[:lower:]')"
     expected="$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')"
+    if [[ ! "$actual" =~ ^[0-9a-f]{64}$ ]]; then
+        print_error "Failed to compute SHA-256 checksum for ${archive_path}"
+        return 1
+    fi
     if [[ "$actual" != "$expected" ]]; then
         print_error "SHA-256 mismatch for ${archive_path}: expected ${expected}, got ${actual}"
         return 1
@@ -846,11 +912,9 @@ download_binary() {
             rm -f "$tmp_file"
             exit 1
         fi
-        if [[ -n "$CHECKSUM_URL" ]]; then
-            if ! verify_archive_checksum "$tmp_file" "$CHECKSUM_URL" true; then
-                rm -f "$tmp_file"
-                exit 1
-            fi
+        if ! verify_archive_checksum "$tmp_file" "$CHECKSUM_URL"; then
+            rm -f "$tmp_file"
+            exit 1
         fi
         if ! install_runtime_archive "$tmp_file"; then
             rm -f "$tmp_file"
@@ -861,13 +925,12 @@ download_binary() {
     fi
 
     if [[ "$INSTALL_ASSET_KIND" == "runtime-archive-or-binary" ]]; then
+        local fetch_status=0
         print_info "Downloading ${BINARY_NAME} runtime bundle..."
-        if fetch_url "$DOWNLOAD_URL" "$tmp_file"; then
-            if [[ -n "$CHECKSUM_URL" ]]; then
-                if ! verify_archive_checksum "$tmp_file" "$CHECKSUM_URL" false; then
-                    rm -f "$tmp_file"
-                    exit 1
-                fi
+        if fetch_optional_asset "$DOWNLOAD_URL" "$tmp_file"; then
+            if ! verify_archive_checksum "$tmp_file" "$CHECKSUM_URL"; then
+                rm -f "$tmp_file"
+                exit 1
             fi
             if ! install_runtime_archive "$tmp_file"; then
                 rm -f "$tmp_file"
@@ -876,8 +939,15 @@ download_binary() {
             rm -f "$tmp_file"
             INSTALL_ASSET_KIND="runtime-archive"
             return 0
+        else
+            fetch_status=$?
         fi
-        print_warning "Runtime bundle unavailable at ${DOWNLOAD_URL}; falling back to standalone binary ${FALLBACK_DOWNLOAD_URL}"
+        if [[ "$fetch_status" -ne 44 ]]; then
+            print_error "Failed to download runtime bundle from ${DOWNLOAD_URL}; refusing to downgrade to standalone binary."
+            rm -f "$tmp_file"
+            exit 1
+        fi
+        print_warning "Runtime bundle is not published at ${DOWNLOAD_URL} (HTTP 404); falling back to standalone binary ${FALLBACK_DOWNLOAD_URL}"
         INSTALL_ASSET_KIND="binary"
         DOWNLOAD_URL="$FALLBACK_DOWNLOAD_URL"
     fi
