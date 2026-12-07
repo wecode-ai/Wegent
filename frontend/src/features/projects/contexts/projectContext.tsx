@@ -319,6 +319,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
   // Delete project
   const deleteProject = useCallback(
     async (id: number, requireEmpty = false): Promise<boolean> => {
+      const requestAccount = accountRef.current
       try {
         if (requireEmpty) {
           try {
@@ -329,6 +330,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
         } else {
           await projectApis.deleteProject(id)
         }
+        if (accountRef.current !== requestAccount) return false
         // Remove from local state
         updateProjects(prev => prev.filter(p => p.id !== id))
         resetProjectTasks(new Set(projectsRef.current.map(project => project.id)))
@@ -338,6 +340,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
         })
         return true
       } catch (err) {
+        if (accountRef.current !== requestAccount) return false
         if (requireEmpty && err instanceof ApiError && err.status === 409) throw err
         const message = err instanceof Error ? err.message : 'Failed to delete project'
         toast({

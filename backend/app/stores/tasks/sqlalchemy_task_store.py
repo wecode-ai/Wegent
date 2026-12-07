@@ -5,6 +5,7 @@
 import json as json_lib
 import logging
 import uuid
+from collections import defaultdict
 from datetime import datetime
 from time import perf_counter
 from typing import Any, Callable, Iterator, Literal, Optional, Sequence
@@ -34,6 +35,8 @@ from app.stores.tasks.title_search import (
 )
 
 logger = logging.getLogger(__name__)
+
+TASK_ARCHIVE_BATCH_SIZE = 100
 
 _ACCESSIBLE_COUNT_SQL = text(
     """
@@ -1560,6 +1563,39 @@ class SqlAlchemyTaskStore:
         if commit:
             db.commit()
         return bool(changed)
+
+    def archive_active_tasks(
+        self, db: Session, *, tasks: Sequence[TaskResource]
+    ) -> int:
+        """Archive only rows still active, using the mapped table of each task."""
+        ids_by_model: dict[type[TaskResource], list[int]] = defaultdict(list)
+        for task in tasks:
+            ids_by_model[type(task)].append(task.id)
+
+        updated = 0
+        for model, ids in ids_by_model.items():
+            for start in range(0, len(ids), TASK_ARCHIVE_BATCH_SIZE):
+                batch = ids[start : start + TASK_ARCHIVE_BATCH_SIZE]
+                updated += (
+                    db.query(model)
+                    .filter(
+                        model.id.in_(batch),
+                        model.is_active == TaskResource.STATE_ACTIVE,
+                    )
+                    .update(
+                        {
+                            model.is_active: TaskResource.STATE_ARCHIVED,
+                            model.updated_at: model.updated_at,
+                        },
+                        synchronize_session=False,
+                    )
+                )
+        if ids_by_model:
+            db.commit()
+            # The application session normally keeps loaded values after commit.
+            for task in tasks:
+                db.expire(task, ["is_active"])
+        return updated
 
     def soft_delete_task(
         self, db: Session, *, task: TaskResource, payload: dict[str, Any]

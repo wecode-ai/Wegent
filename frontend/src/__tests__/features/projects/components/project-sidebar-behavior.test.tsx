@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import '@testing-library/jest-dom'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
+import { apiClient } from '@/apis/client'
 import { projectApis } from '@/apis/projects'
 import { taskApis } from '@/apis/tasks'
 import { ProjectDeleteDialog } from '@/features/projects/components/ProjectDeleteDialog'
@@ -477,6 +478,40 @@ describe('project sidebar behavior', () => {
       await waitFor(() => expect(handleOpenChange).toHaveBeenCalledWith(false))
       expect(bulkDelete).toHaveBeenLastCalledWith(pathlessProject.id, [taskIds[0]])
       expect(deleteProjectMock).toHaveBeenCalledWith(pathlessProject.id, true)
+    } finally {
+      jest.restoreAllMocks()
+    }
+  })
+
+  test.each(['unmount', 'account change'])('stops deletion batches after %s', async change => {
+    const taskIds = Array.from({ length: 11 }, (_, index) => String(index + 1))
+    const account = jest.spyOn(apiClient, 'getCacheScope').mockReturnValue('account-a')
+    jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: taskIds.length })
+    jest.spyOn(projectApis, 'getTaskDeletionScope').mockResolvedValue({ task_ids: taskIds })
+    type BatchResult = Awaited<ReturnType<typeof taskApis.bulkDeleteProjectTasks>>
+    let finishBatch!: (value: BatchResult) => void
+    const batch = new Promise<BatchResult>(resolve => {
+      finishBatch = resolve
+    })
+    const bulkDelete = jest.spyOn(taskApis, 'bulkDeleteProjectTasks').mockReturnValue(batch)
+    try {
+      const { unmount } = render(
+        <ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />
+      )
+      fireEvent.click(screen.getByTestId('project-delete-include-tasks'))
+      const confirm = screen.getByTestId('project-delete-confirm')
+      await waitFor(() => expect(confirm).toBeEnabled())
+      fireEvent.click(confirm)
+      await waitFor(() => expect(bulkDelete).toHaveBeenCalledTimes(1))
+
+      if (change === 'unmount') unmount()
+      else account.mockReturnValue('account-b')
+      await act(async () => {
+        finishBatch({ deleted_task_ids: taskIds.slice(0, 10), failed_task_ids: [] })
+      })
+
+      expect(bulkDelete).toHaveBeenCalledTimes(1)
+      expect(deleteProjectMock).not.toHaveBeenCalled()
     } finally {
       jest.restoreAllMocks()
     }

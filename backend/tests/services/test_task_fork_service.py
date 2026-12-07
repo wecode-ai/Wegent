@@ -36,6 +36,9 @@ class _Query:
     def filter(self, *conditions):
         return self
 
+    def with_for_update(self, *, read):
+        return self
+
     def first(self):
         return self.result
 
@@ -129,6 +132,10 @@ def _patch_common(monkeypatch, source, *, created=None, history=None, workspace=
     monkeypatch.setattr(
         "app.services.task_fork.task_store.get_active_non_deleted_task",
         lambda db, *, task_id, owner_user_id=None, client_origin=None: source,
+    )
+    monkeypatch.setattr(
+        "app.services.task_fork.task_store.get_by_id_for_update",
+        lambda db, *, task_id, owner_user_id: source,
     )
     monkeypatch.setattr(
         "app.services.task_fork.task_access_store.is_member",
@@ -237,6 +244,26 @@ def test_managed_fork_clears_device_copies_workspace_and_writes_fork_metadata(
     assert captured["workspace"][0:2] == ("workspace-2", "default")
     assert captured["workspace"][2]["spec"]["repository"]["gitRepo"] == "repo"
     assert captured["workspace"][2]["metadata"]["labels"] == {"forkedFromTaskId": "1"}
+
+
+@pytest.mark.parametrize("project_exists", [False, True])
+def test_fork_only_inherits_an_active_project(monkeypatch, project_exists):
+    source = _task(1)
+    source.json["metadata"]["labels"]["projectId"] = "3"
+    captured, _ = _patch_common(monkeypatch, source, workspace=_workspace(1))
+
+    result = task_fork_service.fork_task(
+        db=_Db(query_result=(3,) if project_exists else None),
+        source_task_id=1,
+        user_id=7,
+        request=TaskForkRequest.model_validate({"target": {"type": "managed"}}),
+        client_origin="wework",
+    )
+
+    assert captured["create_kwargs"]["project_id"] == (3 if project_exists else 0)
+    assert result.json["metadata"]["labels"].get("projectId") == (
+        "3" if project_exists else None
+    )
 
 
 def test_fork_persists_runtime_sessions_from_source_history(monkeypatch):

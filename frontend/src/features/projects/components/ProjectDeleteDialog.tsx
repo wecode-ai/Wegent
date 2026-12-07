@@ -4,9 +4,9 @@
 
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { ApiError } from '@/apis/client'
+import { ApiError, apiClient } from '@/apis/client'
 import { projectApis } from '@/apis/projects'
 import { taskApis } from '@/apis/tasks'
 import {
@@ -53,6 +53,8 @@ function ProjectDeleteConfirmation({
   const router = useRouter()
   const { selectTask } = useTaskSession()
   const { deleteProject, reloadProjectTasks } = useProjectContext()
+  const [requestScope] = useState(() => apiClient.getCacheScope())
+  const mounted = useRef(false)
   const [deleteTasks, setDeleteTasks] = useState(false)
   const [taskCount, setTaskCount] = useState<number | null>(null)
   const [previewError, setPreviewError] = useState(false)
@@ -62,6 +64,13 @@ function ProjectDeleteConfirmation({
   const [hasNewTasks, setHasNewTasks] = useState(false)
   const [deletionError, setDeletionError] = useState(false)
   const [previewChanged, setPreviewChanged] = useState(false)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (!deleteTasks) return
@@ -78,6 +87,11 @@ function ProjectDeleteConfirmation({
   }, [deleteTasks, project.id])
 
   const handleDelete = async () => {
+    const isCurrent = () => mounted.current && apiClient.getCacheScope() === requestScope
+    if (!isCurrent()) {
+      onOpenChange(false)
+      return
+    }
     setIsDeleting(true)
     setDeletionError(false)
     setPreviewChanged(false)
@@ -85,10 +99,11 @@ function ProjectDeleteConfirmation({
     let batchStarted = false
     try {
       if (!deleteTasks) {
-        if (await deleteProject(project.id)) onOpenChange(false)
+        if ((await deleteProject(project.id)) && isCurrent()) onOpenChange(false)
         return
       }
       const targetIds = remaining ?? (await projectApis.getTaskDeletionScope(project.id)).task_ids
+      if (!isCurrent()) return
       if (remaining === null && taskCount !== null && targetIds.length > taskCount) {
         setTaskCount(targetIds.length)
         setPreviewChanged(true)
@@ -104,6 +119,7 @@ function ProjectDeleteConfirmation({
             project.id,
             targetIds.slice(start, start + DELETE_BATCH_SIZE)
           )
+          if (!isCurrent()) return
           removed += result.deleted_task_ids.length
           setDeletedCount(removed)
           failed.push(...result.failed_task_ids)
@@ -116,26 +132,32 @@ function ProjectDeleteConfirmation({
             router.replace(url.pathname + url.search)
           }
         } catch {
+          if (!isCurrent()) return
           failed = failed.concat(targetIds.slice(start))
           break
         }
       }
       setRemaining(failed)
-      if (failed.length === 0 && (await deleteProject(project.id, true))) {
+      if (failed.length === 0 && (await deleteProject(project.id, true)) && isCurrent()) {
         folderDeleted = true
         onOpenChange(false)
       }
     } catch (error) {
+      if (!isCurrent()) return
       if (error instanceof ApiError && error.status === 409) {
         setHasNewTasks(true)
       } else {
         setDeletionError(true)
       }
     } finally {
-      setIsDeleting(false)
-      if (batchStarted && !folderDeleted) {
-        dispatchProjectTasksChangedEvent()
-        void reloadProjectTasks(project.id)
+      if (mounted.current) {
+        setIsDeleting(false)
+        if (!isCurrent()) {
+          onOpenChange(false)
+        } else if (batchStarted && !folderDeleted) {
+          dispatchProjectTasksChangedEvent()
+          void reloadProjectTasks(project.id)
+        }
       }
     }
   }

@@ -579,6 +579,10 @@ class TaskStore(Protocol):
         self, db: Session, *, task: TaskResource, state: int, commit: bool = True
     ) -> bool: ...
 
+    def archive_active_tasks(
+        self, db: Session, *, tasks: Sequence[TaskResource]
+    ) -> int: ...
+
     def soft_delete_task(
         self, db: Session, *, task: TaskResource, payload: dict[str, Any]
     ) -> TaskResource: ...

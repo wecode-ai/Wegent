@@ -76,7 +76,11 @@ class ExecutorKindsService(BaseService[Kind, None, None]):
     """
 
     def delete_executor_task_sync(
-        self, executor_name: str, executor_namespace: str
+        self,
+        executor_name: str,
+        executor_namespace: str | None,
+        *,
+        allow_missing: bool = False,
     ) -> Dict:
         """
         Synchronous version of delete_executor_task to avoid event loop issues
@@ -105,7 +109,9 @@ class ExecutorKindsService(BaseService[Kind, None, None]):
                 timeout=30.0,
             )
             response.raise_for_status()
-            return self._validate_delete_response(response.json())
+            return self._validate_delete_response(
+                response.json(), allow_missing=allow_missing
+            )
         except requests.exceptions.RequestException as e:
             raise HTTPException(
                 status_code=500, detail=f"Error deleting executor task: {str(e)}"
@@ -145,7 +151,9 @@ class ExecutorKindsService(BaseService[Kind, None, None]):
                 status_code=500, detail=f"Error deleting executor task: {str(e)}"
             )
 
-    def _validate_delete_response(self, response_data: Any) -> Dict[str, Any]:
+    def _validate_delete_response(
+        self, response_data: Any, *, allow_missing: bool = False
+    ) -> Dict[str, Any]:
         """Validate executor deletion response body."""
         if response_data is True:
             return {"status": "success"}
@@ -156,7 +164,8 @@ class ExecutorKindsService(BaseService[Kind, None, None]):
                 detail=f"Invalid delete executor response: {response_data!r}",
             )
 
-        if response_data.get("status") != "success":
+        status = response_data.get("status")
+        if status != "success" and not (allow_missing and status == "not_found"):
             raise HTTPException(
                 status_code=500,
                 detail=response_data.get("error_msg", "Executor deletion failed"),

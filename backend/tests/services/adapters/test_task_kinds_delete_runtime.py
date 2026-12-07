@@ -205,3 +205,50 @@ def test_delete_task_cleans_runtime_by_task_id_when_executor_binding_missing():
         archive_before_delete=False,
     )
     db.commit.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("cleanup_response", "deleted"),
+    [
+        ({"reason": "executor_manager_error", "redis_cleared": False}, False),
+        ({"reason": "sandbox_metadata_cleared", "redis_cleared": True}, True),
+    ],
+)
+def test_project_delete_requires_confirmed_executor_cleanup(cleanup_response, deleted):
+    service = TaskKindsService(Kind)
+    db = Mock(spec=Session)
+    task = _create_mock_task_resource(100, 1)
+    task.project_id = 7
+    task.client_origin = "frontend"
+
+    with (
+        patch(
+            "app.services.adapters.task_kinds.operations.task_stores"
+            ".task_store.get_by_id_for_update",
+            return_value=task,
+        ),
+        patch(
+            "app.services.adapters.task_kinds.operations.task_stores"
+            ".subtask_store.list_pending_executor_refs_for_task",
+            return_value=[],
+        ),
+        patch.object(service, "_cleanup_task_memories"),
+        patch.object(service, "_mark_task_deleted") as mark_deleted,
+        patch(
+            "app.services.execution.get_executor_runtime_client",
+        ) as runtime_client_factory,
+    ):
+        runtime = runtime_client_factory.return_value
+        runtime.get_sandbox = AsyncMock(return_value=(None, None))
+        runtime.cleanup_sandbox_by_task_id = AsyncMock(return_value=cleanup_response)
+        result = service.bulk_delete_project_tasks(
+            db,
+            project_id=7,
+            task_ids=[100],
+            user_id=1,
+            client_origin="frontend",
+        )
+
+    assert result == ((["100"], []) if deleted else ([], ["100"]))
+    assert mark_deleted.called is deleted
+    assert db.commit.called is deleted

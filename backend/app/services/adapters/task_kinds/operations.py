@@ -647,7 +647,7 @@ class TaskOperationsMixin:
 
     def _cleanup_executor_runtime_by_task_id(
         self, runtime_client: Any, task_id: int
-    ) -> None:
+    ) -> bool:
         """Delete executor runtime by task_id when binding is missing."""
         from app.core.async_utils import execute_async_safely
 
@@ -662,12 +662,18 @@ class TaskOperationsMixin:
                 "[delete_task] Runtime cleanup by task_id timed out or failed task_id=%s",
                 task_id,
             )
-            return
+            return False
 
         logger.info(
             "[delete_task] Runtime cleanup by task_id result task_id=%s result=%s",
             task_id,
             cleanup_result,
+        )
+        return (
+            isinstance(cleanup_result, dict)
+            and cleanup_result.get("redis_cleared") is True
+            and cleanup_result.get("reason")
+            in {"sandbox_deleted", "sandbox_metadata_cleared"}
         )
 
     def delete_task(
@@ -739,7 +745,18 @@ class TaskOperationsMixin:
             for namespace, name in executor_refs
             if not name.startswith("device-")
         }
-        self._cleanup_deleted_task_runtime(task_id, user_id, executor_keys, device_ids)
+        require_complete_cleanup = project_id is not None
+        cleaned = self._cleanup_deleted_task_runtime(
+            task_id,
+            user_id,
+            executor_keys,
+            device_ids,
+            require_complete=require_complete_cleanup,
+        )
+        if require_complete_cleanup and not cleaned:
+            raise HTTPException(
+                status_code=503, detail="Task runtime cleanup is incomplete"
+            )
         self._mark_task_deleted(db, task)
         self._cleanup_task_memories(task.user_id, task_id)
         db.commit()
@@ -793,7 +810,9 @@ class TaskOperationsMixin:
         user_id: int,
         unique_executor_keys: set[tuple[str | None, str]],
         device_ids: set[str],
-    ) -> None:
+        *,
+        require_complete: bool,
+    ) -> bool:
         from app.core.async_utils import execute_async_safely
         from app.services.execution import get_executor_runtime_client
 
@@ -826,13 +845,13 @@ class TaskOperationsMixin:
             sandbox_lookup_error,
         )
 
+        sandbox_deleted = False
         if cleanup_mode in {"sandbox", "fallback"}:
             sandbox_delete_result = execute_async_safely(
                 runtime_client.delete_sandbox,
                 str(task_id),
                 timeout=180.0,
             )
-            sandbox_deleted = False
             sandbox_delete_error = "sandbox delete failed"
             if sandbox_delete_result is not None:
                 sandbox_deleted, sandbox_delete_error = sandbox_delete_result
@@ -849,9 +868,10 @@ class TaskOperationsMixin:
                     sandbox_delete_error,
                 )
 
+        executor_cleanup_failed = False
+        executor_cleanup_succeeded = False
         if cleanup_mode in {"executor", "fallback"}:
             # Stop running subtasks on executor
-            executor_cleanup_succeeded = False
             if not unique_executor_keys:
                 logger.info(
                     "[delete_task] No executor cleanup targets found for task_id=%s mode=%s",
@@ -863,16 +883,37 @@ class TaskOperationsMixin:
                     logger.info(
                         f"deleting task - delete_executor_task ns={executor_namespace} name={executor_name}"
                     )
-                    executor_kinds_service.delete_executor_task_sync(
-                        executor_name, executor_namespace
-                    )
+                    if require_complete:
+                        executor_kinds_service.delete_executor_task_sync(
+                            executor_name, executor_namespace, allow_missing=True
+                        )
+                    else:
+                        executor_kinds_service.delete_executor_task_sync(
+                            executor_name, executor_namespace
+                        )
                     executor_cleanup_succeeded = True
                 except Exception as e:
+                    executor_cleanup_failed = True
                     logger.warning(
                         f"Failed to delete executor task ns={executor_namespace} name={executor_name}: {str(e)}"
                     )
-            if not executor_cleanup_succeeded and not device_ids:
-                self._cleanup_executor_runtime_by_task_id(runtime_client, task_id)
+
+        if require_complete:
+            needs_lookup = (cleanup_mode != "executor" and not sandbox_deleted) or (
+                cleanup_mode == "executor"
+                and not unique_executor_keys
+                and not device_ids
+            )
+        else:
+            needs_lookup = (
+                cleanup_mode in {"executor", "fallback"}
+                and not executor_cleanup_succeeded
+                and not device_ids
+            )
+        cleanup_by_id_ok = (
+            not needs_lookup
+            or self._cleanup_executor_runtime_by_task_id(runtime_client, task_id)
+        )
 
         # Close device sessions for device tasks
         for device_id in device_ids:
@@ -884,9 +925,11 @@ class TaskOperationsMixin:
                 # Use the same pattern as memory cleanup to handle async operation
                 self._schedule_close_session_to_device(user_id, device_id, task_id)
             except Exception as e:
+                executor_cleanup_failed = True
                 logger.warning(
                     f"Failed to send close-session to device {device_id}: {str(e)}"
                 )
+        return cleanup_by_id_ok and not executor_cleanup_failed
 
     def list_archived_tasks(
         self,
@@ -1110,17 +1153,9 @@ class TaskOperationsMixin:
         return count
 
     def _archive_tasks(self, db: Session, tasks: list[TaskResource]) -> int:
-        archived_count = 0
-        for task in tasks:
-            if not self._is_archivable_chat(task):
-                continue
-            if task_stores.task_store.set_archive_state(
-                db, task=task, state=TaskResource.STATE_ARCHIVED, commit=False
-            ):
-                archived_count += 1
-        if archived_count:
-            db.commit()
-        return archived_count
+        return task_stores.task_store.archive_active_tasks(
+            db, tasks=[task for task in tasks if self._is_archivable_chat(task)]
+        )
 
     def _get_owned_task_for_archive(
         self,
