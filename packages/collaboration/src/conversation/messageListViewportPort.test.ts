@@ -156,8 +156,12 @@ it('retains live geometry on resize but persists only heights measured for the c
   } as unknown as ConversationVirtualizer
   const port = createMessageListViewportPort()
   const scrollElementRef = { current: viewport }
-  const scope = createMarkdownWindowingScope(scrollElementRef, (element, materialized) =>
-    port.chunkLayout(scope, element, materialized)
+  const scope = createMarkdownWindowingScope(
+    scrollElementRef,
+    (element, materialized) => port.chunkLayout(scope, element, materialized),
+    16,
+    undefined,
+    port.canReadViewport
   )
   vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 640, 500))
   const materializedAt: number[] = []
@@ -222,6 +226,8 @@ it('retains live geometry on resize but persists only heights measured for the c
     beforeYield?.()
     expect(onLayoutChange).toHaveBeenCalledExactlyOnceWith('resize')
     expect(materializedAt).toEqual([])
+    // A native scroll event can arrive after the provisional anchor correction.
+    expect(scope.getViewportRenders()).toEqual([])
     port.update({ ...resized, rows: snapshot.slice(), totalSize: 450 })
     expect(onLayoutChange).toHaveBeenCalledOnce()
     expect(getConversationVirtualMeasurements(conversationKey, narrow)).toBeUndefined()

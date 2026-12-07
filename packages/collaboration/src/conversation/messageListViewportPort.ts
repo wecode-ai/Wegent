@@ -166,6 +166,7 @@ export function createMessageListViewportPort() {
     input.onLayoutChange()
   }
   return {
+    canReadViewport: () => pendingResize === null,
     chunkLayout,
     recordMeasurement(
       row: HTMLElement,
