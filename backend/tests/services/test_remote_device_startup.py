@@ -160,3 +160,28 @@ def test_remote_process_command_repairs_missing_connection_runtime_or_dws(
         check=False,
     )
     assert standalone_run.returncode == 0, standalone_run.stderr
+
+    # An interrupted installation (.install-mode=installing) must trigger repair
+    # even if wegent-executor, dws, and connection-runtime all appear present.
+    (executor_home / "bin" / ".install-mode").write_text(
+        "installing\n", encoding="utf-8"
+    )
+    curl_stub.write_text(
+        "#!/usr/bin/env bash\n"
+        f"printf '%s\\n' 'touch {install_marker}; "
+        'printf "runtime-archive\\n" > "$WEGENT_EXECUTOR_HOME/bin/.install-mode"\'\n',
+        encoding="utf-8",
+    )
+    curl_stub.chmod(curl_stub.stat().st_mode | stat.S_IXUSR)
+    repair_run = subprocess.run(
+        ["bash", "-c", command],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert repair_run.returncode == 0, repair_run.stderr
+    assert install_marker.exists()
+    assert (executor_home / "bin" / ".install-mode").read_text(
+        encoding="utf-8"
+    ).strip() == "runtime-archive"

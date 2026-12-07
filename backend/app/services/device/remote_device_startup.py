@@ -148,7 +148,7 @@ def _strip_api_suffix(url: str) -> str:
     ).rstrip("/")
 
 
-def _build_process_start_command(env: Dict[str, str], install_url: str) -> str:
+def build_process_start_command(env: Dict[str, str], install_url: str) -> str:
     env_lines = [
         f"export {key}={shlex.quote(value)}"
         for key, value in env.items()
@@ -172,7 +172,9 @@ def _build_process_start_command(env: Dict[str, str], install_url: str) -> str:
         '  if [ -f "$EXECUTOR_HOME/bin/.install-mode" ]; then',
         '    INSTALL_MODE="$(tr -d \'[:space:]\' < "$EXECUTOR_HOME/bin/.install-mode" 2>/dev/null || true)"',
         "  fi",
-        '  if [ "$INSTALL_MODE" != "standalone" ] && { [ ! -s "$EXECUTOR_HOME/bin/connection-runtime/connection-runtime.json" ] || [ ! -x "$EXECUTOR_HOME/bin/dws" ]; }; then',
+        '  if [ "$INSTALL_MODE" = "installing" ]; then',
+        "    NEEDS_INSTALL=true",
+        '  elif [ "$INSTALL_MODE" != "standalone" ] && { [ ! -s "$EXECUTOR_HOME/bin/connection-runtime/connection-runtime.json" ] || [ ! -x "$EXECUTOR_HOME/bin/dws" ]; }; then',
         "    NEEDS_INSTALL=true",
         "  fi",
         "fi",
@@ -289,7 +291,7 @@ class DefaultRemoteDeviceCommandProvider:
             for key, value in env.items()
             if key not in CONTAINER_ONLY_ENV_KEYS
         }
-        process_command = _build_process_start_command(
+        process_command = build_process_start_command(
             process_env,
             os.getenv(
                 "REMOTE_DEVICE_EXECUTOR_INSTALL_URL",

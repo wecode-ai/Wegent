@@ -233,6 +233,8 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
     "fetch_url",
     "fetch_optional_asset",
     "verify_archive_checksum",
+    "acquire_install_lock",
+    "release_install_lock",
     "install_runtime_archive",
     "install_standalone_binary",
     "download_binary",
@@ -575,6 +577,218 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
     assert.notEqual(noHashTools.status, 0);
     assert.match(noHashTools.stderr, /Cannot verify SHA-256 checksum/i);
     assert.equal(existsSync(join(noHashToolsDir, "wegent-executor")), false);
+
+    // Standalone fallback must remove stale runtime companions and roll back on marker commit failure.
+    const standaloneCleanupDir = join(workDir, "standalone-cleanup-bin");
+    mkdirSync(standaloneCleanupDir, { recursive: true });
+    const seedRuntime = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+        set -euo pipefail
+        BINARY_NAME=wegent-executor
+        INSTALL_DIR="$TEST_INSTALL_DIR"
+        print_info() { :; }
+        print_success() { :; }
+        print_warning() { printf '%s\\n' "$*" >&2; }
+        print_error() { printf '%s\\n' "$*" >&2; }
+        ${installFunctions}
+        install_runtime_archive "$TEST_ARCHIVE"
+      `,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, TEST_INSTALL_DIR: standaloneCleanupDir, TEST_ARCHIVE: archivePath },
+      },
+    );
+    assert.equal(seedRuntime.status, 0, seedRuntime.stderr);
+
+    const markerFail = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+        set -euo pipefail
+        BINARY_NAME=wegent-executor
+        INSTALL_DIR="$TEST_INSTALL_DIR"
+        print_info() { :; }
+        print_success() { :; }
+        print_warning() { printf '%s\\n' "$*" >&2; }
+        print_error() { printf '%s\\n' "$*" >&2; }
+        mv() {
+          if [[ "$1" == "-f" && "$2" == "$INSTALL_DIR/.install-mode.new."* && "$3" == "$INSTALL_DIR/.install-mode" ]]; then
+            return 1
+          fi
+          command mv "$@"
+        }
+        ${installFunctions}
+        if ! install_standalone_binary "$TEST_STANDALONE"; then
+          exit 43
+        fi
+      `,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, TEST_INSTALL_DIR: standaloneCleanupDir, TEST_STANDALONE: standaloneSource },
+      },
+    );
+    assert.equal(markerFail.status, 43, markerFail.stderr);
+    assert.match(readFileSync(join(standaloneCleanupDir, "wegent-executor"), "utf8"), /2\.0\.39/);
+    assert.equal(existsSync(join(standaloneCleanupDir, "dws")), true);
+    assert.equal(existsSync(join(standaloneCleanupDir, "connection-runtime", "connection-runtime.json")), true);
+    assert.equal(readFileSync(join(standaloneCleanupDir, ".install-mode"), "utf8").trim(), "runtime-archive");
+    assert.equal(existsSync(join(standaloneCleanupDir, ".install.lock")), false);
+
+    const standaloneCopy = join(workDir, "standalone-copy");
+    writeFileSync(standaloneCopy, "#!/bin/sh\necho standalone\n");
+    const standaloneClean = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+        set -euo pipefail
+        BINARY_NAME=wegent-executor
+        INSTALL_DIR="$TEST_INSTALL_DIR"
+        print_info() { :; }
+        print_success() { :; }
+        print_warning() { printf '%s\\n' "$*" >&2; }
+        print_error() { printf '%s\\n' "$*" >&2; }
+        ${installFunctions}
+        install_standalone_binary "$TEST_STANDALONE"
+      `,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, TEST_INSTALL_DIR: standaloneCleanupDir, TEST_STANDALONE: standaloneCopy },
+      },
+    );
+    assert.equal(standaloneClean.status, 0, standaloneClean.stderr);
+    assert.match(readFileSync(join(standaloneCleanupDir, "wegent-executor"), "utf8"), /standalone/);
+    assert.equal(existsSync(join(standaloneCleanupDir, "dws")), false);
+    assert.equal(existsSync(join(standaloneCleanupDir, "connection-runtime")), false);
+    assert.equal(existsSync(join(standaloneCleanupDir, "release.json")), false);
+    assert.equal(readFileSync(join(standaloneCleanupDir, ".install-mode"), "utf8").trim(), "standalone");
+
+    // SIGTERM mid-swap must roll back all replaced components cleanly and release the lock.
+    const termDir = join(workDir, "sigterm-bin");
+    mkdirSync(termDir, { recursive: true });
+    assert.equal(
+      spawnSync(
+        "bash",
+        [
+          "-c",
+          `
+          set -euo pipefail
+          BINARY_NAME=wegent-executor
+          INSTALL_DIR="$TEST_INSTALL_DIR"
+          print_info() { :; }
+          print_success() { :; }
+          print_warning() { :; }
+          print_error() { printf '%s\\n' "$*" >&2; }
+          ${installFunctions}
+          install_runtime_archive "$TEST_ARCHIVE"
+        `,
+        ],
+        {
+          encoding: "utf8",
+          env: { ...process.env, TEST_INSTALL_DIR: termDir, TEST_ARCHIVE: archivePath },
+        },
+      ).status,
+      0,
+    );
+    const termInterrupted = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+        set -euo pipefail
+        BINARY_NAME=wegent-executor
+        INSTALL_DIR="$TEST_INSTALL_DIR"
+        print_info() { :; }
+        print_success() { :; }
+        print_warning() { :; }
+        print_error() { printf '%s\\n' "$*" >&2; }
+        mv() {
+          if [[ "$1" == "$INSTALL_DIR/.dws.new."* && "$2" == "$INSTALL_DIR/dws" ]]; then
+            kill -TERM $$
+          fi
+          command mv "$@"
+        }
+        ${installFunctions}
+        install_runtime_archive "$TEST_ARCHIVE"
+      `,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, TEST_INSTALL_DIR: termDir, TEST_ARCHIVE: rollbackArchive },
+      },
+    );
+    assert.notEqual(termInterrupted.status, 0);
+    assert.match(readFileSync(join(termDir, "wegent-executor"), "utf8"), /2\.0\.39/);
+    assert.match(readFileSync(join(termDir, "dws"), "utf8"), /1\.0\.58/);
+    assert.equal(
+      readFileSync(join(termDir, "connection-runtime", "connection-runtime.json"), "utf8"),
+      '{"schemaVersion":1}\n',
+    );
+    assert.equal(readFileSync(join(termDir, ".install-mode"), "utf8").trim(), "runtime-archive");
+    assert.equal(existsSync(join(termDir, ".install.lock")), false);
+
+    // Concurrent installers on the same INSTALL_DIR must serialize and never leave mixed components.
+    const concurrentDir = join(workDir, "concurrent-bin");
+    mkdirSync(concurrentDir, { recursive: true });
+    const concurrentResult = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+        set -euo pipefail
+        BINARY_NAME=wegent-executor
+        INSTALL_DIR="$TEST_INSTALL_DIR"
+        print_info() { :; }
+        print_success() { :; }
+        print_warning() { :; }
+        print_error() { printf '%s\\n' "$*" >&2; }
+        ${installFunctions}
+        (install_runtime_archive "$TEST_ARCHIVE_A") &
+        pid_a=$!
+        (install_runtime_archive "$TEST_ARCHIVE_B") &
+        pid_b=$!
+        wait "$pid_a"
+        wait "$pid_b"
+      `,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          TEST_INSTALL_DIR: concurrentDir,
+          TEST_ARCHIVE_A: archivePath,
+          TEST_ARCHIVE_B: rollbackArchive,
+        },
+      },
+    );
+    assert.equal(concurrentResult.status, 0, concurrentResult.stderr);
+    const finalBin = readFileSync(join(concurrentDir, "wegent-executor"), "utf8");
+    const finalDws = readFileSync(join(concurrentDir, "dws"), "utf8");
+    const finalRuntime = readFileSync(
+      join(concurrentDir, "connection-runtime", "connection-runtime.json"),
+      "utf8",
+    );
+    const isConsistentA =
+      finalBin.includes("2.0.39") &&
+      finalDws.includes("1.0.58") &&
+      finalRuntime === '{"schemaVersion":1}\n';
+    const isConsistentB =
+      finalBin.includes("2.0.40") &&
+      finalDws.includes("1.0.59") &&
+      finalRuntime === '{"schemaVersion":2}\n';
+    assert.equal(
+      isConsistentA || isConsistentB,
+      true,
+      `Concurrent installers left mixed components: bin=${finalBin} dws=${finalDws} runtime=${finalRuntime}`,
+    );
+    assert.equal(existsSync(join(concurrentDir, ".install.lock")), false);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

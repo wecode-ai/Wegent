@@ -721,18 +721,78 @@ verify_archive_checksum() {
     print_success "Verified SHA-256 checksum"
 }
 
+acquire_install_lock() {
+    local lock_dir="${INSTALL_DIR}/.install.lock"
+    local timeout_seconds="${WEGENT_INSTALL_LOCK_TIMEOUT_SECONDS:-30}"
+    local attempts=0 max_attempts=0 lock_pid=""
+
+    if [[ ! "$timeout_seconds" =~ ^[0-9]+$ ]]; then
+        timeout_seconds=30
+    fi
+    max_attempts=$((timeout_seconds * 5))
+    if (( max_attempts < 1 )); then
+        max_attempts=1
+    fi
+
+    while true; do
+        if mkdir "$lock_dir" 2>/dev/null; then
+            printf '%s\n' "$$" > "${lock_dir}/pid" || {
+                rm -rf "$lock_dir"
+                print_error "Failed to record installation lock owner in ${lock_dir}"
+                return 1
+            }
+            return 0
+        fi
+
+        if [[ -f "${lock_dir}/pid" ]]; then
+            lock_pid="$(tr -d '[:space:]' < "${lock_dir}/pid" 2>/dev/null || true)"
+            if [[ "$lock_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$lock_pid" 2>/dev/null; then
+                rm -rf "$lock_dir"
+                continue
+            fi
+        fi
+
+        attempts=$((attempts + 1))
+        if (( attempts >= max_attempts )); then
+            print_error "Another ${BINARY_NAME} installation is already in progress in ${INSTALL_DIR} (lock: ${lock_dir})"
+            return 1
+        fi
+        sleep 0.2 2>/dev/null || sleep 1
+    done
+}
+
+release_install_lock() {
+    local lock_dir="${INSTALL_DIR}/.install.lock"
+    local lock_pid=""
+
+    if [[ -d "$lock_dir" ]]; then
+        if [[ -f "${lock_dir}/pid" ]]; then
+            lock_pid="$(tr -d '[:space:]' < "${lock_dir}/pid" 2>/dev/null || true)"
+            if [[ "$lock_pid" == "$$" ]]; then
+                rm -rf "$lock_dir"
+            fi
+        else
+            rm -rf "$lock_dir"
+        fi
+    fi
+}
+
 install_runtime_archive() {
     local archive_path="$1"
-    local stage_dir staged_bin staged_dws staged_runtime staged_mode staged_release
-    local old_bin old_dws old_runtime old_mode
-    local replaced_runtime=false replaced_bin=false replaced_dws=false
+    local stage_dir staged_bin staged_dws staged_runtime staged_mode staged_installing_mode staged_release
+    local old_bin old_dws old_runtime old_mode old_release
+    local replaced_runtime=false replaced_bin=false replaced_dws=false replaced_release=false wrote_installing_mode=false
+
+    acquire_install_lock || return 1
 
     stage_dir="$(mktemp -d)" || {
+        release_install_lock
         print_error "Failed to create temporary extraction directory"
         return 1
     }
     if ! tar -xzf "$archive_path" -C "$stage_dir"; then
         rm -rf "$stage_dir"
+        release_install_lock
         print_error "Failed to extract runtime bundle ${archive_path}"
         return 1
     fi
@@ -741,6 +801,7 @@ install_runtime_archive() {
         || [[ ! -s "${stage_dir}/connection-runtime/connection-runtime.json" ]] \
         || [[ ! -f "${stage_dir}/dws" ]]; then
         rm -rf "$stage_dir"
+        release_install_lock
         print_error "Runtime bundle is incomplete (expected ${BINARY_NAME}, dws, and connection-runtime/connection-runtime.json)"
         return 1
     fi
@@ -749,17 +810,28 @@ install_runtime_archive() {
     staged_dws="${INSTALL_DIR}/.dws.new.$$"
     staged_runtime="${INSTALL_DIR}/.connection-runtime.new.$$"
     staged_mode="${INSTALL_DIR}/.install-mode.new.$$"
+    staged_installing_mode="${INSTALL_DIR}/.install-mode.installing.$$"
     staged_release="${INSTALL_DIR}/.release.json.new.$$"
     old_bin="${INSTALL_DIR}/.${BINARY_NAME}.old.$$"
     old_dws="${INSTALL_DIR}/.dws.old.$$"
     old_runtime="${INSTALL_DIR}/.connection-runtime.old.$$"
     old_mode="${INSTALL_DIR}/.install-mode.old.$$"
+    old_release="${INSTALL_DIR}/.release.json.old.$$"
 
     cleanup_runtime_staging() {
-        rm -rf "$staged_bin" "$staged_dws" "$staged_runtime" "$staged_mode" "$staged_release" "$stage_dir"
+        rm -rf "$staged_bin" "$staged_dws" "$staged_runtime" "$staged_mode" "$staged_installing_mode" "$staged_release" "$stage_dir"
     }
 
     rollback_runtime_swap() {
+        if [[ "$replaced_release" == true ]]; then
+            rm -f "${INSTALL_DIR}/release.json"
+            if [[ -e "$old_release" ]]; then
+                mv "$old_release" "${INSTALL_DIR}/release.json" || true
+            fi
+        elif [[ -e "$old_release" && ! -e "${INSTALL_DIR}/release.json" ]]; then
+            mv "$old_release" "${INSTALL_DIR}/release.json" || true
+        fi
+
         if [[ "$replaced_dws" == true ]]; then
             rm -f "${INSTALL_DIR}/dws"
             if [[ -e "$old_dws" ]]; then
@@ -787,43 +859,80 @@ install_runtime_archive() {
             mv "$old_runtime" "${INSTALL_DIR}/connection-runtime" || true
         fi
 
-        if [[ -e "$old_mode" && ! -e "${INSTALL_DIR}/.install-mode" ]]; then
+        if [[ "$wrote_installing_mode" == true ]]; then
+            rm -f "${INSTALL_DIR}/.install-mode"
+            if [[ -e "$old_mode" ]]; then
+                mv "$old_mode" "${INSTALL_DIR}/.install-mode" || true
+            fi
+        elif [[ -e "$old_mode" && ! -e "${INSTALL_DIR}/.install-mode" ]]; then
             mv "$old_mode" "${INSTALL_DIR}/.install-mode" || true
         fi
         cleanup_runtime_staging
     }
 
-    rm -rf "$staged_bin" "$staged_dws" "$staged_runtime" "$staged_mode" "$staged_release" \
-        "$old_bin" "$old_dws" "$old_runtime" "$old_mode"
+    trap 'trap - INT TERM HUP; rollback_runtime_swap; release_install_lock; exit 130' INT
+    trap 'trap - INT TERM HUP; rollback_runtime_swap; release_install_lock; exit 143' TERM HUP
+
+    rm -rf "$staged_bin" "$staged_dws" "$staged_runtime" "$staged_mode" "$staged_installing_mode" "$staged_release" \
+        "$old_bin" "$old_dws" "$old_runtime" "$old_mode" "$old_release"
 
     if ! cp "${stage_dir}/${BINARY_NAME}" "$staged_bin" \
         || ! chmod 755 "$staged_bin" \
         || ! cp "${stage_dir}/dws" "$staged_dws" \
         || ! chmod 755 "$staged_dws" \
         || ! mv "${stage_dir}/connection-runtime" "$staged_runtime" \
+        || ! printf '%s\n' "installing" > "$staged_installing_mode" \
         || ! printf '%s\n' "runtime-archive" > "$staged_mode"; then
+        trap - INT TERM HUP
         cleanup_runtime_staging
+        release_install_lock
         print_error "Failed to stage runtime bundle files in ${INSTALL_DIR}"
         return 1
     fi
 
     if [[ -f "${stage_dir}/release.json" ]]; then
         if ! cp "${stage_dir}/release.json" "$staged_release"; then
+            trap - INT TERM HUP
             cleanup_runtime_staging
+            release_install_lock
             print_error "Failed to stage release.json in ${INSTALL_DIR}"
             return 1
         fi
     fi
 
+    # Write-ahead transaction marker: if SIGKILL interrupts mid-swap, startup
+    # sees .install-mode=installing and repairs the directory on next launch.
+    if [[ -e "${INSTALL_DIR}/.install-mode" ]]; then
+        if ! mv "${INSTALL_DIR}/.install-mode" "$old_mode"; then
+            trap - INT TERM HUP
+            rollback_runtime_swap
+            release_install_lock
+            print_error "Failed to back up install mode marker in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    if ! mv "$staged_installing_mode" "${INSTALL_DIR}/.install-mode"; then
+        trap - INT TERM HUP
+        rollback_runtime_swap
+        release_install_lock
+        print_error "Failed to write installing transaction marker in ${INSTALL_DIR}"
+        return 1
+    fi
+    wrote_installing_mode=true
+
     if [[ -e "${INSTALL_DIR}/connection-runtime" ]]; then
         if ! mv "${INSTALL_DIR}/connection-runtime" "$old_runtime"; then
+            trap - INT TERM HUP
             rollback_runtime_swap
+            release_install_lock
             print_error "Failed to back up existing connection-runtime in ${INSTALL_DIR}"
             return 1
         fi
     fi
     if ! mv "$staged_runtime" "${INSTALL_DIR}/connection-runtime"; then
+        trap - INT TERM HUP
         rollback_runtime_swap
+        release_install_lock
         print_error "Failed to install connection-runtime into ${INSTALL_DIR}"
         return 1
     fi
@@ -831,13 +940,17 @@ install_runtime_archive() {
 
     if [[ -e "${INSTALL_DIR}/${BINARY_NAME}" ]]; then
         if ! mv "${INSTALL_DIR}/${BINARY_NAME}" "$old_bin"; then
+            trap - INT TERM HUP
             rollback_runtime_swap
+            release_install_lock
             print_error "Failed to back up existing ${BINARY_NAME} in ${INSTALL_DIR}"
             return 1
         fi
     fi
     if ! mv "$staged_bin" "${INSTALL_DIR}/${BINARY_NAME}"; then
+        trap - INT TERM HUP
         rollback_runtime_swap
+        release_install_lock
         print_error "Failed to install ${BINARY_NAME} into ${INSTALL_DIR}"
         return 1
     fi
@@ -845,39 +958,53 @@ install_runtime_archive() {
 
     if [[ -e "${INSTALL_DIR}/dws" ]]; then
         if ! mv "${INSTALL_DIR}/dws" "$old_dws"; then
+            trap - INT TERM HUP
             rollback_runtime_swap
+            release_install_lock
             print_error "Failed to back up existing dws in ${INSTALL_DIR}"
             return 1
         fi
     fi
     if ! mv "$staged_dws" "${INSTALL_DIR}/dws"; then
+        trap - INT TERM HUP
         rollback_runtime_swap
+        release_install_lock
         print_error "Failed to install dws into ${INSTALL_DIR}"
         return 1
     fi
     replaced_dws=true
 
-    if [[ -e "${INSTALL_DIR}/.install-mode" ]]; then
-        if ! mv "${INSTALL_DIR}/.install-mode" "$old_mode"; then
+    if [[ -f "$staged_release" ]]; then
+        if [[ -e "${INSTALL_DIR}/release.json" ]]; then
+            if ! mv "${INSTALL_DIR}/release.json" "$old_release"; then
+                trap - INT TERM HUP
+                rollback_runtime_swap
+                release_install_lock
+                print_error "Failed to back up release.json in ${INSTALL_DIR}"
+                return 1
+            fi
+        fi
+        if ! mv "$staged_release" "${INSTALL_DIR}/release.json"; then
+            trap - INT TERM HUP
             rollback_runtime_swap
-            print_error "Failed to back up install mode marker in ${INSTALL_DIR}"
+            release_install_lock
+            print_error "Failed to install release.json into ${INSTALL_DIR}"
             return 1
         fi
+        replaced_release=true
     fi
-    if ! mv "$staged_mode" "${INSTALL_DIR}/.install-mode"; then
+
+    if ! mv -f "$staged_mode" "${INSTALL_DIR}/.install-mode"; then
+        trap - INT TERM HUP
         rollback_runtime_swap
-        print_error "Failed to write install mode marker in ${INSTALL_DIR}"
+        release_install_lock
+        print_error "Failed to commit install mode marker in ${INSTALL_DIR}"
         return 1
     fi
 
-    if [[ -f "$staged_release" ]]; then
-        if ! mv -f "$staged_release" "${INSTALL_DIR}/release.json"; then
-            rm -f "$staged_release"
-            print_warning "Failed to update ${INSTALL_DIR}/release.json"
-        fi
-    fi
-
-    rm -rf "$old_bin" "$old_dws" "$old_runtime" "$old_mode" "$stage_dir"
+    trap - INT TERM HUP
+    rm -rf "$old_bin" "$old_dws" "$old_runtime" "$old_mode" "$old_release" "$stage_dir"
+    release_install_lock
     print_success "Installed ${BINARY_NAME}, dws, and connection-runtime to ${INSTALL_DIR}"
 }
 
@@ -885,17 +1012,144 @@ install_standalone_binary() {
     local binary_path="$1"
     local staged_bin="${INSTALL_DIR}/.${BINARY_NAME}.new.$$"
     local staged_mode="${INSTALL_DIR}/.install-mode.new.$$"
+    local staged_installing_mode="${INSTALL_DIR}/.install-mode.installing.$$"
+    local old_bin="${INSTALL_DIR}/.${BINARY_NAME}.old.$$"
+    local old_dws="${INSTALL_DIR}/.dws.old.$$"
+    local old_runtime="${INSTALL_DIR}/.connection-runtime.old.$$"
+    local old_release="${INSTALL_DIR}/.release.json.old.$$"
+    local old_mode="${INSTALL_DIR}/.install-mode.old.$$"
+    local replaced_bin=false wrote_installing_mode=false
 
-    rm -f "$staged_bin" "$staged_mode"
-    if ! mv "$binary_path" "$staged_bin" \
+    acquire_install_lock || return 1
+
+    cleanup_standalone_staging() {
+        rm -f "$staged_bin" "$staged_mode" "$staged_installing_mode"
+    }
+
+    rollback_standalone_swap() {
+        if [[ "$replaced_bin" == true ]]; then
+            rm -f "${INSTALL_DIR}/${BINARY_NAME}"
+            if [[ -e "$old_bin" ]]; then
+                mv "$old_bin" "${INSTALL_DIR}/${BINARY_NAME}" || true
+            fi
+        elif [[ -e "$old_bin" && ! -e "${INSTALL_DIR}/${BINARY_NAME}" ]]; then
+            mv "$old_bin" "${INSTALL_DIR}/${BINARY_NAME}" || true
+        fi
+
+        if [[ -e "$old_runtime" && ! -e "${INSTALL_DIR}/connection-runtime" ]]; then
+            mv "$old_runtime" "${INSTALL_DIR}/connection-runtime" || true
+        fi
+        if [[ -e "$old_dws" && ! -e "${INSTALL_DIR}/dws" ]]; then
+            mv "$old_dws" "${INSTALL_DIR}/dws" || true
+        fi
+        if [[ -e "$old_release" && ! -e "${INSTALL_DIR}/release.json" ]]; then
+            mv "$old_release" "${INSTALL_DIR}/release.json" || true
+        fi
+        if [[ "$wrote_installing_mode" == true ]]; then
+            rm -f "${INSTALL_DIR}/.install-mode"
+            if [[ -e "$old_mode" ]]; then
+                mv "$old_mode" "${INSTALL_DIR}/.install-mode" || true
+            fi
+        elif [[ -e "$old_mode" && ! -e "${INSTALL_DIR}/.install-mode" ]]; then
+            mv "$old_mode" "${INSTALL_DIR}/.install-mode" || true
+        fi
+        cleanup_standalone_staging
+    }
+
+    trap 'trap - INT TERM HUP; rollback_standalone_swap; release_install_lock; exit 130' INT
+    trap 'trap - INT TERM HUP; rollback_standalone_swap; release_install_lock; exit 143' TERM HUP
+
+    rm -rf "$staged_bin" "$staged_mode" "$staged_installing_mode" \
+        "$old_bin" "$old_dws" "$old_runtime" "$old_release" "$old_mode"
+
+    if ! cp "$binary_path" "$staged_bin" \
         || ! chmod 755 "$staged_bin" \
-        || ! printf '%s\n' "standalone" > "$staged_mode" \
-        || ! mv -f "$staged_bin" "${INSTALL_DIR}/${BINARY_NAME}" \
-        || ! mv -f "$staged_mode" "${INSTALL_DIR}/.install-mode"; then
-        rm -f "$staged_bin" "$staged_mode"
-        print_error "Failed to install standalone ${BINARY_NAME} to ${INSTALL_DIR}"
+        || ! printf '%s\n' "installing" > "$staged_installing_mode" \
+        || ! printf '%s\n' "standalone" > "$staged_mode"; then
+        trap - INT TERM HUP
+        cleanup_standalone_staging
+        release_install_lock
+        print_error "Failed to stage standalone ${BINARY_NAME} in ${INSTALL_DIR}"
         return 1
     fi
+
+    if [[ -e "${INSTALL_DIR}/.install-mode" ]]; then
+        if ! mv "${INSTALL_DIR}/.install-mode" "$old_mode"; then
+            trap - INT TERM HUP
+            rollback_standalone_swap
+            release_install_lock
+            print_error "Failed to back up install mode marker in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    if ! mv "$staged_installing_mode" "${INSTALL_DIR}/.install-mode"; then
+        trap - INT TERM HUP
+        rollback_standalone_swap
+        release_install_lock
+        print_error "Failed to write installing transaction marker in ${INSTALL_DIR}"
+        return 1
+    fi
+    wrote_installing_mode=true
+
+    # Remove stale runtime companions when falling back to a standalone binary
+    # (backed up first so rollback restores them on any commit failure).
+    if [[ -e "${INSTALL_DIR}/connection-runtime" ]]; then
+        if ! mv "${INSTALL_DIR}/connection-runtime" "$old_runtime"; then
+            trap - INT TERM HUP
+            rollback_standalone_swap
+            release_install_lock
+            print_error "Failed to move stale connection-runtime aside in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    if [[ -e "${INSTALL_DIR}/dws" ]]; then
+        if ! mv "${INSTALL_DIR}/dws" "$old_dws"; then
+            trap - INT TERM HUP
+            rollback_standalone_swap
+            release_install_lock
+            print_error "Failed to move stale dws aside in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    if [[ -e "${INSTALL_DIR}/release.json" ]]; then
+        if ! mv "${INSTALL_DIR}/release.json" "$old_release"; then
+            trap - INT TERM HUP
+            rollback_standalone_swap
+            release_install_lock
+            print_error "Failed to move stale release.json aside in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+
+    if [[ -e "${INSTALL_DIR}/${BINARY_NAME}" ]]; then
+        if ! mv "${INSTALL_DIR}/${BINARY_NAME}" "$old_bin"; then
+            trap - INT TERM HUP
+            rollback_standalone_swap
+            release_install_lock
+            print_error "Failed to back up existing ${BINARY_NAME} in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    if ! mv "$staged_bin" "${INSTALL_DIR}/${BINARY_NAME}"; then
+        trap - INT TERM HUP
+        rollback_standalone_swap
+        release_install_lock
+        print_error "Failed to install standalone ${BINARY_NAME} into ${INSTALL_DIR}"
+        return 1
+    fi
+    replaced_bin=true
+
+    if ! mv -f "$staged_mode" "${INSTALL_DIR}/.install-mode"; then
+        trap - INT TERM HUP
+        rollback_standalone_swap
+        release_install_lock
+        print_error "Failed to commit standalone install mode marker in ${INSTALL_DIR}"
+        return 1
+    fi
+
+    trap - INT TERM HUP
+    rm -rf "$old_bin" "$old_dws" "$old_runtime" "$old_release" "$old_mode" "$binary_path"
+    release_install_lock
     print_success "Downloaded ${BINARY_NAME} to ${INSTALL_DIR}/${BINARY_NAME}"
     print_warning "This release/platform installed only the standalone ${BINARY_NAME} binary without connection-runtime or dws."
 }
