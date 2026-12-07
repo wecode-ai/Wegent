@@ -25,6 +25,7 @@ import {
 } from "./composerMentions";
 import {
   createComposerLinkElement,
+  parseComposerLinkElement,
   parseComposerLinks,
   serializeComposerLink,
   type ComposerLinkPayload,
@@ -90,15 +91,15 @@ const linkNodeSpec: NodeSpec = {
       tag: "span[data-composer-link-url]",
       getAttrs(element) {
         if (!(element instanceof HTMLElement)) return false;
-        return {
-          url: element.getAttribute("data-composer-link-url") ?? "",
-          label:
-            element.getAttribute("data-composer-link-label") ??
-            element.getAttribute("aria-label") ??
-            "",
-          iconUrl: element.querySelector("img")?.getAttribute("src") ?? "",
-          provider: element.getAttribute("data-composer-link-provider") ?? "",
-        };
+        return parseComposerLinkElement(element);
+      },
+    },
+    {
+      tag: "a[data-composer-link-url], a[href]",
+      priority: 60,
+      getAttrs(element) {
+        if (!(element instanceof HTMLElement)) return false;
+        return parseComposerLinkElement(element);
       },
     },
   ],

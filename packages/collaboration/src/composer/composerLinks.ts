@@ -19,6 +19,90 @@ export interface ParsedComposerLink extends ComposerLinkPayload {
 
 const MARKDOWN_LINK_REGEX =
   /\[((?:\\.|[^\]\\])*)\]\(([a-z][a-z0-9+.-]*:\/\/[^\s)\]]+)\)/gi;
+const UNSAFE_LINK_PROTOCOL_REGEX = /^\s*(?:javascript|data|vbscript):/i;
+const RICH_ANCHOR_CONTENT_SELECTOR =
+  "strong, b, em, i, s, del, code, pre, br, p, div, ul, ol, li, table, blockquote, h1, h2, h3, h4, h5, h6";
+
+function normalizeLinkLabel(value: string | null | undefined): string {
+  return (value ?? "").replace(/\s+/g, " ").trim();
+}
+
+function parseComposerLinkSpan(
+  element: HTMLElement,
+  url: string,
+  recognized: RecognizedLink | undefined,
+): ComposerLinkPayload {
+  const label = normalizeLinkLabel(
+    element.getAttribute("data-composer-link-label") ??
+      element.getAttribute("aria-label") ??
+      element.querySelector(".composer-mention-label")?.textContent ??
+      element.textContent,
+  );
+  return {
+    url: recognized?.url ?? url,
+    label: label || recognized?.label || url,
+    iconUrl:
+      element.querySelector("img")?.getAttribute("src") ||
+      recognized?.iconUrl ||
+      "",
+    provider:
+      element.getAttribute("data-composer-link-provider") ||
+      recognized?.provider ||
+      "",
+  };
+}
+
+export function parseComposerLinkElement(
+  element: HTMLElement,
+): ComposerLinkPayload | false {
+  const isChipElement = element.hasAttribute("data-composer-link-url");
+  const url = (
+    element.getAttribute("data-composer-link-url") ??
+    element.getAttribute("href") ??
+    ""
+  ).trim();
+  if (!url || UNSAFE_LINK_PROTOCOL_REGEX.test(url)) return false;
+
+  const recognized = getRecognizedLink(url);
+  if (element.tagName === "SPAN") {
+    return isChipElement
+      ? parseComposerLinkSpan(element, url, recognized)
+      : false;
+  }
+
+  if (!recognized) return false;
+  if (!isChipElement && element.querySelector(RICH_ANCHOR_CONTENT_SELECTOR)) {
+    return false;
+  }
+
+  const visibleLabel =
+    normalizeLinkLabel(
+      element.querySelector(".composer-mention-label")?.textContent,
+    ) || normalizeLinkLabel(element.textContent);
+  const rawLabel =
+    visibleLabel ||
+    (isChipElement
+      ? normalizeLinkLabel(
+          element.getAttribute("data-composer-link-label") ??
+            element.getAttribute("aria-label"),
+        )
+      : "");
+  if (!rawLabel && !isChipElement) return false;
+
+  const label =
+    !rawLabel ||
+    (recognized.isAbbreviated &&
+      (rawLabel === url || rawLabel === recognized.url))
+      ? recognized.label
+      : rawLabel;
+
+  return {
+    url: recognized.url,
+    label,
+    iconUrl: recognized.iconUrl,
+    provider: recognized.provider,
+  };
+}
 
 export function serializeComposerLink({
   url,
