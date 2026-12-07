@@ -4824,10 +4824,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_codex_tasks_reject_non_codex_conversation_actions() {
+    async fn native_conversation_actions_use_the_stored_runtime() {
         let (handler, root) =
             super::super::tests::isolated_runtime_work_handler("native-action-provider");
-        for runtime in ["acp", "claude_code"] {
+        for (runtime, edit_error) in [
+            ("acp", "unsupported_runtime"),
+            ("claude_code", "bad_request"),
+        ] {
             let mut task = RuntimeTaskLink::new_pending_with_runtime(
                 runtime.into(),
                 "/work".into(),
@@ -4840,12 +4843,50 @@ mod tests {
 
             for action in [
                 handler.compact_task(payload.clone()).await,
-                handler.rollback_task(payload.clone()).await,
-                handler.fork_task_at_turn(payload).await,
+                handler.fork_task_at_turn(payload.clone()).await,
             ] {
                 assert_eq!(action.unwrap_err().code, "unsupported_runtime");
             }
+            assert_eq!(
+                handler.rollback_task(payload).await.unwrap_err().code,
+                edit_error
+            );
         }
+        assert!(!root.join("codex").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn claude_edit_rejects_a_non_latest_turn_from_the_same_session() {
+        let (handler, root) =
+            super::super::tests::isolated_runtime_work_handler("claude-edit-source");
+        let mut task = RuntimeTaskLink::new_pending_with_runtime(
+            "task".into(),
+            "/work".into(),
+            "Task".into(),
+            "claude_code",
+        );
+        task.thread_id = Some("native-session".into());
+        task.runtime_handle["executorSession"] = json!({
+            "agent":"ClaudeCode",
+            "sessionId":"native-session",
+            "runtimeTaskId":"task",
+            "lastUserInput":{"turnId":"current-turn"},
+        });
+        handler.store.upsert_task(task);
+
+        let error = handler
+            .rollback_task(json!({
+                "taskId":"task",
+                "runtime":"claude_code",
+                "threadId":"native-session",
+                "clientUserMessageId":"replacement",
+                "retrySourceTurnId":"earlier-turn",
+                "executionRequest":{"prompt":"Revise my last message","user_id":0},
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_turn_revision", "{}", error.message);
         assert!(!root.join("codex").exists());
         let _ = std::fs::remove_dir_all(root);
     }

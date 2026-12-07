@@ -1526,6 +1526,7 @@ jobs:
           path: |
             ${{ runner.temp }}/wework-renderer-capture/*/renderer-performance-timing.json
             ${{ runner.temp }}/wework-renderer-capture/*/executor-pending.sample.txt
+            ${{ runner.temp }}/wework-renderer-capture/*/renderer-pending.sample.txt
             ${{ runner.temp }}/wework-renderer-capture/*/renderer-single.sample.txt
             ${{ runner.temp }}/wework-renderer-capture/*/electron-user-data/logs/runtime-launch.log
             ${{ runner.temp }}/wework-renderer-capture/*/renderer-assets/**

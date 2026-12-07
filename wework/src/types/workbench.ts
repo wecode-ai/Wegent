@@ -126,6 +126,7 @@ export interface CloudRuntimeState {
 export interface CloudWorkStatus {
   availability: CloudWorkAvailability
   checks: Record<CloudWorkCheckKey, CloudWorkCheckStatus>
+  deviceInventory: CloudWorkCheckStatus
   error: string | null
   updatedAt: string | null
 }

@@ -422,6 +422,138 @@ describe('useWorkbenchDataRefresh', () => {
     expect(remoteStatus()).toBe('offline')
   })
 
+  test('retries only cloud device discovery while task inventory is pending', async () => {
+    const cloudDevice: DeviceInfo = {
+      ...devices[0],
+      device_id: 'cloud-device',
+      device_type: 'cloud',
+    }
+    const pendingLocalWork = deferred<RuntimeWorkListResponse>()
+    const pendingCloudWork = deferred<RuntimeWorkListResponse>()
+    const pendingDevices = deferred<DeviceInfo[]>()
+    const cloudApi = {
+      listTeams: vi.fn().mockResolvedValue([]),
+      listDevices: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('Cloud devices unavailable'))
+        .mockReturnValueOnce(pendingDevices.promise),
+      listRuntimeWork: vi.fn().mockReturnValue(pendingCloudWork.promise),
+    }
+    const hook = setup(vi.fn().mockReturnValue(pendingLocalWork.promise), undefined, {
+      cloudBackgroundApi: cloudApi,
+    } as WorkbenchServices)
+
+    await waitFor(() =>
+      expect(hook.result.current.cloudWorkStatus.deviceInventory).toBe('unavailable')
+    )
+    expect(hook.result.current.state.runtimeWorkLoad.phase).toBe('loading')
+    let retry!: Promise<void>
+    act(() => {
+      retry = hook.result.current.refreshDevices({ cloudOnly: true })
+    })
+    expect(hook.result.current.cloudWorkStatus.deviceInventory).toBe('syncing')
+    await act(async () => {
+      pendingDevices.resolve([cloudDevice])
+      await retry
+    })
+    expect(hook.result.current.state.devices).toContainEqual(expect.objectContaining(cloudDevice))
+    expect(hook.result.current.cloudWorkStatus.deviceInventory).toBe('available')
+    expect(hook.listDevices).toHaveBeenCalledOnce()
+    expect(cloudApi.listTeams).not.toHaveBeenCalled()
+    expect(cloudApi.listRuntimeWork).not.toHaveBeenCalled()
+
+    await act(async () => {
+      pendingLocalWork.resolve(work)
+      pendingCloudWork.resolve({ projects: [], chats: [], totalTasks: 0 })
+    })
+    expect(cloudApi.listTeams).toHaveBeenCalledOnce()
+    expect(cloudApi.listRuntimeWork).toHaveBeenCalledOnce()
+    expect(hook.result.current.state.devices).toContainEqual(expect.objectContaining(cloudDevice))
+  })
+
+  test('restores the device failure state when a background read replaces a retry and is cancelled', async () => {
+    const pendingRetry = deferred<DeviceInfo[]>()
+    const pendingBackground = deferred<DeviceInfo[]>()
+    const listCloudDevices = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Cloud devices unavailable'))
+      .mockReturnValueOnce(pendingRetry.promise)
+      .mockReturnValueOnce(pendingBackground.promise)
+    const hook = setup(undefined, undefined, {
+      cloudBackgroundApi: { listDevices: listCloudDevices },
+    } as WorkbenchServices)
+    const inventoryStatus = () => hook.result.current.cloudWorkStatus.deviceInventory
+    await waitFor(() => expect(inventoryStatus()).toBe('unavailable'))
+
+    let retry!: Promise<void>
+    act(() => {
+      retry = hook.result.current.refreshDevices({ cloudOnly: true })
+    })
+    await act(async () => hook.result.current.refreshDevices())
+    await waitFor(() => expect(listCloudDevices).toHaveBeenCalledTimes(3))
+    expect(inventoryStatus()).toBe('syncing')
+
+    act(() => {
+      hook.result.current.markRuntimeProjectRemoved(1, {
+        deviceId: 'local-device',
+        workspacePath: '/workspace',
+      })
+    })
+    await act(async () => {
+      pendingRetry.resolve([])
+      pendingBackground.resolve([])
+      await retry
+    })
+    expect(inventoryStatus()).toBe('unavailable')
+  })
+
+  test('keeps devices read during bootstrap when a later device refresh fails before tasks finish', async () => {
+    const cloudDevice: DeviceInfo = {
+      ...devices[0],
+      device_id: 'cloud-device',
+      device_type: 'cloud',
+    }
+    const pendingCloudWork = deferred<RuntimeWorkListResponse>()
+    const cloudApi = {
+      listDevices: vi
+        .fn()
+        .mockResolvedValueOnce([cloudDevice])
+        .mockRejectedValueOnce(new Error('Cloud devices unavailable')),
+      listRuntimeWork: vi.fn().mockReturnValue(pendingCloudWork.promise),
+    }
+    const hook = setup(undefined, undefined, { cloudBackgroundApi: cloudApi } as WorkbenchServices)
+    const visibleDevice = () =>
+      hook.result.current.state.devices.find(device => device.device_id === 'cloud-device')
+    await waitFor(() => expect(visibleDevice()).toMatchObject(cloudDevice))
+    await act(async () => hook.result.current.refreshDevices({ cloudOnly: true }))
+    expect(hook.result.current.cloudWorkStatus.deviceInventory).toBe('unavailable')
+
+    await act(async () => pendingCloudWork.resolve({ projects: [], chats: [], totalTasks: 0 }))
+    expect(visibleDevice()).toMatchObject(cloudDevice)
+  })
+
+  test('retries backend device discovery and removes the last device on an authoritative empty response', async () => {
+    const cloudDevice: DeviceInfo = {
+      ...devices[0],
+      device_id: 'cloud-device',
+      device_type: 'cloud',
+    }
+    const listDevices = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Devices unavailable'))
+      .mockResolvedValueOnce([cloudDevice])
+      .mockResolvedValueOnce([])
+    const hook = setup(undefined, listDevices)
+    await waitFor(() =>
+      expect(hook.result.current.cloudWorkStatus.deviceInventory).toBe('unavailable')
+    )
+    await act(async () => hook.result.current.refreshDevices({ cloudOnly: true }))
+    expect(hook.result.current.state.devices).toEqual([expect.objectContaining(cloudDevice)])
+    await act(async () => hook.result.current.refreshDevices({ cloudOnly: true }))
+    expect(hook.result.current.state.devices).toEqual([])
+    expect(hook.result.current.cloudWorkStatus.deviceInventory).toBe('empty')
+  })
+
   test('keeps cloud navigation while refreshing only the changed work inventory', async () => {
     const cloudDevice = {
       ...devices[0],

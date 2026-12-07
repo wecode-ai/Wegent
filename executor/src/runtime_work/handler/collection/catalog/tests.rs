@@ -59,6 +59,7 @@ fn control_catalog_follows_every_page_beyond_the_sidebar_limit() {
                 .map(|key| ScalarEnv::set(key, root.path().to_str().unwrap()))
                 .collect();
             let mut handler = RuntimeWorkRpcHandler::new("catalog-device", "/bin/false");
+            handler.store = RuntimeWorkStore::new(root.path().join("pagination-index.json"));
             install_native_history(&mut handler, root.path(), vec![], None);
             let first: Vec<_> = (0..CODEX_THREAD_LIST_MAX_ITEMS)
                 .map(|id| json!({"id":format!("thread-{id}")}))
