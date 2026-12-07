@@ -32,6 +32,42 @@ fn block_goal_admission(handler: &RuntimeWorkRpcHandler) {
 }
 
 #[test]
+fn native_goal_continuation_supersedes_attention_from_the_failed_turn() {
+    run_goal_test(async {
+        let (handler, root, request) = setup("native-goal-continuation-attention");
+        handler.store.update_task("task-1", |link| {
+            store_runtime_execution_request(&mut link.runtime_handle, &request);
+        });
+        handler.journal_active_goal_turn("task-1", None);
+        handler.apply_native_lifecycle("task-1", &request, &notification("turn/started", "old"));
+        let mut failed = notification("turn/completed", "old");
+        failed["params"]["turn"]["status"] = json!("failed");
+        handler.apply_native_lifecycle("task-1", &request, &failed);
+        handler.settle_native_request_journal("task-1", Some("old"), true);
+        let status = || {
+            handler
+                .local_task_link("task-1")
+                .unwrap()
+                .goal_execution_status
+        };
+        assert_eq!(status().as_deref(), Some("needsAttention"));
+
+        handler.apply_native_lifecycle("task-1", &request, &notification("turn/started", "next"));
+        assert_eq!(status().as_deref(), Some("running"));
+        handler.settle_native_request_journal("task-1", Some("old"), true);
+        assert_eq!(status().as_deref(), Some("running"));
+        handler.settle_native_request_journal("task-1", None, true);
+        assert_eq!(status().as_deref(), Some("running"));
+        assert!(!handler.active_goal_turns.lock().unwrap()["task-1"]
+            .request
+            .extra
+            .contains_key(GOAL_NEEDS_ATTENTION_MARKER));
+        handler.persist_goal("task-1").await.unwrap();
+        let _ = fs::remove_dir_all(root);
+    });
+}
+
+#[test]
 fn restart_marks_active_goal_without_a_recovered_turn_as_needing_attention() {
     run_goal_test(async {
         let store = RuntimeWorkStore::from_env();

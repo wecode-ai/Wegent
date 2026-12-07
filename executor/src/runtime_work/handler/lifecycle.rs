@@ -267,14 +267,19 @@ impl RuntimeWorkRpcHandler {
         );
     }
 
-    pub(super) fn settle_native_request_journal(&self, task_id: &str, needs_attention: bool) {
+    pub(super) fn settle_native_request_journal(
+        &self,
+        task_id: &str,
+        turn_id: Option<&str>,
+        needs_attention: bool,
+    ) {
         let Some(link) = self.local_task_link(task_id) else {
             return;
         };
         if link.goal_status.as_deref() != Some("active") {
             self.clear_active_goal_turn(task_id);
         } else if needs_attention {
-            self.mark_active_goal_turn_needs_attention(task_id);
+            self.mark_active_goal_turn_needs_attention(task_id, turn_id);
         } else if !native_execution_state(&link)
             .is_some_and(|state| state.phase != NativeExecutionPhase::Idle)
         {
@@ -399,6 +404,7 @@ impl RuntimeWorkRpcHandler {
             ],
         );
         let mut changed = false;
+        let mut resumed_goal = false;
         let updated = self.store.update_task(task_id, |link| {
             if thread_id.is_some() && thread_id != link.thread_id {
                 return;
@@ -491,6 +497,18 @@ impl RuntimeWorkRpcHandler {
             };
             if started {
                 clear_preparation_failure(link);
+                if link.goal_status.as_deref() == Some("active")
+                    && link.goal_execution_status.as_deref() == Some("needsAttention")
+                {
+                    link.goal_execution_status = Some("running".to_owned());
+                    resumed_goal = self
+                        .active_goal_turns
+                        .lock()
+                        .expect("active Goal turn map lock should not be poisoned")
+                        .get_mut(task_id)
+                        .and_then(|turn| turn.request.extra.remove(GOAL_NEEDS_ATTENTION_MARKER))
+                        .is_some();
+                }
             }
             project_native_execution(link, &state);
             changed = true;
@@ -498,6 +516,9 @@ impl RuntimeWorkRpcHandler {
         let Some(link) = updated.filter(|_| changed) else {
             return;
         };
+        if resumed_goal {
+            self.persist_goal_attention_change(task_id);
+        }
         let terminal_snapshot = owned_turn.then(|| link.clone());
         self.publish_native_execution(task_id, request, link);
         if let (Some(result), Some(snapshot)) = (result, terminal_snapshot) {
