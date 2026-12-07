@@ -470,16 +470,22 @@ mod tests {
 
         assert!(table.matches(&Method::POST, "/api/v1/responses"));
         assert!(!table.matches(&Method::POST, "/api/v1/responses/"));
-        // `/socket.io/` is now Rust-owned for both transports; the collection
-        // path without the trailing slash stays on the Python fallback.
-        assert!(!table.matches(&Method::GET, "/socket.io"));
-        assert!(!table.matches(&Method::POST, "/socket.io"));
-        assert!(table.matches(&Method::GET, "/socket.io/"));
-        assert!(table.matches(&Method::POST, "/socket.io/"));
         assert!(!table.matches(&Method::POST, "/api/v1/responses/resp_123/cancel"));
         assert!(table.matches(&Method::GET, "/api/v1/responses/resp_123"));
         assert!(table.matches(&Method::DELETE, "/api/v1/responses/resp_123"));
         assert!(table.matches(&Method::POST, "/api/internal/callback"));
+    }
+
+    #[test]
+    fn socketio_path_aliases_select_the_same_rust_service() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
+        let table = load(&path).unwrap();
+        for method in [Method::GET, Method::POST] {
+            assert!(table.matches(&method, "/socket.io"));
+            assert!(table.matches(&method, "/socket.io/"));
+            assert!(!table.matches(&method, "/socket.io-other"));
+            assert!(!table.matches(&method, "/socket.io/child"));
+        }
     }
 
     /// The doubled-prefix skills download cutover must keep its Rust handler
