@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { createReadStream, readFileSync, statSync } from 'node:fs'
 import { lstat, readlink, realpath, stat } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
@@ -14,6 +15,8 @@ const SOCKET_PROXY_PATH = '/wework/socket.io'
 const PROXY_IDLE_TIMEOUT_MS = 60_000
 const DEEP_LINK_PARAMETER = '__wework_route'
 const HOT_RELOAD_BUILD_ID_FILE = '.wework-build-id'
+const ASSET_ETAG_CACHE_MAX_ENTRIES = 256
+const assetEtagCache = new Map()
 const configuredWebRoot = process.env.WEWORK_APP_WEB_ROOT?.trim()
 const webRoot = configuredWebRoot
   ? resolve(configuredWebRoot)
@@ -72,18 +75,22 @@ function register(ctx, kind, path, handler) {
   )
 }
 
-export async function serveWeworkApp(req, res) {
+export async function serveWeworkApp(req, res, options = {}) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { allow: 'GET, HEAD' })
     res.end()
     return
   }
+  const activeWebRoot = options.webRoot ? resolve(options.webRoot) : webRoot
+  const activeIndexPath = join(activeWebRoot, 'index.html')
+  const activeHotReloadBuildIdPath = join(activeWebRoot, HOT_RELOAD_BUILD_ID_FILE)
+  const environment = options.environment ?? process.env
   const requestUrl = new URL(req.url ?? APP_BASE_PATH, 'http://localhost')
   const pathname = decodeURIComponent(requestUrl.pathname)
   const relativePath = pathname.slice(APP_BASE_PATH.length).replace(/^\/+/, '')
   if (relativePath === 'runtime-config.js') {
     const body = runtimeConfigScript(
-      process.env,
+      environment,
       desktopWindowLabel(req.headers['x-wework-window-label'])
     )
     res.writeHead(200, {
@@ -94,15 +101,17 @@ export async function serveWeworkApp(req, res) {
     res.end(req.method === 'HEAD' ? undefined : body)
     return
   }
-  const target = resolve(normalize(join(webRoot, relativePath)))
-  if (target !== webRoot && !target.startsWith(`${webRoot}${sep}`)) {
+  const target = resolve(normalize(join(activeWebRoot, relativePath)))
+  if (target !== activeWebRoot && !target.startsWith(`${activeWebRoot}${sep}`)) {
     res.writeHead(403)
     res.end()
     return
   }
 
-  const asset = relativePath && (await isFile(target)) ? target : indexPath
-  if (!(await isFile(asset))) {
+  const targetMetadata = relativePath ? await fileStat(target) : null
+  const asset = targetMetadata ? target : activeIndexPath
+  const metadata = targetMetadata ?? (await fileStat(activeIndexPath))
+  if (!metadata) {
     res.writeHead(503, {
       'content-type': 'text/plain; charset=utf-8',
       'cache-control': 'no-store',
@@ -111,11 +120,11 @@ export async function serveWeworkApp(req, res) {
     return
   }
 
-  if (asset === indexPath) {
-    if (req.method === 'HEAD' && process.env.WEWORK_APP_HOT_RELOAD === '1') {
+  if (asset === activeIndexPath) {
+    if (req.method === 'HEAD' && environment.WEWORK_APP_HOT_RELOAD === '1') {
       res.writeHead(200, {
         'cache-control': 'no-store',
-        'x-wework-app-build-id': hotReloadBuildId(hotReloadBuildIdPath, indexPath),
+        'x-wework-app-build-id': hotReloadBuildId(activeHotReloadBuildIdPath, activeIndexPath),
       })
       res.end()
       return
@@ -128,12 +137,24 @@ export async function serveWeworkApp(req, res) {
     return
   }
 
-  const metadata = await stat(asset)
-  res.writeHead(200, {
+  const cacheControl = weworkAssetCacheControl(relativePath, environment)
+  const etag = cacheControl === 'no-cache' ? await assetEtag(asset, metadata) : null
+  if (etag && matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
+    res.writeHead(304, {
+      'cache-control': cacheControl,
+      etag,
+    })
+    res.end()
+    return
+  }
+
+  const headers = {
     'content-type': MIME_TYPES[extname(asset)] ?? 'application/octet-stream',
-    'cache-control': weworkAssetCacheControl(relativePath),
-    'content-length': metadata.size,
-  })
+    'cache-control': cacheControl,
+    'content-length': Number(metadata.size),
+  }
+  if (etag) headers.etag = etag
+  res.writeHead(200, headers)
   if (req.method === 'HEAD') {
     res.end()
     return
@@ -206,11 +227,58 @@ function hotReloadBuildId(buildIdPath, appIndexPath) {
 }
 
 export function weworkAssetCacheControl(relativePath, environment = process.env) {
-  // Plugin entries use stable filenames, while their imported chunks are build-specific.
-  return environment.WEWORK_APP_HOT_RELOAD !== '1' &&
-    /^assets\/.+-[\w-]{8}\.[^/]+$/.test(relativePath)
+  if (environment.WEWORK_APP_HOT_RELOAD === '1') return 'no-store'
+  // Content-hashed chunks are immutable; stable plugin entries always revalidate
+  // via ETag so packaged upgrades never reuse stale bundles while reloads avoid
+  // re-reading and re-compressing unchanged entries.
+  return /^assets\/.+-[\w-]{8}\.[^/]+$/.test(relativePath)
     ? 'public, max-age=31536000, immutable'
-    : 'no-store'
+    : 'no-cache'
+}
+
+export function matchesIfNoneMatch(headerValue, etag) {
+  const raw = Array.isArray(headerValue) ? headerValue.join(', ') : headerValue
+  if (typeof raw !== 'string' || !raw.trim()) return false
+  const normalize = value => value.trim().replace(/^W\//, '')
+  const target = normalize(etag)
+  for (const candidate of raw.split(',')) {
+    const trimmed = candidate.trim()
+    if (trimmed === '*' || normalize(trimmed) === target) return true
+  }
+  return false
+}
+
+async function assetEtag(assetPath, metadata) {
+  const cached = assetEtagCache.get(assetPath)
+  if (
+    cached &&
+    cached.ino === metadata.ino &&
+    cached.mtimeNs === metadata.mtimeNs &&
+    cached.ctimeNs === metadata.ctimeNs &&
+    cached.size === metadata.size
+  ) {
+    return cached.etag
+  }
+  const hash = createHash('sha256')
+  await new Promise((resolveHash, rejectHash) => {
+    const stream = createReadStream(assetPath)
+    stream.on('data', chunk => hash.update(chunk))
+    stream.on('end', resolveHash)
+    stream.on('error', rejectHash)
+  })
+  const etag = `W/"${hash.digest('hex').slice(0, 32)}"`
+  if (assetEtagCache.size >= ASSET_ETAG_CACHE_MAX_ENTRIES && !assetEtagCache.has(assetPath)) {
+    const oldestKey = assetEtagCache.keys().next().value
+    if (oldestKey !== undefined) assetEtagCache.delete(oldestKey)
+  }
+  assetEtagCache.set(assetPath, {
+    ino: metadata.ino,
+    mtimeNs: metadata.mtimeNs,
+    ctimeNs: metadata.ctimeNs,
+    size: metadata.size,
+    etag,
+  })
+  return etag
 }
 
 export function injectRuntimeConfig(html, environment = process.env, windowLabel = 'main') {
@@ -539,9 +607,10 @@ function escapeJsonForHtml(value) {
   )
 }
 
-async function isFile(path) {
+async function fileStat(path) {
   try {
-    return (await stat(path)).isFile()
+    const metadata = await stat(path, { bigint: true })
+    return metadata.isFile() ? metadata : null
   } catch (error) {
     if (process.env.VITE_WEWORK_E2E === 'true' && ['.js', '.css'].includes(extname(path))) {
       console.error('[wework-app] Static asset stat failed', {
@@ -550,7 +619,7 @@ async function isFile(path) {
         parent: await assetDirectoryDiagnostic(dirname(path)),
       })
     }
-    return false
+    return null
   }
 }
 
