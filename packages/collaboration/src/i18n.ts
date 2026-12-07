@@ -733,6 +733,22 @@ const sharedMessages: Record<
     "todo.title_required": "请输入事项标题",
     "todo.issue_title_placeholder": "目标或事项标题",
     "todo.issue_description": "任务描述",
+    "todo.issue_description_heading": "描述",
+    "todo.issue_all_properties": "全部属性",
+    "todo.issue_created_at": "创建时间",
+    "todo.issue_readonly": "此事项为只读",
+    "todo.participant_team_count": "{{count}} 个团队",
+    "todo.participant_count": "{{count}} 位参与者",
+    "todo.no_one_working": "还没有人处理",
+    "todo.my_tasks": "我的任务",
+    "todo.issue_view_round": "查看轮次",
+    "todo.issue_open_conversation": "打开会话",
+    "todo.issue_review_approval": "前往批准",
+    "todo.issue_view_approval": "查看",
+    "todo.issue_active_duration": "已 {{duration}}",
+    "todo.issue_status_duration": "已停留 {{duration}}",
+    "todo.issue_continue_conversation": "在当前会话中继续",
+    "todo.issue_approval_count": "{{count}} 个任务等你批准",
     "todo.issue_description_loading": "正在加载描述…",
     "todo.issue_description_load_failed": "描述加载失败",
     "todo.issue_description_placeholder": "添加描述，说明背景、目标或处理要求…",
@@ -1416,6 +1432,24 @@ const sharedMessages: Record<
     "todo.title_required": "Enter an issue title",
     "todo.issue_title_placeholder": "Goal or issue title",
     "todo.issue_description": "Issue description",
+    "todo.issue_description_heading": "Description",
+    "todo.issue_all_properties": "All properties",
+    "todo.issue_created_at": "Created at",
+    "todo.issue_readonly": "This issue is read-only",
+    "todo.participant_team_count": "{{count}} teams",
+    "todo.participant_team_count_one": "{{count}} team",
+    "todo.participant_count": "{{count}} participants",
+    "todo.participant_count_one": "{{count}} participant",
+    "todo.no_one_working": "No one is working on this yet",
+    "todo.my_tasks": "My tasks",
+    "todo.issue_view_round": "View round",
+    "todo.issue_open_conversation": "Open conversation",
+    "todo.issue_review_approval": "Review approval",
+    "todo.issue_view_approval": "View",
+    "todo.issue_active_duration": "For {{duration}}",
+    "todo.issue_status_duration": "For {{duration}}",
+    "todo.issue_continue_conversation": "Continue in current conversation",
+    "todo.issue_approval_count": "{{count}} tasks awaiting your approval",
     "todo.issue_description_loading": "Loading description…",
     "todo.issue_description_load_failed": "Failed to load description",
     "todo.issue_description_placeholder":
@@ -1653,6 +1687,7 @@ export function createCollaborationTranslator(
       runtimeProfileMessages[locale][key] ??
       executionEnvironmentMessages[locale][key] ??
       settingsMessages[locale][key] ??
+      messages[conversationKey] ??
       messages[key] ??
       fallback ??
       key;

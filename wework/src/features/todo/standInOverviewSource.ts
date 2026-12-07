@@ -15,6 +15,7 @@ interface OverviewObservation {
   userId: number
   deviceId?: string
   active: boolean
+  pollProposals?: boolean
   saved: PersonalStandInSettings | null | undefined
   settingsRequestKey?: string
   onSettingsRequestOpened?(key: string): void
@@ -133,7 +134,7 @@ export function createStandInOverviewSource(initial: {
       userId: owner.userId,
       deviceId: owner.deviceId,
       roleId: snapshot.roleId,
-      active: owner.active,
+      active: owner.active && owner.pollProposals !== false,
     }
     if (
       feed &&
@@ -170,6 +171,7 @@ export function createStandInOverviewSource(initial: {
           }
         : {}),
       ...(!next.active ? { focusRequest: 0 } : {}),
+      ...(owner.pollProposals === false ? { proposal: null, proposalError: null } : {}),
       ...(changedOwner ? { resolvedProposal: null } : {}),
     })
     if (!next.active || !next.api || !next.deviceId) return
@@ -305,6 +307,7 @@ export function createStandInOverviewSource(initial: {
     const proposal = snapshot.proposal
     if (
       !owner?.api ||
+      owner.pollProposals === false ||
       !owner.deviceId ||
       !owner.saved ||
       !proposal ||

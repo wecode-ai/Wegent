@@ -1,3 +1,4 @@
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '../controls/Popover'
 import { Checkbox } from '../controls/Checkbox'
 import { Button as ControlButton } from '../markdown/Button'
 import { SearchableSelect } from '../controls/SearchableSelect'
@@ -16,8 +17,11 @@ import {
   History,
   ListTodo,
   Plus,
+  Signal,
+  UserRound,
   UserPlus,
   UsersRound,
+  X,
 } from 'lucide-react'
 import {
   IssueDetailCollaboratorPicker,
@@ -28,6 +32,7 @@ import {
 } from './index'
 import { TagEditor } from './TagEditor'
 import { IssuePropertyRow as RailProp } from './IssuePropertyRow'
+import { formatIssueTimestamp } from './issueTimestamp'
 import { IssueAssignmentHistoryDisclosure } from './IssueAssignmentHistoryDisclosure'
 import {
   cn,
@@ -36,6 +41,7 @@ import {
   propChipClass,
   overlayControlClass,
   issuePriorityLabels,
+  scheduleRangeLabel,
 } from './issueEditorSupport'
 import { ScheduleRangeControl, AvatarMark } from './IssueEditorControls'
 import type { IssueDetailModel } from './useSharedIssueDetailModel'
@@ -45,6 +51,45 @@ import {
   issueAssignmentShortcuts,
   type IssueAssignmentShortcut,
 } from './issueAssignmentShortcuts'
+
+function IssueParticipantRows({
+  collaborators,
+  canEdit,
+  busy,
+  onRemove,
+  t,
+}: {
+  collaborators: IssueDetailModel['collaborators']
+  canEdit: boolean
+  busy: boolean
+  onRemove: IssueDetailModel['removeCollaborator']
+  t: IssueDetailModel['t']
+}) {
+  return (
+    <>
+      {collaborators.map((collaborator, index) => (
+        <div key={collaborator.id} className="flex min-w-0 items-center gap-2 px-2 py-1 text-sm">
+          <AvatarMark name={collaborator.user_name} index={index + 1} size="sm" />
+          <span className="min-w-0 flex-1 truncate">{collaborator.user_name}</span>
+          {canEdit ? (
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              data-testid={'issue-participant-remove-' + collaborator.id}
+              aria-label={t('todo.remove_collaborator', '移除参与者 {{name}}', {
+                name: collaborator.user_name,
+              })}
+              disabled={busy}
+              onClick={() => void onRemove(collaborator)}
+            >
+              <X size={14} aria-hidden="true" />
+            </ControlButton>
+          ) : null}
+        </div>
+      ))}
+    </>
+  )
+}
 
 export function createIssueDetailProperties(model: IssueDetailModel) {
   const {
@@ -96,6 +141,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     tagSuggestions,
     deliveries,
     collaborators,
+    participantDisplay,
     projectMembers,
     projectAgents,
     projectGroups,
@@ -133,6 +179,8 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     completeIssueAssignment,
     assigneeChanged,
     creator,
+    executionElapsedMinutes,
+    executionElapsedLabel,
     persistAssignee,
     synchronizeAssigneeSource,
     persistShortcutAssignee,
@@ -347,6 +395,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       includeUnset={selectedStatus === ''}
     />
   )
+  const desktopPropertyChip = workspacePanel && props.desktopIssueLayout && !isCreate
   const priorityLabels = issuePriorityLabels(t)
   const priorityLabel = priorityLabels[priority]
   const prioritySelect = (
@@ -362,14 +411,27 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       }
       onChange={setPriority}
       disabled={!editable}
-      appearance={workspacePanel ? 'property' : undefined}
+      appearance={desktopPropertyChip ? 'chip' : workspacePanel ? 'property' : undefined}
       density={workspacePanel ? 'compact' : undefined}
       className={
-        workspacePanel
-          ? 'disabled:cursor-default disabled:opacity-100 disabled:[&_svg]:hidden'
-          : overlayControlClass
+        desktopPropertyChip
+          ? undefined
+          : workspacePanel
+            ? 'disabled:cursor-default disabled:opacity-100 disabled:[&_svg]:hidden'
+            : overlayControlClass
       }
-      triggerContent={workspacePanel ? <span className="truncate">{priorityLabel}</span> : undefined}
+      triggerContent={
+        desktopPropertyChip ? (
+          <>
+            <Signal size={16} aria-hidden="true" />
+            <span className="desktop-issue-property-label">
+              {priority === 'none' ? t('todo.issue_priority', '优先级') : priorityLabel}
+            </span>
+          </>
+        ) : workspacePanel ? (
+          <span className="truncate">{priorityLabel}</span>
+        ) : undefined
+      }
       labels={priorityLabels}
     />
   )
@@ -379,27 +441,50 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         <UsersRound aria-hidden="true" size={16} />
       ) : assigneeTarget.startsWith('agent:') || assigneeTarget.startsWith('team:') ? (
         <Bot aria-hidden="true" size={16} />
+      ) : desktopPropertyChip ? (
+        assigneeName ? (
+          <span aria-hidden="true">
+            <AvatarMark name={assigneeName} size="xs" />
+          </span>
+        ) : (
+          <UserRound aria-hidden="true" size={16} />
+        )
       ) : (
         <CircleUserRound aria-hidden="true" size={16} />
       )}
-      <strong className={cn(workspacePanel ? 'min-w-0 truncate font-medium' : 'font-normal')}>
-        {assigneeName ?? t('todo.unassigned', '未指派')}
+      <strong
+        className={cn(
+          desktopPropertyChip && 'desktop-issue-property-label',
+          workspacePanel && 'min-w-0 truncate',
+          workspacePanel && !desktopPropertyChip ? 'font-medium' : 'font-normal'
+        )}
+      >
+        {assigneeName ??
+          (desktopPropertyChip ? t('todo.assignee', '负责人') : t('todo.unassigned', '未指派'))}
       </strong>
       {item && !assigneeChanged && !workspacePanel
         ? extensions?.renderAssignmentReceipts?.(item)
         : null}
-      {canAssign ? <ChevronDown aria-hidden="true" size={12} /> : null}
+      {canAssign && !desktopPropertyChip ? <ChevronDown aria-hidden="true" size={12} /> : null}
     </>
   )
   const assigneeSelect =
     !canAssign && workspacePanel ? (
-      <span className="inline-flex min-w-0 items-center gap-1.5">{assigneeValue}</span>
+      <span
+        className={
+          desktopPropertyChip
+            ? 'desktop-issue-property-trigger'
+            : 'inline-flex min-w-0 items-center gap-1.5'
+        }
+      >
+        {assigneeValue}
+      </span>
     ) : (
       <>
         <SearchableSelect<IssueAssigneeTarget | IssueAssignmentShortcut['value']>
           testId={isCreate ? 'cloud-todo-create-assignee' : 'cloud-todo-detail-assignee'}
           accessibleLabel={t('todo.assignee', '负责人')}
-          appearance={twoColumn ? 'property' : 'outline'}
+          appearance={desktopPropertyChip ? 'chip' : twoColumn ? 'property' : 'outline'}
           density="dense"
           value={assigneeTarget}
           onSearchChange={setAssigneeQuery}
@@ -552,6 +637,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       invalid={scheduleRangeInvalid}
       triggerClassName={triggerClassName}
       showLabel={showLabel}
+      propertyChip={desktopPropertyChip && !showLabel}
       startTestId={
         propertyTestIds?.schedule ??
         (isCreate ? 'cloud-todo-create-start-date' : 'cloud-todo-detail-start-date')
@@ -594,7 +680,10 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       {priorityLabel}
     </span>
   )
-  const collaboratorPreview = collaborators.slice(0, 2)
+  const collaboratorPreview = collaborators.slice(
+    0,
+    workspacePanel && props.desktopIssueLayout ? 4 : 2
+  )
   const statusChip = (
     <span className={propChipClass}>
       <Circle className="h-3.5 w-3.5 text-text-muted" />
@@ -635,6 +724,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       testIdPrefix={isCreate ? 'cloud-todo-create-tag' : 'cloud-todo-detail-tag'}
       compact={isCreate && !createProps?.draftForm?.propertiesDisclosure}
       tags={tags}
+      propertyChip={desktopPropertyChip}
       onChange={setTags}
       disabled={!editable}
       suggestions={tagSuggestions}
@@ -643,7 +733,11 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         max: MAX_TAGS_PER_ITEM,
         errorLabel: t('todo.tag_limit_exceeded'),
       }}
-      placeholder={t('todo.add_tag', '添加标签')}
+      placeholder={
+        desktopPropertyChip && tags.length === 0
+          ? t('todo.project_tags', '标签')
+          : t('todo.add_tag', '添加标签')
+      }
       removeLabel={tag => t('todo.remove_name', '删除 {{name}}', { name: tag })}
     />
   )
@@ -714,9 +808,17 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     label: t('todo.select_project_member', '搜索并选择参与者'),
     addLabel: t('common.add', '添加'),
   }
+  const participantFaces = participantDisplay?.faces ?? []
+  const participantCount = participantDisplay?.people ?? collaborators.length
+  const teamCount = participantDisplay?.teams ?? 0
+  const participantSummary =
+    t('todo.participant_count', '{{count}} 位参与者', { count: participantCount }) +
+    (teamCount > 0
+      ? ' · ' + t('todo.participant_team_count', '{{count}} 个团队', { count: teamCount })
+      : '')
   const railProps = (
     <>
-      {item ? (
+      {item && !(workspacePanel && props.desktopIssueLayout) ? (
         <RailProp label={t('todo.creator', '创建人')} testId="cloud-todo-detail-creator" wrapValue>
           <span className="min-w-0 [overflow-wrap:anywhere]">{creator}</span>
         </RailProp>
@@ -726,80 +828,221 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         clickable={false}
         valueClassName="overflow-visible"
       >
-        <span
-          className="task-detail-property-collaborators flex min-w-0 items-center"
-          data-testid="cloud-todo-collaborators"
-        >
-          {collaboratorPreview.map((collaborator, index) => (
-            <ControlButton
-              variant="unstyled"
-              key={collaborator.id}
-              title={collaborator.user_name}
-              type="button"
-              aria-label={t('todo.remove_collaborator', '移除参与者 {{name}}', {
-                name: collaborator.user_name,
-              })}
-              disabled={!canEditCollaborators || collaboratorBusy}
-              onClick={() => void removeCollaborator(collaborator)}
-              className={cn(index > 0 && '-ml-2')}
+        {workspacePanel && props.desktopIssueLayout ? (
+          <Popover>
+            <PopoverTrigger
+              className="desktop-issue-participants-trigger desktop-issue-inline-action"
+              data-testid="cloud-todo-collaborators"
+              aria-label={t('todo.collaborators', '参与者')}
             >
-              <AvatarMark name={collaborator.user_name} index={index + 1} size="sm" />
-            </ControlButton>
-          ))}
-          {collaborators.length > collaboratorPreview.length ? (
-            <span className="ml-2">+{collaborators.length - collaboratorPreview.length}</span>
-          ) : null}
-          {item && (item.cloud_project_id || canEditCollaborators) ? (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              data-testid="cloud-todo-add-collaborator"
-              aria-label={t('todo.add_collaborator', '添加参与者')}
-              aria-describedby={
-                !collaboratorEditingSupported ? collaboratorAvailabilityId : undefined
-              }
-              disabled={!canEditCollaborators}
-              onClick={() => {
-                setAddingCollaborator(current => !current)
-                setCollaboratorError(null)
-              }}
-              className={cn(
-                'flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border bg-background text-text-secondary transition hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40',
-                collaboratorPreview.length > 0 && '-ml-2'
+              {participantFaces.length > 0 && (
+                <span className="desktop-issue-facepile" aria-hidden="true">
+                  {participantFaces.map((face, index) => (
+                    <AvatarMark key={face.key} name={face.name} index={index + 1} size="xs" />
+                  ))}
+                  {participantCount > participantFaces.length && (
+                    <span className="desktop-issue-facepile-overflow">
+                      +{participantCount - participantFaces.length}
+                    </span>
+                  )}
+                </span>
               )}
+              <span>{participantSummary}</span>
+            </PopoverTrigger>
+            <PopoverContent className="min-w-44 p-2">
+              <PopoverTitle className="px-2 py-1 text-xs text-text-secondary">
+                {t('todo.collaborators', '参与者')}
+              </PopoverTitle>
+              <IssueParticipantRows
+                collaborators={collaborators}
+                canEdit={canEditCollaborators}
+                busy={collaboratorBusy}
+                onRemove={removeCollaborator}
+                t={t}
+              />
+              {resourceParticipants}
+              {item && (item.cloud_project_id || canEditCollaborators) ? (
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid="cloud-todo-add-collaborator"
+                  aria-label={t('todo.add_collaborator', '添加参与者')}
+                  aria-describedby={
+                    !collaboratorEditingSupported ? collaboratorAvailabilityId : undefined
+                  }
+                  disabled={!canEditCollaborators}
+                  onClick={() => {
+                    setAddingCollaborator(current => !current)
+                    setCollaboratorError(null)
+                  }}
+                  className="inline-flex min-h-8 items-center gap-1 rounded-md px-2 text-xs hover:bg-muted max-md:min-h-11"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  {t('todo.add_collaborator', '添加参与者')}
+                </ControlButton>
+              ) : null}
+              {collaboratorAvailabilityNote}
+              {canEditCollaborators && addingCollaborator ? (
+                <IssueDetailCollaboratorPicker
+                  {...collaboratorPickerProps}
+                  compact
+                  className="px-2 pb-1"
+                />
+              ) : null}
+              {collaboratorError ? (
+                <p role="alert" className="px-2 text-xs text-destructive">
+                  {collaboratorError}
+                </p>
+              ) : null}
+            </PopoverContent>
+          </Popover>
+        ) : (
+          <>
+            <span
+              className="task-detail-property-collaborators flex min-w-0 items-center"
+              data-testid="cloud-todo-collaborators"
             >
-              <Plus className="h-3.5 w-3.5" />
-            </ControlButton>
-          ) : null}
-          {collaboratorAvailabilityNote}
-          {collaboratorEditingSupported &&
-          collaborators.length === 0 &&
-          !item?.resource_participants?.length ? (
-            <span className="ml-2 text-text-secondary">{t('todo.none', '暂无')}</span>
-          ) : null}
-        </span>
-        {resourceParticipants}
+              {collaboratorPreview.map((collaborator, index) => (
+                <ControlButton
+                  variant="unstyled"
+                  key={collaborator.id}
+                  title={collaborator.user_name}
+                  type="button"
+                  aria-label={t('todo.remove_collaborator', '移除参与者 {{name}}', {
+                    name: collaborator.user_name,
+                  })}
+                  disabled={!canEditCollaborators || collaboratorBusy}
+                  onClick={() => void removeCollaborator(collaborator)}
+                  className={cn(index > 0 && '-ml-2')}
+                >
+                  <AvatarMark name={collaborator.user_name} index={index + 1} size="sm" />
+                </ControlButton>
+              ))}
+              {collaborators.length > collaboratorPreview.length ? (
+                <span className="ml-2">+{collaborators.length - collaboratorPreview.length}</span>
+              ) : null}
+              {item && (item.cloud_project_id || canEditCollaborators) ? (
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid="cloud-todo-add-collaborator"
+                  aria-label={t('todo.add_collaborator', '添加参与者')}
+                  aria-describedby={
+                    !collaboratorEditingSupported ? collaboratorAvailabilityId : undefined
+                  }
+                  disabled={!canEditCollaborators}
+                  onClick={() => {
+                    setAddingCollaborator(current => !current)
+                    setCollaboratorError(null)
+                  }}
+                  className={cn(
+                    'flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border bg-background text-text-secondary transition hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40',
+                    collaboratorPreview.length > 0 && '-ml-2'
+                  )}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </ControlButton>
+              ) : null}
+              {collaboratorAvailabilityNote}
+              {!(workspacePanel && props.desktopIssueLayout) &&
+              collaboratorEditingSupported &&
+              collaborators.length === 0 &&
+              !item?.resource_participants?.length ? (
+                <span className="ml-2 text-text-secondary">{t('todo.none', '暂无')}</span>
+              ) : null}
+            </span>
+            {resourceParticipants}
+          </>
+        )}
       </RailProp>
-      {canEditCollaborators && addingCollaborator ? (
+      {!(workspacePanel && props.desktopIssueLayout) &&
+      canEditCollaborators &&
+      addingCollaborator ? (
         <IssueDetailCollaboratorPicker
           {...collaboratorPickerProps}
           compact
           className="col-span-full px-2 pb-1"
         />
       ) : null}
-      {collaboratorError ? (
+      {!(workspacePanel && props.desktopIssueLayout) && collaboratorError ? (
         <p className="col-span-full px-2 text-xs text-destructive">{collaboratorError}</p>
       ) : null}
     </>
   )
   const completedChildCount = childItems.filter(child => child.status === 'completed').length
+  const propertyRows =
+    workspacePanel && props.desktopIssueLayout && item
+      ? [
+          { key: 'status', label: t('todo.issue_status', '状态'), value: statusLabel },
+          { key: 'priority', label: t('todo.issue_priority', '优先级'), value: priorityLabel },
+          {
+            key: 'assignee',
+            label: t('todo.assignee', '负责人'),
+            value: assigneeName ?? t('todo.unassigned', '未指派'),
+          },
+          {
+            key: 'range',
+            label: t('todo.schedule_range', '时间范围'),
+            value: scheduleRangeLabel(startDate, dueDate, t('todo.not_set', '未设置')),
+          },
+          {
+            key: 'tags',
+            label: t('todo.project_tags', '标签'),
+            value: tags.length ? tags.join('、') : t('todo.none', '暂无'),
+          },
+          ...(project?.project_store === 'backend'
+            ? [
+                {
+                  key: 'security',
+                  label: t('todo.issue_security', '任务可见范围'),
+                  value: issueSecurityLabel,
+                },
+              ]
+            : []),
+          {
+            key: 'members',
+            label: t('todo.collaborators', '参与者'),
+            value: participantSummary,
+          },
+          {
+            key: 'created',
+            label: t('todo.issue_created_at', '创建时间'),
+            value: formatIssueTimestamp(item.created_at),
+          },
+          ...(executionElapsedMinutes !== null
+            ? [
+                {
+                  key: 'elapsed',
+                  label: t('todo.execution_duration', '执行时长'),
+                  value: executionElapsedLabel,
+                },
+              ]
+            : []),
+        ]
+      : []
   const workspaceProperties =
-    workspacePanel && item && (item.cloud_project_id || commentActions?.boardName) ? (
+    workspacePanel &&
+    item &&
+    (props.desktopIssueLayout || item.cloud_project_id || commentActions?.boardName) ? (
       <section
         className="task-detail-workspace-properties"
         data-testid="cloud-todo-current-assignment"
       >
         <div className="task-detail-workspace-properties-grid">
+          {propertyRows.map(row => (
+            <RailProp key={row.key} label={row.label} wrapValue>
+              {row.value}
+            </RailProp>
+          ))}
+          {props.desktopIssueLayout ? (
+            <RailProp
+              label={t('todo.creator', '创建人')}
+              testId="cloud-todo-detail-creator"
+              wrapValue
+            >
+              <span className="min-w-0 [overflow-wrap:anywhere]">{creator}</span>
+            </RailProp>
+          ) : null}
           {item.cloud_project_id ? (
             <RailProp label={t('todo.parent_issue', '父任务')} control={parentSelect}>
               <span className="task-detail-workspace-tag">{parentLabel}</span>
@@ -857,7 +1100,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       <MilestonePicker
         api={editorPort.milestones}
         compact={!isCreate}
-        appearance="property"
+        appearance={desktopPropertyChip ? 'chip' : 'property'}
         triggerClassName={isCreate ? propChipClass : undefined}
         projectId={project?.id ?? item?.cloud_project_id ?? ''}
         value={isCreate ? createMilestoneId : (item?.milestone_id ?? null)}

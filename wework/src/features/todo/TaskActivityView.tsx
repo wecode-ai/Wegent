@@ -2,7 +2,17 @@ import { LOCAL_USER } from '@/api/local/localSession'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { IssueCommentChildAction } from '@wegent/collaboration'
-import { useContext, useMemo } from 'react'
+import { useContext, useMemo, useState, type ComponentProps } from 'react'
+import { useScrollRequest } from '@wegent/collaboration/dom-events'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { SegmentedControl } from '@wegent/collaboration/controls/SegmentedControl'
+import {
+  SelectContent,
+  SelectItem,
+  SelectRoot,
+  SelectTrigger,
+} from '@wegent/collaboration/controls/SelectParts'
+import { IssueHistorySection } from './IssueHistorySection'
 import { IssueAssignmentReceiptStatus } from './IssueAssignmentReceipts'
 import { IssueHumanRequests } from './IssueHumanRequests'
 import { IssueManagerEvent } from './IssueManagerEvent'
@@ -49,13 +59,21 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     acceptTask,
     activeUserId,
     activity,
-    activityEntries,
+    discussion,
+    revealFirstUnread,
+    discussionAuthor,
+    discussionFilter,
+    setDiscussionAuthor,
+    setDiscussionFilter,
+    issueHistory,
+    separateHistory,
     activityScope,
     activityTranslate,
     approveTaskRun,
     assignedAgent,
     beginReply,
     canApproveCurrentRun,
+    checkVisibleRead,
     cancellation,
     cancellingMessageId,
     cardReplyLabel,
@@ -73,6 +91,8 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     executionBinding,
     executionDetail,
     flashedCommentId,
+    revealedCommentId,
+    unreadReveal,
     humanDispatchForCard,
     issueTimeline,
     latestAssignment,
@@ -120,6 +140,50 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     threadMessages,
     visibleActivity,
   } = useTaskActivityController(props)
+  const discussionAuthorLabel = activityTranslate('activity.issue_discussion_author')
+  const [unreadJumpRequested, setUnreadJumpRequested] = useState(false)
+  const showUnreadJump =
+    separateHistory &&
+    discussionFilter === 'all' &&
+    !discussionAuthor &&
+    Boolean(discussion.firstUnreadId)
+  useScrollRequest(
+    listRef,
+    '[data-testid="issue-discussion-unread-divider"]',
+    unreadJumpRequested,
+    {
+      enabled: unreadJumpRequested && showUnreadJump,
+      block: 'center',
+      animationFrame: true,
+      onScroll: phase => {
+        if (phase === 'after' && unreadJumpRequested) setUnreadJumpRequested(false)
+      },
+    }
+  )
+  const creator =
+    task.created_by_user_name ||
+    memberNameById(projectMembers, task.created_by_user_id) ||
+    t('todo.status_history_system')
+  const renderAssignmentDetails: NonNullable<
+    ComponentProps<typeof IssueActivityTimelineRows>['renderAssignmentDetails']
+  > = activity =>
+    activity === latestAssignment &&
+    activity.entry.action !== 'unassign' &&
+    activity.entry.to_type === 'user' &&
+    currentReceipts?.assigneeUserId != null &&
+    activity.entry.to_id === String(currentReceipts.assigneeUserId) ? (
+      <span
+        data-testid="issue-assignment-activity-receipts"
+        className="inline-flex items-center gap-1 text-xs text-text-muted"
+        aria-live="polite"
+      >
+        <IssueAssignmentReceiptStatus
+          {...currentReceipts}
+          currentUserId={activeUserId ?? undefined}
+        />
+      </span>
+    ) : null
+
   const memberNames = useMemo(
     () =>
       projectLocation === 'local'
@@ -259,7 +323,27 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         listTestId="cloud-task-activity-list"
         listRef={listRef}
         translate={activityTranslate}
-        count={issueTimeline ? activityEntries.length : threadMessages.length}
+        count={issueTimeline ? discussion.entries.length : threadMessages.length}
+        discussionTotal={discussion.total}
+        discussionUnread={discussion.unread}
+        discussion={separateHistory}
+        showWhenEmpty={Boolean(
+          task.execution_state || task.ai_state?.status || task.status === 'in_review'
+        )}
+        history={
+          separateHistory
+            ? readRef => (
+                <IssueHistorySection
+                  entries={issueHistory}
+                  readRef={readRef}
+                  creator={creator}
+                  memberName={userId => memberNameById(projectMembers, userId)}
+                  renderAssignmentDetails={renderAssignmentDetails}
+                  translate={activityTranslate}
+                />
+              )
+            : undefined
+        }
         loading={loading}
         error={cancellation.error ?? readError}
         emptyDescription={
@@ -271,6 +355,65 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         }
         tools={
           <div className="flex items-center gap-2">
+            {separateHistory && discussion.total > 0 ? (
+              <div className="desktop-issue-discussion-filters">
+                <SelectRoot
+                  value={discussionAuthor}
+                  onValueChange={author => {
+                    if (author !== null) setDiscussionAuthor(author)
+                  }}
+                >
+                  <SelectTrigger
+                    appearance="plain"
+                    density="dense"
+                    className="px-1.5 text-xs text-text-secondary"
+                    aria-label={discussionAuthorLabel}
+                    data-testid="issue-discussion-author"
+                  >
+                    <span className="min-w-0 flex-1 truncate">
+                      {discussion.authors?.get(discussionAuthor) ?? discussionAuthorLabel}
+                    </span>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {() => (
+                      <>
+                        <SelectItem value="">{discussionAuthorLabel}</SelectItem>
+                        {[...(discussion.authors ?? [])].map(([key, label]) => (
+                          <SelectItem key={key} value={key}>
+                            {label}
+                          </SelectItem>
+                        ))}
+                      </>
+                    )}
+                  </SelectContent>
+                </SelectRoot>
+                <SegmentedControl
+                  className="desktop-issue-discussion-segments"
+                  label={activityTranslate('activity.issue_discussion')}
+                  value={discussionFilter}
+                  onChange={setDiscussionFilter}
+                  options={[
+                    {
+                      value: 'all',
+                      label: activityTranslate('activity.issue_discussion_all'),
+                      testId: 'issue-discussion-all',
+                    },
+                    {
+                      value: 'mentions',
+                      label:
+                        activityTranslate('activity.issue_discussion_mentions') +
+                        (discussion.mentions ? ' ' + discussion.mentions : ''),
+                      testId: 'issue-discussion-mentions',
+                    },
+                    {
+                      value: 'unread',
+                      label: activityTranslate('activity.issue_discussion_unread'),
+                      testId: 'issue-discussion-unread',
+                    },
+                  ]}
+                />
+              </div>
+            ) : null}
             <IssueActivityTools
               task={task}
               assignedAgent={assignedAgent}
@@ -285,6 +428,24 @@ function TaskActivityContent(props: TaskActivityViewProps) {
               onRun={client ? () => void rerunTaskAi() : undefined}
             />
           </div>
+        }
+        beforeComposer={
+          showUnreadJump ? (
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              className="desktop-issue-unread-jump"
+              data-testid="issue-discussion-jump-unread"
+              onClick={() => {
+                revealFirstUnread()
+                setUnreadJumpRequested(true)
+              }}
+            >
+              {activityTranslate('activity.issue_discussion_new_count', undefined, {
+                count: discussion.unread,
+              })}
+            </ControlButton>
+          ) : null
         }
         composer={
           issueTimeline && (linear || client?.executeTaskComment) ? (
@@ -383,34 +544,26 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         {linear ? (
           <IssueActivityTimelineRows
             rows={visibleActivity}
-            creator={
-              task.created_by_user_name ||
-              memberNameById(projectMembers, task.created_by_user_id) ||
-              t('todo.status_history_system')
-            }
+            creator={creator}
             memberName={userId => memberNameById(projectMembers, userId)}
             translate={activityTranslate}
             expandLabel={count => t('personalHome.expandActivity', { count })}
             onExpand={() => setExpandedActivityScope(activityScope)}
-            renderAssignmentDetails={activity =>
-              activity === latestAssignment &&
-              activity.entry.action !== 'unassign' &&
-              activity.entry.to_type === 'user' &&
-              currentReceipts?.assigneeUserId != null &&
-              activity.entry.to_id === String(currentReceipts.assigneeUserId) ? (
-                <span
-                  data-testid="issue-assignment-activity-receipts"
-                  className="inline-flex items-center gap-1 text-xs text-text-muted"
-                  aria-live="polite"
+            renderAssignmentDetails={renderAssignmentDetails}
+            renderBeforeComment={card =>
+              separateHistory &&
+              discussionFilter === 'all' &&
+              !discussionAuthor &&
+              card.root.messageId === discussion.firstUnreadId ? (
+                <div
+                  data-testid="issue-discussion-unread-divider"
+                  className="desktop-issue-unread-divider"
                 >
-                  <IssueAssignmentReceiptStatus
-                    {...currentReceipts}
-                    currentUserId={activeUserId ?? undefined}
-                  />
-                </span>
+                  {activityTranslate('activity.issue_discussion_new')}
+                </div>
               ) : null
             }
-            renderComment={card => {
+            renderComment={(card, at) => {
               const rootId = card.root.messageId
               const role = issueActivityRole(card.root)
               if (
@@ -427,7 +580,11 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                   : undefined
                 const canReply = humanDispatchForCard(card) && onStartHumanTaskFromReply
                 return (
-                  <div key={rootId} data-testid={`cloud-task-activity-card-${rootId}`}>
+                  <div
+                    key={rootId}
+                    data-testid={`cloud-task-activity-card-${rootId}`}
+                    data-activity-at={at}
+                  >
                     <div data-activity-sequence={card.root.sequenceNumber}>
                       <IssueManagerEvent
                         message={card.root}
@@ -469,8 +626,25 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                 <IssueActivityThread
                   key={rootId}
                   thread={card}
+                  cardAttributes={{ 'data-activity-at': at }}
                   renderMessage={(message, isRoot) => renderActivityMessage(message, { isRoot })}
                   variant={issueTimeline ? 'timeline' : 'card'}
+                  replyDisclosure={
+                    separateHistory
+                      ? {
+                          label: activityTranslate('activity.issue_discussion_replies', undefined, {
+                            count: (card.displayReplies ?? card.replies).length,
+                          }),
+                          onOpen: checkVisibleRead,
+                          revealRevision:
+                            unreadReveal?.id === rootId ? unreadReveal.revision : undefined,
+                          reveal:
+                            replyTarget?.root.messageId === rootId ||
+                            (Boolean(revealedCommentId) &&
+                              card.replies.some(reply => reply.messageId === revealedCommentId)),
+                        }
+                      : undefined
+                  }
                   composer={
                     <>
                       <div data-testid={`cloud-task-activity-card-queue-${rootId}`}>

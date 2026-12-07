@@ -1,3 +1,4 @@
+import { openIssueLinkedTasks } from './issue-linked-tasks.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import {
   COLLABORATION_SIDEBAR_SELECTOR,
@@ -1382,6 +1383,7 @@ async function verifyExplicitlyTrackedTask(control, taskTabTestId) {
     `${activeBoardContentSelector} [data-testid="cloud-task-activity-list"]`,
     { text: comment, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
   )
+  await openIssueLinkedTasks(control, selector => `${activeBoardContentSelector} ${selector}`)
   const activeTaskConversationSelector = `${activeBoardContentSelector} [data-testid^="cloud-todo-open-task-conversation-"]`
   await control.command('waitFor', activeTaskConversationSelector, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,

@@ -392,13 +392,15 @@ async function verifyAssigneeShortcuts(
   const assignmentEventId = `cloud-task-assignment-event-${current.assignment_history.length}`
   await control.command('clickWhenEnabled', send)
   await waitForHandoff(member, { redeliver: true, status: movedStatus })
-  await control.command('waitFor', scoped(`[data-testid="${statusEventId}"]`))
+  const history = scoped('[data-testid="issue-history"]')
+  await control.command('waitFor', `${history} [data-testid="${statusEventId}"]`)
+  await control.command('waitFor', `${history} [data-testid="${assignmentEventId}"]`)
   const timelineOrder = JSON.parse(
-    await control.command('getTestIdOrder', scoped('[data-testid="cloud-task-activity-list"]'))
+    await control.command('getTestIdOrder', history)
   )
   assert.ok(
-    timelineOrder.indexOf(statusEventId) >= 0 &&
-      timelineOrder.indexOf(statusEventId) < timelineOrder.indexOf(assignmentEventId),
+    timelineOrder.indexOf(assignmentEventId) >= 0 &&
+      timelineOrder.indexOf(assignmentEventId) < timelineOrder.indexOf(statusEventId),
     'The status move must be persisted before redelivery wakes the recipient'
   )
   const reviews = (await request(commentPath)).filter(comment => comment.body.includes(reviewBody))

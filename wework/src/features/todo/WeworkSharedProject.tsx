@@ -709,6 +709,20 @@ export function WeworkSharedProject({
           ? openNewTaskConversation(issue, humanTaskDispatchInput(dispatch))
           : undefined
       }
+      onReviewTaskApproval={
+        onOpenRuntimeTask
+          ? task =>
+              void onOpenRuntimeTask(
+                issueExecutionAddress(
+                  task,
+                  runtimeWork,
+                  String(project.id),
+                  issue.id,
+                  project.project_store
+                )
+              )
+          : undefined
+      }
       onOpenTaskConversation={
         runtimePort
           ? task =>

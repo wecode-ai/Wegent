@@ -18,6 +18,7 @@ export function StandInDeviceSelect({
   testId = 'stand-in-device',
   ariaLabel,
   readOnly = false,
+  unavailableDevice,
 }: {
   value: string
   currentDeviceId: string
@@ -27,6 +28,7 @@ export function StandInDeviceSelect({
   testId?: string
   ariaLabel?: string
   readOnly?: boolean
+  unavailableDevice?: { id: string; label: string }
 }) {
   const { t } = useTranslation('common')
   const selectedDevice = findWorkbenchDevice(devices, value)
@@ -55,7 +57,14 @@ export function StandInDeviceSelect({
         className="max-w-full"
       />
       <SelectContent>
-        <SelectItem value={String(currentDeviceId)}>{t('standIn.current_device')}</SelectItem>
+        {currentDeviceId && (
+          <SelectItem value={currentDeviceId}>{t('standIn.current_device')}</SelectItem>
+        )}
+        {unavailableDevice && (
+          <SelectItem value={unavailableDevice.id} disabled>
+            {unavailableDevice.label}
+          </SelectItem>
+        )}
         {devices
           .filter(
             device =>

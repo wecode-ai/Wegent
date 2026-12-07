@@ -84,6 +84,10 @@ import {
   type ActivityExecutionDetail,
   type TaskCardQueuedReply,
 } from './taskActivityTypes'
+import { indexIssueDiscussion, type DiscussionMode } from './issueDiscussionIndex'
+
+const EMPTY_ACTIVITY_ENTRIES: ReturnType<typeof issueActivityTimeline> = []
+
 export function useTaskActivityController({
   commentActions,
   assignmentReceipts,
@@ -439,7 +443,28 @@ export function useTaskActivityController({
     (sequence: number) => activity.markRead(sequence, visibleContentRevision),
     [activity, visibleContentRevision]
   )
-  const { listRef, followCard, scrollTaskCommentsToBottom, revealCardBottom } =
+  const ownsNotification =
+    notificationEntity?.projectId === project.id &&
+    notificationEntity?.issueId === task.id &&
+    notificationEntity?.store === project.project_store
+  const filterScope = ownsNotification ? (notificationEntity?.id ?? null) : focusedCommentRequestKey
+  const [filters, setFilters] = useState<{
+    scope: typeof filterScope
+    mode: DiscussionMode
+    author: string
+  }>({ scope: filterScope, mode: 'all', author: '' })
+  const discussionFilter = filters.scope === filterScope ? filters.mode : 'all'
+  const discussionAuthor = filters.scope === filterScope ? filters.author : ''
+  const setDiscussionFilter = (mode: typeof filters.mode) =>
+    setFilters({ scope: filterScope, mode, author: discussionAuthor })
+  const setDiscussionAuthor = (author: string) =>
+    setFilters({ scope: filterScope, mode: discussionFilter, author })
+  const [openedReadSequence] = useState(
+    () => task.activity_read_sequence ?? (task.is_unread ? 0 : Infinity)
+  )
+  const [unreadReveal, setUnreadReveal] = useState<{ id: string; revision: number } | null>(null)
+  const revealedUnreadId = unreadReveal?.id
+  const { listRef, followCard, scrollTaskCommentsToBottom, revealCardBottom, checkVisibleRead } =
     useIssueActivityScroll({
       messages: threadMessages,
       loading: loading || !activityLoaded,
@@ -450,16 +475,15 @@ export function useTaskActivityController({
       // A visible visit must still acknowledge them through the shared read API.
       unreadRevision: visibleContentRevision,
       readRequestKey: focusedCommentRequestKey,
-      visibilityRevision: expandedActivityScope,
-      onReadSequence: issueTimeline && projectDeliveryApi ? markActivityRead : undefined,
+      visibilityRevision: `${expandedActivityScope ?? ''}:${unreadReveal?.revision ?? ''}`,
+      onReadSequence:
+        issueTimeline && projectDeliveryApi && discussionFilter === 'all' && !discussionAuthor
+          ? markActivityRead
+          : undefined,
       linear,
       compact,
       cardTestIdPrefix: 'cloud-task-activity-card-',
     })
-  const ownsNotification =
-    notificationEntity?.projectId === project.id &&
-    notificationEntity?.issueId === task.id &&
-    notificationEntity?.store === project.project_store
   const notificationFocus = activitySnapshot.notificationFocus
   const notificationCommentId = ownsNotification
     ? notificationFocus?.requestId === notificationEntity.id
@@ -470,7 +494,7 @@ export function useTaskActivityController({
     listRef,
     threadMessages,
     notificationCommentId !== undefined ? notificationCommentId : focusedCommentId,
-    ownsNotification ? (notificationEntity?.id ?? null) : focusedCommentRequestKey,
+    filterScope,
     !loading && Boolean(activityLoaded) && !activityHistory.loading
   )
   const effectiveCommentProject =
@@ -539,17 +563,45 @@ export function useTaskActivityController({
       }),
     [activityHistory, assignmentAgents, commentCards, issueTimeline, task.created_at]
   )
+  const separateHistory = linear && issueTimeline
+  const discussionIndex = useMemo(
+    () =>
+      separateHistory
+        ? indexIssueDiscussion(
+            activityEntries,
+            new Set([chatCurrentUserId, currentUserId].filter(id => id != null).map(String)),
+            openedReadSequence
+          )
+        : null,
+    [activityEntries, chatCurrentUserId, currentUserId, openedReadSequence, separateHistory]
+  )
+  const discussionGroups = discussionIndex?.groups
+  const selectedDiscussion = discussionAuthor
+    ? discussionIndex?.byAuthor.get(discussionAuthor)
+    : discussionGroups
+  const discussionEntries = separateHistory
+    ? (selectedDiscussion?.[discussionFilter] ?? EMPTY_ACTIVITY_ENTRIES)
+    : activityEntries
+  const discussion = {
+    entries: discussionEntries,
+    total: discussionGroups?.all.length ?? 0,
+    unread: discussionIndex?.unreadMessageCount ?? 0,
+    mentions: discussionGroups?.mentions.length ?? 0,
+    firstUnreadId: discussionGroups?.unread[0]?.card.root.messageId,
+    authors: discussionIndex?.authors,
+  }
+  const issueHistory = discussionIndex?.history ?? EMPTY_ACTIVITY_ENTRIES
   const latestAssignment = activityEntries.findLast(activity => activity.kind === 'assignment')
-  const visibleActivity = useMemo(
+  const collapsedActivity = useMemo(
     () =>
       collapsedIssueActivity(
-        activityEntries,
+        discussionEntries,
         expandedActivityScope === activityScope ||
           Boolean(notificationCommentId ?? focusedCommentId) ||
           Boolean(replyTarget)
       ),
     [
-      activityEntries,
+      discussionEntries,
       activityScope,
       expandedActivityScope,
       notificationCommentId,
@@ -557,6 +609,30 @@ export function useTaskActivityController({
       replyTarget,
     ]
   )
+  const firstUnread = discussionGroups?.unread[0]
+  const revealFirstUnread = () => {
+    if (!firstUnread) return
+    const id = firstUnread.card.root.messageId
+    setUnreadReveal(previous => ({ id, revision: (previous?.revision ?? 0) + 1 }))
+  }
+  const visibleActivity = useMemo(() => {
+    if (
+      !firstUnread ||
+      firstUnread.card.root.messageId !== revealedUnreadId ||
+      discussionFilter !== 'all' ||
+      discussionAuthor ||
+      collapsedActivity.some(row => row.kind === 'activity' && row.activity === firstUnread)
+    )
+      return collapsedActivity
+    return collapsedActivity.flatMap<(typeof collapsedActivity)[number]>(row =>
+      row.kind === 'collapsed'
+        ? [
+            { ...row, count: row.count - 1 },
+            { kind: 'activity' as const, activity: firstUnread },
+          ]
+        : [row]
+    )
+  }, [collapsedActivity, discussionAuthor, discussionFilter, firstUnread, revealedUnreadId])
   const currentReceipts = sameIssueAssignment(
     assignmentReceipts,
     task.id,
@@ -953,12 +1029,21 @@ export function useTaskActivityController({
     activeUserId,
     activity,
     activityEntries,
+    discussion,
+    revealFirstUnread,
+    discussionAuthor,
+    discussionFilter,
+    setDiscussionAuthor,
+    setDiscussionFilter,
+    issueHistory,
+    separateHistory,
     activityScope,
     activityTranslate,
     approveTaskRun,
     assignedAgent,
     beginReply,
     canApproveCurrentRun,
+    checkVisibleRead,
     cancellation,
     cancellingMessageId,
     cardReplyLabel,
@@ -976,6 +1061,8 @@ export function useTaskActivityController({
     executionBinding,
     executionDetail,
     flashedCommentId,
+    revealedCommentId: notificationCommentId ?? focusedCommentId,
+    unreadReveal,
     humanDispatchForCard,
     issueTimeline,
     latestAssignment,

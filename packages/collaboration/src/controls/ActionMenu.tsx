@@ -35,6 +35,7 @@ interface ActionMenuEntry {
   disabled?: boolean
   checked?: boolean
   shortcut?: string
+  className?: string
   children?: ActionMenuItem[]
   /** Renders a static separator row instead of an interactive item. */
   separator?: boolean
@@ -122,7 +123,12 @@ function MenuEntries({
         {item.checked && <Check className="h-4 w-4" />}
       </>
     )
-    const className = [itemStyle, itemClassName, item.danger ? 'text-destructive' : '']
+    const className = [
+      itemStyle,
+      itemClassName,
+      item.className,
+      item.danger ? 'text-destructive' : '',
+    ]
       .filter(Boolean)
       .join(' ')
     if (item.children?.length)

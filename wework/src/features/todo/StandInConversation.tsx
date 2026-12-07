@@ -70,6 +70,7 @@ export function StandInConversation({
   services,
   scope,
   definition,
+  readOnly = false,
 }: {
   api: StandInExecutorApi
   userId: number
@@ -93,6 +94,7 @@ export function StandInConversation({
   services?: WorkbenchServices
   scope?: StandInConversationScope
   definition?: PersonalAssistantDefinition
+  readOnly?: boolean
 }) {
   const [recordOpened] = useState(createStandInOpenedReceipt)
   const openedIdentity = roleId ? 'role' : 'primary'
@@ -125,7 +127,7 @@ export function StandInConversation({
       prompt: '',
       version: 0,
     },
-    active && hasComposerModel
+    active && !readOnly && hasComposerModel
   )
   const conversationModelControls =
     !showModelSelector && modelControls.unavailable
@@ -194,7 +196,8 @@ export function StandInConversation({
       ),
     [api, userId, deviceId, taskId]
   )
-  const roleDelegationEnabled = scope !== 'collaboration' && !scope?.startsWith('shared:')
+  const roleDelegationEnabled =
+    !readOnly && scope !== 'collaboration' && !scope?.startsWith('shared:')
   const remoteBranches = useSyncExternalStore(
     active && roleDelegationEnabled && address ? roleBranches.subscribe : subscribeIdleResource,
     roleBranches.getSnapshot,
@@ -299,11 +302,11 @@ export function StandInConversation({
         source={null}
         instanceId={`stand-in:${deviceId}:${identityTaskId}`}
         testId="stand-in-conversation"
-        draftRequest={draftRequest}
+        draftRequest={readOnly ? undefined : draftRequest}
         timelineItem={timelineItem}
         contentFooter={
           <>
-            {address && (
+            {address && !readOnly && (
               <PersonalPipelineConfirmation
                 handle={pipelineTask?.task.runtimeHandle}
                 address={address}
@@ -313,7 +316,8 @@ export function StandInConversation({
             {contentFooter}
           </>
         }
-        renderStarter={templates}
+        readOnly={readOnly}
+        renderStarter={readOnly ? undefined : templates}
         starterOpen={showTemplates}
         onValidSubmit={showTemplates ? onSubmitWhileTemplatesOpen : undefined}
         renderComposerToolbarLeading={expanded =>

@@ -3,9 +3,10 @@ import {
   CollapsibleTrigger,
   CollapsiblePanel,
 } from "../controls/Collapsible";
-import type { HTMLAttributes, ReactNode } from "react";
+import { useState, type HTMLAttributes, type ReactNode } from "react";
 import type { ProjectChatMessage } from "@wegent/chat-core";
-import { IssueActivityCard } from "./IssueActivityPresentation";
+import { formatIssueTimestamp } from "./issueTimestamp";
+import { IssueActivityAvatar, IssueActivityCard } from "./IssueActivityPresentation";
 import { publicExecutionReplyText } from "./activityDisplayBody";
 
 export interface IssueActivityThreadModel<T> {
@@ -186,6 +187,7 @@ export function IssueActivityThread({
   eventLabel,
   eventTestId,
   repliesTestId,
+  replyDisclosure,
   cardAttributes,
 }: {
   thread: IssueActivityThreadModel<ProjectChatMessage>;
@@ -196,10 +198,36 @@ export function IssueActivityThread({
   eventLabel?: string;
   eventTestId?: string;
   repliesTestId?: string;
-  cardAttributes?: HTMLAttributes<HTMLElement> & { "data-testid"?: string };
+  replyDisclosure?: { label: string; reveal?: boolean; revealRevision?: number; onOpen?: () => void };
+  cardAttributes?: HTMLAttributes<HTMLElement> & {
+    "data-testid"?: string;
+    "data-activity-at"?: string;
+  };
 }) {
   const replies = thread.displayReplies ?? thread.replies;
   const rootId = thread.root.messageId;
+  const reveal = Boolean(replyDisclosure?.reveal);
+  const revision = replyDisclosure?.revealRevision;
+  const [previousReveal, setPreviousReveal] = useState({ reveal, revision });
+  const [repliesOpen, setRepliesOpen] = useState(reveal || revision !== undefined);
+  if (previousReveal.reveal !== reveal || previousReveal.revision !== revision) {
+    setPreviousReveal({ reveal, revision });
+    if (
+      (reveal && !previousReveal.reveal) ||
+      (revision !== undefined && revision !== previousReveal.revision)
+    ) {
+      setRepliesOpen(true);
+    }
+  }
+  const replyRows =
+    replies.length > 0 ? (
+      <div
+        className="task-detail-comment-replies"
+        data-testid={repliesTestId ?? `cloud-task-activity-replies-${rootId}`}
+      >
+        {replies.map((reply) => renderMessage(reply, false))}
+      </div>
+    ) : null;
   return (
     <div
       className={
@@ -213,16 +241,48 @@ export function IssueActivityThread({
         {...cardAttributes}
       >
         {renderMessage(thread.root, true)}
-        {replies.length > 0 ? (
-          <div
-            className="task-detail-comment-replies"
-            data-testid={
-              repliesTestId ?? `cloud-task-activity-replies-${rootId}`
-            }
+        {replyDisclosure && replies.length > 0 ? (
+          <CollapsibleRoot
+            open={repliesOpen}
+            onOpenChange={(open) => {
+              setRepliesOpen(open);
+              if (open) replyDisclosure.onOpen?.();
+            }}
           >
-            {replies.map((reply) => renderMessage(reply, false))}
-          </div>
-        ) : null}
+            <CollapsibleTrigger
+              className="desktop-issue-reply-trigger [&>.collapsible-chevron]:hidden"
+              data-testid={`issue-thread-show-replies-${rootId}`}
+              data-activity-collapsed-first-sequence={
+                repliesOpen ? undefined : replies[0].sequenceNumber
+              }
+              data-activity-collapsed-last-sequence={
+                repliesOpen ? undefined : replies[replies.length - 1].sequenceNumber
+              }
+            >
+              <span className="desktop-issue-reply-avatars" aria-hidden="true">
+                {[
+                  ...new Map(
+                    replies.slice(-4).map(({ sender }) => [
+                      sender.type + ":" + sender.id,
+                      sender,
+                    ]),
+                  ).values(),
+                ].map((sender) => (
+                  <IssueActivityAvatar
+                    key={sender.type + ":" + sender.id}
+                    author={sender.name}
+                    agent={sender.type === "agent"}
+                  />
+                ))}
+              </span>
+              <span>{replyDisclosure.label}</span>
+              <time dateTime={replies[replies.length - 1].createdAt}>
+                {formatIssueTimestamp(replies[replies.length - 1].createdAt)}
+              </time>
+            </CollapsibleTrigger>
+            <CollapsiblePanel>{replyRows}</CollapsiblePanel>
+          </CollapsibleRoot>
+        ) : replyRows}
         {composer}
       </IssueActivityCard>
       {events ? (
