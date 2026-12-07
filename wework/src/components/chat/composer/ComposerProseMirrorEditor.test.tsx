@@ -432,6 +432,33 @@ describe('ComposerProseMirrorEditor', () => {
     expect(editorRef.current?.getSnapshot().value).toContain('[test link](https://example.invalid)')
   })
 
+  test('pastes a copied comment link chip as an inline link chip instead of a plain link', () => {
+    const url = 'https://github.com/wecode-ai/Wegent/pull/5306'
+    const { editorRef } = renderEditor('')
+    const editor = screen.getByTestId('composer-editor')
+    fireEvent.paste(editor, {
+      clipboardData: {
+        files: [],
+        getData: (type: string) =>
+          type === 'text/html'
+            ? `<a data-testid="composer-link-chip" data-composer-link-url="${url}" data-composer-link-provider="github" href="${url}" title="${url}" class="composer-link-node composer-mention-link"><span class="composer-mention-icon-slot" aria-hidden="true"><img class="composer-mention-icon" src="https://github.githubassets.com/favicons/favicon.svg" alt="" /></span><span class="composer-mention-label">PR #5306</span></a> 已合并`
+            : 'PR #5306 已合并',
+      },
+    })
+
+    const chip = screen.getByTestId('composer-link-chip')
+    expect(chip).toHaveAttribute('data-composer-link-url', url)
+    expect(chip).toHaveAttribute('data-composer-link-provider', 'github')
+    expect(chip).toHaveTextContent('PR #5306')
+    expect(chip.querySelector('img')).toHaveAttribute(
+      'src',
+      'https://github.githubassets.com/favicons/favicon.svg'
+    )
+    expect(editor.querySelector('a[href]')).toBeNull()
+    expect(screen.queryByTestId('composer-text-link')).not.toBeInTheDocument()
+    expect(editorRef.current?.getSnapshot().value).toBe(`[PR #5306](${url}) 已合并`)
+  })
+
   test('exits the last table cell with Tab and preserves cell line breaks', () => {
     const { editorRef } = renderEditor(TABLE_MARKDOWN)
     const editor = screen.getByTestId('composer-editor')

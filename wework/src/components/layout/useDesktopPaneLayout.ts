@@ -265,6 +265,8 @@ export function useDesktopPaneLayout({
   const rightPanelPresent = rightPanelOpen || rightPanelMotion.retained
   const rightPanelSlideOpen = rightPanelInstant ? rightPanelOpen : rightPanelMotion.slideOpen
   const rightPanelSettled = rightPanelInstant || rightPanelMotion.settled
+  const rightPanelVisualPresent =
+    rightPanelSlideOpen || (!rightPanelOpen && rightPanelMotion.retained)
   const rightPanelLayoutExpanded =
     rightPanelPresent && (rightPanelOpen ? rightPanelExpanded : lastOpenPanelExpanded)
   const rightPanelMotionActive =
@@ -287,7 +289,9 @@ export function useDesktopPaneLayout({
     rightPanelPresent && !rightPanelLayoutExpanded && !rightPanelTargetPx
       ? `calc(100% - ${RIGHT_SPLIT_PANEL_MIN_WIDTH}px)`
       : '100%'
-  const availableChatColumnWidth = rightPanelPresent ? rightSplitChatWidth : workbenchContentWidth
+  const availableChatColumnWidth = rightPanelVisualPresent
+    ? rightSplitChatWidth
+    : workbenchContentWidth
   const environmentInfoDocked =
     Boolean(currentRuntimeTask) &&
     availableChatColumnWidth - DOCKED_ENVIRONMENT_INFO_WIDTH >=
@@ -340,7 +344,7 @@ export function useDesktopPaneLayout({
     : rightPanelTargetPx
       ? `${rightPanelTargetPx}px`
       : '100%'
-  const rightTitlebarActionsWidth = rightPanelOpen ? '7rem' : '5rem'
+  const rightTitlebarActionsWidth = rightPanelOpen && rightPanelSlideOpen ? '7rem' : '5rem'
   const rightPanelTabBarWidth = `calc(${rightPanelWidth} - 7rem)`
   const temporaryChatExpanded =
     temporaryChatAvailable && rightPanelExpanded && rightPanelView.startsWith('chat:')
@@ -352,18 +356,25 @@ export function useDesktopPaneLayout({
     effectiveRightPanelTabs.length === 0
   const shouldRenderRightPanel =
     (rightPanelPresent && !suppressLauncherOnExit) || effectiveRightPanelTabs.length > 0
-  // Lock the scroller viewport to the narrowest endpoint width while the panel slides so the
-  // conversation commits its width atomically without intermediate reflows or scroll drift.
-  const rightPanelLockedReservedPx =
-    rightPanelTargetPx !== null ? Math.max(rightPanelTargetPx, dockedEnvFlowPx) : null
+  // Lock the scroller viewport to its destination width only once the slide actually starts so
+  // opening does not snap/freeze during Commit 1 and closing reveals the final layout immediately
+  // without stalling until transition.finished.
   const chatViewportLockedWidth =
-    rightPanelPresent &&
+    rightPanelVisualPresent &&
     !rightPanelLayoutExpanded &&
     !rightPanelSettled &&
-    rightPanelLockedReservedPx !== null &&
-    workbenchContentWidth > rightPanelLockedReservedPx
-      ? workbenchContentWidth - rightPanelLockedReservedPx
+    rightPanelTargetPx !== null &&
+    workbenchContentWidth > rightPanelTargetPx
+      ? rightPanelSlideOpen
+        ? workbenchContentWidth - rightPanelTargetPx
+        : workbenchContentWidth
       : null
+  const environmentInfoPanelSpacerActive =
+    environmentInfoPanelExpanded ||
+    (chatViewportLockedWidth === workbenchContentWidth &&
+      !rightPanelOpen &&
+      !rightPanelSlideOpen &&
+      environmentInfoDockOpen)
   const chatContentResizing = sidebarResizing || rightSplitResizing
   return {
     rightWorkspacePanelRef,
@@ -397,6 +408,7 @@ export function useDesktopPaneLayout({
     environmentInfoDockOpen,
     environmentInfoOpen,
     environmentInfoPanelExpanded,
+    environmentInfoPanelSpacerActive,
     environmentInfoPanelVisible,
     setEnvironmentInfoOpen,
     openSupervisorDialog,
