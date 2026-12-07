@@ -14,6 +14,7 @@ import { getConversationScrollSnapshot } from './conversationViewportCache'
 import type { ScrollableMessageAreaProps } from './scrollableMessageTypes'
 import { useConversationScrollController } from './useConversationScrollController'
 import { useConversationSearchTarget } from './useConversationSearchTarget'
+import { findLayoutResizingHost, onLayoutResizingSettled } from '../layoutResizing'
 export const ScrollableMessageArea = memo(function ScrollableMessageArea(
   props: ScrollableMessageAreaProps
 ) {
@@ -138,9 +139,30 @@ function ScrollableMessagePaneContent({
     const measure = () => setComposerOverlayHeight(footer?.offsetHeight ?? 0)
     measure()
     if (!footer || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
+    let cancelSettle: (() => void) | null = null
+    const observer = new ResizeObserver(() => {
+      const resizingHost = findLayoutResizingHost(footer)
+      if (resizingHost) {
+        if (!cancelSettle) {
+          cancelSettle = onLayoutResizingSettled(
+            resizingHost,
+            () => {
+              cancelSettle = null
+              measure()
+            },
+            { staggerFrame: true }
+          )
+        }
+        return
+      }
+      measure()
+    })
     observer.observe(footer)
-    return () => observer.disconnect()
+    return () => {
+      cancelSettle?.()
+      cancelSettle = null
+      observer.disconnect()
+    }
   }, [hasStickyFooter, stickyFooterRef])
 
   const hasMessages = messages.length > 0

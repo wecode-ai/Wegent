@@ -13,7 +13,10 @@ import {
 } from "./order-wework-linux-e2e.mjs";
 import { isResourceExclusiveCheckpoint } from "../../wework/e2e/desktop/checkpoint-scheduler.mjs";
 import { balanceUnitTests } from "./balance-wework-unit-tests.mjs";
-import { balanceWindowsMatrix } from "./balance-wework-windows-e2e.mjs";
+import {
+  balanceWindowsMatrix,
+  selectWindowsCheckpoints,
+} from "./balance-wework-windows-e2e.mjs";
 import { coreRunnerSlots } from "./core-runner-slots.mjs";
 
 const root = new URL("../../", import.meta.url);
@@ -174,12 +177,13 @@ for (const [platform, balance, script, args] of [
   test(`${platform} uses 15 nonempty runners with exact coverage and exclusive benchmarks`, () => {
     const snapshot = JSON.stringify(original);
     const result = balance(original, undefined, 1.5);
+    const eligible = platform === "Windows" ? selectWindowsCheckpoints(original) : original;
     assert.equal(result.include.length, 15);
     assert.equal(new Set(result.include.map((entry) => entry.id)).size, 15);
-    assert.deepEqual(checkpoints(result), checkpoints(original));
+    assert.deepEqual(checkpoints(result), checkpoints(eligible));
     assert.equal(
       new Set(checkpoints(result)).size,
-      checkpoints(original).length,
+      checkpoints(eligible).length,
     );
     if (platform === "Linux") {
       const runner = (checkpoint) =>

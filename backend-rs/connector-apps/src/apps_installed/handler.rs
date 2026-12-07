@@ -104,23 +104,13 @@ async fn apps<U>(
 where
     U: service::AppUser + Sync + ?Sized,
 {
-    // `installed_apps` reads the app catalog twice: once inside tool
-    // discovery and once for the projection loop, mirroring the two
-    // identical `list_visible_apps` queries the source issues.
     let rows = db::list_connector_app_kinds(&state.mysql)
         .await
         .map_err(|error| {
             tracing::error!(%error, "connector app catalog read failed");
             internal_error()
         })?;
-    let discovery_rows = db::list_connector_app_kinds(&state.mysql)
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "connector app catalog read failed");
-            internal_error()
-        })?;
     let apps: Vec<ConnectorApp> = rows.iter().map(service::row_to_app).collect();
-    let _ = discovery_rows;
     service::installed_apps(&state.mysql, &apps, user, compact)
         .await
         .map_err(|error| {

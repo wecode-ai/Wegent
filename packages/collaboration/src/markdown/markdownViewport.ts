@@ -1,3 +1,5 @@
+import { getSelfLayoutResizingHost, onLayoutResizingSettled } from '../layoutResizing'
+
 // Diagram viewers need time to render asynchronously before entering the viewport.
 export const DIAGRAM_PRE_RENDER_DISTANCE = 1_600
 function preRenderDistance(height: number): number {
@@ -12,6 +14,7 @@ export function observeMarkdownViewport(
 ) {
   let observer: IntersectionObserver
   let margin: number
+  let cancelSettle: (() => void) | null = null
   function refresh() {
     observer.unobserve(element)
     observer.observe(element)
@@ -30,11 +33,30 @@ export function observeMarkdownViewport(
   }
   updateMargin()
   if (fixedDistance !== undefined) return () => observer.disconnect()
+  const onResize = () => {
+    const resizingHost = getSelfLayoutResizingHost(root)
+    if (resizingHost) {
+      if (!cancelSettle) {
+        cancelSettle = onLayoutResizingSettled(
+          resizingHost,
+          () => {
+            cancelSettle = null
+            updateMargin()
+          },
+          { staggerFrame: true }
+        )
+      }
+      return
+    }
+    updateMargin()
+  }
   const resize =
-    root && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateMargin) : null
+    root && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null
   if (root && resize) resize.observe(root)
   else window.addEventListener('resize', updateMargin)
   return () => {
+    cancelSettle?.()
+    cancelSettle = null
     resize?.disconnect()
     window.removeEventListener('resize', updateMargin)
     observer.disconnect()

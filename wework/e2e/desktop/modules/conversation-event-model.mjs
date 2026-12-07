@@ -62,6 +62,17 @@ export function createConversationEventModel({
       }
       return [assistantMessage(`${marker}_DONE`)]
     }
+    if (phase === 'timeout') {
+      const userText = modelRequestTexts(body, 'user')
+      const allText = modelRequestTexts(body)
+      const markerText = marker + '_EVENT_RECEIVED'
+      console.info('[desktop-e2e] timeout wake model input', {
+        hasTimeout: userText.includes('"eventType":"connection.wait_timeout"'),
+        hasFreshEvent: allText.includes(markerText),
+        hasFreshUserEvent: userText.includes(markerText),
+        hasRenewal: requestContainsToolOutput(body, marker + '_renew'),
+      })
+    }
     if (
       phase === 'timeout' &&
       !modelRequestTexts(body, 'user').includes(`${marker}_EVENT_RECEIVED`) &&
@@ -158,7 +169,10 @@ export function createConversationEventModel({
         assert.equal(external.payload.head_sha, 'a'.repeat(40))
         assert.equal(external.url, 'https://github.com/org/repo/pull/17')
       }
-      if (['goal', 'human', 'resumed_goal', 'timeout'].includes(phase) && !goalCompleted) {
+      if (
+        ['goal', 'recovery', 'human', 'resumed_goal', 'timeout'].includes(phase) &&
+        !goalCompleted
+      ) {
         return selectedToolCall(
           `${marker}_complete`,
           selectTool(body, 'update_goal', { status: 'complete' })
@@ -317,9 +331,11 @@ export function createConversationEventModel({
             item.id ===
             (preexistingChecks
               ? 'preexisting-checks-record'
-              : ['human', 'workflow_replay'].includes(phase)
-                ? 'long-archive-record'
-                : 'archive-record')
+              : phase === 'recovery'
+                ? 'recovery-record'
+                : ['human', 'workflow_replay'].includes(phase)
+                  ? 'long-archive-record'
+                  : 'archive-record')
         )
         assert.ok(sources[phase])
       }

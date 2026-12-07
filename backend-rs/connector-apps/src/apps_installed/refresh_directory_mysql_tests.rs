@@ -149,12 +149,18 @@ async fn unreadable_credentials_are_configuration_faults_not_missing_authorizati
                     Err(service::SessionError::Crypto)
                 ));
                 assert_eq!(read_spec(&mysql).await, before);
-                assert!(
-                    crate::connector_runtime::list_tools_for_test(&mysql, &[oauth_app()], &user())
-                        .await
-                        .unwrap()
-                        .is_empty()
-                );
+                let user = user();
+                let apps = [oauth_app()];
+                let connected = service::connected_apps(&mysql, &apps, &user).await.unwrap();
+                assert_eq!(connected.len(), 1);
+                let tools = crate::connector_runtime::list_connected_tools(
+                    &mysql,
+                    connected.into_iter(),
+                    &user,
+                )
+                .await
+                .unwrap();
+                assert!(tools.is_empty());
                 let after = read_spec(&mysql).await;
                 assert_eq!(
                     after["accessTokenEncrypted"],
@@ -196,7 +202,16 @@ async fn gateway_directory_errors_are_bound_to_the_requested_grant() {
                 let listing = tokio::spawn({
                     let mysql = mysql.clone();
                     async move {
-                        crate::connector_runtime::list_tools_for_test(&mysql, &apps, &user()).await
+                        let user = user();
+                        let connected =
+                            service::connected_apps(&mysql, &apps, &user).await.unwrap();
+                        assert_eq!(connected.len(), 1);
+                        crate::connector_runtime::list_connected_tools(
+                            &mysql,
+                            connected.into_iter(),
+                            &user,
+                        )
+                        .await
                     }
                 });
                 tokio::time::timeout(std::time::Duration::from_secs(10), attempted)

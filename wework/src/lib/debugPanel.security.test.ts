@@ -1,5 +1,6 @@
 import { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
 import { EMPTY_CLOUD_WORK_STATUS } from '@/features/workbench/workbenchCloudStatus'
+import { createWorkbenchDebugPublisher } from '@/features/workbench/workbenchDebugPublisher'
 import { initialWorkbenchState } from '@/features/workbench/workbenchReducer'
 import { describe, expect, it } from 'vitest'
 import {
@@ -122,5 +123,70 @@ describe('device debug snapshot security', () => {
     expect(
       publish({ ...workspace, tasks: [{ ...task, title: 'Refreshed' }] })?.tasks[0]?.title
     ).toBe('Refreshed')
+  })
+
+  it('retains the last committed workbench snapshot when a lazy publisher suspends', () => {
+    const lifecycle = new RuntimeTaskLifecycleStore('lazy-suspend-test').getSnapshot()
+    const first = createWorkbenchDebugPublisher()
+    const second = createWorkbenchDebugPublisher()
+
+    first.update({
+      state: {
+        ...initialWorkbenchState,
+        devices: [
+          {
+            id: 1,
+            device_id: 'cloud-device-1',
+            name: 'Cloud Device',
+            status: 'online',
+            is_default: false,
+            executor_version: '998.0.0',
+          },
+        ],
+      },
+      lifecycle,
+      taskReminders: { unreadCount: 0 },
+      cloudWorkStatus: EMPTY_CLOUD_WORK_STATUS,
+    })
+
+    // Navigating to an auxiliary route suspends the active publisher without clearing the last snapshot.
+    first.update(null)
+    expect(getWorkbenchDebugSnapshot().workbench?.devices).toEqual([
+      expect.objectContaining({
+        device_id: 'cloud-device-1',
+        status: 'online',
+        executor_version: '998.0.0',
+      }),
+    ])
+
+    // A stale publisher suspending after a newer active publisher registers must not overwrite it.
+    first.update({
+      state: { ...initialWorkbenchState, devices: [] },
+      lifecycle,
+      taskReminders: { unreadCount: 0 },
+      cloudWorkStatus: EMPTY_CLOUD_WORK_STATUS,
+    })
+    second.update({
+      state: {
+        ...initialWorkbenchState,
+        devices: [
+          {
+            id: 2,
+            device_id: 'cloud-device-2',
+            name: 'Active Tab Device',
+            status: 'online',
+            is_default: true,
+          },
+        ],
+      },
+      lifecycle,
+      taskReminders: { unreadCount: 0 },
+      cloudWorkStatus: EMPTY_CLOUD_WORK_STATUS,
+    })
+    first.suspend()
+    expect(getWorkbenchDebugSnapshot().workbench?.devices).toEqual([
+      expect.objectContaining({ device_id: 'cloud-device-2', status: 'online' }),
+    ])
+    second.suspend()
   })
 })

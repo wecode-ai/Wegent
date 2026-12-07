@@ -106,13 +106,15 @@ pub(crate) fn history_link(link: &RuntimeTaskLink, thread: &str) -> RuntimeTaskL
     historical.running = false;
     historical.execution_state = None;
     historical.interaction_status = None;
+    super::runtime_handle_messages::clear_completed_transcript_messages(
+        &mut historical.runtime_handle,
+    );
     if let Some(handle) = historical.runtime_handle.as_object_mut() {
         for key in [
             "lastTurnId",
             "threadPath",
             "queuePosition",
             "cloudTranscript",
-            "completedTranscriptMessages",
             "transcriptSnapshotMessages",
             "transcriptSnapshotPagination",
         ] {

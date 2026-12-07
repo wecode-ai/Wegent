@@ -1,6 +1,8 @@
 // @vitest-environment node
+import { createHash } from 'node:crypto'
 import { expect, test } from 'vitest'
 import {
+  currentSavedAssistantInstructions,
   modelRequestTexts,
   modelToolOutputText,
   readPreparedQuestionAttachmentPath,
@@ -94,6 +96,54 @@ test('policy recovery inspects native content blocks without treating them as ob
   expect(modelRequestTexts(request)).toContain(policy)
   expect(modelRequestTexts(request, 'developer')).toBe('Current policy revision')
   expect(modelRequestTexts(request)).not.toContain('[object Object]')
+})
+
+test('reads the complete latest saved assistant instructions from retained developer history', () => {
+  const previous = 'Current stand-in responsibilities: old\nUser preferences: '
+  const current = ['Current stand-in responsibilities: 新规则', '\nUser preferences: ']
+  const messages = parts => {
+    const revision = createHash('sha256').update(parts.join('')).digest('hex')
+    return parts.map((part, index) => {
+      const key = `wework.stand-in.instructions.${String(index).padStart(8, '0')}`
+      return {
+        role: 'developer',
+        content: [
+          {
+            type: 'input_text',
+            text: `<${key}>Current saved assistant instructions (revision ${revision}, part ${index + 1}). Current revision replaces older revisions.\n${part}</${key}>`,
+          },
+        ],
+      }
+    })
+  }
+  const oldMessages = messages([previous])
+  const currentMessages = messages(current)
+  expect(currentSavedAssistantInstructions({ input: [...oldMessages, ...currentMessages] })).toBe(
+    current.join('')
+  )
+  expect(
+    currentSavedAssistantInstructions({
+      input: [...oldMessages, ...currentMessages, ...oldMessages],
+    })
+  ).toBe(previous)
+  expect(
+    currentSavedAssistantInstructions({
+      input: [...oldMessages, ...currentMessages, ...currentMessages],
+    })
+  ).toBe(current.join(''))
+  const conflictingMessage = structuredClone(currentMessages[0])
+  conflictingMessage.content[0].text = conflictingMessage.content[0].text.replace(
+    current[0],
+    'Corrupted instructions'
+  )
+  expect(() =>
+    currentSavedAssistantInstructions({
+      input: [...oldMessages, conflictingMessage, ...currentMessages],
+    })
+  ).toThrow('Conflicting instruction parts')
+  expect(() =>
+    currentSavedAssistantInstructions({ input: [...oldMessages, currentMessages[0]] })
+  ).toThrow('all bytes of the latest saved assistant instructions')
 })
 const run = async (input, catalog, tools) => {
   const output = []

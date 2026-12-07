@@ -35,6 +35,7 @@ use base64::Engine as _;
 use brz_json::adapters::python_truthy;
 use brz_redis::Redis as _;
 use serde_json::{Map, Value, json};
+use wegent_socket_events::callback_sequencer::is_role_verification_method;
 
 use crate::RuntimeWorkState;
 use crate::auth::SessionUser;
@@ -420,13 +421,15 @@ pub async fn call_socketio_event(
     // identity and this call's own acknowledgement budget at the allocation
     // point, so the sequencer waits for it only as long as the call itself can
     // still be acknowledged, never for a guessed missing id.
-    rpc.in_flight().register(
-        crate::socketio_emit::host_id(),
-        namespace,
-        socket_id,
-        call.id(),
-        tokio::time::Instant::now() + wait,
-    );
+    if event != RUNTIME_RPC_EVENT || !is_role_verification_method(&method) {
+        rpc.in_flight().register(
+            crate::socketio_emit::host_id(),
+            namespace,
+            socket_id,
+            call.id(),
+            tokio::time::Instant::now() + wait,
+        );
+    }
     let data = python_dumps(&Value::Array(vec![request]));
     let message = emit_message_with_callback(
         event,

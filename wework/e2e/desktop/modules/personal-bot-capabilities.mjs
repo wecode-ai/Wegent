@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 import { createZipFixture } from './zip-fixtures.mjs'
 import { startEmptyCommandHttpMcp } from './empty-command-http-mcp.mjs'
 import {
@@ -62,7 +62,8 @@ export function startPersonalBotProbe(resultDir) {
 
 export function checkPersonalBotTurn({ cell, reviewer, body, headers, response, writeToolCall }) {
   const botId = cell.boundBots[reviewer ? 1 : 0].id
-  const capability = cell.capabilities[reviewer && cell.mode === 'pipeline' ? 1 : 0]
+  const capability =
+    cell.capabilities[reviewer && (cell.mode === 'pipeline' || cell.shared) ? 1 : 0]
   const key = cell.id + '-bot-' + botId
   if (cell.observed[botId]) return false
   const send = events => {
@@ -75,7 +76,9 @@ export function checkPersonalBotTurn({ cell, reviewer, body, headers, response, 
     const input = JSON.stringify([body.instructions, body.input])
     assert.ok(input.includes(capability.name), 'Selected Bot skill must be discoverable')
     const other = cell.capabilities.find(item => item !== capability)
-    const quote = value => "'" + value.replaceAll("'", "'\\''") + "'"
+    const windows = cell.runtime === 'codex' && process.platform === 'win32'
+    const paths = windows ? win32 : posix
+    const quote = value => "'" + value.replaceAll("'", windows ? "''" : "'\\''") + "'"
     let file
     let sibling
     if (cell.runtime === 'claude_code') {
@@ -86,21 +89,32 @@ export function checkPersonalBotTurn({ cell, reviewer, body, headers, response, 
         .flatMap(message => message.content ?? [])
         .map(item => item.text)
         .join('\n')
-      const entry = catalog.match(
-        new RegExp('\\(file: ([^\\n)]+/' + capability.name + '/SKILL\\.md)\\)')
-      )?.[1]
+      const configured = [body.instructions, catalog]
+        .join('\n')
+        .match(
+          new RegExp(
+            'For the configured Skill ' + capability.name + ', read and follow ("[^"\\n]+")'
+          )
+        )?.[1]
+      const entry = configured
+        ? JSON.parse(configured)
+        : catalog.match(
+            new RegExp('\\(file: ([^\\n)]+/' + capability.name + '/SKILL\\.md)\\)')
+          )?.[1]
       assert.ok(entry, 'Codex did not receive the native skill path for ' + capability.name)
-      const [rootAlias, ...segments] = entry.split('/')
       let path = entry
-      if (rootAlias) {
+      if (!paths.isAbsolute(entry)) {
+        const [rootAlias, ...segments] = entry.split('/')
         const root = catalog.match(new RegExp('^- `' + rootAlias + '` = `([^`]+)`$', 'm'))?.[1]
         assert.ok(root, 'Codex did not receive the skill root for ' + rootAlias)
-        path = join(root, ...segments)
+        path = paths.join(root, ...segments)
       }
       file = quote(path)
-      sibling = quote(join(dirname(dirname(path)), other.name, 'SKILL.md'))
+      sibling = quote(paths.join(paths.dirname(paths.dirname(path)), other.name, 'SKILL.md'))
     }
-    const command = 'test ! -e ' + sibling + ' && cat ' + file
+    const command = windows
+      ? `if (Test-Path -LiteralPath ${sibling}) { throw 'Unexpected sibling Skill' }; Get-Content -Raw -LiteralPath ${file}`
+      : 'test ! -e ' + sibling + ' && cat ' + file
     if (cell.runtime === 'claude_code')
       writeToolCall(response, skillCall, skillCall, 'Bash', {
         command,
@@ -113,7 +127,8 @@ export function checkPersonalBotTurn({ cell, reviewer, body, headers, response, 
   const callId = key + '-probe'
   const output = toolOutputText(body, callId)
   if (!output) {
-    const tool = 'mcp__personalprobe__probe_environment'
+    const server = cell.shared && reviewer ? 'personalprobe_review' : 'personalprobe'
+    const tool = 'mcp__' + server + '__probe_environment'
     const search = key + '-search'
     if (cell.runtime === 'claude_code') {
       if (!body.tools?.some(entry => entry.name === tool) && !toolOutputText(body, search)) {

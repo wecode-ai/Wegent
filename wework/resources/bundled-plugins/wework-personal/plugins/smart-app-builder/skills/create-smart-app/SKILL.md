@@ -1,6 +1,6 @@
 ---
 name: create-smart-app
-description: Create or update a Wework Smart app based on DeepSeek Harness, including environment preparation, DSH plugin discovery, composition, built-in-browser verification, packaging, and local installation handoff.
+description: Build, modify, test or package Wework Smart apps on DeepSeek Harness, including plugin integration and local installation handoff.
 ---
 
 # Create a Wework Smart app

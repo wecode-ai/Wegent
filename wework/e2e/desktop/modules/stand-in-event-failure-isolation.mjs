@@ -8,6 +8,7 @@ import { storyUntil } from './stand-in-source-story-evidence.mjs'
 import {
   assistantMessage,
   createSse,
+  delegatedTaskResultEvents,
   isReplyPredictionRequest,
   readRequestBody,
   responseCompleted,
@@ -27,6 +28,15 @@ export function createEventFailureIsolation({ executorHome, uiTimeoutMs, modelRe
         return false
       }
       const body = await readRequestBody(request)
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const resultId = `event-failure-isolation-result-${Date.now()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        response.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+        return true
+      }
       if (isReplyPredictionRequest(body) || !JSON.stringify(body.input ?? []).includes(MESSAGE)) {
         return false
       }
@@ -153,6 +163,20 @@ export function createEventFailureIsolation({ executorHome, uiTimeoutMs, modelRe
           'The independent source must complete its real native turn'
         )
         assert.ok(modelCalls > 0, 'The independent event must reach the native model')
+        // Keep the temporary source authorized until the role reports the child result.
+        await storyUntil(
+          () =>
+            rpc('runtime.tasks.transcript', {
+              taskId: `stand-in-chat-${userId}-role-${roleId}`,
+              limit: 100,
+            }),
+          transcript =>
+            transcript.messages?.some(
+              message => message.role === 'assistant' && message.content?.includes(RESULT)
+            ),
+          modelResponseTimeoutMs,
+          'The role must report the independent source result before its settings are restored'
+        )
       } finally {
         database.close()
         await rpc('runtime.stand_in.personal.save', {

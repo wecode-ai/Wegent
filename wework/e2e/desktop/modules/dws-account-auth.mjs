@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmod, copyFile, mkdir, readFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, readFile, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +13,27 @@ const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..
 const fixture = join(repository, 'wework/e2e/desktop/fixtures/dws-account-auth.py')
 const run = promisify(execFile)
 const slug = 'dingtalk'
+const RECONCILE_API_PROBE_INTERVAL_MS = 1_000
+
+function readAfterReconciliation(marker, read) {
+  let observed
+  let nextProbeAt = 0
+  return async () => {
+    let size
+    try {
+      size = (await stat(marker)).size
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+      size = 0
+    }
+    const now = Date.now()
+    if (size === observed && now < nextProbeAt) return null
+    observed = size
+    // A committed enrollment may outlive a skipped or failed marker append.
+    nextProbeAt = now + RECONCILE_API_PROBE_INTERVAL_MS
+    return read()
+  }
+}
 
 async function usePreparedFixture(resultDir, timeoutMs) {
   const preparedRoot = process.env.WEWORK_E2E_DWS_FIXTURE_DIR?.trim()
@@ -150,18 +171,20 @@ export async function verifyDwsCloudAccount({
       cwd: repository,
       timeout: 5 * 60 * 1000,
     })
-  assert.equal(JSON.parse((await store('seed')).stdout).verified, true)
   const quote = value => `'${value.replaceAll("'", "'\\''")}'`
   const command = `python3 ${quote(join(cloudRoot, 'scripts/cli.py'))} account-status`
+  // A completed desktop cycle can publish enrollment. Confirm its state through the API.
+  assert.equal(JSON.parse((await store('seed')).stdout).verified, true)
   const connection = await waitForValue(
-    () => api('/plugin-connections'),
-    list =>
-      list.some(
+    readAfterReconciliation(reconcileMarker, async () =>
+      (await api('/plugin-connections')).find(
         item => item.installed_plugin_id === installedId && item.device_ids.includes(sourceDeviceId)
-      ),
+      )
+    ),
+    Boolean,
     timeoutMs,
     'The native DWS source-store migration did not enroll and grant the source device'
-  ).then(list => list.find(item => item.installed_plugin_id === installedId))
+  )
   assert.equal(connection.account_id, 'synthetic-corp:synthetic-user')
   assert.ok(connection.device_ids.includes(sourceDeviceId))
   assert.equal(JSON.parse((await store('check')).stdout).verified, true)
@@ -178,25 +201,31 @@ export async function verifyDwsCloudAccount({
   // Migrate the second pre-seeded DWS account so the cloud device holds two
   // concurrent DingTalk grants, then verify real plugin.auth.accounts
   // enumeration and explicit --profile execution end-to-end.
+  const secondGrantMessage = 'Second DWS account did not enroll and grant to the cloud executor'
   assert.equal(JSON.parse((await store('select-other')).stdout).verified, true)
-  const otherConnection = await waitForValue(
-    () => api('/plugin-connections'),
-    list =>
-      list.some(
+  const secondGrantDeadline = Date.now() + timeoutMs
+  const otherEnrollment = await waitForValue(
+    readAfterReconciliation(reconcileMarker, async () =>
+      (await api('/plugin-connections')).find(
         item =>
           item.installed_plugin_id === installedId &&
           item.account_id === 'synthetic-corp:other-user' &&
-          item.status === 'connected' &&
-          item.device_ids.includes(CLOUD_DEVICE_ID)
-      ),
+          item.status === 'connected'
+      )
+    ),
+    Boolean,
     timeoutMs,
-    'Second DWS account did not enroll and grant to the cloud executor'
-  ).then(list =>
-    list.find(
-      item =>
-        item.installed_plugin_id === installedId && item.account_id === 'synthetic-corp:other-user'
-    )
+    secondGrantMessage
   )
+  // The cloud executor grants its own route independently of the desktop cycle marker.
+  const otherConnection = otherEnrollment.device_ids.includes(CLOUD_DEVICE_ID)
+    ? otherEnrollment
+    : await waitForValue(
+        async () => (await api('/plugin-connections')).find(item => item.id === otherEnrollment.id),
+        item => item?.status === 'connected' && item.device_ids.includes(CLOUD_DEVICE_ID),
+        Math.max(0, secondGrantDeadline - Date.now()),
+        secondGrantMessage
+      )
   await invoke(command, 'plugin_auth_account_selection_required')
   const cloudRuntime = await connectCloudRuntimeRpc(cloud, timeoutMs)
   try {

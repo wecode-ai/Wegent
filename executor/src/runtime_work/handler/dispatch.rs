@@ -195,12 +195,16 @@ impl RuntimeWorkRpcHandler {
                 super::super::local_connector_auth::gitlab_cli::target(&payload)
             }),
             "runtime.connections.dependencies.inventory" => boxed_rpc(move || async move {
-                {
-                    self.handle_codex_app_server_rpc(
-                        json!({"method":"plugin/installed","params":{"cwds":[]}}),
+                if payload["localOnly"] == true {
+                    return super::super::connection_dependencies::local_inventory(
+                        &payload["sources"],
                     )
-                    .await
+                    .await;
                 }
+                self.handle_codex_app_server_rpc(
+                    json!({"method":"plugin/installed","params":{"cwds":[]}}),
+                )
+                .await
             }),
             "runtime.connections.resources" => boxed_rpc(move || async move {
                 {
@@ -242,7 +246,6 @@ impl RuntimeWorkRpcHandler {
                         payload["dependencyAlias"].as_str(),
                     )?;
                     super::super::connection_cli::request(
-                        &self.codex_app_server,
                         payload,
                         declaration["cliReadTools"].clone(),
                     )
@@ -425,6 +428,13 @@ impl RuntimeWorkRpcHandler {
             }
             "runtime.automation_runs.list" => {
                 boxed_rpc(move || async move { self.list_automation_runs(payload).await })
+            }
+            "runtime.tasks.sequence.get"
+            | "runtime.tasks.sequence.append"
+            | "runtime.tasks.sequence.change" => {
+                boxed_rpc(
+                    move || async move { self.control_message_sequence(method, payload).await },
+                )
             }
             "runtime.tasks.goal.get" => {
                 boxed_rpc(move || async move { self.get_task_goal(payload).await })

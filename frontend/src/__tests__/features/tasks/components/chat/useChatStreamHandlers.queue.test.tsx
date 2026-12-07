@@ -1,4 +1,5 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
+import type { ChatEventHandlers } from '@/contexts/SocketContext'
 import { useChatStreamHandlers } from '@/features/tasks/components/chat/useChatStreamHandlers'
 import type { UseChatStreamHandlersOptions } from '@/features/tasks/components/chat/useChatStreamHandlers'
 import {
@@ -15,6 +16,7 @@ const mockResetContexts = jest.fn()
 const mockScrollToBottom = jest.fn()
 const mockToast = jest.fn()
 const mockSendChatGuidance = jest.fn().mockResolvedValue({ success: true })
+const mockRegisterChatHandlers = jest.fn((_handlers: ChatEventHandlers) => jest.fn())
 const mockRefreshSelectedTaskDetail = jest.fn()
 const mockCheckHealth = jest.fn().mockResolvedValue(undefined)
 const mockRefreshProjects = jest.fn()
@@ -98,7 +100,7 @@ jest.mock('@/contexts/SocketContext', () => ({
   useSocket: () => ({
     retryMessage: jest.fn(),
     sendChatGuidance: mockSendChatGuidance,
-    registerChatHandlers: jest.fn(() => jest.fn()),
+    registerChatHandlers: mockRegisterChatHandlers,
   }),
 }))
 
@@ -744,15 +746,96 @@ describe('useChatStreamHandlers queue integration', () => {
     expect(mockSetTaskInputMessage).toHaveBeenCalledWith('steer the current answer')
   })
 
-  it('sends expired guidance as a normal message instead of keeping an expired card', async () => {
+  it('queues a normal follow-up when the server has already closed guidance admission', async () => {
+    taskInputMessageMock = 'send in the next turn'
+    mockSendChatGuidance.mockResolvedValueOnce({
+      code: 'no_active_turn',
+      error: 'No active turn to guide',
+    })
+    const { result } = renderQueueableHook()
+
+    await act(() => result.current.handleSendGuidance())
+
+    expect(result.current.guidanceMessages).toEqual([])
+    expect(result.current.queuedMessages).toEqual([
+      expect.objectContaining({ displayMessage: 'send in the next turn', status: 'queued' }),
+    ])
+    expect(mockContextSendMessage).not.toHaveBeenCalled()
+  })
+
+  it.each(['edit', 'dismiss'])(
+    'can %s expired guidance before its original acknowledgement arrives',
+    async action => {
+      let acknowledge!: (value: { success: boolean }) => void
+      mockSendChatGuidance.mockReturnValueOnce(
+        new Promise(resolve => {
+          acknowledge = resolve
+        })
+      )
+      taskInputMessageMock = 'review the result'
+      const { result, rerender } = renderQueueableHook()
+      const submission = act(() => {
+        void result.current.handleSendGuidance()
+      })
+      await submission
+      const guidanceId = result.current.guidanceMessages[0].id
+
+      act(() => result.current.cancelGuidance(guidanceId))
+      expect(result.current.guidanceMessages).toHaveLength(1)
+
+      isMachineStreamingMock = false
+      activeStreamSubtaskIdMock = undefined
+      selectedTaskDetailMock = { ...selectedTaskDetailMock!, status: 'COMPLETED' }
+      rerender()
+      expect(result.current.expiredGuidanceMessages).toHaveLength(1)
+      taskInputMessageMock = ''
+      rerender()
+      mockSetTaskInputMessage.mockClear()
+      act(() => {
+        if (action === 'edit') result.current.editGuidanceMessage(guidanceId)
+        else result.current.cancelGuidance(guidanceId)
+      })
+      expect(result.current.expiredGuidanceMessages).toEqual([])
+      if (action === 'edit') {
+        expect(mockSetTaskInputMessage).toHaveBeenCalledWith('review the result')
+      } else {
+        expect(mockSetTaskInputMessage).not.toHaveBeenCalled()
+      }
+      await act(async () => acknowledge({ success: true }))
+      expect(result.current.expiredGuidanceMessages).toEqual([])
+    }
+  )
+
+  it('keeps rejected guidance available for manual send after a stop', async () => {
+    taskInputMessageMock = 'keep this after stopping'
+    mockSendChatGuidance.mockResolvedValueOnce({ code: 'turn_cancelled' })
+    const { result } = renderQueueableHook()
+
+    await act(() => result.current.handleSendGuidance())
+
+    expect(result.current.expiredGuidanceMessages).toEqual([
+      expect.objectContaining({ displayMessage: 'keep this after stopping' }),
+    ])
+    expect(result.current.queuedMessages).toEqual([])
+    expect(mockContextSendMessage).not.toHaveBeenCalled()
+  })
+
+  it('forwards expired guidance once without sending or clearing the next draft', async () => {
     taskInputMessageMock = 'continue as a follow-up'
-    const { result, rerender } = renderQueueableHook()
+    const team = { id: 5, name: 'Team', agent_type: 'chat' } as never
+    const overrides: Partial<UseChatStreamHandlersOptions> = { selectedTeam: team }
+    const { result, rerender } = renderQueueableHook(overrides)
 
     await act(async () => {
       await result.current.handleSendGuidance()
     })
     expect(result.current.guidanceMessages).toHaveLength(1)
+    const guidanceId = result.current.guidanceMessages[0].id
     mockContextSendMessage.mockClear()
+    mockSetTaskInputMessage.mockClear()
+    mockResetAttachment.mockClear()
+    mockResetContexts.mockClear()
+    taskInputMessageMock = 'unsubmitted draft'
 
     isMachineStreamingMock = false
     activeStreamSubtaskIdMock = undefined
@@ -762,19 +845,67 @@ describe('useChatStreamHandlers queue integration', () => {
       is_group_chat: false,
       subtasks: [],
     } as unknown as TaskDetail
+    overrides.selectedTeam = null
+    rerender()
+
+    expect(mockContextSendMessage).not.toHaveBeenCalled()
+    const onGuidanceExpired = mockRegisterChatHandlers.mock.calls
+      .map(([handlers]) => handlers.onGuidanceExpired)
+      .find(Boolean)!
+    const expired = { task_id: 42, subtask_id: 77, guidance_ids: [guidanceId] }
+    act(() => {
+      onGuidanceExpired(expired)
+    })
+    expect(mockContextSendMessage).not.toHaveBeenCalled()
+    expect(result.current.expiredGuidanceMessages).toHaveLength(1)
+    overrides.selectedTeam = team
     rerender()
 
     await waitFor(() => {
       expect(mockContextSendMessage).toHaveBeenCalledWith(
         expect.objectContaining({
           message: 'continue as a follow-up',
+          attachment_ids: [],
         }),
         expect.objectContaining({
           pendingUserMessage: 'continue as a follow-up',
+          pendingAttachments: [],
         })
       )
     })
+    act(() => {
+      onGuidanceExpired(expired)
+    })
+    expect(mockContextSendMessage).toHaveBeenCalledTimes(1)
+    expect(mockSetTaskInputMessage).not.toHaveBeenCalled()
+    expect(mockResetAttachment).not.toHaveBeenCalled()
+    expect(mockResetContexts).not.toHaveBeenCalled()
     expect(result.current.expiredGuidanceMessages).toEqual([])
+  })
+
+  it('leaves expired guidance available for manual send after a stop', async () => {
+    taskInputMessageMock = 'keep this after stopping'
+    const { result } = renderQueueableHook()
+    await act(() => result.current.handleSendGuidance())
+    const guidanceId = result.current.guidanceMessages[0].id
+    const onGuidanceExpired = mockRegisterChatHandlers.mock.calls
+      .map(([handlers]) => handlers.onGuidanceExpired)
+      .find(Boolean)!
+
+    act(() => {
+      onGuidanceExpired({
+        task_id: 42,
+        subtask_id: 77,
+        guidance_ids: [guidanceId],
+        cancelled: true,
+      })
+    })
+
+    expect(result.current.expiredGuidanceMessages).toEqual([
+      expect.objectContaining({ id: guidanceId, displayMessage: 'keep this after stopping' }),
+    ])
+    expect(result.current.queuedMessages).toEqual([])
+    expect(mockContextSendMessage).not.toHaveBeenCalled()
   })
 
   it('sends Chat Shell guidance using the runtime active stream subtask', async () => {

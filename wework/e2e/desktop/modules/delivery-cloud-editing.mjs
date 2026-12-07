@@ -6,6 +6,13 @@ import { TELEMETRY_SAFE_PROPERTY_KEYS } from './shared.mjs'
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const scoped = id => `${CONTENT} [data-testid="${id}"]`
 
+export async function revealIssueDelivery(control, id, timeoutMs) {
+  const entry = scoped(`todo-detail-open-delivery-${id}`)
+  await control.command('waitFor', entry, { timeoutMs })
+  await control.command('scrollIntoView', entry)
+  return entry
+}
+
 /** Real gateway, MySQL, MinIO and Electron coverage for delivery updates. */
 export function createCloudDeliveryEditingRegression({ uiTimeoutMs }) {
   let cloud
@@ -208,10 +215,8 @@ export function createCloudDeliveryEditingRegression({ uiTimeoutMs }) {
       await control.command('openWeworkScheme', 'body', {
         value: `wework://boards/${project.id}/issues/${issue.id}`,
       })
-      await control.command('waitFor', scoped(`todo-detail-open-delivery-${delivery.id}`), {
-        timeoutMs: uiTimeoutMs,
-      })
-      await control.command('click', scoped(`todo-detail-open-delivery-${delivery.id}`))
+      const entry = await revealIssueDelivery(control, delivery.id, uiTimeoutMs)
+      await control.command('clickWhenEnabled', entry, { visible: true })
       await control.command('waitFor', scoped('todo-detail-delivery-panel'), {
         text: '云端修订标题',
       })
@@ -257,7 +262,7 @@ export function createCloudDeliveryEditingRegression({ uiTimeoutMs }) {
         await control.command('openWeworkScheme', 'body', {
           value: `wework://boards/${project.id}/issues/${issue.id}`,
         })
-        const entry = scoped(`todo-detail-open-delivery-${published.id}`)
+        const entry = await revealIssueDelivery(control, published.id, uiTimeoutMs)
         await control.command('waitFor', entry, { timeoutMs: uiTimeoutMs, visible: true })
         const eventName = 'delivery_detail_viewed'
         const boundary = control.telemetryRequestCount()

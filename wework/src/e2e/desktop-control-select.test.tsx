@@ -253,7 +253,7 @@ test('confirms a custom SDK select value beyond the page snapshot limit', async 
   }
 })
 
-test('selects a cloud device by ID from the lazy grouped project picker', async () => {
+test('selects a cloud device after the lazy project picker closes', async () => {
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
@@ -267,18 +267,27 @@ test('selects a cloud device by ID from the lazy grouped project picker', async 
     const [value, setValue] = useState(dockerDeviceId)
     const [loaded, setLoaded] = useState(false)
     const [busy, setBusy] = useState(false)
+    const [open, setOpen] = useState(false)
     return (
       <SelectParts.SelectRoot
         value={value}
         disabled={busy}
+        open={open}
         onValueChange={next => {
           if (next !== null) {
+            if (open) throw new Error('Selection must wait for the picker to close')
             setBusy(true)
             setValue(next)
           }
         }}
         onOpenChange={open => {
-          if (open) void devicesLoaded.then(() => setLoaded(true))
+          if (open) {
+            setOpen(true)
+            void devicesLoaded.then(() => setLoaded(true))
+          } else {
+            // Simulate a controlled close committing after the SDK acknowledges the action.
+            setTimeout(() => setOpen(false), 100)
+          }
         }}
       >
         <SelectParts.SelectTrigger data-testid="standalone-remote-device-select" />

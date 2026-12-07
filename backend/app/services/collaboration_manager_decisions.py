@@ -335,6 +335,17 @@ def apply_collaboration_manager_decision(
             status="completed",
         )
         db.add(message)
+        from app.services.project_chat.stand_in_events import enqueue_comment_event
+
+        if project.task_provider == "local":
+            enqueue_comment_event(
+                db,
+                project_id=str(project_id),
+                issue_id=item.id,
+                comment_id=message_id,
+                sender_type=sender_type,
+                metadata=message.metadata_json or {},
+            )
         db.flush()
         from app.services.project_chat.runtime_binding import (
             bind_collaboration_manager_activity,

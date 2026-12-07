@@ -82,7 +82,7 @@ fn external_work_receives_only_local_delivery_metadata() {
                 );
                 assert_eq!(
                     params["approvalsReviewer"],
-                    external_work::reviewer(&request)
+                    json!(stand_in_approval::native_reviewer(&request))
                 );
                 assert_eq!(config["default_permissions"], params["permissions"]);
             }

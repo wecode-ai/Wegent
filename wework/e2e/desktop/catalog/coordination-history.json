@@ -1,5 +1,11 @@
 {
-  "resourceBudget": "local",
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": { "expected": 746, "max": 1119 },
+    "mysqlRowsExamined": { "expected": 240, "max": 360 },
+    "redisCommands": { "expected": 8773, "max": 13160 },
+    "reason": "Uses the coordination-runtime budget as an initial reference while measuring real account authorization for this checkpoint."
+  },
   "order": 38500,
   "ci": {
     "core": { "order": 40500, "shard": 3, "position": 11500 }

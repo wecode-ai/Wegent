@@ -501,14 +501,12 @@ export function createDesktopScenario(options) {
           await captureScreenshot(control, 'remote-event-paused-after-recreation.png')
         } else {
           const after = await waitForValue(
-            readTask,
-            value =>
-              !value.task.running &&
-              model.completed.has(phase) &&
-              value.task.runtimeHandle?.connectionEventSubscriptions?.some(
-                item =>
-                  item.subscription_key === `${MARKER}_${phase}` && item.status === 'delivered'
-              ),
+            async () => {
+              const value = await readTask()
+              if (value.task.running || !model.completed.has(phase)) return value
+              return { ...value, receipt: await docker.readReceipt(taskId, `${MARKER}_${phase}`) }
+            },
+            value => value.receipt?.status === 'delivered',
             'The replacement container must resume the original conversation once',
             workbenchReadyTimeoutMs
           )

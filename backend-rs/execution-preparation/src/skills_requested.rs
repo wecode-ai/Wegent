@@ -1,6 +1,6 @@
 //! Explicit subscription Skill references reuse the execution Skill compiler.
 use super::*;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 #[allow(clippy::too_many_arguments)]
 pub async fn append_requested_skills<M: Mysql, T: UserMcpAccessTokens>(
@@ -568,17 +568,40 @@ pub async fn resolve_request_preload_skills<
 
     // `request_builder.py:936-942`: the leader bot gains the newly resolved
     // skill names.
-    let Some(bots) = request.bot.as_array_mut() else {
+    let Some((leader, members)) = request
+        .bot
+        .as_array_mut()
+        .and_then(|bots| bots.split_first_mut())
+    else {
         return Ok(());
     };
-    let Some(leader) = bots.first_mut() else {
-        return Ok(());
-    };
+    if request.collaboration_model == "coordinate"
+        && leader["shell_type"] == "Codex"
+        && !members.is_empty()
+    {
+        preserve_exclusive_resources(leader, merged.exclusive_resources);
+    }
     add_resolved_preload_skills(leader, &missing, &skills.skill_refs);
 
     // The execution builder compiles the complete final Skill set after
     // connector availability has replaced any superseded personal servers.
     Ok(())
+}
+
+fn preserve_exclusive_resources(leader: &mut Value, mut latest: BTreeSet<String>) {
+    if latest.is_empty() {
+        return;
+    }
+    // The request still has MCP grants from the initial Ghost snapshot.
+    latest.extend(
+        leader["exclusive_resources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned),
+    );
+    leader["exclusive_resources"] = serde_json::json!(latest);
 }
 
 fn add_resolved_preload_skills(

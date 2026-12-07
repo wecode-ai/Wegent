@@ -563,6 +563,37 @@ describe("shared Issue threads", () => {
     ).not.toBeNull();
   });
 
+  it.each([
+    { actorDisplayName: "Ada", memberNames: undefined },
+    { actorDisplayName: null, memberNames: new Map([["7", "Ada"]]) },
+  ])("shows a stand-in owner from public authorship or local members", ({
+    actorDisplayName,
+    memberNames,
+  }) => {
+    act(() =>
+      root.render(
+        <IssueChatMessage
+          message={{
+            ...message,
+            sender: { type: "agent", id: "stand-in:7:review", name: "Reviewer" },
+            actorUserId: "7",
+            actorDisplayName,
+            metadata: { execution_dispatch: "comment_only" },
+          }}
+          memberNames={memberNames}
+          mine={false}
+          compact
+          plain
+          translate={translate}
+          onOpenUrl={vi.fn()}
+        />,
+      ),
+    );
+    expect(
+      container.querySelector(".task-detail-thread-message-author")?.textContent,
+    ).toBe("Ada (Reviewer)");
+  });
+
   it("does not infer agent receipt from a saved mention", () => {
     act(() =>
       root.render(

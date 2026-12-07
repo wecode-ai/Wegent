@@ -38,12 +38,17 @@ async fn remote_role_followup_recovers_only_after_the_parent_accepts_the_result(
         );
         RuntimeWorkRpcHandler::new("mac", "unused")
     };
-    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+    let connection = ConnectionConfig {
         backend_url: "http://192.0.2.1".into(),
         auth_token: "fixture".into(),
         authenticated_user_id: Some(7),
         ..Default::default()
-    });
+    };
+    *handler.verified_connection_owner.lock().unwrap() = Some((
+        super::super::runtime_owner::connection_owner_key(&connection),
+        Some(7),
+    ));
+    *handler.backend_connection.lock().unwrap() = Some(connection);
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
     let mut settings = store.personal_stand_in(7, "mac").unwrap();
     let mut coordinator = crate::test_env::stand_in_role("mac");

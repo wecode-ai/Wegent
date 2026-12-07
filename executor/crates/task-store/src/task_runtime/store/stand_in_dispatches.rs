@@ -4,12 +4,29 @@ use sha2::{Digest, Sha256};
 
 impl LocalTaskStore {
     pub fn queue_stand_in_dispatch(&self, intent: &Value) -> Result<String, TaskRuntimeError> {
+        // Direct dispatch starts immediately in the caller; leave reconciliation a grace period.
+        self.insert_stand_in_dispatch(intent, Some(Utc::now().timestamp()))
+    }
+
+    pub fn queue_stand_in_inbox_dispatch(
+        &self,
+        intent: &Value,
+    ) -> Result<String, TaskRuntimeError> {
+        // The inbox only persists intent. Its first attempt belongs to reconciliation.
+        self.insert_stand_in_dispatch(intent, None)
+    }
+
+    fn insert_stand_in_dispatch(
+        &self,
+        intent: &Value,
+        last_attempt_at: Option<i64>,
+    ) -> Result<String, TaskRuntimeError> {
         let id = format!(
             "stand-in-dispatch:{:x}",
             Sha256::digest(intent.to_string().as_bytes())
         );
         let mut queued = intent.clone();
-        queued["lastAttemptAt"] = json!(Utc::now().timestamp());
+        queued["lastAttemptAt"] = json!(last_attempt_at);
         self.connection()?.execute(
             "INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at) VALUES (?1,'stand_in_dispatch',?2,?3,?3) ON CONFLICT(id) DO NOTHING",
             params![id, queued.to_string(), now()],
@@ -72,6 +89,33 @@ mod tests {
         let deferred = store.pending_stand_in_dispatches().unwrap();
         assert_eq!(store.queue_stand_in_dispatch(&intent).unwrap(), id);
         assert_eq!(store.pending_stand_in_dispatches().unwrap(), deferred);
+        assert_eq!(store.queue_stand_in_inbox_dispatch(&intent).unwrap(), id);
+        assert_eq!(store.pending_stand_in_dispatches().unwrap(), deferred);
+    }
+
+    #[test]
+    fn inbox_intents_are_immediately_due_and_share_direct_dispatch_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+        let intent = json!({"userId":7,"notification":{"assignmentId":"assignment"}});
+        let direct = store.queue_stand_in_dispatch(&intent).unwrap();
+        let pending = store.pending_stand_in_dispatches().unwrap();
+        assert!(pending[0].1["lastAttemptAt"].is_number());
+        assert_eq!(
+            store.queue_stand_in_inbox_dispatch(&intent).unwrap(),
+            direct
+        );
+        assert_eq!(store.pending_stand_in_dispatches().unwrap(), pending);
+
+        store.complete_stand_in_dispatch(&direct).unwrap();
+        assert_eq!(
+            store.queue_stand_in_inbox_dispatch(&intent).unwrap(),
+            direct
+        );
+        let pending = store.pending_stand_in_dispatches().unwrap();
+        assert!(pending[0].1["lastAttemptAt"].is_null());
+        assert_eq!(store.queue_stand_in_dispatch(&intent).unwrap(), direct);
+        assert_eq!(store.pending_stand_in_dispatches().unwrap(), pending);
     }
 
     #[test]

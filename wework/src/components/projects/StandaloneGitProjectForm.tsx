@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useTranslation } from '@/hooks/useTranslation'
 import { openExternalUrl } from '@/lib/external-links'
@@ -112,9 +113,10 @@ export function StandaloneGitProjectForm({
     validationError?.deviceId === deviceId
       ? validationError.message
       : homeSnapshot.status === 'error' && homeSnapshot !== dismissedHomeError
-        ? homeSnapshot.error instanceof Error
-          ? homeSnapshot.error.message
-          : String(homeSnapshot.error)
+        ? formatOperationError(
+            homeSnapshot.error,
+            t('workbench.project_home_directory_load_failed')
+          )
         : null
 
   const repositoryName = getGitRepositoryName(url)
@@ -303,7 +305,13 @@ export function StandaloneGitProjectForm({
               type="button"
               data-testid="remote-project-git-reselect-device"
               disabled={submitting}
-              onClick={() => void onReselectDevice().catch(error => setError(String(error)))}
+              onClick={() =>
+                void onReselectDevice().catch(error =>
+                  setError(
+                    formatOperationError(error, t('workbench.remote_project_device_unavailable'))
+                  )
+                )
+              }
               className="min-h-11 text-sm hover:text-text-primary sm:min-h-8"
             >
               {t('workbench.reselect_device')}

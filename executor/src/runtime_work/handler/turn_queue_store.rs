@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+
+#[path = "message_sequence_store.rs"]
+pub(super) mod message_sequences;
 use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
@@ -123,6 +126,39 @@ impl Codec {
             .into()
     }
 
+    fn seal(&self, id: &[u8], value: &impl serde::Serialize) -> StoreResult<([u8; 12], Vec<u8>)> {
+        let mut nonce = [0u8; 12];
+        getrandom::fill(&mut nonce).map_err(|error| error.to_string())?;
+        let plain = serde_json::to_vec(value)?;
+        let data = self
+            .cipher
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: &plain,
+                    aad: id,
+                },
+            )
+            .map_err(|_| "Failed to encrypt runtime queue record")?;
+        Ok((nonce, data))
+    }
+
+    fn open<T: serde::de::DeserializeOwned>(
+        &self,
+        id: &[u8],
+        nonce: &[u8],
+        data: &[u8],
+    ) -> StoreResult<T> {
+        let nonce: &[u8; 12] = nonce
+            .try_into()
+            .map_err(|_| "Invalid runtime queue nonce")?;
+        let plain = self
+            .cipher
+            .decrypt(Nonce::from_slice(nonce), Payload { msg: data, aad: id })
+            .map_err(|_| "Failed to decrypt runtime queue record")?;
+        Ok(serde_json::from_slice(&plain)?)
+    }
+
     fn put(
         &self,
         db: &Connection,
@@ -133,19 +169,7 @@ impl Codec {
         value: &impl serde::Serialize,
     ) -> StoreResult<()> {
         let id = self.id(kind, key);
-        let mut nonce = [0u8; 12];
-        getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
-        let plain = serde_json::to_vec(&(key, value))?;
-        let data = self
-            .cipher
-            .encrypt(
-                Nonce::from_slice(&nonce),
-                Payload {
-                    msg: &plain,
-                    aad: &id,
-                },
-            )
-            .map_err(|_| "Failed to encrypt runtime queue record")?;
+        let (nonce, data) = self.seal(&id, &(key, value))?;
         // Independently authenticated ownership permits isolating an unreadable payload.
         let mut owner_nonce = [0u8; 12];
         getrandom::fill(&mut owner_nonce).map_err(|e| e.to_string())?;
@@ -194,11 +218,13 @@ fn redact(turn: &mut SpawnTurnRequest) {
     submitted_model::redact_persisted_submitted_interface(turn);
 }
 
-pub(super) fn write(path: &Path, changes: Changes) -> StoreResult<()> {
+fn open_write_queue(path: &Path) -> StoreResult<Connection> {
     fs::create_dir_all(path.parent().ok_or("Missing queue directory")?)?;
     open_private(path, false)?;
-    let mut db = Connection::open(path)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    Ok(Connection::open(path)?)
+}
+
+fn prepare_write_queue(tx: &Connection, path: &Path) -> StoreResult<Codec> {
     let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version == 0 {
         tx.execute_batch("CREATE TABLE records(kind INTEGER NOT NULL,id BLOB NOT NULL,position INTEGER NOT NULL,nonce BLOB NOT NULL,data BLOB NOT NULL,owner BLOB,PRIMARY KEY(kind,id)) WITHOUT ROWID; PRAGMA user_version=2")?;
@@ -212,7 +238,13 @@ pub(super) fn write(path: &Path, changes: Changes) -> StoreResult<()> {
     } else if version != 2 {
         return Err("Unknown runtime queue database version".into());
     }
-    let codec = Codec::new(&read_key(path)?);
+    Ok(Codec::new(&read_key(path)?))
+}
+
+pub(super) fn write(path: &Path, changes: Changes) -> StoreResult<()> {
+    let mut db = open_write_queue(path)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let codec = prepare_write_queue(&tx, path)?;
     if !has_owner(&tx)? {
         tx.execute("ALTER TABLE records ADD COLUMN owner BLOB", [])?;
     }

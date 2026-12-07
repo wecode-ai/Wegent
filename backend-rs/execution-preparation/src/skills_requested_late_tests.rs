@@ -97,6 +97,19 @@ fn an_unresolved_preload_is_not_advertised_in_the_leader_bot() {
     assert_eq!(leader["skill_refs"], Value::Object(resolved));
 }
 
+#[test]
+fn late_skill_resolution_preserves_exclusive_resources_from_both_snapshots() {
+    let mut leader = json!({"exclusive_resources": ["initial", "retained"]});
+    preserve_exclusive_resources(
+        &mut leader,
+        BTreeSet::from(["late".into(), "retained".into()]),
+    );
+    assert_eq!(
+        leader["exclusive_resources"],
+        json!(["initial", "late", "retained"])
+    );
+}
+
 /// `_skill_refs_match` (`request_builder.py:2336-2339`): only a ref that
 /// agrees on `skill_id` and `namespace` is replaced, and the namespace
 /// defaults to `"default"` only when the member is absent.

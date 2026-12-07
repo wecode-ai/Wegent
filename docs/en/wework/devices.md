@@ -38,6 +38,8 @@ If local settings fail to load, the switch stays disabled. Click **Retry** besid
 
 Once enabled, phones and other computers using the same account can select this online computer to view, create, and continue its tasks. Operations execute on the selected computer. Each installation manages its own switch independently, and the current computer is not duplicated in its own remote device list.
 
+To edit the last message in one of this computer's tasks, open the task on this computer.
+
 Turning the switch off blocks subsequent remote task access. Keep Wework running and connected to the cloud on the target computer. This setting does not additionally expose device terminals or IDE access.
 
 ## Connect to Wegent

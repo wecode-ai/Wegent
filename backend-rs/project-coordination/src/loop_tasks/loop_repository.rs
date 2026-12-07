@@ -125,7 +125,7 @@ pub async fn is_related_item_on(
     Ok(row.is_some())
 }
 
-fn related_item_predicate_sql(user_id: i32) -> String {
+pub fn related_item_predicate_sql(user_id: i32) -> String {
     format!(
         "loop_items.created_by_user_id = {user_id} \
          OR loop_items.assignee_user_id = {user_id} \

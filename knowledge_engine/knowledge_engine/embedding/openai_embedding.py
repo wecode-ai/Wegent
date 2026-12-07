@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import List
 
 from llama_index.embeddings.openai import OpenAIEmbedding
+from pydantic import Field
 
 from knowledge_engine.embedding.contract import ensure_vector_contract
 from shared.event_reporting.operations import embedding_fact
@@ -16,6 +17,14 @@ from shared.event_reporting.operations import embedding_fact
 
 class DimensionCheckedOpenAIEmbedding(OpenAIEmbedding):
     """OpenAI embedding that rejects vectors breaking the declared dimension."""
+
+    sdk_retries_only: bool = Field(default=False, exclude=True)
+
+    def _create_retry_decorator(self):
+        if self.sdk_retries_only:
+            # Let the SDK own the complete retry budget for each index batch.
+            return lambda request: request
+        return super()._create_retry_decorator()
 
     @embedding_fact("text")
     def _get_text_embedding(self, text: str) -> List[float]:

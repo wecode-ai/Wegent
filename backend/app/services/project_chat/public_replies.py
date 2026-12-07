@@ -5,12 +5,14 @@ import hashlib
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.models.delivery import LoopItem
+from app.models.delivery import CloudProject, LoopItem
 from app.models.project_chat_message import ProjectChatMessage
-from app.schemas.project_chat import ProjectChatMessageView
+from app.schemas.project_chat import ProjectChatMention, ProjectChatMessageView
 from app.services.loop_item_unread import advance_content_revision
+from app.services.project_chat.mention_notification import notify_project_chat_mentions
 from app.services.project_chat.message_provenance import shared_project_chat_message
 from app.services.project_chat.service import project_chat_service
+from app.services.project_chat.stand_in_events import enqueue_comment_event
 
 
 def public_reply_key(
@@ -43,9 +45,38 @@ def existing_public_reply(
 
 
 def save_public_reply(
-    db: Session, *, item: LoopItem, row: ProjectChatMessage, item_metadata: dict
+    db: Session,
+    *,
+    item: LoopItem,
+    row: ProjectChatMessage,
+    item_metadata: dict,
+    project: CloudProject,
+    actor_user_id: int,
+    mentions: list[ProjectChatMention] | None = None,
+    reply_preview: str | None = None,
 ) -> ProjectChatMessageView:
     db.add(row)
+    enqueue_comment_event(
+        db,
+        project_id=row.project_id,
+        issue_id=row.task_id,
+        comment_id=row.message_id,
+        sender_type=row.sender_type,
+        metadata=row.metadata_json or {},
+    )
+    if mentions:
+        notify_project_chat_mentions(
+            db,
+            project=project,
+            task_id=row.task_id,
+            item=item,
+            comment_id=row.message_id,
+            actor_user_id=actor_user_id,
+            actor_name=row.sender_name,
+            content=row.content,
+            mentions=mentions,
+            reply_preview=reply_preview,
+        )
     item.metadata_json = advance_content_revision(item_metadata)
     item.version += 1
     project_chat_service._queue_loop_item_change(db, item)

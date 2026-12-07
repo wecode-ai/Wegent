@@ -21,7 +21,7 @@ import type {
   SkillRef,
 } from '@/types/api'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
-import { gateRuntimeResponse } from '@/e2e/runtime-transport-gates'
+import { gateRuntimeRequest, gateRuntimeResponse } from '@/e2e/runtime-transport-gates'
 
 export type { CollaborationAssignmentReceipt as IssueAssignmentReceipt } from '@wegent/collaboration'
 
@@ -848,7 +848,21 @@ export function createDeliveryApi(client: HttpClient) {
     },
     getBoardSnapshot(projectId: CloudProjectIdInput): Promise<ProjectBoardSnapshot> {
       // Mutation generations must not wait on the browser cache lock for an older snapshot.
-      return client.get(`/v1/cloud-projects/${projectId}/board-snapshot`, { cache: 'no-store' })
+      const path = `/v1/cloud-projects/${projectId}/board-snapshot`
+      if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true') {
+        return gateRuntimeRequest('deliveries.board_snapshot', {
+          project_id: String(projectId),
+        }).then(async () => {
+          const snapshot = await client.get<ProjectBoardSnapshot>(path, { cache: 'no-store' })
+          await gateRuntimeResponse(
+            'deliveries.board_snapshot',
+            { project_id: String(projectId) },
+            true
+          )
+          return snapshot
+        })
+      }
+      return client.get(path, { cache: 'no-store' })
     },
     listLoopItemExecutions(
       projectId: CloudProjectIdInput,

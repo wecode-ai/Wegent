@@ -1,6 +1,9 @@
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
 import type { ModelOptions, RuntimeTaskAddress, UnifiedModel } from '@/types/api'
-import type { RuntimeTaskModelSelectionControls } from './workbenchContextTypes'
+import type {
+  BlankPaneModelSelectionControls,
+  RuntimeTaskModelSelectionControls,
+} from './workbenchContextTypes'
 
 interface RuntimeTaskModelControlSource {
   resolveRuntimeTaskModelSelection: (
@@ -16,6 +19,30 @@ interface RuntimeTaskModelControlSource {
     address: RuntimeTaskAddress,
     optionId: string,
     value: string
+  ) => void
+}
+
+interface BlankPaneModelControlSource {
+  resolveBlankPaneModelSelection: (
+    scopeKey: string,
+    projectId?: number | null
+  ) => BlankPaneModelSelectionControls
+  setBlankPaneSelectedModel: (
+    scopeKey: string,
+    model: UnifiedModel | null,
+    projectId?: number | null
+  ) => void
+  setBlankPaneSelectedModelAndOptions: (
+    scopeKey: string,
+    model: UnifiedModel,
+    options: ModelOptions,
+    projectId?: number | null
+  ) => void
+  setBlankPaneSelectedModelOption: (
+    scopeKey: string,
+    optionId: string,
+    value: string,
+    projectId?: number | null
   ) => void
 }
 
@@ -59,5 +86,33 @@ export function runtimeTaskModelControlOverrides(
     getSelectedModel: () => source.resolveRuntimeTaskModelSelection(address).selectedModel,
     getSelectedModelOptions: () =>
       source.resolveRuntimeTaskModelSelection(address).selectedModelOptions,
+  }
+}
+
+/**
+ * Bind a blank new-conversation pane's model controls to its own pane scope so
+ * editing model or options in a split blank pane never mutates an active task.
+ */
+export function blankPaneModelControlOverrides(
+  source: BlankPaneModelControlSource,
+  scopeKey: string,
+  projectId: number | null,
+  selection: BlankPaneModelSelectionControls
+): RuntimeTaskModelControlOverrides {
+  return {
+    activeModel: null,
+    selectedModel: selection.selectedModel,
+    selectedModelOptions: selection.selectedModelOptions,
+    supportsModelProviderSwitch: false,
+    isModelSelectionReady: selection.selectionReady,
+    setSelectedModel: model => source.setBlankPaneSelectedModel(scopeKey, model, projectId),
+    setSelectedModelAndOptions: (model, options) =>
+      source.setBlankPaneSelectedModelAndOptions(scopeKey, model, options, projectId),
+    setSelectedModelOption: (optionId, value) =>
+      source.setBlankPaneSelectedModelOption(scopeKey, optionId, value, projectId),
+    getSelectedModel: () =>
+      source.resolveBlankPaneModelSelection(scopeKey, projectId).selectedModel,
+    getSelectedModelOptions: () =>
+      source.resolveBlankPaneModelSelection(scopeKey, projectId).selectedModelOptions,
   }
 }

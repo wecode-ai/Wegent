@@ -278,7 +278,8 @@
       "revert_hunk": "Revert"
     },
     "review_failed": "Failed to load file changes",
-    "revert_failed": "Failed to revert file changes",
+    "revert_failed": "The changes could not be reverted. Refresh the file review and check for edits in the workspace before trying again.",
+    "patch_failed": "The file changes could not be applied. Refresh the review and check for overlapping edits before trying again.",
     "device_offline": "The device is offline. Review and revert are unavailable.",
     "reverted": "Reverted",
     "conflicted": "Later changes conflict, so the workspace was not modified",

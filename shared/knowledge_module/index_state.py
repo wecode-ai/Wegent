@@ -58,12 +58,15 @@ def decide_index_transition(
         return IndexStateDecision(False, "stale_generation", generation)
     if event == "start":
         reason = {
+            "indexing": "already_in_progress",
             "success": "already_completed",
             "not_indexed": "not_scheduled",
             "failed": "already_failed",
         }.get(snapshot.status)
         if reason:
             return IndexStateDecision(False, reason, generation)
+        if snapshot.status != "queued":
+            return IndexStateDecision(False, "not_queued", generation)
         return IndexStateDecision(True, "started", generation, "indexing")
     allowed = {"queued", "indexing"} if event == "success" else ACTIVE_INDEX_STATUSES
     if snapshot.status not in allowed:

@@ -32,7 +32,10 @@ import { useWorkbenchProjectWorkControls } from './useWorkbenchProjectWorkContro
 import { useActivePaneDiagnostics, type ActivePaneDiagnostics } from './activePaneDiagnostics'
 import { usePluginTrialPromptRefinement } from '@/features/plugins/usePluginTrialPromptRefinement'
 import { useWorkbenchCloudProjectContext } from './useWorkbenchCloudProjectContext'
-import { runtimeTaskModelControlOverrides } from '@/features/workbench/runtimeTaskModelControls'
+import {
+  blankPaneModelControlOverrides,
+  runtimeTaskModelControlOverrides,
+} from '@/features/workbench/runtimeTaskModelControls'
 import { useRuntimeTaskPermissions } from '@/features/workbench/useRuntimeTaskPermissions'
 import {
   DEFAULT_ENVIRONMENT_INFO_VISIBILITY,
@@ -107,8 +110,11 @@ export function useDesktopPaneContext({
   const paneKey = getWorkbenchPaneKey(pane)
   const initialBlankWorkspaceState =
     currentRuntimeTask && initialWorkspaceState?.transferredFromBlank ? initialWorkspaceState : null
+  const currentProjectId = currentProject?.id ?? null
   const paneSession = useWorkbenchPaneSession({
     currentRuntimeTask,
+    scopeKey: paneKey,
+    projectId: currentProjectId,
     separateTranscript: true,
     presentationActive: paneVisible && workbenchVisible,
     debugSnapshotEnabled: paneActive && paneVisible && workbenchVisible,
@@ -144,7 +150,53 @@ export function useDesktopPaneContext({
     paneActive && paneVisible && workbenchVisible
   )
   const paneModelChat = useMemo<ProjectChatControls>(() => {
-    if (!currentRuntimeTask) return projectChat
+    if (!currentRuntimeTask) {
+      if (
+        projectChat.resolveBlankPaneModelSelection &&
+        projectChat.setBlankPaneSelectedModel &&
+        projectChat.setBlankPaneSelectedModelAndOptions &&
+        projectChat.setBlankPaneSelectedModelOption
+      ) {
+        const selection = projectChat.resolveBlankPaneModelSelection(
+          paneSession.scopeKey,
+          currentProjectId
+        )
+        return {
+          ...projectChat,
+          ...blankPaneModelControlOverrides(
+            {
+              resolveBlankPaneModelSelection: projectChat.resolveBlankPaneModelSelection,
+              setBlankPaneSelectedModel: projectChat.setBlankPaneSelectedModel,
+              setBlankPaneSelectedModelAndOptions: projectChat.setBlankPaneSelectedModelAndOptions,
+              setBlankPaneSelectedModelOption: projectChat.setBlankPaneSelectedModelOption,
+            },
+            paneSession.scopeKey,
+            currentProjectId,
+            selection
+          ),
+          hasConversationContext: false,
+          contextUsage: undefined,
+          isOptionsLocked: false,
+        }
+      }
+      if (
+        !projectChat.activeModel &&
+        !projectChat.supportsModelProviderSwitch &&
+        !projectChat.hasConversationContext &&
+        projectChat.contextUsage === undefined &&
+        !projectChat.isOptionsLocked
+      ) {
+        return projectChat
+      }
+      return {
+        ...projectChat,
+        activeModel: null,
+        supportsModelProviderSwitch: false,
+        hasConversationContext: false,
+        contextUsage: undefined,
+        isOptionsLocked: false,
+      }
+    }
     const selection = projectChat.resolveRuntimeTaskModelSelection(
       currentRuntimeTask,
       runtimeTaskSummary
@@ -154,7 +206,14 @@ export function useDesktopPaneContext({
       ...runtimeTaskModelControlOverrides(projectChat, currentRuntimeTask, selection),
       ...taskPermissions,
     }
-  }, [currentRuntimeTask, projectChat, runtimeTaskSummary, taskPermissions])
+  }, [
+    currentProjectId,
+    currentRuntimeTask,
+    paneSession.scopeKey,
+    projectChat,
+    runtimeTaskSummary,
+    taskPermissions,
+  ])
   const currentProjectSpaceRuntimeTask = currentRuntimeTask
   const runtimeTaskTitle = truncateRuntimeTaskTitle(runtimeTaskSummary?.title)
   const runtimeTaskDescription =

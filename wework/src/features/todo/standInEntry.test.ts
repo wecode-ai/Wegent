@@ -79,6 +79,11 @@ describe('stand-in entry links', () => {
 
   it('keeps an assistant settings request and a conversation target distinct', () => {
     expect(parseStandInEntry('/stand-in?view=messages')).toEqual({ kind: 'home', scheduled: false })
+    expect(parseStandInEntry('/stand-in?view=create')).toEqual({
+      kind: 'home',
+      scheduled: false,
+      create: true,
+    })
     expect(
       parseStandInEntry('/stand-in?profileId=reviewer&deviceId=remote&settingsRequest=1')
     ).toEqual({
@@ -101,6 +106,7 @@ describe('stand-in entry links', () => {
     ['deviceId=', 'conflict'],
     ['assistantTaskId=chat', 'unsupported'],
     ['view=messages&profileId=reviewer', 'unsupported'],
+    ['view=create&profileId=reviewer', 'unsupported'],
     ['assistantDeviceId=remote&assistantTaskId=chat&profileId=reviewer', 'unsupported'],
   ])('rejects %s as %s before loading a profile', (query, error) => {
     expect(parseStandInEntry(`/stand-in?${query}`)).toEqual({ kind: 'error', error })

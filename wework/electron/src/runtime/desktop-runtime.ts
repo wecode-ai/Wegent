@@ -51,6 +51,7 @@ export interface DesktopRuntimeOptions {
     principal: string
   }
   onExecutorEvent?: (event: string, payload: Record<string, unknown>) => void
+  onExecutorRestarted?: () => void
   createCoreDsh?: (options: DshRuntimeOptions) => CoreDshHandle
   createExecutor?: (options: ManagedExecutorRuntimeOptions) => ManagedExecutorHandle
   onStartupStep?: (
@@ -141,7 +142,11 @@ export class DesktopRuntime {
       if (this.lifecycleGeneration !== generation) return
       this.started = true
     } catch (error) {
-      if (this.lifecycleGeneration === generation) await this.stop()
+      if (this.lifecycleGeneration === generation) {
+        await this.stop().catch(stopError => {
+          console.warn('[DesktopRuntime] Failed to stop after startup error', stopError)
+        })
+      }
       throw error
     }
   }
@@ -176,7 +181,7 @@ export class DesktopRuntime {
   }
 
   requestExecutor<Result>(method: string, params: Record<string, unknown> = {}): Promise<Result> {
-    if (!this.executor) {
+    if (!this.executor || this.executorUnavailable) {
       return Promise.reject(new Error('Managed executor is unavailable'))
     }
     return this.executor.request<Result>(method, params)
@@ -187,8 +192,11 @@ export class DesktopRuntime {
     const store = this.options.modelConfiguration
     const executor = this.executor
     const generation = this.lifecycleGeneration
-    if (!store || !executor) return
-    const current = () => this.lifecycleGeneration === generation && this.executor === executor
+    if (!store || !executor || this.executorUnavailable) return
+    const current = () =>
+      this.lifecycleGeneration === generation &&
+      this.executor === executor &&
+      !this.executorUnavailable
     const sync = this.localModelSync
       .catch(() => {})
       .then(async () => {
@@ -285,6 +293,7 @@ export class DesktopRuntime {
     if (this.lifecycleGeneration !== generation) return
     try {
       if (this.executorUnavailable) await this.startExecutor(generation)
+      if (this.lifecycleGeneration !== generation) return
       await this.startCoreDsh()
     } catch (error) {
       if (this.lifecycleGeneration === generation) this.coreDsh = null
@@ -297,22 +306,31 @@ export class DesktopRuntime {
     this.localModelSync = Promise.resolve()
     this.started = false
     const coreDsh = this.coreDsh
-    const executor = this.executor
     this.coreDsh = null
     this.coreDshPlugins = null
-    this.executor = null
-    this.executorUnavailable = false
-    await Promise.allSettled([this.workbench.stop(), coreDsh?.stop(), executor?.stop()])
+    this.executorUnavailable = this.executor !== null
+    const [, , executorResult] = await Promise.allSettled([
+      this.workbench.stop(),
+      coreDsh?.stop(),
+      this.stopExecutor(this.executor),
+    ])
+    if (executorResult.status === 'rejected') throw executorResult.reason
+    if (!this.executor) this.executorUnavailable = false
+  }
+
+  private async stopExecutor(executor: ManagedExecutorHandle | null): Promise<void> {
+    if (!executor) return
+    await executor.stop()
+    if (this.executor === executor) this.executor = null
   }
 
   private async startExecutor(generation: number): Promise<ManagedExecutorHandle | null> {
     try {
-      const executor = await this.prepareExecutor()
+      const executor = await this.prepareExecutor(generation)
       if (this.lifecycleGeneration !== generation) return null
       if (!executor && this.options.requireExecutor)
         throw new Error('The selected release requires a managed Executor')
       await this.startPreparedExecutor(executor, generation)
-      if (this.lifecycleGeneration === generation) this.executorUnavailable = false
       return executor
     } catch (error) {
       if (this.lifecycleGeneration !== generation) return null
@@ -323,10 +341,13 @@ export class DesktopRuntime {
     }
   }
 
-  private async prepareExecutor(): Promise<ManagedExecutorHandle | null> {
+  private async prepareExecutor(generation: number): Promise<ManagedExecutorHandle | null> {
+    if (this.executor) {
+      await this.stopExecutor(this.executor)
+      if (this.lifecycleGeneration !== generation) return null
+    }
     const executorPath = this.options.environment.WEWORK_EXECUTOR_PATH?.trim()
     if (!executorPath) return null
-    const generation = this.lifecycleGeneration
     await assertExecutorWorkbenchCompatibility(this.options.environment)
     if (this.lifecycleGeneration !== generation) return null
     const deviceId = await this.resolveDesktopDeviceId()
@@ -335,6 +356,7 @@ export class DesktopRuntime {
       environment: this.options.environment,
     })
     if (this.lifecycleGeneration !== generation) return null
+    let executor: ManagedExecutorHandle | null = null
     const executorOptions: ManagedExecutorRuntimeOptions = {
       command: executorPath,
       args: jsonArrayEnvironment(this.options.environment, 'WEWORK_EXECUTOR_ARGS_JSON'),
@@ -344,8 +366,22 @@ export class DesktopRuntime {
       deviceId,
       deviceName,
       onEvent: this.options.onExecutorEvent,
+      onRestarted: () => {
+        if (
+          this.lifecycleGeneration !== generation ||
+          !executor ||
+          this.executor !== executor ||
+          this.executorUnavailable
+        ) {
+          return
+        }
+        void this.syncLocalModels().catch(error => {
+          console.warn('[runtime] local model synchronization after executor restart failed', error)
+        })
+        this.options.onExecutorRestarted?.()
+      },
     }
-    const executor =
+    executor =
       this.options.createExecutor?.(executorOptions) ?? new ManagedExecutorRuntime(executorOptions)
     this.executor = executor
     return executor
@@ -359,17 +395,21 @@ export class DesktopRuntime {
     this.startupStep('executor-start', 'started')
     try {
       await executor.start()
-      if (this.lifecycleGeneration !== generation) {
-        await executor.stop().catch(() => {})
-        if (this.executor === executor) this.executor = null
-        return
-      }
+      if (this.lifecycleGeneration !== generation) return
+      this.executorUnavailable = false
       void this.syncLocalModels().catch(error => {
         console.warn('[runtime] initial local model synchronization failed', error)
       })
       this.startupStep('executor-start', 'completed')
     } catch (error) {
-      if (this.executor === executor) this.executor = null
+      if (this.lifecycleGeneration === generation) {
+        await this.stopExecutor(executor).catch(stopError => {
+          console.warn(
+            '[DesktopRuntime] Failed to stop the Executor after startup error',
+            stopError
+          )
+        })
+      }
       this.startupStep('executor-start', 'failed')
       throw error
     }

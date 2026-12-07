@@ -165,4 +165,33 @@ describe('runtime pane status from task lifecycle machine', () => {
     expect(status.isBusy).toBe(true)
     expect(status.canSendQueuedMessage).toBe(false)
   })
+
+  test('reports submitting and waiting while a blank pane user message is pending preparation', () => {
+    const pendingUserMessage: WorkbenchMessage = {
+      id: 'runtime-local-pane-pending',
+      role: 'user',
+      content: 'Start a new blank chat',
+      status: 'pending',
+      createdAt: '2026-07-02T00:00:00.000Z',
+    }
+    const pending = deriveRuntimePaneStatus({
+      messages: [pendingUserMessage],
+      currentRuntimeTask: null,
+      lifecycle: null,
+    })
+    expect(pending.sendPhase).toBe('submitting')
+    expect(pending.isSubmitting).toBe(true)
+    expect(pending.isWaitingForAssistantIndicator).toBe(true)
+    expect(pending.isBusy).toBe(false)
+    expect(pending.isCreatingTask).toBe(false)
+
+    const settled = deriveRuntimePaneStatus({
+      messages: [{ ...pendingUserMessage, status: 'done' }],
+      currentRuntimeTask: null,
+      lifecycle: null,
+    })
+    expect(settled.sendPhase).toBe('idle')
+    expect(settled.isSubmitting).toBe(false)
+    expect(settled.isWaitingForAssistantIndicator).toBe(false)
+  })
 })

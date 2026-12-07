@@ -1,3 +1,5 @@
+import { collectionErrorCode, collectionSignal, retryAt } from './review-feedback.js'
+
 export const GITLAB_TERMINAL_PIPELINE_STATUSES = [
   'success',
   'failed',
@@ -34,12 +36,29 @@ export async function readCiRun(ctx, target, { parseProfile, invalid }) {
   return response
 }
 
-export async function collectCiRun(ctx, source, next, target, helpers) {
+export async function collectCiRun(ctx, source, next, target, helpers, resumedPrRead) {
   const platform = target.platform
   const github = platform === 'github'
   const kind = github ? 'workflow_run' : 'pipeline'
   next.resourceStates ??= {}
   const previous = next.resourceStates[target.url]
+  if (
+    github &&
+    !resumedPrRead &&
+    next.trackStep === 1 &&
+    previous?.data &&
+    previous.data.status !== 'completed'
+  ) {
+    const conflict = await collectWorkflowPrConflict(
+      ctx,
+      source,
+      next,
+      target,
+      previous.data,
+      helpers
+    )
+    return advance(next, conflict ? [conflict] : [])
+  }
   let data
   try {
     data = (
@@ -48,6 +67,7 @@ export async function collectCiRun(ctx, source, next, target, helpers) {
   } catch (error) {
     if (!['git_not_found', 'git_permission_denied'].includes(error?.code)) throw error
     next.resourceStates[target.url] = {
+      ...previous,
       kind,
       provider: platform,
       topicId: target.url,
@@ -99,44 +119,71 @@ export async function collectCiRun(ctx, source, next, target, helpers) {
         },
       ]
     : []
-  if (github && data.status !== 'completed') {
-    const conflict = await collectWorkflowPrConflict(ctx, source, next, target, data, helpers)
-    if (conflict) events.push(conflict)
+  if (github && data.status !== 'completed' && previous?.relatedChangeRequestRetryAt > Date.now()) {
+    next.resourceStates[target.url].relatedChangeRequestRetryAt =
+      previous.relatedChangeRequestRetryAt
+    next.resourceStates[target.url].relatedChangeRequestErrorCode =
+      previous.relatedChangeRequestErrorCode
+    return advance(next, events)
+  }
+  if (
+    github &&
+    !resumedPrRead &&
+    data.status !== 'completed' &&
+    linkedWorkflowPr(data, source.id)
+  ) {
+    // Publish the run snapshot before starting the optional PR read.
+    next.trackStep = 1
+    return page(next, events)
   }
   return advance(next, events)
 }
 
-async function collectWorkflowPrConflict(ctx, source, next, target, run, helpers) {
+function linkedWorkflowPr(run, repositoryId) {
   const candidates = (Array.isArray(run.pull_requests) ? run.pull_requests : []).filter(
     pr =>
       Number.isSafeInteger(pr?.number) &&
       pr.number > 0 &&
-      String(pr.base?.repo?.id) === String(source.id) &&
+      String(pr.base?.repo?.id) === String(repositoryId) &&
       pr.head?.sha === run.head_sha
   )
-  if (candidates.length !== 1) return
-  const { number } = candidates[0]
+  return candidates.length === 1 ? candidates[0] : undefined
+}
+
+async function collectWorkflowPrConflict(ctx, source, next, target, run, helpers) {
+  const linked = linkedWorkflowPr(run, source.id)
+  if (!linked) return
+  const { number } = linked
   const profile = helpers.parseProfile(source.profile)
   const url = `${profile.instance}/${target.repository}/pull/${number}`
   let response
   try {
-    response = await ctx.git.read({
-      ...profile,
-      profile: source.profile,
-      repository: target.repository,
-      entityKind: 'change_request',
-      number,
-      operation: 'change_request_status',
-    })
+    response = await ctx.git.read(
+      {
+        ...profile,
+        profile: source.profile,
+        repository: target.repository,
+        entityKind: 'change_request',
+        number,
+        operation: 'change_request_status',
+      },
+      { signal: collectionSignal() }
+    )
   } catch (error) {
-    if (!['git_not_found', 'git_permission_denied', 'git_status_unavailable'].includes(error?.code))
-      throw error
-    next.resourceStates[target.url].errorCode = error.code
+    ctx.signal?.throwIfAborted()
+    next.resourceStates[target.url].relatedChangeRequestErrorCode = collectionErrorCode(
+      error,
+      'git_status_unavailable'
+    )
+    if (error.code === 'git_rate_limited')
+      next.resourceStates[target.url].relatedChangeRequestRetryAt = retryAt(error)
     return
   }
   const pr = response.data
-  if (response.profile !== source.profile || pr?.number !== number || pr.url !== url)
-    throw helpers.invalid('Observed workflow pull request identity or account changed')
+  if (response.profile !== source.profile || pr?.number !== number || pr.url !== url) {
+    next.resourceStates[target.url].relatedChangeRequestErrorCode = 'git_connection_invalid'
+    return
+  }
   if (
     pr.headRefOid !== run.head_sha ||
     pr.state !== 'OPEN' ||
@@ -177,6 +224,10 @@ function advance(next, events = []) {
   next.trackIndex = (next.trackIndex ?? 0) + 1
   next.trackStep = 0
   next.page = 1
+  return page(next, events)
+}
+
+function page(next, events) {
   return {
     events,
     nextCheckpoint: next,

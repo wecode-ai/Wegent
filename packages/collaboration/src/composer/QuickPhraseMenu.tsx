@@ -1,4 +1,4 @@
-import type { QuickPhrase } from '@wegent/chat-core/composer-quick-phrases'
+import type { QuickPhrase, QuickPhraseEntry } from '@wegent/chat-core/composer-quick-phrases'
 import { File, FileText, MessageSquareText, Settings } from 'lucide-react'
 import { useState } from 'react'
 import { composerIconActionDensity } from '../controls/recipes'
@@ -6,17 +6,18 @@ import { SearchableSelect } from '../controls/SearchableSelect'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
 
-export interface QuickPhraseMenuProps {
+export interface QuickPhraseMenuProps<Phrase extends QuickPhraseEntry = QuickPhrase> {
   translate: CollaborationTranslate
-  globalPhrases: QuickPhrase[]
+  globalPhrases: Phrase[]
   attachmentUrl?: (path: string) => string | undefined
-  onRemoveStash?: (phrase: QuickPhrase) => Promise<void>
+  onRemoveStash?: (phrase: Phrase) => Promise<void>
   onClearStash?: () => Promise<void>
   onManage?: () => void
   disabled?: boolean
   compact?: boolean
-  projectPhrases?: QuickPhrase[]
-  onSelect: (phrase: QuickPhrase) => void
+  projectPhrases?: Phrase[]
+  onSelect: (phrase: Phrase) => void
+  showMessageGroups?: boolean
 }
 
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif'])
@@ -57,7 +58,7 @@ function StashPreview({
   phrase,
   attachmentUrl,
 }: {
-  phrase: QuickPhrase
+  phrase: QuickPhraseEntry
   attachmentUrl?: QuickPhraseMenuProps['attachmentUrl']
 }) {
   const paths = phrase.attachmentPaths ?? []
@@ -93,7 +94,7 @@ function StashPreview({
   )
 }
 
-export function QuickPhraseMenu({
+export function QuickPhraseMenu<Phrase extends QuickPhraseEntry>({
   translate: t,
   globalPhrases,
   attachmentUrl,
@@ -104,12 +105,17 @@ export function QuickPhraseMenu({
   compact,
   projectPhrases = [],
   onSelect,
-}: QuickPhraseMenuProps) {
+  showMessageGroups = false,
+}: QuickPhraseMenuProps<Phrase>) {
   const [open, setOpen] = useState(false)
-  const [previewedStash, setPreviewedStash] = useState<QuickPhrase | null>(null)
+  const [previewedStash, setPreviewedStash] = useState<Phrase | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionPending, setActionPending] = useState(false)
-  const visibleGlobalPhrases = open ? globalPhrases : []
+  const visibleGlobalPhrases = open
+    ? showMessageGroups
+      ? globalPhrases
+      : globalPhrases.filter(phrase => !phrase.steps)
+    : []
   const visibleProjectPhrases = open ? projectPhrases : []
   const stashed = visibleGlobalPhrases.filter(phrase => phrase.id.startsWith('stash-'))
   const entries = [
@@ -174,11 +180,14 @@ export function QuickPhraseMenu({
       options={entries.map(({ phrase, value, group }) => ({
         value,
         label: phrase.title,
-        description:
-          phrase.content ||
-          t('workbench.quick_phrase_attachment_count', '{{count}} 个附件', {
-            count: phrase.attachmentPaths?.length ?? 0,
-          }),
+        description: phrase.steps
+          ? t('workbench.quick_phrase_message_count', '{{count}} 条消息', {
+              count: phrase.steps.length,
+            })
+          : phrase.content ||
+            t('workbench.quick_phrase_attachment_count', '{{count}} 个附件', {
+              count: phrase.attachmentPaths?.length ?? 0,
+            }),
         group,
         testId: phrase.id.startsWith('stash-')
           ? `quick-phrase-stash-${phrase.id}`

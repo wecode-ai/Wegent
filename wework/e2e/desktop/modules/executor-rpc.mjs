@@ -21,9 +21,14 @@ export class ExecutorRpcError extends assert.AssertionError {
   }
 }
 
-export async function requestExecutor(control, method, params, timeoutMs, { origin } = {}) {
+export async function requestExecutor(
+  control,
+  method,
+  params,
+  timeoutMs,
+  { origin, requestId = `desktop-e2e-${method}-${randomUUID()}` } = {}
+) {
   const runtimeOrigin = origin ?? (await control.command('getLocationOrigin', 'body'))
-  const requestId = `desktop-e2e-${method}-${randomUUID()}`
   const startedAt = Date.now()
   let stage = 'response-headers'
   let response

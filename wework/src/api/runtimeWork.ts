@@ -1,3 +1,8 @@
+import { runtimeRequestParams } from './runtimeRequest'
+import type {
+  RuntimeMessageSequenceRequest,
+  RuntimeMessageSequenceResult,
+} from '@/api/runtimeMessageSequence'
 import type { RuntimeTaskArchiveRequest } from '../../../packages/chat-core/src/runtime-management-types'
 import { createRuntimeConversationApi } from '@wegent/chat-core/runtime-conversation-api'
 import { readRuntimeTranscript } from '@wegent/chat-core'
@@ -139,7 +144,7 @@ export function createRuntimeWorkApi(client: HttpClient) {
       request: RuntimeTranscriptRequest,
       options?: Pick<HttpRequestOptions, 'signal'>
     ): Promise<RuntimeTranscriptResponse> {
-      return readRuntimeTranscript({ ...request }, query =>
+      return readRuntimeTranscript(runtimeRequestParams({ ...request }), query =>
         options
           ? client.post('/runtime-work/transcript', query, options)
           : client.post('/runtime-work/transcript', query)
@@ -148,7 +153,7 @@ export function createRuntimeWorkApi(client: HttpClient) {
     searchRuntimeTranscript(
       request: RuntimeTranscriptSearchRequest
     ): Promise<RuntimeTranscriptSearchResponse> {
-      return client.post('/runtime-work/transcript/search', request)
+      return client.post('/runtime-work/transcript/search', runtimeRequestParams({ ...request }))
     },
     searchRuntimeWork(data: RuntimeWorkSearchRequest): Promise<RuntimeWorkSearchResponse> {
       return client.post('/runtime-work/search', data)
@@ -159,11 +164,20 @@ export function createRuntimeWorkApi(client: HttpClient) {
       return client.post('/runtime-work/workspace/search', data)
     },
     rollbackRuntimeTask(data: RuntimeRollbackRequest): Promise<RuntimeSendResponse> {
-      return client.post('/runtime-work/rollback', data)
+      return Promise.resolve({
+        accepted: false,
+        taskId: data.address.taskId,
+        code: 'remote_control_disabled',
+      })
     },
     compactRuntimeTask(data: RuntimeCompactRequest): Promise<RuntimeSendResponse> {
       void data
       return Promise.reject(new Error('上下文压缩只支持本机 Wework App'))
+    },
+    controlRuntimeMessageSequence(
+      data: RuntimeMessageSequenceRequest
+    ): Promise<RuntimeMessageSequenceResult> {
+      return client.post('/runtime-work/sequence', data)
     },
     setRuntimeGoal(data: RuntimeGoalSetRequest): Promise<RuntimeGoalSetResponse> {
       return client.post('/runtime-work/goal/set', data)

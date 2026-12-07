@@ -1,6 +1,7 @@
 import { useWindowEvent } from '@wegent/collaboration/dom-events'
 import { keybindingFromKeyboardEvent, shouldIgnoreWorkbenchShortcut } from '@/lib/keybindings'
 import { getPlatform } from '@/lib/platform'
+import { rightWorkspaceBrowserToggleKey } from '../../../../electron/src/shared/workbench-shortcut-keys'
 
 interface RightWorkspaceShortcutOptions {
   active: boolean
@@ -10,6 +11,7 @@ interface RightWorkspaceShortcutOptions {
   onNavigate: (action: () => void) => void
   onSelectReview: () => void
   onSelectBrowser: () => void
+  onToggleBrowserPanel: () => void
   onSelectChat: () => void
   onSelectFiles: () => void
 }
@@ -22,10 +24,12 @@ export function useRightWorkspaceShortcuts({
   onNavigate,
   onSelectReview,
   onSelectBrowser,
+  onToggleBrowserPanel,
   onSelectChat,
   onSelectFiles,
 }: RightWorkspaceShortcutOptions) {
   const primary = getPlatform() === 'mac' ? 'Command' : 'Control'
+  const toggleBrowserKey = rightWorkspaceBrowserToggleKey(primary === 'Command')
 
   const altPrimary = primary === 'Control' ? 'Control+Alt' : 'Alt+Command'
   const actions: Record<string, (() => void) | false> = {
@@ -36,7 +40,9 @@ export function useRightWorkspaceShortcuts({
   }
   const handleKeyDown = (event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing) return
-    const action = actions[keybindingFromKeyboardEvent(event)]
+    const key = keybindingFromKeyboardEvent(event)
+    const toggleBrowser = key === toggleBrowserKey
+    const action = toggleBrowser ? onToggleBrowserPanel : actions[key]
     if (!action) return
     const target = event.target
     const workbench =
@@ -50,7 +56,11 @@ export function useRightWorkspaceShortcuts({
     if (shouldIgnoreWorkbenchShortcut(event) && !workbench) return
     event.preventDefault()
     event.stopPropagation()
-    onNavigate(action)
+    if (toggleBrowser) {
+      if (!event.repeat) action()
+    } else {
+      onNavigate(action)
+    }
   }
 
   useWindowEvent('keydown', handleKeyDown, { enabled: active, capture: true })

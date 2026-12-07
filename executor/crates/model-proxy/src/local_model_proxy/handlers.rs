@@ -301,6 +301,7 @@ pub(super) struct AuthorizedRequest {
     vision_sidecar: Option<VisionSidecarUpstream>,
     foreign_history_keys: HashSet<String>,
     text_only: bool,
+    require_text_only: bool,
 }
 
 pub(super) fn authorize_request(token: &str, body: &[u8]) -> Result<AuthorizedRequest, HttpError> {
@@ -328,6 +329,7 @@ pub(super) fn authorize_request(token: &str, body: &[u8]) -> Result<AuthorizedRe
         foreign_history_keys: route.foreign_history_keys.clone(),
         model_routing: begin_model_request(route, body),
         text_only: route.text_only,
+        require_text_only: route.require_text_only,
     })
 }
 
@@ -338,7 +340,9 @@ impl AuthorizedRequest {
         forked: bool,
     ) -> Result<request_policy::PreparedRequest, HttpError> {
         log_stale_requested_model(&self.upstream, body);
-        let body = if self.upstream.codex_request_mode == CodexRequestMode::Passthrough {
+        let body = if self.require_text_only {
+            std::borrow::Cow::Owned(text_only_request(body)?)
+        } else if self.upstream.codex_request_mode == CodexRequestMode::Passthrough {
             std::borrow::Cow::Borrowed(body)
         } else {
             let body = if self.text_only {

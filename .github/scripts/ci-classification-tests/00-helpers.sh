@@ -148,6 +148,7 @@ executor=false
 executor_manager=false
 shared=false
 knowledge_engine=false
+knowledge_doc_converter=false
 frontend=false
 wework=false
 wegent_cli=false

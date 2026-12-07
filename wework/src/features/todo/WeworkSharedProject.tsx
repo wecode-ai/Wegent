@@ -8,8 +8,6 @@ import { prepareIssueRuntimeTask } from './prepareIssueRuntimeTask'
 
 import { IssueChangeRequestBadges } from '@/features/change-requests/IssueChangeRequestBadges'
 
-import { bindProjectStandInApi } from '@/api/standIn'
-
 import { PersonalHomeIssuePanel } from './PersonalHomeIssuePanel'
 
 import { ProjectCoordinatorConversation } from './ProjectCoordinatorConversation'
@@ -79,7 +77,6 @@ import type { WeworkSharedProjectProps } from './weworkCollaborationTypes'
 export function WeworkSharedProject({
   workspaceActive,
   api,
-  projectCatalogApi,
   detailServices,
   devices,
   focusedCommentId,
@@ -181,30 +178,6 @@ export function WeworkSharedProject({
     }),
     [api, project.id, workspaceId, hasFullWorkspaceAccess, session]
   )
-  const standInWorkspaceApi = useMemo(
-    () => ({
-      ...scopedApi,
-      projects: projectCatalogApi ?? api.projects,
-      standIn:
-        services.standInApi && services.getLocalRuntimeSidebarIdentity
-          ? bindProjectStandInApi(
-              services.standInApi,
-              Number(userId),
-              project.project_store === 'local' ? 'local' : 'cloud',
-              services.getLocalRuntimeSidebarIdentity
-            )
-          : scopedApi.standIn,
-    }),
-    [
-      scopedApi,
-      api.projects,
-      projectCatalogApi,
-      services.standInApi,
-      services.getLocalRuntimeSidebarIdentity,
-      userId,
-      project.project_store,
-    ]
-  )
   const projectAgentConfiguration = useMemo(
     () =>
       createWeworkProjectAgentConfigurationHost(
@@ -301,10 +274,8 @@ export function WeworkSharedProject({
           )}
           <StandInPopover
             key={currentProject.id}
-            api={standInWorkspaceApi}
             project={currentProject}
             devices={devices}
-            readLocalIdentity={services.getLocalRuntimeSidebarIdentity}
             services={services}
             userId={Number(userId)}
             onOpenPersonalSettings={onOpenStandInSettings}
@@ -366,7 +337,6 @@ export function WeworkSharedProject({
       projectChatOpen,
       conversationRequestKey,
       t,
-      standInWorkspaceApi,
       scopedApi,
       onOpenRuntimeTask,
       onFocusedItemHandled,

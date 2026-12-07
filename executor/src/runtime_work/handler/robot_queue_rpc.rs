@@ -8,7 +8,7 @@ use crate::runtime_work::util::infer_worktree_id;
 
 static LAST_RUNTIME_STATUS_OBSERVATION: AtomicU64 = AtomicU64::new(0);
 
-fn next_runtime_status_observation() -> i64 {
+pub(super) fn next_runtime_status_observation() -> i64 {
     let wall_clock = now_ms().max(1) as u64;
     let mut previous = LAST_RUNTIME_STATUS_OBSERVATION.load(Ordering::Relaxed);
     loop {
@@ -341,56 +341,28 @@ impl RuntimeWorkRpcHandler {
         }))
     }
 
-    pub(crate) async fn reconcile_bound_task_statuses(&self) {
-        if !self.task_store_path.exists() {
-            return;
-        }
-        let store = self.issue_store_pool.open(&self.task_store_path);
-        let (store, bound_ids) = match store.and_then(|store| {
-            let ids = store.bound_runtime_task_ids(&self.device_id)?;
-            Ok((store, ids))
-        }) {
-            Ok(result) => result,
-            Err(error) => {
-                log_executor_event(
-                    "runtime task Issue status reconciliation unavailable",
-                    &[("error", error.to_string())],
-                );
-                return;
-            }
-        };
-        if bound_ids.is_empty() {
-            return;
-        }
+    pub(super) async fn collect_bound_task_statuses(
+        &self,
+        bound_ids: &HashSet<String>,
+    ) -> Vec<wegent_execution_contracts::ipc::BoundTaskStatus> {
         let (links, _) = self
             .collect_links_catalog(false, Some(CODEX_THREAD_LIST_MAX_ITEMS), |link| {
                 bound_ids.contains(&link.local_task_id)
             })
             .await;
-        let observations = links
-            .iter()
+        links
+            .into_iter()
             .filter_map(|link| {
-                self.runtime_link_issue_execution_status(link)
+                self.runtime_link_issue_execution_status(&link)
                     .map(|status| {
                         (
-                            link.local_task_id.as_str(),
+                            link.local_task_id,
                             status,
                             next_runtime_status_observation(),
                         )
                     })
             })
-            .collect::<Vec<_>>();
-        match store.project_bound_task_statuses(&self.device_id, &observations) {
-            Ok(0) => {}
-            Ok(changed) => log_executor_event(
-                "runtime task Issue statuses reconciled",
-                &[("changed", changed.to_string())],
-            ),
-            Err(error) => log_executor_event(
-                "runtime task Issue status reconciliation failed",
-                &[("error", error.to_string())],
-            ),
-        }
+            .collect()
     }
 
     pub(super) fn project_bound_task_status(
@@ -461,7 +433,11 @@ impl RuntimeWorkRpcHandler {
         self.project_runtime_link_status_at(link, next_runtime_status_observation());
     }
 
-    fn project_runtime_link_status_at(&self, link: &RuntimeTaskLink, observed_at_ms: i64) {
+    pub(super) fn project_runtime_link_status_at(
+        &self,
+        link: &RuntimeTaskLink,
+        observed_at_ms: i64,
+    ) {
         if let Some(status) = self.runtime_link_issue_execution_status(link) {
             self.project_bound_task_status(&link.local_task_id, status, observed_at_ms);
         }

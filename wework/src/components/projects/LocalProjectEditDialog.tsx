@@ -860,7 +860,7 @@ function LocalProjectEditDialogContent({
               phrases={quickPhrases}
               disabled={aiDisabled}
               testIdPrefix="local-project-"
-              onChange={next => setQuickPhrases(next)}
+              onChange={next => setQuickPhrases(next.filter(phrase => !phrase.steps))}
             />
           </div>
         ) : (

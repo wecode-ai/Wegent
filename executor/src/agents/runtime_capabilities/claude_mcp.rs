@@ -782,12 +782,19 @@ mod tests {
 
     #[test]
     fn coordinate_roles_load_only_this_invocations_mcp_configuration() {
+        let _environment = crate::test_env::lock();
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("mcp.json");
         let saved = json!({"mcpServers":{"other":{"command":"other"}}}).to_string();
         fs::write(&path, &saved).unwrap();
         let mut request = ExecutionRequest {
-            bot: json!([{"mcp_servers":{"current":{"command":"current"}}}, {}]),
+            bot: json!([
+                {
+                    "native_capability_scope": "bot",
+                    "mcp_servers": {"current": {"command": "current"}}
+                },
+                {}
+            ]),
             ..Default::default()
         };
         request.extra.insert("mode".into(), json!("coordinate"));

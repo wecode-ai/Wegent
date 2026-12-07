@@ -129,6 +129,12 @@ class RemoteAuthorizedIndexResources(KnowledgeRuntimeProtocolModel):
     retriever: RemoteRetrievalResourceRef
 
 
+class RemoteIndexAttempt(KnowledgeRuntimeProtocolModel):
+    generation: int = Field(ge=0)
+    trigger_summary: bool = True
+    trigger: str = "upload"
+
+
 class RemoteIndexRequest(KnowledgeRuntimeProtocolModel):
     """Index request - reference mode. KR resolves configs from DB.
 
@@ -139,13 +145,23 @@ class RemoteIndexRequest(KnowledgeRuntimeProtocolModel):
 
     knowledge_base_id: int
     user_id: int
-    document_id: int | None = None
+    document_id: int = Field(gt=0)
+    attempt: RemoteIndexAttempt
     source_file: str | None = None
     file_extension: str | None = None
     content_ref: ContentRef
     authorized_resources: RemoteAuthorizedRetrievalResources | None = None
     trace_context: dict[str, Any] | None = None
     extensions: dict[str, Any] | None = None
+
+
+class RemoteIndexUpdate(KnowledgeRuntimeProtocolModel):
+    generation: int = Field(ge=0)
+    event: Literal["heartbeat", "replace", "check", "success", "failure"]
+    chunks: dict[str, Any] | None = None
+    error: RemoteRagError | None = None
+    trigger_summary: bool = False
+    summary_actor_user_id: int | None = Field(default=None, gt=0)
 
 
 class RemoteDeleteDocumentIndexRequest(KnowledgeRuntimeProtocolModel):

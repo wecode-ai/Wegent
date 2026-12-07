@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { fetchLocalRuntime } from '../modules/runtime-request.mjs'
+import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { createDesktopScenario as createGoalOutputIdentity } from './goal-output-identity.scenario.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
@@ -53,8 +53,7 @@ function completedTurnEvents(round) {
   return events
 }
 
-export function createDesktopScenario(options) {
-  const existing = createGoalOutputIdentity(options)
+export function createGoalStreamOrderStory({ workbenchReadyTimeoutMs }) {
   let active = false
   let requests = 0
   let releaseProgress
@@ -71,9 +70,8 @@ export function createDesktopScenario(options) {
   })
 
   return {
-    setRestartDesktopApp: restart => existing.setRestartDesktopApp(restart),
     async handleHttp(request, response, url) {
-      if (!active) return existing.handleHttp(request, response, url)
+      if (!active) return false
       if (request.method !== 'POST' || !['/v1/responses', '/responses'].includes(url.pathname)) {
         return false
       }
@@ -115,26 +113,11 @@ export function createDesktopScenario(options) {
       if (!response.destroyed) response.end(createSse(stream.finish))
       return true
     },
-    async verify(control) {
-      await existing.verify(control)
+    async verify(control, { openProject, rpc, verifyOwner, waitForCompletedThread }) {
       active = true
       let address
-      const origin = await control.command('getLocationOrigin', 'body')
-      const rpc = async (method, params) => {
-        const response = await fetchLocalRuntime(control, `${origin}/wework/executor/v1/rpc`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ id: `goal-order-${method}`, method, params }),
-          timeoutMs: options.uiTimeoutMs,
-        })
-        const payload = await response.json()
-        assert.equal(response.ok, true)
-        assert.equal(payload.ok, true, payload.error?.message)
-        return payload.result
-      }
       try {
-        await control.command('click', '[data-testid="new-chat-button"]')
-        await createSingleRootLocalProject(control, options.workspacePath, 'goal-stream-order')
+        await openProject()
         await control.command(
           'click',
           `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`
@@ -146,7 +129,7 @@ export function createDesktopScenario(options) {
         // serializing the thousand-item transcript while it is still being built.
         await withTimeout(
           continuation,
-          options.workbenchReadyTimeoutMs,
+          workbenchReadyTimeoutMs,
           'The real Goal did not reach the held model continuation'
         )
         const running = await waitForWorkbenchDebugState(
@@ -157,6 +140,7 @@ export function createDesktopScenario(options) {
           'The held Goal continuation did not appear in the workbench'
         )
         address = running.workbench.currentRuntimeTask
+        await verifyOwner?.(address.taskId)
         const page = await rpc('runtime.tasks.transcript', { address, limit: 5 })
         const latestTurnId = page.turns.find(turn => turn.status === 'streaming')?.id
         assert.ok(latestTurnId, 'The native page omitted the held active turn')
@@ -193,9 +177,33 @@ export function createDesktopScenario(options) {
           releaseProgress()
           releaseCompletion()
         }
-        if (address)
-          await waitForCompletedRuntimeTaskThread(control, address.taskId, options.uiTimeoutMs)
+        if (address) await waitForCompletedThread(address.taskId)
       }
+    },
+  }
+}
+
+export function createDesktopScenario(options) {
+  const existing = createGoalOutputIdentity(options)
+  const story = createGoalStreamOrderStory(options)
+  return {
+    setRestartDesktopApp: restart => existing.setRestartDesktopApp(restart),
+    async handleHttp(...args) {
+      return (await story.handleHttp(...args)) || existing.handleHttp(...args)
+    },
+    async verify(control) {
+      await existing.verify(control)
+      const origin = await control.command('getLocationOrigin', 'body')
+      await story.verify(control, {
+        async openProject() {
+          await control.command('click', '[data-testid="new-chat-button"]')
+          await createSingleRootLocalProject(control, options.workspacePath, 'goal-stream-order')
+        },
+        rpc: (method, params) =>
+          requestExecutor(control, method, params, options.uiTimeoutMs, { origin }),
+        waitForCompletedThread: taskId =>
+          waitForCompletedRuntimeTaskThread(control, taskId, options.uiTimeoutMs),
+      })
     },
   }
 }

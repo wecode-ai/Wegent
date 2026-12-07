@@ -109,6 +109,45 @@ pub fn working_envelope(data: &Map<String, Value>, logical_device_id: &str) -> V
 mod platform_projection;
 pub(super) use platform_projection::{MirrorCache, platform_mirror};
 
+pub(super) const ROLE_RESULT_READY_EVENT: &str = "runtime.stand_in.role_task.result_ready";
+
+pub(super) async fn forward_role_result_ready(
+    state: &AppState,
+    session: &super::session::SessionSnapshot,
+    data: &Map<String, Value>,
+) {
+    let Some(device) = session.device.device_id.as_deref() else {
+        return;
+    };
+    let logical_device = session
+        .device
+        .logical_device_id
+        .as_deref()
+        .unwrap_or(device);
+    let payload = data.get("payload").unwrap_or(&Value::Null);
+    if let (Some(source), Some(task), Some(attempt)) = (
+        payload["sourceRoute"].as_str(),
+        payload["taskId"].as_str(),
+        payload["attempt"].as_u64(),
+    ) && device != source
+        && logical_device != source
+        && session.user_id > 0
+        && payload["userId"].as_i64() == Some(session.user_id)
+    {
+        let services = crate::runtime_work::request_services(state);
+        // A missing hint does not affect the persisted result or its polling recovery.
+        wegent_runtime_work::relay_role_result_ready(
+            &services,
+            session.user_id,
+            [device, logical_device],
+            source,
+            task,
+            attempt,
+        )
+        .await;
+    }
+}
+
 /// `_forward_runtime_event`: project, relay to the Runtime namespace room,
 /// publish on the Task live channel, then run the IM-only side effects.
 pub(super) async fn forward(

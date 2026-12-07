@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.mcp_server.auth import MCPAuthInfo
 from app.models.delivery import LoopNode
 from app.schemas.delivery import LoopItemCreate, LoopItemUpdate
+from app.schemas.issue_activity_comment import AutomationPublicationSource
 from app.schemas.project_chat import LoopItemAssign, ProjectChatSend
 from app.services.project_chat.issue_comments import _comment_view
 from app.services.project_chat.service import project_chat_service
@@ -93,6 +94,7 @@ def _apply(
     project: Any,
     current: dict[str, Any] | None,
     key: str,
+    automation_source: AutomationPublicationSource | None = None,
 ) -> dict[str, Any]:
     from app.mcp_server.tools import wework_space as single
 
@@ -136,6 +138,7 @@ def _apply(
             user_id=token.user_id,
             user_name=token.user_name,
             request=request,
+            automation_source=automation_source,
             commit=False,
         )
         return _comment_view(result.message)
@@ -265,7 +268,11 @@ def _publish(
 
 
 def _claim(
-    db: Session, token: MCPAuthInfo, name: str, values: dict[str, Any]
+    db: Session,
+    token: MCPAuthInfo,
+    name: str,
+    values: dict[str, Any],
+    automation_source: AutomationPublicationSource | None,
 ) -> tuple[LoopNode, bool]:
     owner = access.identity(db, token)
     expired = (
@@ -284,10 +291,25 @@ def _claim(
         }
         old.status = "expired"
     key = digest([owner, values["operation_key"]])
-    payload = digest([name, values])
+    base_payload = digest([name, values])
+    payload = (
+        digest([name, values, automation_source.model_dump()])
+        if automation_source is not None
+        else base_payload
+    )
     row = db.get(LoopNode, key)
     if row is not None:
-        if row.kind != "board_operation" or row.metadata_json["payload"] != payload:
+        stored_payload = row.metadata_json["payload"]
+        # Only pre-change receipts (without receipt_version) stored the base
+        # payload without automation-source binding.
+        legacy_replay = (
+            automation_source is not None
+            and "receipt_version" not in row.metadata_json
+            and stored_payload == base_payload
+        )
+        if row.kind != "board_operation" or (
+            stored_payload != payload and not legacy_replay
+        ):
             raise failure(
                 "idempotency_conflict", "Operation key has different content", 409
             )
@@ -301,31 +323,38 @@ def _claim(
         }
         for entry in values["items"]
     ]
+    metadata = {
+        "owner": owner,
+        "payload": payload,
+        "receipt_version": 2,
+        "request": values,
+        "results": results,
+        "expires_at": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(),
+    }
     row = LoopNode(
         id=key,
         kind="board_operation",
         status="running",
         created_by_user_id=token.user_id,
-        metadata_json={
-            "owner": owner,
-            "payload": payload,
-            "request": values,
-            "results": results,
-            "expires_at": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(),
-        },
+        metadata_json=metadata,
     )
     db.add(row)
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
-        return _claim(db, token, name, values)
+        return _claim(db, token, name, values, automation_source)
     return row, True
 
 
 @trace_sync("board_tools.write_batch", tracer_name="backend")
 def execute(
-    db: Session, token: MCPAuthInfo, name: str, values: dict[str, Any]
+    db: Session,
+    token: MCPAuthInfo,
+    name: str,
+    values: dict[str, Any],
+    *,
+    automation_source: AutomationPublicationSource | None = None,
 ) -> dict[str, Any]:
     if values.get("preview"):
         results = []
@@ -347,7 +376,7 @@ def execute(
             except Exception as error:
                 results.append(error_result(entry, error))
         return {"preview": True, "results": results}
-    row, claimed = _claim(db, token, name, values)
+    row, claimed = _claim(db, token, name, values, automation_source)
     if not claimed:
         return _view(db, token, row)
     operation_id = row.id
@@ -373,6 +402,7 @@ def execute(
                 project,
                 current,
                 digest([operation_id, entry["request_id"]]),
+                automation_source,
             )
             outcome = {
                 "request_id": entry["request_id"],

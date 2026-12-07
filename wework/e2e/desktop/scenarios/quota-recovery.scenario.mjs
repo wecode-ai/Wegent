@@ -1,26 +1,35 @@
 import { createOfficialPredictionStory } from './reply-prediction-official.scenario.mjs'
 import assert from 'node:assert/strict'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { createCloudConfigModelService } from '../modules/cloud-config-model-service.mjs'
-import { verifyCloudInterruptedTaskRecovery } from '../modules/cloud-interrupted-task-recovery.mjs'
 import { queueCloudQuotaGoals } from '../modules/cloud-quota-goal-recovery.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { verifyRestoredQueuedTask } from '../modules/interrupted-task-recovery.mjs'
+import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
+import { queueTeamRestart } from '../modules/queue-team-restart.mjs'
+import { queueControlRestart } from '../modules/queued-control-restart.mjs'
 import {
   createSingleRootLocalProject,
+  CLOUD_DEVICE_ID,
   DEFAULT_STEP_TIMEOUT_MS,
   fetchJson,
+  processIsAlive,
+  waitForExecutorRuntimeEvidence,
 } from '../modules/shared.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 
 const MODEL = 'gpt-6.1-sol'
 const RECOVERY_TIMEOUT_MS = 60_000
 
-export function createDesktopScenario({ workspacePath }) {
+export function createDesktopScenario({ workspacePath, resultDir }) {
   let resetAt = 0
   let holdQuota = false
   let usageHold
   let restartDesktopApp
   let cloud
   let prediction
+  let teamRestart
   const model = createCloudConfigModelService({
     readUsage: async () => {
       const held = usageHold
@@ -50,6 +59,7 @@ export function createDesktopScenario({ workspacePath }) {
   })
   return {
     requiresCloudEnvironment: true,
+    requiresNativeCloudAuthorization: true,
     modelProviderId: 'openai',
     modelId: MODEL,
     prepareRemoteEnvironment({ modelServerUrl, ...options }) {
@@ -66,7 +76,10 @@ export function createDesktopScenario({ workspacePath }) {
     handleHttp(...args) {
       return (prediction ?? model).handleHttp(...args)
     },
-    close: model.close,
+    close() {
+      teamRestart?.releaseOfflineDispatch()
+      return model.close()
+    },
     diagnostics: model.diagnostics,
     setRestartDesktopApp(restart) {
       restartDesktopApp = restart
@@ -78,7 +91,57 @@ export function createDesktopScenario({ workspacePath }) {
       await createSingleRootLocalProject(control, workspacePath, 'quota-recovery')
       const rpc = (method, params) =>
         requestExecutor(control, method, params, DEFAULT_STEP_TIMEOUT_MS)
+      const cloudRpc = (method, params) =>
+        withCloudRuntimeRequest(cloud, request => request(method, params, CLOUD_DEVICE_ID))
+      teamRestart = await queueTeamRestart({
+        model,
+        cloud,
+        source: { rpc: cloudRpc, modelTarget: 'cloud' },
+        target: { rpc, modelTarget: 'local' },
+        userId: owner.id,
+        timeoutMs: RECOVERY_TIMEOUT_MS,
+      })
+      await teamRestart.prepareOfflineCancellation()
       const task = async taskId => (await rpc('runtime.tasks.get', { taskId })).task
+      const modelSelection = {
+        modelName: MODEL,
+        modelType: 'runtime',
+        options: { runnerModelProvider: 'openai' },
+      }
+      const controlRestart = await queueControlRestart({
+        model,
+        lane: 'local',
+        rpc,
+        timeoutMs: RECOVERY_TIMEOUT_MS,
+        async start(prompt) {
+          const created = await rpc('runtime.tasks.create', {
+            taskId: prompt,
+            commandId: prompt,
+            clientUserMessageId: `${prompt}-user`,
+            title: prompt,
+            message: prompt,
+            runtime: 'codex',
+            workspacePath,
+            modelSelection,
+            executionRequest: {
+              task_id: prompt,
+              subtask_id: `${prompt}-input`,
+              user_id: owner.id,
+              prompt,
+              new_session: true,
+              project_workspace_path: workspacePath,
+              bot: [{ shell_type: 'Codex', name: 'Control recovery' }],
+              model_config: {
+                model_id: MODEL,
+                model_provider: 'openai',
+                wework_model_kind: 'codex-official',
+              },
+            },
+          })
+          assert.equal(created.accepted, true, created.error)
+          return { deviceId: created.deviceId, taskId: created.taskId, workspacePath }
+        },
+      })
       // Startup can recheck an expired wait before returning the task to the queue.
       const waitForRestoredQuota = taskId =>
         waitForValue(
@@ -273,14 +336,73 @@ export function createDesktopScenario({ workspacePath }) {
         },
         workspacePath,
       })
-      await Promise.all([restartDesktopApp(), cloud.restartCloudExecutor()])
+      await controlRestart.beforeRestart()
+      const previousPid = JSON.parse(
+        await control.command('getOwnedProcessSnapshot', 'body')
+      ).applicationPid
+      assert.ok(previousPid)
+      const executorLogPath = join(resultDir, 'executor.log')
+      const previousExecutorPid = (
+        await waitForExecutorRuntimeEvidence(control, executorLogPath)
+      ).processIds.at(-1)
+      const ownerExecutorPid = cloud.remoteExecutor.pid
+      const localApp = (await cloud.devices()).find(
+        device => device.device_type === 'app' && device.execution_target_id === teamRestart.deviceId
+      )
+      assert.ok(localApp?.device_id, 'The local Team target must have a registered App record')
+      assert.equal(localApp.status, 'online')
+      assert.ok(previousExecutorPid && processIsAlive(previousExecutorPid))
+      assert.ok(ownerExecutorPid && processIsAlive(ownerExecutorPid))
+      let offlineCancellation
+      const restartedApp = await restartDesktopApp({
+        async afterStop() {
+          controlRestart.afterStop()
+          teamRestart.afterStop()
+          assert.equal(processIsAlive(previousExecutorPid), false)
+          const offlineApp = await cloud.waitForDeviceStatus(
+            localApp.device_id,
+            'offline',
+            executorLogPath
+          )
+          assert.equal(offlineApp.id, localApp.id)
+          assert.equal(offlineApp.execution_target_id, teamRestart.deviceId)
+          assert.equal(cloud.remoteExecutor.pid, ownerExecutorPid)
+          assert.ok(processIsAlive(ownerExecutorPid))
+          offlineCancellation = await teamRestart.cancelWhileOffline()
+        },
+      })
+      const restartedPid = restartedApp.pid
+      assert.ok(restartedPid && restartedPid !== previousPid)
+      const restartedExecutorPid = (
+        await waitForExecutorRuntimeEvidence(control, executorLogPath)
+      ).processIds.at(-1)
+      assert.ok(restartedExecutorPid && restartedExecutorPid !== previousExecutorPid)
+      assert.ok(processIsAlive(restartedExecutorPid))
+      const onlineApp = await cloud.waitForDeviceStatus(
+        localApp.device_id,
+        'online',
+        executorLogPath
+      )
+      assert.equal(onlineApp.id, localApp.id)
+      assert.equal(onlineApp.execution_target_id, teamRestart.deviceId)
+      const confirmedCancellation = await teamRestart.verifyCancellation()
+      assert.equal(confirmedCancellation.branch.taskId, offlineCancellation.taskId)
+      assert.equal(confirmedCancellation.branch.root, offlineCancellation.root)
+      assert.equal(cloud.remoteExecutor.pid, ownerExecutorPid)
+      assert.ok(processIsAlive(ownerExecutorPid))
+      await cloud.restartCloudExecutor()
+      teamRestart.releaseAfterRestart()
       await cloudGoals.verifyDurableWait()
-      const restored = await waitForRestoredQuota(taskId)
-      assert.equal(restored.threadId, beforeRestart.threadId)
-      assert.equal(plan.count, 1, 'Recovery ran before the restored wait was observed')
-      const restoredGoal = await waitForRestoredQuota(continuingGoal.taskId)
-      assert.equal(restoredGoal.threadId, goalThreadId)
-      assert.equal(continuingGoal.plan.count, 1)
+      await verifyRestoredQueuedTask({
+        readQueuedTask: () => waitForRestoredQuota(taskId),
+        originalThreadId: beforeRestart.threadId,
+        plan,
+      })
+      await verifyRestoredQueuedTask({
+        readQueuedTask: () => waitForRestoredQuota(continuingGoal.taskId),
+        originalThreadId: goalThreadId,
+        plan: continuingGoal.plan,
+      })
       const stoppedAfterRestart = await task(stoppedPreparation.taskId)
       assert.equal(stoppedAfterRestart.status, 'cancelled')
       assert.equal(stoppedAfterRestart.running, false)
@@ -457,6 +579,34 @@ export function createDesktopScenario({ workspacePath }) {
         15_000
       )
       await cloudGoals.verifyAfterReset()
+      const localControl = await controlRestart.verify()
+      try {
+        const evidence = await teamRestart.verify()
+        await writeFile(
+          join(resultDir, 'stand-in-team-target-queue-evidence.json'),
+          JSON.stringify(
+            {
+              previousPid,
+              restartedPid,
+              previousExecutorPid,
+              restartedExecutorPid,
+              ownerExecutorPidDuringTargetRecovery: ownerExecutorPid,
+              offlineCancellation,
+              confirmedCancellation,
+              ...evidence,
+            },
+            null,
+            2
+          )
+        )
+      } finally {
+        await teamRestart.restore()
+        teamRestart = undefined
+      }
+      await writeFile(
+        join(resultDir, 'queued-control-restart-evidence.json'),
+        JSON.stringify({ local: localControl }, null, 2)
+      )
       assert.equal((await task('quota-cancel')).runtimeHandle?.quotaWait, undefined)
       const finalSuccessor = await task(stoppedPreparation.taskId)
       assert.equal(finalSuccessor.status, 'done', 'A late cancellation stopped the successor')
@@ -475,17 +625,6 @@ export function createDesktopScenario({ workspacePath }) {
         await prediction.verify(control)
       } finally {
         prediction = undefined
-      }
-      // The recovery story uses POSIX Executor exit signals.
-      if (process.platform !== 'win32') {
-        await verifyCloudInterruptedTaskRecovery({
-          cloud,
-          control,
-          model,
-          modelId: MODEL,
-          project: cloudGoals.predictionProject,
-          userId: owner.id,
-        })
       }
     },
   }

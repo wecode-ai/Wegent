@@ -16,6 +16,7 @@
 //! 3. A popped value is decoded as a `GuidanceQueueItem`; the source then
 //!    emits `chat:guidance_applied` to the `task:{task_id}` room of the `/chat`
 //!    Socket.IO namespace and returns `{"item": {...}}`.
+use brz_http_server::Query;
 use brz_redis::Redis;
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +30,12 @@ use crate::state::AppState;
 #[derive(Debug, Serialize)]
 pub struct GuidanceConsumeResponse {
     item: Option<GuidanceQueueItem>,
+}
+
+#[derive(Deserialize)]
+struct ConsumeQuery {
+    #[serde(default)]
+    defer_applied: bool,
 }
 
 /// `GuidanceQueueItem` (`app/services/chat/guidance_queue.py`), whose
@@ -58,9 +65,10 @@ async fn consume_guidance(
     #[inject(state)] state: &AppState,
     task_id: i64,
     subtask_id: i64,
+    query: Query<ConsumeQuery>,
     #[auth] _service: crate::internal_auth::InternalService,
 ) -> Result<GuidanceConsumeResponse, crate::http_compat::FastApiError> {
-    consume_guidance_value(state, task_id, subtask_id)
+    consume_guidance_value(state, task_id, subtask_id, query.0.defer_applied)
         .await
         .map_err(crate::http_compat::FastApiError::from)
 }
@@ -71,6 +79,7 @@ pub async fn consume_guidance_value(
     state: &AppState,
     task_id: i64,
     subtask_id: i64,
+    defer_applied: bool,
 ) -> Result<GuidanceConsumeResponse, HttpError> {
     let key = queue_key(task_id, subtask_id);
     let Some(redis) = state.redis.as_ref() else {
@@ -96,7 +105,11 @@ pub async fn consume_guidance_value(
         HttpError::internal_unhandled()
     })?;
 
-    emit_guidance_applied(redis, task_id, subtask_id, &item.guidance_id).await?;
+    if !defer_applied {
+        // Older consumers rely on this event. A notification failure must
+        // still return the already-popped item to the model consumer.
+        let _ = emit_guidance_applied(redis, task_id, subtask_id, &item.guidance_id).await;
+    }
 
     Ok(GuidanceConsumeResponse { item: Some(item) })
 }

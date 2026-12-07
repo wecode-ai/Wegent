@@ -93,6 +93,13 @@ export function IssueActivityPanel({
   onOpenAttachment?(id: string, filename: string): void
   onOpenExecution?(target: RuntimeExecutionTarget): void
 }) {
+  const memberNames = useMemo(
+    () =>
+      project?.project_store === 'local'
+        ? new Map(members.map(member => [String(member.user_id), member.user_name]))
+        : undefined,
+    [members, project?.project_store]
+  )
   const platformTaskBindings = useMemo(
     () => {
       const bindings = new Map<number, SharedIssueDetailTaskBinding>()
@@ -299,6 +306,7 @@ export function IssueActivityPanel({
                     }
                     send={chat.send}
                     members={members}
+                    memberNames={memberNames}
                     agents={agents}
                     upload={
                       canAttach && api.attachments

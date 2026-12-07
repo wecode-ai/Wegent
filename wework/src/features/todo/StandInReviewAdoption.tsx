@@ -32,11 +32,34 @@ export function StandInReviewAdoption({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [edited, setEdited] = useState(candidate)
-  const [confirmed, setConfirmed] = useState(false)
+  const [confirmed, setConfirmed] = useState<{
+    version: number
+    prompt: string
+    pendingFromVersion?: number
+  } | null>(null)
   const next = edited
+  const matchesConfirmed = Boolean(
+    confirmed && version === confirmed.version && current === confirmed.prompt
+  )
+  const awaitingReload = Boolean(
+    confirmed &&
+    confirmed.pendingFromVersion !== undefined &&
+    version === confirmed.pendingFromVersion &&
+    current === baseline
+  )
+  if (confirmed) {
+    if (matchesConfirmed && confirmed.pendingFromVersion !== undefined) {
+      setConfirmed({ version: confirmed.version, prompt: confirmed.prompt })
+    } else if (!matchesConfirmed && !awaitingReload) {
+      setConfirmed(null)
+      setExpanded(true)
+    }
+  }
+  const confirmedApplied = matchesConfirmed || awaitingReload
   const applied =
-    confirmed ||
-    (current !== baseline &&
+    confirmedApplied ||
+    (current !== undefined &&
+      current !== baseline &&
       (current === candidate || localStorage.getItem(receiptKey) === String(version)))
   const stale = current !== undefined && current !== baseline && !applied
   const apply = async () => {
@@ -44,7 +67,11 @@ export function StandInReviewAdoption({
     setError(null)
     try {
       const savedVersion = await save(baseline, next)
-      setConfirmed(true)
+      setConfirmed({
+        version: savedVersion,
+        prompt: next,
+        pendingFromVersion: savedVersion !== version ? version : undefined,
+      })
       localStorage.setItem(receiptKey, String(savedVersion))
       setExpanded(false)
     } catch (cause) {

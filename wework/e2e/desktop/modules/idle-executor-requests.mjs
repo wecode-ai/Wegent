@@ -32,6 +32,8 @@ export function summarizeExecutorTraffic(events) {
     event => event.method === 'Network.requestWillBeSent' && event.params.type === 'Document'
   )
   assert.ok(navigation, 'The real main renderer was not reloaded during observation')
+  const navigationLoaderId = navigation.params.loaderId
+  const navigationFrameId = navigation.params.frameId
   const responses = new Map()
   const failures = new Set()
   const pluginImages = new Set()
@@ -44,6 +46,15 @@ export function summarizeExecutorTraffic(events) {
   return events.flatMap(event => {
     if (event.method !== 'Network.requestWillBeSent' || event.timestamp < navigation.timestamp)
       return []
+    // Requests emitted by the outgoing document before reload commits carry the old loaderId.
+    if (
+      navigationLoaderId &&
+      event.params.loaderId &&
+      (!navigationFrameId || !event.params.frameId || event.params.frameId === navigationFrameId) &&
+      event.params.loaderId !== navigationLoaderId
+    ) {
+      return []
+    }
     const { request, requestId } = event.params
     const url = new URL(request.url)
     const path = url.pathname

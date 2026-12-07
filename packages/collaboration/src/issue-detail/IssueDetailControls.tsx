@@ -188,6 +188,7 @@ export interface IssueDetailSelectProps<TValue extends string> {
   options: Array<{ value: TValue; label: string }>
   testId: string
   accessibleLabel: string
+  triggerContent?: SelectFieldProps<TValue>['triggerContent']
   className?: string
   disabled?: boolean
   includeUnset?: boolean
@@ -200,6 +201,7 @@ export function IssueDetailSelect<TValue extends string>({
   options,
   testId,
   accessibleLabel,
+  triggerContent,
   className,
   disabled,
   includeUnset,
@@ -216,6 +218,7 @@ export function IssueDetailSelect<TValue extends string>({
       density={density}
       appearance={appearance}
       accessibleLabel={accessibleLabel}
+      triggerContent={triggerContent}
       className={className}
       disabled={disabled}
       onChange={onChange}

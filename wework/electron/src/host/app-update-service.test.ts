@@ -561,6 +561,23 @@ test.each([false, true])(
     expect(restart).toHaveBeenCalledOnce()
   }
 )
+test('does not journal or restart a rollback when executor shutdown fails', async () => {
+  const { service, store, shutdown, restart } = await fixture()
+  const current = (await store.active())!
+  const previous = { ...current, id: 'previous', version: '0.9.0' }
+  await store.save(previous)
+  await atomicReleaseWrite(join(store.root, 'active'), previous.id)
+  await store.activate(current, 'snapshot')
+  await store.confirm(current.id)
+  const failure = new Error('Executor exit was not confirmed')
+  shutdown.mockRejectedValue(failure)
+
+  await expect(service.createRollbackAction(false)()).rejects.toBe(failure)
+  expect(await store.activation()).toBeNull()
+  expect((await store.active())?.id).toBe(current.id)
+  expect(restart).not.toHaveBeenCalled()
+})
+
 test('rollback cannot restore incompatible data without an explicit boolean confirmation', async () => {
   const { service, store } = await fixture()
   const previous = {

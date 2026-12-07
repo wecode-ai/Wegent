@@ -11,6 +11,7 @@ use wegent_http_compat::FastApiError;
 #[derive(FromMysqlRow)]
 pub(super) struct Subtask {
     pub role: String,
+    pub is_subscription: bool,
     executor_name: Option<String>,
     executor_namespace: Option<String>,
 }
@@ -37,7 +38,9 @@ pub(super) async fn owned_subtask(
 ) -> Result<Option<Subtask>, FastApiError> {
     // A declaration can immediately follow dispatch. Read the committed
     // executor binding on the writer even when the replica is behind.
-    let table = state.task_store.table_templates().subtasks;
+    let tables = state.task_store.table_templates();
+    let subtasks = tables.subtasks;
+    let tasks = tables.tasks;
     let mysql = state
         .mysql
         .route(wegent_backend_persistence::task_routing::ByTaskId(
@@ -47,8 +50,10 @@ pub(super) async fn owned_subtask(
         .with_transaction(async |tx| {
             tx.fetch_optional(
                 format!(
-                    "SELECT role, executor_name, executor_namespace FROM {table} \
-                     WHERE id = ? AND task_id = ? AND user_id = ?"
+                    "SELECT s.role, s.executor_name, s.executor_namespace, \
+                     (t.is_active = 2) AS is_subscription FROM {subtasks} AS s \
+                     JOIN {tasks} AS t ON t.id = s.task_id AND t.user_id = s.user_id \
+                     WHERE s.id = ? AND s.task_id = ? AND s.user_id = ?"
                 ),
                 (subtask_id, task_id, user_id),
             )
@@ -61,21 +66,30 @@ pub(super) async fn owned_subtask(
 #[derive(Debug, FromMysqlRow)]
 pub(super) struct ContextRow {
     pub id: i64,
+    pub type_data: Json<Metadata>,
+}
+
+#[derive(FromMysqlRow)]
+pub(super) struct DownloadContext {
     pub subtask_id: i64,
     pub type_data: Json<Metadata>,
+    pub binary_data: Vec<u8>,
 }
 
 pub(super) async fn context<M: Mysql>(
     mysql: &M,
     context_id: i64,
     user_id: i64,
-) -> Result<Option<ContextRow>, FastApiError> {
+) -> Result<Option<DownloadContext>, FastApiError> {
     mysql
-        .fetch_optional(
-            "SELECT id, subtask_id, type_data FROM subtask_contexts \
-         WHERE id = ? AND user_id = ? AND context_type = ? LIMIT 1",
-            (context_id, user_id, CONTEXT_TYPE),
-        )
+        .with_transaction(async |tx| {
+            tx.fetch_optional(
+                "SELECT subtask_id, type_data, binary_data FROM subtask_contexts \
+                 WHERE id = ? AND user_id = ? AND context_type = ? LIMIT 1",
+                (context_id, user_id, CONTEXT_TYPE),
+            )
+            .await
+        })
         .await
         .map_err(super::internal)
 }
@@ -106,6 +120,7 @@ pub(super) async fn declare<M: Mysql>(
     user_id: i64,
     source: Source,
     request: DeclareRequest,
+    snapshot: Option<Vec<u8>>,
 ) -> Result<ArtifactResponse, FastApiError> {
     // The stable owner row serializes metadata-only declarations across backend
     // replicas, including the first declaration before a context row exists.
@@ -120,7 +135,7 @@ pub(super) async fn declare<M: Mysql>(
             }
             let contexts: Vec<ContextRow> = transaction
                 .fetch_all(
-                    "SELECT id, subtask_id, type_data FROM subtask_contexts \
+                    "SELECT id, type_data FROM subtask_contexts \
              WHERE subtask_id = ? AND user_id = ? AND context_type = ? FOR UPDATE",
                     (subtask_id, user_id, CONTEXT_TYPE),
                 )
@@ -133,6 +148,12 @@ pub(super) async fn declare<M: Mysql>(
                     validate_original_source(context.type_data.0.source.as_ref(), &source)
             {
                 return Ok(Err(error));
+            }
+            if existing.as_ref().is_some_and(|context| context.type_data.0.stored_snapshot) && snapshot.is_none() {
+                return Ok(Err(FastApiError::detail(
+                    StatusCode::CONFLICT,
+                    "A stored artifact requires a file snapshot",
+                )));
             }
             let extension = std::path::Path::new(&request.relative_path)
                 .extension()
@@ -147,14 +168,16 @@ pub(super) async fn declare<M: Mysql>(
                 modified_at: request.modified_at,
                 sha256: request.sha256.clone(),
                 source: Some(source.clone()),
+                stored_snapshot: snapshot.is_some(),
             };
+            let bytes = snapshot.as_deref().unwrap_or_default();
             let serialized =
                 serde_json::to_string(&metadata).expect("artifact metadata serializes");
             let id = if let Some(context) = existing {
                 transaction.execute(
                 "UPDATE subtask_contexts SET name = ?, status = 'ready', error_message = '', \
-                 type_data = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND user_id = ?",
-                (request.name.as_str(), serialized.as_str(), context.id, user_id),
+                 binary_data = ?, type_data = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND user_id = ?",
+                (request.name.as_str(), bytes, serialized.as_str(), context.id, user_id),
             ).await?;
                 context.id
             } else {
@@ -163,12 +186,13 @@ pub(super) async fn declare<M: Mysql>(
                         "INSERT INTO subtask_contexts \
                  (subtask_id, user_id, context_type, name, status, binary_data, image_base64, \
                   extracted_text, text_length, error_message, type_data, created_at, updated_at) \
-                 VALUES (?, ?, 'remote_workspace_artifact', ?, 'ready', X'', '', '', 0, '', \
+                 VALUES (?, ?, 'remote_workspace_artifact', ?, 'ready', ?, '', '', 0, '', \
                   ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())",
                         (
                             subtask_id,
                             user_id,
                             request.name.as_str(),
+                            bytes,
                             serialized.as_str(),
                         ),
                     )

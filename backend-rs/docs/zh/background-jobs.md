@@ -17,6 +17,8 @@ sidebar_position: 20
 
 Rust 复用 Python 已有的两个开关名称与默认值。`EMBEDDED_CELERY_ENABLED` 在 Rust 中只控制本进程的原生 worker，不会启动 Celery。未配置 allowlist 时，应用启用设备注册清理、托管 Issue 执行和外部智能体投递。设备注册清理 `device_registration_retention` 启动一分钟后检查一次，此后每小时停用超过七天且离线空闲的注册记录。显式设置空 allowlist 可禁用全部 Rust 任务；显式列表须包含此名称才会启用清理。迁移中的 Python 任务族仍需逐项启用。只提供 API 的 Rust 进程可以设置 allowlist，并将两个运行开关设为 `false`。
 
+事项评论事件清理 `stand_in_comment_retention` 默认作为原生作业启用，每分钟有界清理超过 30 天的事件记录，保留原评论、流序号和过期位置。显式 allowlist 需包含该名称才能运行。
+
 allowlist 只限制 Rust 允许执行的任务，不表示独占任务类型。Python 保留全部 Celery 发布与消费行为，不读取这个 allowlist，也不会把任务转投 Rust。两个进程可分别配置同名开关；部署时应避免同一执行族由 Python 和 Rust 并行调度。
 
 公共任务运行于 `backend-rs`。部署专属任务与视频扩展由应用注入并注册。保留原业务功能开关，例如 `EXTERNAL_DOC_SYNC_ENABLED`、DingTalk 自动同步、内部通知和告警开关；Rust allowlist 不会绕过它们。

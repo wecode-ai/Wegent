@@ -9,6 +9,37 @@ export type PluginSyncOwner =
   | 'auto-sync'
   | 'reconcile'
 
+interface CatalogRevalidationReceipt {
+  sequence: number
+  appliedAt: number
+  deviceId: string
+}
+
+let latestCatalogRevalidation: CatalogRevalidationReceipt | undefined
+
+function pluginRefreshDiagnosticsEnabled(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    (Boolean(window.__WEWORK_E2E__) || isPerformanceDiagnosticsEnabled())
+  )
+}
+
+export function recordPluginCatalogRevalidation(deviceId: string): void {
+  if (!pluginRefreshDiagnosticsEnabled()) return
+  latestCatalogRevalidation = {
+    sequence: (latestCatalogRevalidation?.sequence ?? 0) + 1,
+    appliedAt: Date.now(),
+    deviceId,
+  }
+  logPluginRefreshPhase('catalog-revalidation-applied', {})
+}
+
+export function getPluginCatalogRevalidationDiagnostics(): CatalogRevalidationReceipt {
+  return latestCatalogRevalidation
+    ? { ...latestCatalogRevalidation }
+    : { sequence: 0, appliedAt: 0, deviceId: '' }
+}
+
 export function logPluginRefreshPhase(
   phase: string,
   facts: {
@@ -21,11 +52,7 @@ export function logPluginRefreshPhase(
     outcome?: 'completed' | 'failed'
   }
 ) {
-  if (
-    typeof window === 'undefined' ||
-    (!window.__WEWORK_E2E__ && !isPerformanceDiagnosticsEnabled())
-  )
-    return
+  if (!pluginRefreshDiagnosticsEnabled()) return
   const { request, owner, lease, elapsedMs, busy, current, outcome } = facts
   console.info(
     '[plugin-refresh-phase]',

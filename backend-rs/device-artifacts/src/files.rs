@@ -4,10 +4,12 @@
 use base64::Engine as _;
 use brz_http_server::{Binary, HttpResponse, StatusCode};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 use super::models::{
-    ArtifactQuery, MAX_FILE_BYTES, Metadata, Source, normalize_relative_path, valid_workspace_root,
+    ArtifactQuery, DeclareRequest, MAX_FILE_BYTES, Metadata, Source, normalize_relative_path,
+    valid_workspace_root,
 };
 use crate::DeviceArtifactState;
 use wegent_http_compat::FastApiError;
@@ -45,8 +47,27 @@ pub(super) async fn download(
         )
         .await?
     } else {
-        executor_file(state, source, metadata.task_id, subtask_id, &path).await?
+        let manager = super::source::manager_url();
+        executor_file(
+            state,
+            &manager,
+            source,
+            metadata.task_id,
+            subtask_id,
+            &path,
+            Duration::from_secs(130),
+        )
+        .await?
     };
+    file_response(metadata, disposition, bytes)
+}
+
+pub(super) fn file_response(
+    metadata: &Metadata,
+    disposition: &str,
+    bytes: Vec<u8>,
+) -> Result<HttpResponse<Binary>, FastApiError> {
+    let path = normalize_relative_path(&metadata.relative_path)?;
     let filename = path.rsplit('/').next().unwrap_or(&path);
     let disposition = wegent_attachments::handler::build_content_disposition(disposition, filename);
     let mime = if metadata.mime_type.is_empty() {
@@ -62,6 +83,44 @@ pub(super) async fn download(
         .map_err(super::internal)?
         .header("content-disposition", &disposition)
         .map_err(super::internal)
+}
+
+pub(super) async fn subscription_snapshot(
+    state: &DeviceArtifactState,
+    manager: &str,
+    source: &Source,
+    task_id: i64,
+    subtask_id: i64,
+    request: &DeclareRequest,
+) -> Result<Vec<u8>, FastApiError> {
+    if request.file_size > MAX_FILE_BYTES as u64 {
+        return Err(too_large());
+    }
+    // Keep snapshot retrieval within the declaration caller's 30-second timeout.
+    let bytes = executor_file(
+        state,
+        manager,
+        source,
+        task_id,
+        subtask_id,
+        &request.relative_path,
+        Duration::from_secs(8),
+    )
+    .await?;
+    verify_snapshot(request, &bytes)?;
+    Ok(bytes)
+}
+
+pub(super) fn verify_snapshot(request: &DeclareRequest, bytes: &[u8]) -> Result<(), FastApiError> {
+    if bytes.len() as u64 != request.file_size
+        || format!("{:x}", Sha256::digest(bytes)) != request.sha256
+    {
+        return Err(FastApiError::detail(
+            StatusCode::CONFLICT,
+            "Artifact file changed before it could be stored",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -140,18 +199,19 @@ async fn device_file(
 
 async fn executor_file(
     state: &DeviceArtifactState,
+    manager: &str,
     source: &Source,
     task_id: i64,
     subtask_id: i64,
     path: &str,
+    timeout: Duration,
 ) -> Result<Vec<u8>, FastApiError> {
     let mut query = ArtifactQuery::new(source, task_id, subtask_id);
     query.root_path = Some(source.workspace_root.clone());
     query.path = Some(path.to_owned());
-    let response =
-        super::source::manager_artifact_request(state, source, &query, Duration::from_secs(130))
-            .await
-            .map_err(|_| unavailable())?;
+    let response = super::source::manager_artifact_request(state, manager, source, &query, timeout)
+        .await
+        .map_err(|_| unavailable())?;
     bounded_body(response, MAX_FILE_BYTES).await
 }
 
@@ -164,19 +224,16 @@ pub(super) async fn executor_file_via_manager(
     subtask_id: i64,
     path: &str,
 ) -> Result<Vec<u8>, FastApiError> {
-    let mut query = ArtifactQuery::new(source, task_id, subtask_id);
-    query.root_path = Some(source.workspace_root.clone());
-    query.path = Some(path.to_owned());
-    let response = super::source::manager_artifact_request_at(
+    executor_file(
         state,
         manager,
         source,
-        &query,
+        task_id,
+        subtask_id,
+        path,
         Duration::from_secs(130),
     )
     .await
-    .map_err(|_| unavailable())?;
-    bounded_body(response, MAX_FILE_BYTES).await
 }
 
 pub(super) async fn bounded_body(

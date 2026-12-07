@@ -48,7 +48,7 @@ pub async fn verify(base: &str, mysql: &MysqlService) {
     for (method, path, session_status, device_status, denied_status) in [
         ("GET", EVENTS, 200, 200, 401),
         ("GET", OWNER, 401, 200, 401),
-        ("GET", PROFILE, 200, 401, 401),
+        ("GET", PROFILE, 200, 200, 401),
         ("GET", "/api/devices", 200, 200, 401),
         ("GET", TASKS, 200, 200, 401),
         ("GET", "/api/tasks/9999999", 404, 404, 401),
@@ -107,6 +107,15 @@ pub async fn verify(base: &str, mysql: &MysqlService) {
             if path == OWNER && expected == 200 {
                 assert_eq!(body["id"], 7);
             }
+            if path == PROFILE && credential == "device" {
+                assert_eq!(body, json!({"id":7,"user_name":"assignment-e2e-7"}));
+            }
+            if path == PROFILE && credential == "session" {
+                assert_eq!(body["id"], 7);
+                assert_eq!(body["user_name"], "assignment-e2e-7");
+                assert!(body.get("preferences").is_some());
+                assert!(body.get("git_info").is_some());
+            }
             if path == BOUND_CONTEXT && expected == 200 {
                 assert_eq!(body["cloud_project_id"], "1001");
                 assert_eq!(body["task_user_id"], 7);
@@ -114,6 +123,10 @@ pub async fn verify(base: &str, mysql: &MysqlService) {
         }
     }
 
+    assert_eq!(
+        request_path(base, "GET", PROFILE, Some(OTHER_KEY), None).await,
+        (200, json!({"id":8,"user_name":"assignment-e2e-8"}))
+    );
     let (status, page) = request_path(base, "GET", EVENTS, Some(OTHER_KEY), None).await;
     assert_eq!(status, 200);
     assert!(page["events"].as_array().unwrap().is_empty());

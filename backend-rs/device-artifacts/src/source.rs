@@ -31,7 +31,7 @@ pub(super) async fn workspace_root(
     source: &Source,
     task_id: i64,
     subtask_id: i64,
-) -> Result<String, FastApiError> {
+) -> Result<(String, Option<String>), FastApiError> {
     let query = ArtifactQuery::new(source, task_id, subtask_id);
     let workspace: Workspace = if let Some(device) = source.executor_name.strip_prefix("device-") {
         let result = wegent_devices::device_command::task_artifact(
@@ -47,12 +47,13 @@ pub(super) async fn workspace_root(
         serde_json::from_value(result.stdout).map_err(super::internal)?
     } else {
         let manager = manager_url();
-        return workspace_root_via_manager(state, &manager, source, &query).await;
+        let root = workspace_root_via_manager(state, &manager, source, &query).await?;
+        return Ok((root, Some(manager)));
     };
     if !valid_workspace_root(&workspace.workspace_root) {
         return Err(super::repository::source_unavailable());
     }
-    Ok(workspace.workspace_root)
+    Ok((workspace.workspace_root, None))
 }
 
 pub(super) async fn workspace_root_via_manager(
@@ -62,7 +63,7 @@ pub(super) async fn workspace_root_via_manager(
     query: &ArtifactQuery,
 ) -> Result<String, FastApiError> {
     let response =
-        manager_artifact_request_at(state, manager, source, query, Duration::from_secs(15)).await?;
+        manager_artifact_request(state, manager, source, query, Duration::from_secs(15)).await?;
     if !response.status().is_success() {
         return Err(upstream_unavailable(response.status().as_u16()));
     }
@@ -110,7 +111,7 @@ impl<'a> ManagerArtifactQuery<'a> {
     }
 }
 
-fn manager_url() -> String {
+pub(super) fn manager_url() -> String {
     std::env::var("EXECUTOR_MANAGER_URL")
         .ok()
         .filter(|value| !value.trim().is_empty())
@@ -121,16 +122,6 @@ fn manager_url() -> String {
 
 /// Read an artifact through executor-manager instead of the container address.
 pub(super) async fn manager_artifact_request(
-    state: &DeviceArtifactState,
-    source: &Source,
-    query: &ArtifactQuery,
-    timeout: Duration,
-) -> Result<brz_http::Response, FastApiError> {
-    let manager = manager_url();
-    manager_artifact_request_at(state, &manager, source, query, timeout).await
-}
-
-pub(super) async fn manager_artifact_request_at(
     state: &DeviceArtifactState,
     manager: &str,
     source: &Source,

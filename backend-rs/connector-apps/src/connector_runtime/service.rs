@@ -22,22 +22,15 @@ use super::models::{ConnectorTool, RiskHints, ToolAnnotations, default_input_sch
 /// The connection lookup of `_connected_apps` runs outside the per-app
 /// `except HTTPException` branch, so a database failure is a 500 rather than a
 /// skipped connector.
-pub(crate) async fn list_tools<M>(
+pub(crate) async fn list_connected_tools<'a, M>(
     mysql: &M,
-    catalog: &[ConnectorApp],
+    connected: impl Iterator<Item = &'a ConnectorApp> + Send,
     user: &UserRow,
 ) -> Result<Vec<ConnectorTool>, FastApiError>
 where
     M: Mysql,
 {
     let mut tools = Vec::new();
-    let connected = match apps::connected_apps(mysql, catalog, user).await {
-        Ok(connected) => connected,
-        Err(error) => {
-            tracing::error!(%error, "connector authorization lookup failed");
-            return Err(FastApiError::internal());
-        }
-    };
     for app in connected {
         if app.transport == "http" {
             // `_http_tools`: inline `httpTools` definitions filtered by the

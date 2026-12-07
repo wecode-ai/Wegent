@@ -1,5 +1,9 @@
 //! Coordinator commands reuse the real local group queue and its execution receipts.
 use super::*;
+use std::sync::LazyLock;
+
+pub(super) const COORDINATION_ACTIVE_EXECUTIONS_SQL: &str =
+    "status IN ('pending_approval','waiting_runtime','queued','claimed','running','cancel_requested')";
 
 #[cfg(test)]
 #[path = "project_coordination_commands_tests.rs"]
@@ -404,7 +408,14 @@ impl LocalTaskStore {
     ) -> Result<Vec<LocalExecution>, TaskRuntimeError> {
         let revoked = {
             let connection = self.connection()?;
-            let mut statement = connection.prepare("SELECT id FROM loop_item_executions WHERE status IN ('pending_approval','waiting_runtime','queued','claimed','running','cancel_requested') AND (json_type(execution_payload,'$.project_coordination') IS NOT NULL OR json_type(execution_payload,'$.human_coordination_member') IS NOT NULL)")?;
+            static REVIEW_SQL: LazyLock<String> = LazyLock::new(|| {
+                format!(
+                    "SELECT id FROM loop_item_executions WHERE {COORDINATION_ACTIVE_EXECUTIONS_SQL}
+                     AND (json_type(execution_payload,'$.project_coordination') IS NOT NULL
+                          OR json_type(execution_payload,'$.human_coordination_member') IS NOT NULL)"
+                )
+            });
+            let mut statement = connection.prepare_cached(&REVIEW_SQL)?;
             let ids = statement
                 .query_map([], |row| row.get::<_, i64>(0))?
                 .collect::<Result<Vec<_>, _>>()?;

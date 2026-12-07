@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto'
 import {
   openStandInManualCreate,
   openStandInDetails,
+  openStandInExamples,
   openStandInSettings,
 } from '../modules/stand-in-profile-navigation.mjs'
 import { readFile, writeFile } from 'node:fs/promises'
@@ -844,6 +845,26 @@ export function createDesktopScenario({
         undefined,
         'Remote conversations must not run on the local Executor'
       )
+      await openStandInExamples(control)
+      await control.command('clickWhenEnabled', testId('stand-in-onboarding-example-daily_brief'), {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', testId('stand-in-onboarding'), {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command(
+        'waitFor',
+        `${testId(`stand-in-overview-role-${role.id}`)}[aria-current="page"]`,
+        {
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      await control.command('waitFor', `${remoteChat} ${testId('chat-message-input')}`, {
+        text: '综合我的邮件、日历和项目动态',
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', remoteChat, { text: COMPLETE, timeoutMs: uiTimeoutMs })
       await sendChat(control, remoteChat, CLOUD_HOLD)
       const cloudCancelled = await verifyStoppedTurn(
         control,
@@ -957,6 +978,10 @@ export function createDesktopScenario({
         activeModelStory = undefined
       }
       assert.deepEqual(await readStandInBinding(control, uiTimeoutMs), staleBinding)
+      // The proposal regression restores workspace settings through the owning Runtime.
+      // Refresh that new revision before the next explicit lifecycle action.
+      await reloadMainWindow(control)
+      await control.command('waitFor', testId('stand-in-overview'))
       await stop(control)
       await reloadMainWindow(control)
       await control.command('waitFor', testId('stand-in-instance-stopped'))

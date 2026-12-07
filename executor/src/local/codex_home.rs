@@ -70,6 +70,26 @@ pub struct CodexLocalConfig {
     disabled_plugin_keys: Vec<String>,
 }
 
+impl CodexLocalConfig {
+    pub(crate) fn plugin_enabled(&self, id: &str) -> Option<bool> {
+        if self
+            .enabled_plugin_keys
+            .binary_search_by(|key| key.as_str().cmp(id))
+            .is_ok()
+        {
+            Some(true)
+        } else if self
+            .disabled_plugin_keys
+            .binary_search_by(|key| key.as_str().cmp(id))
+            .is_ok()
+        {
+            Some(false)
+        } else {
+            None
+        }
+    }
+}
+
 fn default_remote_apps_enabled() -> bool {
     true
 }
@@ -188,34 +208,26 @@ fn external_content_home_path() -> Result<PathBuf, String> {
 fn read_codex_local_config_from_path(codex_home: &Path) -> Result<CodexLocalConfig, String> {
     let config_path = codex_home.join("config.toml");
     let content = read_optional_config(&config_path)?;
+    let config = content.parse::<DocumentMut>().map_err(|error| {
+        format!(
+            "Failed to parse Codex config {}: {error}",
+            config_path.display()
+        )
+    })?;
     Ok(CodexLocalConfig {
         codex_home: codex_home.display().to_string(),
         config_path: config_path.display().to_string(),
-        remote_apps_enabled: read_remote_apps_enabled(&content).map_err(|error| {
-            format!(
-                "Failed to parse Codex config {}: {error}",
-                config_path.display()
-            )
-        })?,
-        enabled_plugin_keys: read_plugin_keys(&content, true).map_err(|error| {
-            format!(
-                "Failed to parse Codex config {}: {error}",
-                config_path.display()
-            )
-        })?,
-        disabled_plugin_keys: read_plugin_keys(&content, false).map_err(|error| {
-            format!(
-                "Failed to parse Codex config {}: {error}",
-                config_path.display()
-            )
-        })?,
+        remote_apps_enabled: config
+            .get("features")
+            .and_then(|features| features.get("apps"))
+            .and_then(|apps| apps.as_bool())
+            .unwrap_or_else(default_remote_apps_enabled),
+        enabled_plugin_keys: read_plugin_keys(&config, true),
+        disabled_plugin_keys: read_plugin_keys(&config, false),
     })
 }
 
-fn read_plugin_keys(content: &str, enabled: bool) -> Result<Vec<String>, String> {
-    let config = content
-        .parse::<DocumentMut>()
-        .map_err(|error| error.to_string())?;
+fn read_plugin_keys(config: &DocumentMut, enabled: bool) -> Vec<String> {
     let mut keys = config
         .get("plugins")
         .and_then(|plugins| plugins.as_table_like())
@@ -230,18 +242,7 @@ fn read_plugin_keys(content: &str, enabled: bool) -> Result<Vec<String>, String>
         })
         .unwrap_or_default();
     keys.sort();
-    Ok(keys)
-}
-
-fn read_remote_apps_enabled(content: &str) -> Result<bool, String> {
-    let config = content
-        .parse::<DocumentMut>()
-        .map_err(|error| error.to_string())?;
-    Ok(config
-        .get("features")
-        .and_then(|features| features.get("apps"))
-        .and_then(|apps| apps.as_bool())
-        .unwrap_or_else(default_remote_apps_enabled))
+    keys
 }
 
 fn write_remote_apps_enabled(codex_home: &Path, enabled: bool) -> Result<(), String> {
