@@ -8,9 +8,11 @@ fn cleanup_task_files_response(
     measure_bytes: bool,
     include_worktree: bool,
 ) -> Value {
-    let paths = include_worktree
-        .then(|| link.associated_worktree_paths())
-        .unwrap_or_default();
+    let paths = if include_worktree {
+        link.associated_worktree_paths()
+    } else {
+        Vec::new()
+    };
     cleanup_task_files_response_for_worktrees(worktrees, link, delete, measure_bytes, &paths)
 }
 
@@ -147,9 +149,11 @@ fn cleanup_targets_for_task(
     link: &RuntimeTaskLink,
     include_worktree: bool,
 ) -> Vec<CleanupTarget> {
-    let paths = include_worktree
-        .then(|| link.associated_worktree_paths())
-        .unwrap_or_default();
+    let paths = if include_worktree {
+        link.associated_worktree_paths()
+    } else {
+        Vec::new()
+    };
     cleanup_targets_for_task_paths(worktrees, link, &paths)
 }
 

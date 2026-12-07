@@ -142,7 +142,7 @@ fn malformed_metadata_and_unmapped_roots_fail_closed_with_rollback() {
             "task-bad-shared",
             &root_a,
             None,
-            &[root_a.clone()],
+            std::slice::from_ref(&root_a),
             &[],
             true,
         )
@@ -167,7 +167,7 @@ fn malformed_metadata_and_unmapped_roots_fail_closed_with_rollback() {
             "task-unmapped-root",
             &root_a,
             None,
-            &[root_a.clone()],
+            std::slice::from_ref(&root_a),
             &[],
             true,
         )
@@ -195,7 +195,7 @@ fn malformed_metadata_and_unmapped_roots_fail_closed_with_rollback() {
             "task-unmapped-ord",
             &root_a,
             None,
-            &[root_a.clone()],
+            std::slice::from_ref(&root_a),
             &[],
             false,
         )

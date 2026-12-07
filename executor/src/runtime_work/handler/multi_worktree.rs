@@ -93,7 +93,7 @@ impl PreparedWorktreeLedger {
                 }
             }
         }
-        let created_paths: Vec<PathBuf> = self.created_fresh_paths.drain(..).collect();
+        let created_paths = std::mem::take(&mut self.created_fresh_paths);
         for path in created_paths.into_iter().rev() {
             let result = worktrees
                 .delete(&path, false)
@@ -393,10 +393,7 @@ fn take_optional_non_empty_string(
 }
 
 fn validate_commit_oid(oid: &str, field: &str) -> Result<(), AppIpcError> {
-    let valid = (7..=64).contains(&oid.len())
-        && oid
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F'));
+    let valid = (7..=64).contains(&oid.len()) && oid.bytes().all(|byte| byte.is_ascii_hexdigit());
     if !valid {
         return Err(AppIpcError::new(
             "worktree_prepare_failed",
