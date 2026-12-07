@@ -220,7 +220,7 @@ async function verifyScopedNativeLogout(binary, home, env) {
   const credentials = Object.fromEntries(
     ['selected-mcp', 'unrelated-mcp'].map(server => {
       const url = `https://${randomUUID()}.invalid/mcp`
-      config[`mcp_servers.${server}.url`] = url
+      if (server === 'selected-mcp') config[`mcp_servers.${server}.url`] = url
       return [
         `${server}|fixture`,
         {
@@ -241,7 +241,7 @@ async function verifyScopedNativeLogout(binary, home, env) {
     '-c',
     `${key}=${JSON.stringify(value)}`,
   ])
-  await promisify(execFile)(binary, [...args, 'mcp', 'logout', 'selected-mcp'], {
+  await promisify(execFile)(binary, [...args, 'mcp', 'logout', '--', 'selected-mcp'], {
     cwd: home,
     env: { ...env, HOME: home, USERPROFILE: home, CODEX_HOME: home, CODEX_SQLITE_HOME: home },
     timeout: TIMEOUT_MS,
