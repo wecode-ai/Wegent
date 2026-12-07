@@ -447,9 +447,17 @@ async function reconcilePendingLocalModelCatalog(
   tracker.key = reconciliationKey
   tracker.attemptedAt = now
   const reconciliation = (async () => {
-    await request('runtime.codex.catalog.custom.write', {
-      models: catalogModels.flatMap(model => (model.catalogEntry ? [model.catalogEntry] : [])),
-    })
+    const result = await request<{ alreadyLoaded?: boolean }>(
+      'runtime.codex.catalog.custom.write',
+      {
+        checkLoaded: true,
+        models: catalogModels.flatMap(model => (model.catalogEntry ? [model.catalogEntry] : [])),
+      }
+    )
+    if (result?.alreadyLoaded) {
+      markLocalModelCatalogReady(pendingCatalogModels)
+      return
+    }
     let restart = await request<{
       restarted?: boolean
       activeTaskCount?: number
@@ -1059,7 +1067,12 @@ export async function resolveAssignmentCloudModel(
   if (!reference) return null
   const resolved = resolve ? await resolve(reference.name, reference.type).catch(() => null) : null
   if (!resolved || !matchesCloudReference(resolved, reference)) {
-    throw new Error('RUNNER_MODEL_UNAVAILABLE: the saved cloud model could not be resolved')
+    throw Object.assign(
+      new Error('RUNNER_MODEL_UNAVAILABLE: the saved cloud model could not be resolved'),
+      {
+        code: 'RUNNER_MODEL_UNAVAILABLE',
+      }
+    )
   }
   return resolved
 }

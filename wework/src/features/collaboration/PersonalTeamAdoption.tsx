@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import type { StandInExecutorApi } from '@/api/standIn'
 import type { StandInTeam } from '@/api/personalStandIn'
 import type { LocalRuntimeSidebarIdentity } from '@/lib/local-runtime-sidebar-identity'
-import { configuredPrimaryStandInDevice } from '@/features/todo/standInAccountInstanceSource'
+import { configuredPrimaryStandInDevice } from '@/features/todo/standInAccountDevices'
 import { isLocalWorkbenchDeviceAlias } from '@/lib/workbench-device'
 import { useTranslation } from '@/hooks/useTranslation'
 

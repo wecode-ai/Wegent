@@ -164,9 +164,11 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     await control.command('openWeworkScheme', 'body', {
       value: `wework://personal-issues/${encodeURIComponent(issue.id)}`,
     })
-    const detail = '[data-testid="independent-issue-dialog"][role="region"]'
+    // The deep link can return while the previous issue is still visible.
+    const detail = `[data-testid="independent-issue-dialog"][role="region"][aria-label=${JSON.stringify(initial)}]`
     await control.command('clickWhenEnabled', `${detail} [data-testid="cloud-todo-create-task"]`, {
       timeoutMs: uiTimeoutMs,
+      visible: true,
     })
     const panel = '[data-testid="work-item-new-task-chat-panel"]'
     await control.command('clickWhenEnabled', `${panel} [data-testid="project-work-button"]`, {

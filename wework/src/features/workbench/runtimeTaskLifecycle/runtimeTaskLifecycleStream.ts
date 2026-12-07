@@ -1,4 +1,7 @@
-import { notifyRuntimeMessageSequenceChanged } from '@/features/workbench/runtimeMessageSequenceStore'
+import {
+  notifyRuntimeMessageSequenceChanged,
+  refreshPendingRuntimeSequenceTransfers,
+} from '@/features/workbench/runtimeMessageSequenceStore'
 import {
   beginTerminalTranscriptRead,
   hasRuntimeTranscriptAuthority,
@@ -301,6 +304,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
           const recoverNext = async () => {
             while (!disposed && nextAddress < addresses.length) {
               const address = addresses[nextAddress++]
+              refreshPendingRuntimeSequenceTransfers(address)
               const results = await Promise.all([
                 reconcileRuntimeTask(address, reconciliationReason),
                 reconcileRuntimeTranscript(address, reconciliationReason),

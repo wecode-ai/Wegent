@@ -1,4 +1,3 @@
-import { ComposerMessageSequenceQueue } from '@/components/chat/composer/ComposerMessageSequenceQueue'
 import { useDesktopPaneMessageSequence } from './useDesktopPaneMessageSequence'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
 import {
@@ -24,7 +23,7 @@ import { PluginWorkspaceConversationResult } from '@/components/plugins/PluginWo
 import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConnectionApprovals'
 import { updateAppPreferences } from '@/desktop/appPreferences'
 import { createConversationMentionReference } from '@/lib/conversation-mentions'
-import { getErrorMessage } from '@/lib/error-message'
+import { formatOperationError } from '@/lib/operation-error'
 import { localHarnessLabel } from '@/lib/local-harness'
 import { cn } from '@/lib/utils'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -159,6 +158,7 @@ export function DesktopWorkbenchConversationView({
     currentRuntimeConversationSource,
     eventSubscriptionScope,
     connectionEventSubscriptions,
+    refreshCurrentEventSubscription,
     cancelCurrentEventSubscription,
     eventCancellationUnsupported,
     activeDeviceUnavailable,
@@ -191,7 +191,7 @@ export function DesktopWorkbenchConversationView({
     chatColumnWidth,
     chatColumnMaxWidth,
     chatViewportLockedWidth,
-    environmentInfoPanelExpanded,
+    environmentInfoPanelSpacerActive,
     openSupervisorDialog,
     temporaryChatExpanded,
     chatContentResizing,
@@ -483,7 +483,7 @@ export function DesktopWorkbenchConversationView({
                 scrollerClassName="h-auto flex-1 overflow-visible"
                 contentClassName={rightPanelExpanded ? 'invisible' : undefined}
                 messageListClassName={cn(DESKTOP_MESSAGE_LIST_CLASS, 'transition-none')}
-                layoutRevision={`${chatViewportLockedWidth ?? chatColumnWidth}:${chatColumnMaxWidth}:${environmentInfoPanelExpanded}`}
+                layoutRevision={`${chatViewportLockedWidth ?? chatColumnWidth}:${chatColumnMaxWidth}:${environmentInfoPanelSpacerActive}`}
                 contentFooter={
                   isCreatingWorktree ? (
                     <WorktreeCreationStatus className="py-8" />
@@ -613,6 +613,8 @@ export function DesktopWorkbenchConversationView({
                                     continuing={paneSession.goalContinuing}
                                     executionStatus={paneSession.goalExecutionStatus}
                                     eventSubscriptionScope={eventSubscriptionScope}
+                                    showLocalGitSettings={activeDevice?.device_type === 'local'}
+                                    onRefreshEventSubscription={refreshCurrentEventSubscription}
                                     onCancelEventSubscription={cancelCurrentEventSubscription}
                                     eventCancellationUnsupported={eventCancellationUnsupported}
                                     eventCancellationUnavailable={
@@ -688,12 +690,6 @@ export function DesktopWorkbenchConversationView({
                                       }
                                     />
                                   )}
-                                  {messageSequenceTarget?.queue && (
-                                    <ComposerMessageSequenceQueue
-                                      key={paneSession.scopeKey}
-                                      {...messageSequenceTarget.queue}
-                                    />
-                                  )}
                                   <ScopedDraftChatInput
                                     alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                                     autoFocus
@@ -741,6 +737,8 @@ export function DesktopWorkbenchConversationView({
                                     goalContinuing={paneSession.goalContinuing}
                                     goalExecutionStatus={paneSession.goalExecutionStatus}
                                     eventSubscriptionScope={eventSubscriptionScope}
+                                    showLocalGitSettings={activeDevice?.device_type === 'local'}
+                                    onRefreshEventSubscription={refreshCurrentEventSubscription}
                                     onCancelEventSubscription={cancelCurrentEventSubscription}
                                     eventCancellationUnsupported={eventCancellationUnsupported}
                                     eventCancellationUnavailable={
@@ -904,7 +902,7 @@ export function DesktopWorkbenchConversationView({
                           )
                         } catch (error) {
                           paneSession.setError(
-                            getErrorMessage(error, t('workbench.task_fork_failed'))
+                            formatOperationError(error, t('workbench.task_fork_failed'))
                           )
                         }
                       }
@@ -1062,6 +1060,8 @@ export function DesktopWorkbenchConversationView({
                       goalContinuing={paneSession.goalContinuing}
                       goalExecutionStatus={paneSession.goalExecutionStatus}
                       eventSubscriptionScope={eventSubscriptionScope}
+                      showLocalGitSettings={activeDevice?.device_type === 'local'}
+                      onRefreshEventSubscription={refreshCurrentEventSubscription}
                       onCancelEventSubscription={cancelCurrentEventSubscription}
                       eventCancellationUnsupported={eventCancellationUnsupported}
                       eventCancellationUnavailable={activeDeviceUnavailable || !deviceApi}
@@ -1110,7 +1110,7 @@ export function DesktopWorkbenchConversationView({
             data-testid="environment-info-panel-spacer"
             className={cn(
               'w-0 shrink-0',
-              environmentInfoPanelExpanded && 'w-[320px]',
+              environmentInfoPanelSpacerActive && 'w-[320px]',
               'transition-none'
             )}
           />

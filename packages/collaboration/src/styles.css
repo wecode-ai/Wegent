@@ -19,6 +19,7 @@
 @import './issue-detail/issue-detail.css';
 @import './issue-detail/task-detail-layout.css';
 @import './issue-detail/desktop-issue-detail.css';
+@import './issue-detail/desktop-issue-controls.css';
 @import './issue-detail/desktop-issue-properties.css';
 @import './platform/base.css';
 @import './platform/platform.css';

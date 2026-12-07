@@ -7,6 +7,19 @@ use wegent_local_task_store::StandInProfileDraft;
 pub(super) const OWNER: &str = "standInOwnerRequest";
 const EXPECTED: &str = "standInExpectedOwnerRequest";
 
+fn owner_command_conversation_identity(origin: &Value) -> Option<String> {
+    if origin["type"] != "stand_in_identity" {
+        return None;
+    }
+    let user = origin["userId"].as_i64().filter(|id| *id >= 0)?;
+    stand_in_conversations::scoped_conversation_task_id(
+        user,
+        origin["standInId"].as_str(),
+        &origin["conversationScope"],
+    )
+    .ok()
+}
+
 #[cfg(test)]
 #[path = "stand_in_proposal_continuations_tests.rs"]
 mod tests;
@@ -185,27 +198,37 @@ impl RuntimeWorkRpcHandler {
             return;
         };
         // Send has already refreshed through task lookup before taking its gate.
-        let origin = self
+        let bound = self
             .store
-            .read_loaded_task(&task, |link| link.runtime_handle["origin"].clone())
-            .or_else(|| {
-                execution_request(payload).and_then(|request| request.extra.get("origin").cloned())
+            .read_loaded_task_with_conversation_bindings(&task, |link, bindings, identity| {
+                let origin = &link.runtime_handle["origin"];
+                if let Some(expected) = owner_command_conversation_identity(origin) {
+                    return expected == task || identity == Some(expected.as_str());
+                }
+                let Some(user) = origin["userId"].as_i64() else {
+                    return false;
+                };
+                crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin)
+                    && origin["runtimeTaskId"] == task
+                    && super::stand_in_role_delegation::owned_role_task(link, user, &self.device_id)
+                    && bindings
+                        .get(&super::stand_in_task_permissions::issue_conversation_identity(origin))
+                        == Some(&task)
+            })
+            .unwrap_or_else(|| {
+                execution_request(payload)
+                    .and_then(|request| {
+                        request
+                            .extra
+                            .get("origin")
+                            .and_then(owner_command_conversation_identity)
+                    })
+                    .is_some_and(|identity| {
+                        self.store
+                            .identity_conversation_matches_loaded(&identity, &task)
+                    })
             });
-        let Some(origin) = origin.filter(|origin| origin["type"] == "stand_in_identity") else {
-            return;
-        };
-        let Some(user) = origin["userId"].as_i64().filter(|id| *id >= 0) else {
-            return;
-        };
-        if !stand_in_conversations::scoped_conversation_task_id(
-            user,
-            origin["standInId"].as_str(),
-            &origin["conversationScope"],
-        )
-        .is_ok_and(|identity| {
-            self.store
-                .identity_conversation_matches_loaded(&identity, &task)
-        }) {
+        if !bound {
             return;
         }
         let id = payload

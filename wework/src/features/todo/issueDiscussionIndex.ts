@@ -1,33 +1,35 @@
 import type { IssueActivity } from '@wegent/collaboration'
 
 type Discussion = Extract<IssueActivity, { kind: 'comment' }>
+type Message = Discussion['card']['root']
 export type DiscussionMode = 'all' | 'mentions' | 'unread'
-type DiscussionGroups = Record<DiscussionMode, Discussion[]>
 
-function discussionGroups(): DiscussionGroups {
-  return { all: [], mentions: [], unread: [] }
-}
+const messageMetadata = new WeakMap<Message, { sender: string; mentionedUsers: string[] }>()
 
-function indexThread(
-  groups: DiscussionGroups,
-  thread: Discussion,
-  mentionsMe: boolean,
-  hasUnread: boolean
-) {
-  groups.all.push(thread)
-  if (mentionsMe) groups.mentions.push(thread)
-  if (hasUnread) groups.unread.push(thread)
+function discussionMetadata(message: Message) {
+  const existing = messageMetadata.get(message)
+  if (existing) return existing
+  const mentions = message.metadata.mentions
+  const value = {
+    sender: message.sender.type + ':' + message.sender.id,
+    mentionedUsers: Array.isArray(mentions)
+      ? mentions.filter(target => target?.type === 'user').map(target => String(target.id))
+      : [],
+  }
+  messageMetadata.set(message, value)
+  return value
 }
 
 export function indexIssueDiscussion(
   activities: readonly IssueActivity[],
   ownIds: ReadonlySet<string>,
-  readSequence: number
+  readSequence: number,
+  selectedAuthor: string
 ) {
-  const groups = discussionGroups()
+  const groups: Record<DiscussionMode, Discussion[]> = { all: [], mentions: [], unread: [] }
+  const filtered: Record<DiscussionMode, Discussion[]> = { all: [], mentions: [], unread: [] }
   const history: IssueActivity[] = []
   const authors = new Map<string, string>()
-  const byAuthor = new Map<string, DiscussionGroups>()
   let unreadMessageCount = 0
 
   for (const activity of activities) {
@@ -36,20 +38,14 @@ export function indexIssueDiscussion(
       continue
     }
 
-    const senders = new Set<string>()
+    let matchesAuthor = false
     let mentionsMe = false
     let hasUnread = false
-    for (const message of [
-      activity.card.root,
-      ...(activity.card.displayReplies ?? activity.card.replies),
-    ]) {
-      const sender = message.sender.type + ':' + message.sender.id
-      senders.add(sender)
-      authors.set(sender, message.sender.name)
-      const targets = message.metadata.mentions
-      mentionsMe ||=
-        Array.isArray(targets) &&
-        targets.some(target => target?.type === 'user' && ownIds.has(String(target.id)))
+    const inspect = (message: Message) => {
+      const metadata = discussionMetadata(message)
+      authors.set(metadata.sender, message.sender.name)
+      matchesAuthor ||= metadata.sender === selectedAuthor
+      mentionsMe ||= metadata.mentionedUsers.some(id => ownIds.has(id))
       if (
         message.sequenceNumber > readSequence &&
         !(message.sender.type === 'user' && ownIds.has(String(message.sender.id)))
@@ -58,17 +54,24 @@ export function indexIssueDiscussion(
         hasUnread = true
       }
     }
+    inspect(activity.card.root)
+    for (const message of activity.card.displayReplies ?? activity.card.replies) inspect(message)
 
-    indexThread(groups, activity, mentionsMe, hasUnread)
-    for (const sender of senders) {
-      let authorGroups = byAuthor.get(sender)
-      if (!authorGroups) {
-        authorGroups = discussionGroups()
-        byAuthor.set(sender, authorGroups)
-      }
-      indexThread(authorGroups, activity, mentionsMe, hasUnread)
+    groups.all.push(activity)
+    if (mentionsMe) groups.mentions.push(activity)
+    if (hasUnread) groups.unread.push(activity)
+    if (matchesAuthor) {
+      filtered.all.push(activity)
+      if (mentionsMe) filtered.mentions.push(activity)
+      if (hasUnread) filtered.unread.push(activity)
     }
   }
 
-  return { groups, authors, byAuthor, unreadMessageCount, history: history.reverse() }
+  return {
+    groups,
+    authors,
+    filtered: selectedAuthor ? filtered : groups,
+    unreadMessageCount,
+    history: history.reverse(),
+  }
 }

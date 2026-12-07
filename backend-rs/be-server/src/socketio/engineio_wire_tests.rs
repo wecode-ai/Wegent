@@ -32,7 +32,7 @@ use super::runtime::{
 };
 use wegent_socket_adapter::redis_adapter::{ArgsTuple, adapter_emit_job, run_rpc_worker};
 
-use engineio_poll_client::{EventPacket, PollClient};
+use engineio_poll_client::{EventPacket, PollClient, open_sid, request};
 use tokio::sync::Mutex as AsyncMutex;
 
 /// The event name every broadcast in these tests uses.
@@ -46,6 +46,38 @@ struct WireServer {
     emitters: Arc<SocketEmitters>,
     stop: tokio::sync::oneshot::Sender<()>,
     handle: tokio::task::JoinHandle<()>,
+}
+
+#[tokio::test]
+async fn polling_session_accepts_both_path_aliases() {
+    let server = WireServer::start().await;
+    let (status, open) = request(
+        &server.addr,
+        "GET",
+        "/socket.io?EIO=4&transport=polling",
+        "",
+    )
+    .await
+    .expect("handshake without the slash");
+    assert_eq!(status, 200);
+    let sid = open_sid(&open).expect("Engine.IO open packet");
+    let with_slash = format!("/socket.io/?EIO=4&transport=polling&sid={sid}");
+    let (status, _) = request(&server.addr, "POST", &with_slash, "40/chat,{}")
+        .await
+        .expect("CONNECT post with the slash");
+    assert_eq!(status, 200);
+    let without_slash = format!("/socket.io?EIO=4&transport=polling&sid={sid}");
+    let (status, ack) = request(&server.addr, "GET", &without_slash, "")
+        .await
+        .expect("CONNECT acknowledgement without the slash");
+    assert_eq!(status, 200);
+    assert!(ack.starts_with("40/chat,"), "unexpected packet: {ack}");
+    let (status, _) = request(&server.addr, "POST", &without_slash, "1")
+        .await
+        .expect("close the Engine.IO session");
+    assert_eq!(status, 200);
+    let _ = server.stop.send(());
+    server.handle.await.expect("server stops");
 }
 
 async fn emit_terminal_sequence(

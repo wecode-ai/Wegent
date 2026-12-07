@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { flushSync } from 'react-dom'
 import type { TFunction } from 'i18next'
 import { resolveWorkspaceFilePath, workspaceParentPath } from './workspaceFilePaths'
@@ -565,9 +566,7 @@ export function createFileWorkspacePanelState(
     } catch (error) {
       if (!listeners.size || owner !== lifetime) return false
       track('operation_failed', { operation: 'workspace_file_action' })
-      setSaveError(
-        error instanceof Error ? error.message : t('workbench.workspace_file_save_failed')
-      )
+      setSaveError(formatOperationError(error, t('workbench.workspace_file_save_failed')))
       return false
     } finally {
       if (owner === lifetime) {

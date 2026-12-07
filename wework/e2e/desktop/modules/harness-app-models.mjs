@@ -69,7 +69,7 @@ export async function verifyHarnessAppModels(
   )
   assert.ok(ownedTabId, 'The owned Smart apps page did not own a workspace tab')
   const gates = runtimeTransportGates(control)
-  await startWithCatalogRefresh(control, { gates, uiTimeoutMs, resultDir })
+  await startWithCatalogRefresh(control, { gates, ownedTabId, uiTimeoutMs, resultDir })
   await captureScreenshot(control, 'harness-apps-12-multi-model-started.png', 'body')
 
   const installation = await waitForRunningInstallation(
@@ -246,9 +246,17 @@ async function armHostResponse(gates, id, name, hold = true) {
   })
 }
 
-async function startWithCatalogRefresh(control, { gates, uiTimeoutMs, resultDir }) {
+async function startWithCatalogRefresh(control, { gates, ownedTabId, uiTimeoutMs, resultDir }) {
   const id = 'catalog-refresh-start'
+  const webviewId = 'smart-app-webview-open'
   try {
+    await gates.arm({
+      id: webviewId,
+      kind: 'response',
+      name: 'browser.open',
+      where: [{ path: 'params.label', equals: 'smart-app:' + INSTALLED_APP_ID }],
+      hold: true,
+    })
     await armHostResponse(gates, id, 'smartApps.start')
     await control.command(
       'clickWhenEnabled',
@@ -266,10 +274,48 @@ async function startWithCatalogRefresh(control, { gates, uiTimeoutMs, resultDir 
     await control.command('waitFor', `[data-testid="app-iframe-harness-${INSTALLED_APP_ID}"]`, {
       timeoutMs: 600_000,
     })
+    await gates.wait(webviewId, undefined, uiTimeoutMs)
+    await verifySmartAppLoadingHandoff(control, { gates, webviewId, ownedTabId, uiTimeoutMs })
   } finally {
-    await gates.save(resultDir, 'harness-model-catalog-refresh.json', [id])
+    await gates.save(resultDir, 'harness-model-catalog-refresh.json', [id, webviewId])
     await gates.reset()
   }
+}
+
+async function verifySmartAppLoadingHandoff(
+  control,
+  { gates, webviewId, ownedTabId, uiTimeoutMs }
+) {
+  const surface = '[data-testid="app-iframe-harness-' + INSTALLED_APP_ID + '"]'
+  const guest = '[data-wework-browser-webview="smart-app:' + INSTALLED_APP_ID + '"]'
+  const appTabId = await harnessAppTabId(control, INSTALLED_APP_ID)
+  const appTab = '[data-testid="workspace-tab-select-' + appTabId + '"]'
+  const feedback = surface + ' [role="status"]'
+  const hiddenGuest = guest + '[aria-hidden="true"] webview'
+
+  await control.command('waitFor', feedback, { visible: true, timeoutMs: uiTimeoutMs })
+  await control.command('waitFor', hiddenGuest, { timeoutMs: uiTimeoutMs })
+  assert.equal(await control.command('getStyle', guest, { value: 'opacity' }), '0')
+  const partition = await control.command('getAttribute', hiddenGuest, { value: 'partition' })
+  assert.ok(partition, 'The loading Smart app did not retain its hidden Electron guest')
+
+  await selectOwnedAppsTab(control, ownedTabId, uiTimeoutMs)
+  await control.command('click', appTab)
+  await control.command('waitFor', appTab + '[aria-selected="true"]', { timeoutMs: uiTimeoutMs })
+  await control.command('waitFor', feedback, { visible: true, timeoutMs: uiTimeoutMs })
+
+  assert.equal(await control.command('getStyle', guest, { value: 'opacity' }), '0')
+
+  await gates.release(webviewId)
+  const revealedGuest = guest + ':not([aria-hidden="true"]) webview'
+  await control.command('waitFor', revealedGuest, { visible: true, timeoutMs: uiTimeoutMs })
+  assert.equal(await control.command('getStyle', guest, { value: 'opacity' }), '1')
+  assert.equal(
+    await control.command('getAttribute', revealedGuest, { value: 'partition' }),
+    partition,
+    'The Smart app replaced its guest instead of revealing it'
+  )
+  await control.command('waitFor', feedback, { visible: false, timeoutMs: uiTimeoutMs })
 }
 
 async function selectOwnedAppsTab(control, tabId, uiTimeoutMs) {

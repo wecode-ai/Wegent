@@ -255,7 +255,10 @@ export function emitDecodedResponseApiEvent(
   }
 
   if (eventName === "runtime.sequence.updated") {
-    handlers.onRuntimeMessageSequenceChanged?.(base);
+    handlers.onRuntimeMessageSequenceChanged?.({
+      ...base,
+      deliveredAttempt: stringField(data, "deliveredAttempt"),
+    });
     return;
   }
 

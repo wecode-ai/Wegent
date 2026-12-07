@@ -92,7 +92,7 @@ export function createCloudConfigModelService({ readUsage } = {}) {
         }
         if (readUsage && request.url?.includes('/wham/usage')) {
           try {
-            const usage = await readUsage()
+            const usage = await readUsage(response)
             if (response.destroyed) return
             response.writeHead(200, { 'content-type': 'application/json' })
             response.end(JSON.stringify(usage))
@@ -220,7 +220,8 @@ export function createCloudConfigModelService({ readUsage } = {}) {
             serialized.includes(value.marker)
         )
       assert.ok(plan, 'A foreground model request did not belong to the recovery fixture')
-      const round = plan.respond ? { events: plan.respond(body) } : plan.rounds[plan.count]
+      const planned = plan.respond ? plan.respond(body) : plan.rounds[plan.count]
+      const round = Array.isArray(planned) ? { events: planned } : planned
       plan.count += 1
       assert.ok(round, `Unexpected model continuation for ${plan.marker}: ${plan.count}`)
       plan.calls.push({ body, at: Date.now() })

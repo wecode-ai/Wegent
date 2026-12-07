@@ -30,6 +30,7 @@ pub enum AppError {
     Cli(cli::CliError),
     Config(crate::config::device::ConfigError),
     Server(String),
+    AgentShutdown(crate::agents::AgentShutdownError),
     ServerConfig(crate::server::ServerConfigError),
     Upgrade(String),
 }
@@ -40,6 +41,7 @@ impl AppError {
             Self::Cli(_) => 2,
             Self::Config(_) => 1,
             Self::Server(_) => 1,
+            Self::AgentShutdown(_) => 1,
             Self::ServerConfig(_) => 1,
             Self::Upgrade(_) => 1,
         }
@@ -52,6 +54,7 @@ impl fmt::Display for AppError {
             Self::Cli(error) => write!(formatter, "{error}"),
             Self::Config(error) => write!(formatter, "{error}"),
             Self::Server(error) => write!(formatter, "{error}"),
+            Self::AgentShutdown(error) => write!(formatter, "{error}"),
             Self::ServerConfig(error) => write!(formatter, "{error}"),
             Self::Upgrade(error) => write!(formatter, "{error}"),
         }
@@ -194,10 +197,11 @@ pub async fn run_with_shell_environment(
     // take the agent processes it drove down with us instead of letting them
     // outlive this executor, and release the blocking reads parked on their
     // stdio.
+    crate::agents::agent_shutdown_deadline();
     terminate_configuration_process_groups();
     let stopped = crate::agents::terminate_agent_processes()
         .await
-        .map_err(AppError::Server);
+        .map_err(AppError::AgentShutdown);
     if let Some(task) = python_prewarm {
         task.abort();
     }
@@ -246,10 +250,13 @@ async fn serve_runtime_plan(
             .await
             .map_err(AppError::Server),
         (Some(http_server), Some(local_sidecar)) => {
-            let server_config = http_server.server_config();
+            // Restored turns can configure the model router as soon as the sidecar starts.
+            let listener = server::bind(http_server.server_config())
+                .await
+                .map_err(AppError::Server)?;
             let local_sidecar_future = serve_local_sidecar(config, local_sidecar, desktop_recovery);
             tokio::select! {
-                result = server::serve(server_config) => result.map_err(AppError::Server),
+                result = server::serve_bound(listener) => result.map_err(AppError::Server),
                 result = local_sidecar_future => result.map_err(AppError::Server),
             }
         }

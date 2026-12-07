@@ -1,10 +1,16 @@
+import zhCommon from '@/i18n/locales/zh-CN/common.json'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 import { WorktreeBranchSelector } from './WorktreeBranchSelector'
 
 vi.mock('@/hooks/useIsMobile', () => ({ useIsMobile: () => false }))
 vi.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (_key: string, fallback: string) => fallback }),
+  useTranslation: () => ({
+    t: (key: string, fallback: string) =>
+      key === 'workbench.environment_branch_load_failed'
+        ? zhCommon.workbench.environment_branch_load_failed
+        : fallback,
+  }),
 }))
 
 function pending<T>() {
@@ -85,7 +91,7 @@ test('retries a failed catalog on the next opening', async () => {
     .mockResolvedValueOnce(['main'])
   render(<WorktreeBranchSelector onListBranches={load} onSelectBranch={vi.fn()} />)
   fireEvent.click(screen.getByTestId('project-worktree-branch-button'))
-  await screen.findByText('Git unavailable')
+  await screen.findByText(zhCommon.workbench.environment_branch_load_failed)
   fireEvent.keyDown(document, { key: 'Escape' })
   fireEvent.click(screen.getByTestId('project-worktree-branch-button'))
   await screen.findByTestId('project-worktree-branch-option')

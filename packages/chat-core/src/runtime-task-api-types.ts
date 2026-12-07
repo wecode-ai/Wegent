@@ -221,6 +221,7 @@ export interface RuntimeSendResponse {
   taskId: string
   status?: 'queued' | 'running'
   sequenceQueued?: boolean
+  sequenceRevision?: number
   guided?: boolean
   queuePosition?: number | null
   turnId?: string

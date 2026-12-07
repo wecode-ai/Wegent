@@ -319,7 +319,9 @@ where
                                         && connection_snapshot.lock().ok().is_some_and(|snapshot| {
                                             snapshot.as_ref().is_some_and(|current| {
                                                 current.backend_url == config.backend_url
-                                                    && current.auth_token == config.auth_token
+                                                    && super::config::normalize_token(
+                                                        &current.auth_token,
+                                                    ) == config.auth_token
                                                     && config.authenticated_user_id.is_none_or(
                                                         |owner| {
                                                             current.authenticated_user_id

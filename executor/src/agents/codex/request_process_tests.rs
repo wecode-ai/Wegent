@@ -362,6 +362,7 @@ done
 impl Drop for Fixture {
     fn drop(&mut self) {
         shared_codex_app_server_states()
+            .states
             .lock()
             .unwrap()
             .remove(&(self.client.binary.clone(), self.client.home.clone()));

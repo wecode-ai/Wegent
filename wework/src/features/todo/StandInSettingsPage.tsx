@@ -134,7 +134,7 @@ function StandInSettingsEditor({
     setError,
     initialRoleCreation,
   } = state
-  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<Pick<StandInRole, 'id' | 'name'>>()
   const [selectedId, setSelectedId] = useState(initialProfileId ?? '')
   const [createdRoleId, setCreatedRoleId] = useState<string>()
   const initialRootView: View = initialCreate ? 'create' : 'main'
@@ -166,7 +166,10 @@ function StandInSettingsEditor({
   const roleNameInput = useRef<HTMLInputElement>(null)
   useFocusRequest(roleNameInput, view, { enabled: roleNameError })
   const [confirmDiscard, setConfirmDiscard] = useState(false)
-  const role = draft?.roles.find(role => role.id === selectedId) ?? draft?.roles[0]
+  const selectedRoleId = selectedId || initialProfileId
+  const role = selectedRoleId
+    ? draft?.roles.find(role => role.id === selectedRoleId)
+    : draft?.roles[0]
   const previousRole = saved?.roles.find(row => row.id === role?.id)
   const createdRoleSaved = Boolean(
     initialCreate &&
@@ -481,7 +484,7 @@ function StandInSettingsEditor({
   const receivingSources = Boolean(
     role?.enabled && ((projectConfigured && role.collaboration.enabled) || role.connections?.length)
   )
-  const canDeleteRole = initialProfileId && view === 'main' && savedRole
+  const canDeleteRole = initialProfileId && view === 'main'
 
   const deviceControl = role && (
     <StandInDeviceSelect
@@ -529,7 +532,7 @@ function StandInSettingsEditor({
                   data-testid="stand-in-role-delete"
                   aria-haspopup="dialog"
                   disabled={saving || loading}
-                  onClick={() => setConfirmDelete(true)}
+                  onClick={() => setDeleteTarget({ id: savedRole.id, name: savedRole.name })}
                   variant="destructive-ghost"
                   size="sm"
                 >
@@ -832,7 +835,12 @@ function StandInSettingsEditor({
                 />
                 <StandInTaskPermissionSettings
                   value={role.taskPermissions}
-                  disabled={saving || Boolean(changingDevice && previousRole)}
+                  channelPolicy={role.channelTaskPolicy}
+                  permissionsDisabled={saving || Boolean(changingDevice && previousRole)}
+                  channelPolicyDisabled={saving}
+                  onChannelPolicyChange={channelTaskPolicy =>
+                    updateRole(role.id, current => ({ ...current, channelTaskPolicy }))
+                  }
                   onChange={taskPermissions => {
                     setPermissionEdit(current =>
                       current?.roleId === role.id
@@ -924,29 +932,32 @@ function StandInSettingsEditor({
             />
           )}
           {shortcutPage?.content}
-          {confirmDelete && saved && savedRole && (
-            <StandInRoleDeleteDialog
-              role={savedRole}
-              saved={saved}
-              saving={saving}
-              error={state.error}
-              save={state.save}
-              onClose={() => setConfirmDelete(false)}
-              onDeleted={() => {
-                setConfirmDelete(false)
-                onDeleted?.()
-                onCancel?.()
-              }}
-            />
-          )}
         </>
       ) : (
         <div className="px-5 pb-5">
           <StandInSettingsError
-            error={state.error}
+            error={
+              state.error ??
+              (!loading && saved && selectedRoleId ? t('standIn.errors.role_removed') : null)
+            }
             retry={{ testId: 'stand-in-reload', onClick: reloadSettings }}
           />
         </div>
+      )}
+      {deleteTarget && saved && (
+        <StandInRoleDeleteDialog
+          role={deleteTarget}
+          saved={saved}
+          saving={saving || loading}
+          error={state.error}
+          save={state.save}
+          onClose={() => setDeleteTarget(undefined)}
+          onDeleted={() => {
+            setDeleteTarget(undefined)
+            onDeleted?.()
+            onCancel?.()
+          }}
+        />
       )}
     </StandInSettingsPanel>
   )

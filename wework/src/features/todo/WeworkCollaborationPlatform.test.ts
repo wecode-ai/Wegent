@@ -65,6 +65,11 @@ const renderedProjectControls = vi.hoisted(
         onProjectChange?: (project: unknown) => void
         renderIssueDetail?: (context: unknown) => unknown
         renderBoardIssueCard?: BoardIssueCardRenderer
+        navigate?: (next: {
+          projectId: string | null
+          issueId: string | null
+          view: string
+        }) => void
       }
     >()
 )
@@ -86,6 +91,7 @@ vi.mock('@wegent/collaboration', async importOriginal => {
       api: SharedWorkspaceApi
       host: {
         location: { projectId: string | null }
+        navigate?(next: { projectId: string | null; issueId: string | null; view: string }): void
         manageResource?(kind: 'agents' | 'environments', resourceId?: string): void
       }
       initialProject?: { id: string }
@@ -102,6 +108,7 @@ vi.mock('@wegent/collaboration', async importOriginal => {
           onProjectChange,
           renderIssueDetail,
           renderBoardIssueCard,
+          navigate: host.navigate,
         })
       }
       const renderCount = useRef(0)
@@ -1435,6 +1442,79 @@ describe('Wework collaboration workspace API', () => {
     }
   )
 
+  it('advances drawer openRequestKey when reopening the same Issue via navigation without cancelling on focus clear', () => {
+    const project = {
+      id: 'reopen-issue-project',
+      name: 'Reopen issue project',
+      project_store: 'backend',
+    }
+    const issue = { id: 'ISSUE-REOPEN', title: 'Reopen during exit', sequence_number: 1 }
+    const baseProps = {
+      api: { projects: {}, issues: {} } as unknown as SharedWorkspaceApi,
+      localProjects: [],
+      locale: 'zh-CN' as const,
+      location: {
+        platformView: 'project' as const,
+        workspaceId: 'workspace',
+        workspaceView: 'projects' as const,
+        projectId: project.id,
+        projectView: 'board' as const,
+        issueId: issue.id,
+      },
+      project: project as never,
+      services: {} as never,
+      setLocation: vi.fn(),
+      userId: 1,
+      workspace: { id: 'workspace', name: 'Workspace' } as never,
+    }
+    const readOpenRequestKey = () =>
+      (
+        renderedProjectControls.get(project.id)?.renderIssueDetail?.({
+          api: { issues: {} },
+          issue,
+          allIssues: [issue],
+          assignments: [],
+          taskBindings: [],
+          onChange: vi.fn(),
+          onClose: vi.fn(),
+          onCreateTask: vi.fn(),
+          onDelete: vi.fn(),
+        }) as { props: { openRequestKey?: string } }
+      ).props.openRequestKey
+
+    const view = render(
+      createElement(WeworkSharedProject, {
+        ...baseProps,
+        focusedItemId: issue.id,
+        focusedCommentRequestKey: 'deep-link-1',
+      })
+    )
+    const initialKey = readOpenRequestKey()
+    expect(initialKey).toBeTruthy()
+
+    // Clearing the deep-link focus props during dismissal must not look like a new open request.
+    view.rerender(
+      createElement(WeworkSharedProject, {
+        ...baseProps,
+        focusedItemId: undefined,
+        focusedCommentRequestKey: undefined,
+      })
+    )
+    expect(readOpenRequestKey()).toBe(initialKey)
+
+    // Re-selecting the same Issue via board navigation must issue a new openRequestKey.
+    act(() => {
+      renderedProjectControls.get(project.id)?.navigate?.({
+        projectId: project.id,
+        issueId: issue.id,
+        view: 'board',
+      })
+    })
+    const reopenedKey = readOpenRequestKey()
+    expect(reopenedKey).toBeTruthy()
+    expect(reopenedKey).not.toBe(initialKey)
+  })
+
   it('reports assignment lookup errors without creating an unbound task and allows retry', async () => {
     const project = { id: 'dispatch-lookup', name: 'Assignments', project_store: 'local' }
     const issue = { id: 'ISSUE-1', title: 'Inspect CPU', sequence_number: 1 }
@@ -1527,7 +1607,7 @@ describe('Wework collaboration workspace API', () => {
     expect(screen.queryByTestId('transient-notice')).not.toBeInTheDocument()
   })
 
-  it('refreshes only the cloud project bound to a changed Runtime task', async () => {
+  it('refreshes cloud boards on persisted issue changes and reconnect', async () => {
     vi.useFakeTimers()
     const lifecycleStore = new RuntimeTaskLifecycleStore('wework-cloud-status-refresh')
     const projectA = {
@@ -1554,11 +1634,25 @@ describe('Wework collaboration workspace API', () => {
       },
       projectA
     )
+    type IssueChange = { projectId: string; itemId: string; version: number; reason: string }
+    const issueChanges = new Set<(event: IssueChange) => void>()
+    const reconnects = new Set<() => void>()
+    const projectChatClient = {
+      async subscribeLoopItemChanges(receive: (event: IssueChange) => void) {
+        issueChanges.add(receive)
+        return () => issueChanges.delete(receive)
+      },
+      onReconnect(receive: () => void) {
+        reconnects.add(receive)
+        return () => reconnects.delete(receive)
+      },
+    }
     const projectProps = (projectId: string) => ({
       api: {
         projects: {},
         issues: {},
       } as unknown as SharedWorkspaceApi,
+      detailServices: { projectChatClient } as never,
       localProjects: [],
       locale: 'zh-CN' as const,
       location: {
@@ -1598,14 +1692,15 @@ describe('Wework collaboration workspace API', () => {
     const { rerender } = render(projects(lifecycleStore.getSnapshot()))
 
     await act(async () => {
+      await Promise.resolve()
       vi.runAllTimers()
     })
     expect(
       screen.getByTestId(`collaboration-app-refresh-probe-${projectA.projectId}`)
-    ).toHaveAttribute('data-refresh-key', '3')
+    ).toHaveAttribute('data-refresh-key', '1')
     expect(
       screen.getByTestId(`collaboration-app-refresh-probe-${projectB.projectId}`)
-    ).toHaveAttribute('data-refresh-key', '0')
+    ).toHaveAttribute('data-refresh-key', '1')
 
     lifecycleStore.syncRuntimeWork(
       runtimeWork([
@@ -1625,10 +1720,35 @@ describe('Wework collaboration workspace API', () => {
 
     expect(
       screen.getByTestId(`collaboration-app-refresh-probe-${projectA.projectId}`)
-    ).toHaveAttribute('data-refresh-key', '6')
+    ).toHaveAttribute('data-refresh-key', '1')
     expect(
       screen.getByTestId(`collaboration-app-refresh-probe-${projectB.projectId}`)
-    ).toHaveAttribute('data-refresh-key', '0')
+    ).toHaveAttribute('data-refresh-key', '1')
+
+    act(() => {
+      issueChanges.forEach(receive =>
+        receive({
+          projectId: projectA.projectId,
+          itemId: 'issue-a',
+          version: 2,
+          reason: 'runtime_execution_status',
+        })
+      )
+    })
+    expect(
+      screen.getByTestId(`collaboration-app-refresh-probe-${projectA.projectId}`)
+    ).toHaveAttribute('data-refresh-key', '2')
+    expect(
+      screen.getByTestId(`collaboration-app-refresh-probe-${projectB.projectId}`)
+    ).toHaveAttribute('data-refresh-key', '1')
+
+    act(() => reconnects.forEach(receive => receive()))
+    expect(
+      screen.getByTestId(`collaboration-app-refresh-probe-${projectA.projectId}`)
+    ).toHaveAttribute('data-refresh-key', '3')
+    expect(
+      screen.getByTestId(`collaboration-app-refresh-probe-${projectB.projectId}`)
+    ).toHaveAttribute('data-refresh-key', '2')
   })
 
   it('does not refresh a local board for unrelated tasks or unchanged execution status', async () => {

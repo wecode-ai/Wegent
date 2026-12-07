@@ -265,11 +265,19 @@ If the current model is unavailable, select **Reload models** in the chat. When 
 
 ## Assistant task permissions
 
-Open **My assistants → select an assistant → Assistant details → Manage assistant → Execution environment**. Under **Default task permissions**, choose **Read-only**, **Workspace**, or **Full access**, then save. Assistants created through **Add assistant** default to Full access with manual confirmation for risky commands. The Full access confirmation preselects **Run risky commands automatically**. You can choose manual confirmation or AI review before saving.
+Open **My assistants → select an assistant → Assistant details → Manage assistant → Execution environment**. Under **Default task permissions**, choose **Read-only**, **Workspace**, or **Full access**, then save. Turn on **Review tool calls manually** on the same page to review Shell commands and MCP calls that need approval yourself. AI reviews them by default, and routine built-in tools run directly within their grants. Issue, connector, and device access remain scoped to their existing grants.
+
+When an email or DingTalk connection requires confirmation before sending, the conversation for that source still asks you to confirm the send. Ordinary assistant conversations use the reviewer selected in the assistant settings.
 
 When an assistant creates a Codex task for work you initiate, the task starts with the assigned assistant’s saved mode. Open the full task conversation to change its mode in the composer. The change takes effect starting with the next turn you submit. Resolve approvals for the current turn in their original cards. Existing delegations without a selection default to read-only. In an assistant’s Issue conversation, new turns you send use its configured default task permissions unless you set permissions for that conversation. Project assignments, automatic mentions, background follow-ups, and work triggered by connections or calendars use their own execution policies.
 
 Assistant definitions for signed-in accounts are saved in the cloud. Switching execution devices keeps the assistant definition, default task permissions, and command review settings. Conversation history stays on the original device, so you may be unable to resume an old conversation on the new device.
+
+<a id="stand-in-issue-cross-device"></a>
+
+### Restrict cross-device execution from Issues
+
+Open **My assistants → select an assistant → Assistant details → Manage assistant → Execution environment**. **Allow cross-device execution from Issues** is on by default. It lets the assistant run tasks from an Issue conversation on other devices the account can use. To keep the assistant's Issue tasks on its current execution device, turn off the switch and save. With the switch off, Issue conversations cannot start or continue tasks on another device. Device authorization and native approvals still apply.
 
 <a id="stand-in-source-session-policy"></a>
 
@@ -282,6 +290,8 @@ Connections groups sources under **Configured** and **Available**. Each source a
 Search by app name or configured scope name at the top, or select the configured count to show existing sources only. Select **All sources** to restore the full catalog. The count is per source, and filtering does not change the stand-in's configuration.
 
 Under **My assistants → Assistant details → Manage assistant → Connections → Collaboration projects**, select **Add a receive scope → Projects and independent issues** to search and select specific projects. You can also receive work from all projects you participate in or exclude specific projects. Select the separate **Independent issues** checkbox to include independent issues. To receive issues that list you as a participant across projects, select **Issues I participate in** under **Add a receive scope**. **Receive all** covers these scopes and future projects you participate in. Local, cloud and independent issues support assignment and comment mention triggers. Independent issues default to assignments only. Each assistant handles events that match multiple scopes only once.
+
+When an Issue triggers an assistant task, the task and its collaboration notification use the Issue title.
 
 Open the details of a selected receive scope, then set **Ordinary comments** to **Off** (the default), **My active Issues**, or **All Issues in scope**. My active Issues receives comments on unfinished Issues already taken up by the assistant and still assigned to you. The assistant can explicitly follow Issues that need ongoing coordination, including after reassignment to someone else. An explicit follow ends automatically when the Issue is completed or cancelled. This setting is independent of assignments, mentions and explicitly registered follow-ups. Save changes to start receiving new events from that point onward. Issue events use the same default 15-second collection interval as DingTalk and conversation connections. Dynamic receive scopes normally refresh every 60 seconds, and saved configuration changes refresh on the next collection cycle.
 

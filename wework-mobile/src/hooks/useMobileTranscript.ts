@@ -2,9 +2,13 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 
 import { chatReducer, type ChatAction } from '@/domain/chatReducer'
 import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
-import { hydrateRuntimeTranscript } from '@/domain/runtimeTranscriptHydration'
+import {
+  excludeSupersededMessages,
+  hydrateRuntimeTranscript,
+  transcriptEventIdentity,
+} from '@/domain/runtimeTranscriptHydration'
 import { requestUserInputResponseKey } from '../../../packages/chat-core/src/runtime-user-input'
-import type { RuntimeStream } from '@/services/runtimeStream'
+import type { RuntimeApi } from '@/services/runtimeApi'
 import { recordMobileDiagnostic } from '@/services/mobileDiagnostics'
 import type { ChatMessage, RuntimeTaskAddress, RuntimeTranscriptResponse } from '@/types/runtime'
 
@@ -16,10 +20,12 @@ interface ConversationSnapshot {
   messages: ChatMessage[]
   beforeCursor: string | null
   title?: string | null
+  threadId?: string | null
   loaded: boolean
   touchedAt: number
   buffered: ChatAction[]
   paginationGeneration: number
+  supersededTurnIds: Set<string>
   settledInputs: Map<string, ChatAction>
   hydrationMessages?: ChatMessage[]
   pending?: Promise<RuntimeTranscriptResponse | null>
@@ -27,7 +33,7 @@ interface ConversationSnapshot {
 }
 
 export function useMobileTranscript(
-  stream: RuntimeStream,
+  reader: Pick<RuntimeApi, 'getTranscript'>,
   currentAddress: RefObject<RuntimeTaskAddress | null>,
   onError: (
     error: string,
@@ -45,7 +51,7 @@ export function useMobileTranscript(
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [loading, setLoading] = useState(false)
   const [historyLoaded, setHistoryLoaded] = useState(false)
-  const [hasMoreMessagesBefore, setHasMoreMessagesBefore] = useState(false)
+  const [beforeCursor, setBeforeCursor] = useState<string | null>(null)
   const [loadingMoreMessagesBefore, setLoadingMoreMessagesBefore] = useState(false)
   const readRevision = useRef(0)
 
@@ -53,9 +59,9 @@ export function useMobileTranscript(
     recordMobileDiagnostic('[MobileTranscript] View', {
       messages: messages.length,
       loading,
-      hasMore: hasMoreMessagesBefore,
+      hasMore: Boolean(beforeCursor),
     })
-  }, [messages.length, loading, hasMoreMessagesBefore])
+  }, [messages.length, loading, beforeCursor])
 
   const entryFor = useCallback((address: RuntimeTaskAddress): ConversationSnapshot => {
     const key = runtimeTaskKey(address)
@@ -68,6 +74,7 @@ export function useMobileTranscript(
         touchedAt: Date.now(),
         buffered: [],
         paginationGeneration: 0,
+        supersededTurnIds: new Set(),
         settledInputs: new Map(),
       }
       entries.current.set(key, entry)
@@ -88,7 +95,7 @@ export function useMobileTranscript(
       messagesRef.current = entry.messages
       setMessages(entry.messages)
       setHistoryLoaded(entry.loaded)
-      setHasMoreMessagesBefore(Boolean(entry.beforeCursor))
+      setBeforeCursor(entry.beforeCursor)
       setLoadingMoreMessagesBefore(Boolean(entry.older))
     },
     [currentAddress]
@@ -131,7 +138,7 @@ export function useMobileTranscript(
     setMessages([])
     setLoading(false)
     setHistoryLoaded(false)
-    setHasMoreMessagesBefore(false)
+    setBeforeCursor(null)
     setLoadingMoreMessagesBefore(false)
   }, [])
 
@@ -167,6 +174,14 @@ export function useMobileTranscript(
   const dispatchToAddress = useCallback(
     (address: RuntimeTaskAddress, action: ChatAction) => {
       const entry = entryFor(address)
+      if (action.type === 'stream') {
+        const { subtaskId, threadId } = transcriptEventIdentity(action)
+        if (subtaskId && entry.supersededTurnIds.has(subtaskId)) return
+        if (threadId && entry.threadId && threadId !== entry.threadId) {
+          if (entry.pending) entry.buffered.push(action)
+          return
+        }
+      }
       const key =
         action.type === 'user-input-response'
           ? requestUserInputResponseKey(action.response)
@@ -200,9 +215,24 @@ export function useMobileTranscript(
   )
 
   const reloadTranscript = useCallback(
-    (address: RuntimeTaskAddress): Promise<RuntimeTranscriptResponse | null> => {
+    function readLatest(
+      address: RuntimeTaskAddress,
+      afterPending = false
+    ): Promise<RuntimeTranscriptResponse | null> {
       const entry = entryFor(address)
-      if (entry.pending) return entry.pending
+      const key = runtimeTaskKey(address)
+      if (entry.pending) {
+        if (!afterPending) return entry.pending
+        // A read started before the socket was ready cannot repair the gap on connection.
+        return entry.pending
+          .catch(() => null)
+          .then(() => {
+            const active = currentAddress.current
+            if (!active || runtimeTaskKey(active) !== key || entries.current.get(key) !== entry)
+              return null
+            return readLatest(active)
+          })
+      }
       const read = ++readRevision.current
       const diagnostic = (phase: string, counts: Record<string, unknown> = {}) =>
         recordMobileDiagnostic(`[MobileTranscript] ${phase}`, () => ({
@@ -224,28 +254,35 @@ export function useMobileTranscript(
       entry.buffered = []
       entry.hydrationMessages = entry.messages
       const receive = observeRead?.(address)
-      const request = stream
+      const request = reader
         .getTranscript(address)
         .then(transcript => {
           diagnostic('Read received', { receivedMessages: transcript.messages.length })
           if (entries.current.get(runtimeTaskKey(address)) !== entry) return null
           receive?.(transcript)
+          const changedThread = Boolean(
+            entry.threadId && transcript.threadId && entry.threadId !== transcript.threadId
+          )
+          if (changedThread) entry.settledInputs.clear()
+          for (const id of transcript.supersededTurnIds ?? []) entry.supersededTurnIds.add(id)
           const hydrated = hydrateRuntimeTranscript(
-            entry.hydrationMessages ?? entry.messages,
+            changedThread ? [] : (entry.hydrationMessages ?? entry.messages),
             transcript,
             entry.buffered,
-            entry.loaded
+            entry.loaded,
+            { superseded: entry.supersededTurnIds, changedThread }
           )
           entry.messages = hydrated.messages
           for (const settled of entry.settledInputs.values())
             entry.messages = chatReducer(entry.messages, settled)
-          if (!entry.loaded || hydrated.resetPagination) {
+          if (!entry.loaded || changedThread || hydrated.resetPagination) {
             entry.beforeCursor = transcript.beforeCursor ?? null
             entry.paginationGeneration += 1
             entry.older = undefined
           }
           entry.loaded = true
           entry.title = transcript.title
+          entry.threadId = transcript.threadId ?? entry.threadId
           entry.touchedAt = Date.now()
           diagnostic('Hydrated', { buffered: entry.buffered.length })
           publish(address, entry)
@@ -273,7 +310,7 @@ export function useMobileTranscript(
       entry.pending = request
       return request
     },
-    [currentAddress, entryFor, observeRead, onError, publish, stream]
+    [currentAddress, entryFor, observeRead, onError, publish, reader]
   )
 
   const loadOlder = useCallback(
@@ -287,22 +324,30 @@ export function useMobileTranscript(
         entries.current.get(runtimeTaskKey(address)) === entry &&
         entry.paginationGeneration === generation
       const receive = observeRead?.(address, 'older')
-      const request = stream
+      const request = reader
         .getTranscript(address, { beforeCursor })
         .then(transcript => {
           if (!isCurrentPage()) return
+          if (entry.threadId && transcript.threadId && entry.threadId !== transcript.threadId)
+            return
           receive?.(transcript)
-          entry.messages = chatReducer(entry.messages, {
-            type: 'prepend',
-            messages: transcript.messages,
-          })
+          for (const id of transcript.supersededTurnIds ?? []) entry.supersededTurnIds.add(id)
+          const superseded = entry.supersededTurnIds
+          const prepend = {
+            type: 'prepend' as const,
+            messages: excludeSupersededMessages(transcript.messages, superseded),
+          }
+          entry.messages = chatReducer(
+            excludeSupersededMessages(entry.messages, superseded),
+            prepend
+          )
           for (const settled of entry.settledInputs.values())
             entry.messages = chatReducer(entry.messages, settled)
           if (entry.hydrationMessages) {
-            entry.hydrationMessages = chatReducer(entry.hydrationMessages, {
-              type: 'prepend',
-              messages: transcript.messages,
-            })
+            entry.hydrationMessages = chatReducer(
+              excludeSupersededMessages(entry.hydrationMessages, superseded),
+              prepend
+            )
           }
           entry.beforeCursor = transcript.beforeCursor ?? null
           entry.touchedAt = Date.now()
@@ -326,7 +371,7 @@ export function useMobileTranscript(
       publish(address, entry)
       return entry.older
     },
-    [currentAddress, entryFor, observeRead, onError, publish, stream]
+    [currentAddress, entryFor, observeRead, onError, publish, reader]
   )
 
   const loadMoreMessagesBefore = useCallback(async () => {
@@ -346,7 +391,7 @@ export function useMobileTranscript(
     messages,
     loading,
     historyLoaded,
-    hasMoreMessagesBefore,
+    beforeCursor,
     loadingMoreMessagesBefore,
     activate,
     reset,

@@ -1,6 +1,7 @@
 import type { HttpClient } from './http'
 import type {
   PersonalStandInSettings,
+  StandInChannelTaskPolicy,
   StandInHandlingPolicy,
   StandInIdentity,
   StandInRole,
@@ -27,6 +28,7 @@ export interface PersonalAssistantDefinitionSettings extends AssistantModelSetti
   selfLearningEnabled?: boolean
   collaborationPolicy?: StandInHandlingPolicy
   calendarPolicy?: StandInHandlingPolicy
+  channelTaskPolicy?: StandInChannelTaskPolicy
   reviewModel?: AssistantModelSettings
   selfLearningModel?: AssistantModelSettings
 }
@@ -174,6 +176,7 @@ export function assistantPortableSettings(
     }),
     ...(collaborationPolicy && { collaborationPolicy: portablePolicy(collaborationPolicy) }),
     ...(calendarPolicy && { calendarPolicy: portablePolicy(calendarPolicy) }),
+    ...(assistant.channelTaskPolicy && { channelTaskPolicy: assistant.channelTaskPolicy }),
     ...portableModelSettings(assistant),
     ...(assistant.reviewModel && { reviewModel: portableModelSettings(assistant.reviewModel) }),
     ...(assistant.selfLearningModel && {

@@ -374,21 +374,19 @@ export function IssueDetailMetadata({ model }: { model: IssueDetailViewModel }) 
       </div>
       {executionElapsedMinutes !== null ? (
         <span className="task-detail-state-metrics">
-          {executionElapsedMinutes !== null ? (
-            <Tooltip
-              label={t(
-                'todo.execution_duration_help',
-                '执行时长：{{duration}}。从本轮执行开始后持续计时。',
-                { duration: executionElapsedLabel }
-              )}
-              side="bottom"
-            >
-              <span className="task-detail-state-metric">
-                <History aria-hidden="true" size={15} />
-                <strong data-testid="cloud-todo-execution-duration">{executionElapsedLabel}</strong>
-              </span>
-            </Tooltip>
-          ) : null}
+          <Tooltip
+            label={t(
+              'todo.execution_duration_help',
+              '执行时长：{{duration}}。从本轮执行开始后持续计时。',
+              { duration: executionElapsedLabel }
+            )}
+            side="bottom"
+          >
+            <span className="task-detail-state-metric">
+              <History aria-hidden="true" size={15} />
+              <strong data-testid="cloud-todo-execution-duration">{executionElapsedLabel}</strong>
+            </span>
+          </Tooltip>
         </span>
       ) : null}
     </section>

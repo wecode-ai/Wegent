@@ -726,7 +726,8 @@ impl RuntimeWorkRpcHandler {
             self.refresh_stand_in_confirmation(&turn.local_task_id, &mut turn.request)?;
         }
         self.apply_project_workspace_roots(&mut turn.request);
-        let (accepted, _) = self.submit_turn(turn, admission, None).await?;
+        let (accepted, _) =
+            super::dispatch::boxed_rpc(|| self.submit_turn(turn, admission, None)).await?;
         if account_pending && accepted {
             self.ensure_quota_waker();
             self.quota_wake.notify_one();
@@ -816,7 +817,8 @@ impl RuntimeWorkRpcHandler {
             }
             let mut turn = turn;
             self.begin_personal_pipeline(&mut turn)?;
-            let Some((reserved, diagnostics)) = self.reserve_local_request(turn, admission).await?
+            let Some((reserved, diagnostics)) =
+                super::dispatch::boxed_rpc(|| self.reserve_local_request(turn, admission)).await?
             else {
                 return Ok((false, TaskStatus::Running));
             };
@@ -965,9 +967,10 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
-        let (turn_to_start, admission_diagnostics) = match self
-            .reserve_authorized_turn(turn, admission, queue_only, None)
-            .await
+        let (turn_to_start, admission_diagnostics) = match super::dispatch::boxed_rpc(|| {
+            self.reserve_authorized_turn(turn, admission, queue_only, None)
+        })
+        .await
         {
             Ok(reservation) => reservation,
             Err(error) => {
@@ -1068,12 +1071,14 @@ impl RuntimeWorkRpcHandler {
             // projects the queued follow-up onto native execution state.
             diagnostics["ownership"] = self.turn_admission_ownership(&local_task_id);
         }
-        self.commit_reserved_turns_with_owner(
-            previous,
-            queued_turns,
-            turn_to_start.as_slice(),
-            scoped_owner,
-        )
+        super::dispatch::boxed_rpc(|| {
+            self.commit_reserved_turns_with_owner(
+                previous,
+                queued_turns,
+                turn_to_start.as_slice(),
+                scoped_owner,
+            )
+        })
         .await?;
         Ok((turn_to_start, admission_diagnostics))
     }
@@ -1141,21 +1146,30 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn record_active_goal_thread(&self, local_task_id: &str, thread_id: &str) {
-        {
-            let mut active_goal_turns = self
-                .active_goal_turns
-                .lock()
-                .expect("active Goal turn map lock should not be poisoned");
-            let Some(turn) = active_goal_turns.get_mut(local_task_id) else {
-                return;
-            };
-            turn.direct_thread_id = None;
-            turn.fork_thread_id = None;
-            turn.fork_thread_path = None;
-            turn.resume_thread_id = Some(thread_id.to_owned());
-            turn.initial_thread_goal = None;
+        if self.bind_active_goal_thread(local_task_id, thread_id) {
+            self.set_goal_execution_status(local_task_id, Some("running"));
+            self.persist_active_goal_thread(local_task_id);
         }
-        self.set_goal_execution_status(local_task_id, Some("running"));
+    }
+
+    pub(super) fn bind_active_goal_thread(&self, local_task_id: &str, thread_id: &str) -> bool {
+        let mut active_goal_turns = self
+            .active_goal_turns
+            .lock()
+            .expect("active Goal turn map lock should not be poisoned");
+        let Some(turn) = active_goal_turns.get_mut(local_task_id) else {
+            return false;
+        };
+        turn.direct_thread_id = None;
+        turn.fork_thread_id = None;
+        turn.fork_thread_path = None;
+        turn.resume_thread_id = Some(thread_id.to_owned());
+        turn.initial_thread_goal = None;
+        turn.request.extra.remove(GOAL_NEEDS_ATTENTION_MARKER);
+        true
+    }
+
+    pub(super) fn persist_active_goal_thread(&self, local_task_id: &str) {
         let handler = self.clone();
         let local_task_id = local_task_id.to_owned();
         tokio::spawn(async move {
@@ -1544,6 +1558,9 @@ impl RuntimeWorkRpcHandler {
             .extra
             .remove("deferred_worktree_ref")
             .and_then(|value| value.as_str().map(ToOwned::to_owned));
+        let explicit_ref = git_ref
+            .as_ref()
+            .is_some_and(|value| !value.trim().is_empty());
         let planned_path = turn
             .request
             .extra
@@ -1601,6 +1618,7 @@ impl RuntimeWorkRpcHandler {
                 ("local_task_id", turn.local_task_id.clone()),
                 ("source_path", previous_root),
                 ("workspace_path", record.path.clone()),
+                ("explicit_start_ref", explicit_ref.to_string()),
                 (
                     "runtime_workspace_roots",
                     json!(turn.request.runtime_workspace_roots).to_string(),
@@ -3577,6 +3595,7 @@ impl RuntimeWorkRpcHandler {
                     }
                     handler.settle_native_request_journal(
                         &turn_local_task_id,
+                        active_turn.as_ref().map(|turn| turn.turn_id.as_str()),
                         goal_execution_needs_attention,
                     );
                 }

@@ -1,3 +1,5 @@
+import i18n from '@/i18n'
+import { formatOperationError } from '@/lib/operation-error'
 import { createAsyncResource, getIdleResourceSnapshot } from '@wegent/chat-core/async-resource'
 import { AvatarMark } from '@wegent/collaboration'
 import { useClock } from '@wegent/collaboration/clock'
@@ -124,10 +126,18 @@ function externalHttpUrl(value: unknown) {
   }
 }
 
-function FieldValue({ field, value }: { field: AITableField; value: unknown }) {
-  const text = textValue(value)
+function FieldValue({
+  field,
+  value,
+  emptyLabel = '—',
+}: {
+  field: AITableField
+  value: unknown
+  emptyLabel?: string
+}) {
   if (isAITableMemberField(field.type)) {
     const names = aitableMemberLabels(value)
+    if (!names.length) return <span className="text-text-secondary">{emptyLabel}</span>
     return (
       <span className="inline-flex flex-wrap items-center gap-1.5">
         {names.map((name, index) => (
@@ -141,6 +151,8 @@ function FieldValue({ field, value }: { field: AITableField; value: unknown }) {
       </span>
     )
   }
+  const text = textValue(value)
+  if (!text) return <span className="text-text-secondary">{emptyLabel}</span>
   if (field.type === 'checkbox')
     return <span>{value === true || value === 'true' ? '是' : '否'}</span>
   const link =
@@ -365,11 +377,7 @@ function PropertyItem({
   const editable = canEdit && editableField(field)
   const isLink = field.type === 'url'
   const valueContent = (
-    memberField ? aitableMemberLabels(value).length > 0 : Boolean(textValue(value))
-  ) ? (
-    <FieldValue field={field} value={value} />
-  ) : (
-    <span className="text-text-secondary">{t('todo.aitable_empty_value')}</span>
+    <FieldValue field={field} value={value} emptyLabel={t('todo.aitable_empty_value')} />
   )
   const editAction = (
     <ControlButton
@@ -484,9 +492,7 @@ export function AITableTaskFields({
   const record = snapshot.data?.record ?? null
   const error =
     snapshot.status === 'error'
-      ? snapshot.error instanceof Error
-        ? snapshot.error.message
-        : '字段加载失败'
+      ? formatOperationError(snapshot.error, i18n.t('operation_errors.load_dingtalk_fields'))
       : null
 
   const layout = useMemo(() => {

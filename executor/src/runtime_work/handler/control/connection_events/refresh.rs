@@ -55,6 +55,7 @@ impl RuntimeWorkRpcHandler {
             record["resource_states"] = observation["resource_states"].clone();
             if record["error_code"] != "observation_history_gap" {
                 record["error_code"] = observation["error_code"].clone();
+                record["retry_pending"] = observation["retry_pending"].clone();
             }
             record["refresh_pending"] = json!(false);
         }

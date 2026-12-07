@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { openStandInActivity } from '../modules/stand-in-profile-navigation.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -55,7 +54,7 @@ import {
 } from '../modules/dots-story-fixtures.mjs'
 
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
-const OWNER_TASK_PERMISSIONS = { permissionMode: 'workspace-write' }
+const OWNER_TASK_PERMISSIONS = { permissionMode: 'workspace-write', commandApproval: 'manual' }
 const INPUT_CARD = `${ACTIVE} [data-testid="request-user-input-card"]`
 const REQUEST = (story, phase) => `DOTS_${story}_REQUEST_${phase}`
 const WORK = (story, phase) => `DOTS_${story}_WORK_${phase}`
@@ -153,6 +152,7 @@ export function createDesktopScenario(options) {
   let story = 'CART'
   let phase = 1
   let originalThread
+  let lastApprovalCommand = null
   const rpc = (control, method, params) =>
     requestExecutor(control, method, params, options.uiTimeoutMs)
   const has = requestContainsToolOutput
@@ -162,10 +162,12 @@ export function createDesktopScenario(options) {
     const encoded = Buffer.from(verifiedSource).toString('base64')
     const cmd = `node -e "eval(Buffer.from('${encoded}','base64').toString('utf8'))"`
     if (WRITES_REQUIRING_APPROVAL.has(id)) {
-      return shellCommandResponse(body, id, `${cmd} ${id}`, undefined, {
+      const response = shellCommandResponse(body, id, `${cmd} ${id}`, undefined, {
         sandbox_permissions: 'require_escalated',
         justification: 'Write the requested revision inside the isolated story workspace.',
       })
+      lastApprovalCommand = id
+      return response
     }
     return shellCommandResponse(body, id, cmd, undefined, { yield_time_ms: 1000 })
   }
@@ -340,6 +342,7 @@ export function createDesktopScenario(options) {
     completions.push({
       story,
       phase,
+      lastApprovalCommand,
       taskId,
       threadId: evidence.threadId,
       lastTurnId: evidence.lastTurnId,
@@ -392,12 +395,22 @@ export function createDesktopScenario(options) {
   }
 
   async function openWork(control) {
-    await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
-    await openStandInActivity(control)
-    const card = `[data-testid="stand-in-work-dialog"] [data-testid="stand-in-activity-task-${tasks.get(story)}"]`
-    await control.command('waitFor', card, { timeoutMs: options.modelResponseTimeoutMs })
-    await control.command('click', card)
-    await control.command('clickWhenEnabled', '[data-testid="stand-in-preview-open"]')
+    const taskId = tasks.get(story)
+    const address = await storyUntil(
+      async () =>
+        (
+          await rpc(control, 'runtime.stand_in.role_task.branches', {
+            userId: STORY_USER,
+            taskId: STORY_PRIMARY,
+          })
+        ).items.find(branch => branch.taskId === taskId)?.taskAddress,
+      address => address?.taskId === taskId && Boolean(address.deviceId),
+      options.uiTimeoutMs,
+      'The original assistant conversation must expose the delegated task'
+    )
+    await control.command('openWeworkScheme', 'body', {
+      value: `wework://tasks/${encodeURIComponent(address.deviceId)}/${encodeURIComponent(taskId)}`,
+    })
   }
 
   async function approveWrite(control, commandId) {
@@ -672,7 +685,7 @@ export function createDesktopScenario(options) {
               prompt: '',
               preferences: '',
               model,
-              taskPermissions: OWNER_TASK_PERMISSIONS,
+              taskPermissions: { permissionMode: 'workspace-write' },
               workspace: {
                 projectKey: 'dots-closed-loops',
                 workspacePath: root,

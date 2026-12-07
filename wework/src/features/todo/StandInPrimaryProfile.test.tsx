@@ -15,6 +15,7 @@ import { AppPreferencesContext } from '@/features/app-preferences/appPreferences
 import { AuthContext, type AuthContextValue } from '@/features/auth/useAuth'
 import { WorkbenchContext } from '@/features/workbench/useWorkbench'
 import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
+import { PersonalAssistantDefinitionSaveError } from './personalAssistantDeviceSettings'
 import { personalStandInFixture } from './personalStandInSettings.testFixtures'
 import { standInOverviewFixture } from './StandInOverviewPage.testFixtures'
 import { StandInCreateTeam } from './StandInCreateTeam'
@@ -290,6 +291,40 @@ test('closing role settings confirms unsaved role changes after discarding an un
   expect(onCancel).toHaveBeenCalledOnce()
 })
 
+test('retrying deletion after a partial save keeps the original assistant as the target', async () => {
+  const review = { ...newStandInRole('device', 'review'), name: 'review' }
+  const target = { ...newStandInRole('device', 'target'), name: '123' }
+  const { props, personalSave } = standInOverviewFixture([review, target])
+  personalSave.mockImplementationOnce(async (_user, settings) => {
+    throw new PersonalAssistantDefinitionSaveError(
+      { ...settings, version: settings.version + 1 },
+      new Error('Cloud is offline')
+    )
+  })
+  const onDeleted = vi.fn()
+  render(
+    <StandInSettingsPage
+      {...props}
+      initialProfileId={target.id}
+      initialDeviceId={target.executionDeviceId}
+      onDeleted={onDeleted}
+    />
+  )
+
+  fireEvent.click(await screen.findByTestId('stand-in-role-delete'))
+  fireEvent.click(screen.getByTestId('stand-in-role-delete-confirm'))
+  await waitFor(() => expect(screen.getByRole('alertdialog')).toHaveTextContent('未确认保存'))
+  expect(screen.getByRole('alertdialog')).toHaveTextContent('123')
+  expect(screen.queryByTestId('stand-in-role-name')).not.toBeInTheDocument()
+
+  fireEvent.click(screen.getByTestId('stand-in-role-delete-confirm'))
+  await waitFor(() => expect(onDeleted).toHaveBeenCalledOnce())
+  expect(await props.services.standInApi!.personalGet(7, 'device')).toMatchObject({
+    version: 1,
+    roles: [review],
+  })
+})
+
 test('discarding a referenced Team prompt restores the retained role editor', async () => {
   const role = { ...newStandInRole('device', 'default'), teamRef: 'LA-original' }
   const { props } = standInOverviewFixture([role])
@@ -447,7 +482,7 @@ test('choosing a learning model preserves the legacy instructions and review mod
   expect(primary?.preferences).toBe('Private context')
 })
 
-test('defaults confirmed assistant full access to automatic command execution', async () => {
+test('keeps the default tool reviewer when granting full access', async () => {
   const user = userEvent.setup()
   const { save } = openPrimaryProfile()
   await user.click(screen.getByTestId('stand-in-primary-execution-toggle'))
@@ -456,10 +491,10 @@ test('defaults confirmed assistant full access to automatic command execution', 
 
   await user.click(trigger)
   await user.click(screen.getByTestId('permission-mode-full-access'))
-  expect(screen.getByTestId('command-approval-confirm-option-automatic')).toBeChecked()
   await user.click(screen.getByTestId('full-access-confirm-submit'))
+  expect(screen.getByTestId('stand-in-manual-tool-review')).not.toBeChecked()
   expect(save()).toMatchObject({
-    taskPermissions: { permissionMode: 'full-access', commandApproval: 'automatic' },
+    taskPermissions: { permissionMode: 'full-access' },
   })
 })
 

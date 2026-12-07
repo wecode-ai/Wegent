@@ -13,6 +13,8 @@ export interface RuntimeMessageSequenceSnapshot {
   revision: number
   steps: RuntimeMessageSequenceStep[]
   started: boolean
+  headAttempt?: string | null
+  headDelivered?: boolean
   stopReason: string | null
 }
 

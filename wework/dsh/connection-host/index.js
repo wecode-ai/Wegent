@@ -439,8 +439,15 @@ export async function apply(ctx) {
                   body.input.catalog
                 )
           }
+          if (
+            (body.method === 'validate' || body.method === 'initializeObservation') &&
+            registry.entries.get(body.providerId)?.provider.uses.length
+          ) {
+            // Validation can read the local inventory before the first provider heartbeat.
+            await publishHost(false, signal)
+          }
           if (body.method === 'initializeObservation')
-            return initializeObservation(registry, body.providerId, body.input)
+            return initializeObservation(registry, body.providerId, body.input, { signal })
           if (body.method === 'collectCloudObservation') {
             if (
               !Number.isSafeInteger(body.input?.expectedOwnerId) ||

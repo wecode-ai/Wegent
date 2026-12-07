@@ -190,10 +190,12 @@ impl RuntimeWorkRpcHandler {
     }
 
     fn command_resolution_has_goal(&self, task: &str) -> bool {
-        self.active_goal_turns
+        let has_active_goal = self
+            .active_goal_turns
             .lock()
             .expect("active goal map poisoned")
-            .contains_key(task)
+            .contains_key(task);
+        has_active_goal
             || self
                 .local_task_link(task)
                 .is_some_and(|link| link.goal_status.as_deref() == Some("active"))

@@ -22,7 +22,10 @@ import {
   subscribeSequenceAdmission,
 } from '@/features/workbench/runtimeMessageSequenceAdmission'
 import type { Attachment, ModelSelectionConfig, RuntimeTaskAddress } from '@/types/api'
-import { ConversationQueuePanel } from '../ConversationQueuePanel'
+import type { LocalConversationQueueProps } from '../ConversationQueuePanel'
+import type { ComposerMessageSequenceQueueState } from './ComposerMessageSequenceQueue'
+import { serializeMarkdownFragment } from './composerMarkdownSerializer'
+import { createComposerDocument } from './composerProseMirrorModel'
 import {
   ComposerMessageSequenceEditor,
   type ComposerMessageStep,
@@ -31,6 +34,7 @@ import {
 export interface ComposerMessageSequenceTarget {
   scope: string
   draftOwner: ScopedDraftStore
+  queue?: ComposerMessageSequenceQueueState
   prepare?: (
     batch: RuntimeMessageSequenceBatch,
     drafts: ComposerMessageStep[],
@@ -49,7 +53,7 @@ interface SequenceDraft {
   id: string
   open: boolean
   steps: ComposerMessageStep[]
-  source?: { id: string; content: string; attachmentIds: number[]; revision: number }
+  source?: { stepIds: Set<string>; content: string; revision: number }
 }
 
 type DraftListener = () => void
@@ -105,6 +109,22 @@ function newMessage(content = '', mode: QuickPhraseMode = 'normal'): ComposerMes
   return { id: crypto.randomUUID(), mode, content }
 }
 
+function readListMessages(content: string): string[] {
+  const document = createComposerDocument(content)
+  const list = document.firstChild
+  const singleBlock =
+    document.childCount === 1 || (document.childCount === 2 && document.lastChild?.attrs.trailing)
+  if (!singleBlock || !list || !['ordered_list', 'bullet_list'].includes(list.type.name)) {
+    return []
+  }
+  const messages: string[] = []
+  list.forEach(item => {
+    const message = serializeMarkdownFragment(item.content).trim()
+    if (message) messages.push(message)
+  })
+  return messages
+}
+
 export function useComposerMessageSequence({
   target,
   disabled,
@@ -158,17 +178,20 @@ export function useComposerMessageSequence({
       return
     }
     const content = readDraft()
-    const first = { ...newMessage(content, mode), attachments }
+    const [firstContent = content, ...rest] = readListMessages(content)
+    const steps = [
+      { ...newMessage(firstContent, mode), attachments },
+      ...rest.map(message => newMessage(message)),
+    ]
     const source =
       content.trim() || attachments.length
         ? {
-            id: first.id,
+            stepIds: new Set(steps.map(step => step.id)),
             content,
-            attachmentIds: attachments.map(attachment => attachment.id),
             revision: draftOwner.read(scope).revision,
           }
         : undefined
-    setDraft({ scope, id: crypto.randomUUID(), open: true, steps: [first], source })
+    setDraft({ scope, id: crypto.randomUUID(), open: true, steps, source })
   }
 
   function onSelectGroup(group: QuickPhraseGroup) {
@@ -219,13 +242,12 @@ export function useComposerMessageSequence({
     )
     if (!start) return
     const source = next.source
-    const sourceStep = source && next.steps.find(step => step.id === source.id)
-    if (source && sourceStep) {
-      const admittedIds = new Set(sourceStep.attachments?.map(attachment => attachment.id))
+    const sourceSteps = source && next.steps.filter(step => source.stepIds.has(step.id))
+    if (source && sourceSteps?.length) {
       clearDraft(
         scope,
         source.content,
-        source.attachmentIds.filter(id => admittedIds.has(id)),
+        sourceSteps.flatMap(step => step.attachments?.map(attachment => attachment.id) ?? []),
         source.revision
       )
     }
@@ -360,32 +382,37 @@ export function useComposerMessageSequence({
       />
     </section>
   ) : null
-  const pending = busy ? (
-    <div data-testid="composer-message-sequence-pending">
-      <ConversationQueuePanel
-        queuedMessages={readSequenceAdmissionMessages(draftOwner, scope)}
-        guidanceMessages={[]}
-        preserveQueueOrder
-        queuePaused={Boolean(admission?.error)}
-        onResumeQueue={admission?.retry}
-        resumeQueueLabel={t('workbench.message_sequence_retry')}
-        onCancelQueuedMessage={id => cancelSequenceAdmissionMessage(draftOwner, scope, id)}
-        canCancelQueuedMessage={id => admission?.followers.has(id) ?? false}
-      />
-      {admission?.error && !admission.followers.size && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-testid="cancel-failed-message-sequence"
-          onClick={() => cancelFailedSequenceAdmission(draftOwner, scope)}
-        >
-          {t('workbench.message_sequence_cancel_group')}
-        </Button>
-      )}
-    </div>
-  ) : null
-  return { action, panel, pending, draftOpen: Boolean(visible?.open), onSelectGroup }
+  const pending: LocalConversationQueueProps | undefined = admission
+    ? {
+        queuedMessages: readSequenceAdmissionMessages(draftOwner, scope),
+        guidanceMessages: [],
+        queuePaused: Boolean(admission.error),
+        onResumeQueue: admission.retry,
+        resumeQueueLabel: t('workbench.message_sequence_retry'),
+        onCancelQueuedMessage: id => cancelSequenceAdmissionMessage(draftOwner, scope, id),
+        canCancelQueuedMessage: id => admission.followers.has(id),
+      }
+    : undefined
+  const cancelFailedAdmission =
+    admission?.error && !admission.followers.size ? (
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        data-testid="cancel-failed-message-sequence"
+        onClick={() => cancelFailedSequenceAdmission(draftOwner, scope)}
+      >
+        {t('workbench.message_sequence_cancel_group')}
+      </Button>
+    ) : null
+  return {
+    action,
+    panel,
+    pending,
+    cancelFailedAdmission,
+    draftOpen: Boolean(visible?.open),
+    onSelectGroup,
+  }
 }
 
 function hasMessage(step: ComposerMessageStep) {

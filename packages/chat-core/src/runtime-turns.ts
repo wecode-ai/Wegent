@@ -55,25 +55,81 @@ export function hydrateRuntimeConversationTurns(
   const superseded = new Set(supersededTurnIds);
   local = local.filter((turn) => !turn.id || !superseded.has(turn.id));
   const localIds = new Set(local.map((turn) => turn.id));
-  const localUserIds = new Set(
-    local.flatMap(runtimeConversationTurnClientUserMessageIds),
-  );
+  const localUserIds = new Set<string>();
+  const boundUserIds = new Set<string>();
+  for (const turn of local) {
+    for (const id of runtimeConversationTurnClientUserMessageIds(turn)) {
+      localUserIds.add(id);
+      if (turn.id !== null) boundUserIds.add(id);
+    }
+  }
   // A viewer can attach after turn/start. Native history supplies that turn's prerequisites.
-  let observed = mergeRuntimeConversationTurns(
-    local,
-    snapshot.filter(
-      (turn) =>
-        !localIds.has(turn.id) &&
-        !runtimeConversationTurnClientUserMessageIds(turn).some((id) =>
-          localUserIds.has(id),
-        ),
-    ),
-  );
+  const recoveredStreamingTurnIds = new Set<string>();
+  const newSnapshotTurns = snapshot.filter((turn) => {
+    if (localIds.has(turn.id)) return false;
+    const userIds = runtimeConversationTurnClientUserMessageIds(turn);
+    if (
+      actionsAlreadyApplied &&
+      actions.length > 0 &&
+      turn.id &&
+      !superseded.has(turn.id) &&
+      isUnsettledTurnStatus(turn.status) &&
+      !userIds.some((id) => boundUserIds.has(id))
+    ) {
+      recoveredStreamingTurnIds.add(turn.id);
+      // A matching optimistic user has no native turn ID yet. Join it
+      // before applying events addressed to the newly recovered turn.
+      return true;
+    }
+    return !userIds.some((id) => localUserIds.has(id));
+  });
+  let observed = mergeRuntimeConversationTurns(local, newSnapshotTurns);
+  const recoveredById = new Map<
+    string,
+    { turn: RuntimeConversationTurn; snapshotOutputIds: Set<string> }
+  >();
+  if (recoveredStreamingTurnIds.size > 0) {
+    for (const turn of observed) {
+      if (turn.id && recoveredStreamingTurnIds.has(turn.id)) {
+        const snapshotOutputIds = new Set<string>();
+        for (const item of turn.items) {
+          if (
+            item.type === "block" &&
+            item.block.type === "tool" &&
+            item.block.toolOutput != null &&
+            item.block.toolOutput !== ""
+          ) {
+            snapshotOutputIds.add(item.id);
+          }
+        }
+        recoveredById.set(turn.id, { turn, snapshotOutputIds });
+      }
+    }
+  }
   const updatedTextIds = new Set<string>();
   const recoveringTurnIds = new Set<string>();
   for (const action of actions) {
-    if (!actionsAlreadyApplied)
+    // A block delivered before a missing start is restored could not attach
+    // to the local turn. Reapply it only to an active turn supplied by history.
+    if (!actionsAlreadyApplied) {
       observed = reduceRuntimeConversationTurns(observed, action);
+    } else if (
+      (action.type === "block_created" || action.type === "block_updated") &&
+      action.subtaskId
+    ) {
+      const recovered = recoveredById.get(action.subtaskId);
+      if (recovered) {
+        // An unpositioned delta cannot be appended to output from a snapshot
+        // that may already include it. Cumulative output updates still apply.
+        const replay =
+          action.type === "block_updated" &&
+          action.updates.toolOutputDelta !== undefined &&
+          recovered.snapshotOutputIds.has(action.blockId)
+            ? { ...action, updates: { ...action.updates, toolOutputDelta: undefined } }
+            : action;
+        [recovered.turn] = reduceRuntimeConversationTurns([recovered.turn], replay);
+      }
+    }
     if (
       (action.type === "assistant_chunk" || action.type === "assistant_done") &&
       action.itemId
@@ -87,6 +143,9 @@ export function hydrateRuntimeConversationTurns(
     ) {
       recoveringTurnIds.add(action.subtaskId);
     }
+  }
+  if (recoveredById.size > 0) {
+    observed = observed.map((turn) => (turn.id && recoveredById.get(turn.id)?.turn) || turn);
   }
   const observedByTurn = new Map(observed.map((turn) => [turn.id, turn]));
   const classifiedSnapshot = preserveLiveClassifications(
@@ -402,20 +461,26 @@ export function reduceRuntimeConversationTurns(
       return bindAssistantTurn(turns, action);
     case "assistant_chunk":
       return updateTurn(turns, action.subtaskId, (turn) => {
-        let items = hasAssistantChunkProgress(action)
+        const settledItems = hasAssistantChunkProgress(action)
           ? settleRuntimeReconnectingBlocks(turn.items)
           : turn.items;
-        items = upsertReasoningChunk(
-          items,
+        let items = upsertReasoningChunk(
+          settledItems,
           action.subtaskId,
           action.reasoningChunk,
         );
         items = upsertBlocks(items, action.blocks);
-        const previousTail = items.at(-1);
+        const previousTail = turn.items.at(-1);
         const replacesTailText =
           items === turn.items &&
           previousTail?.type === "assistant_text" &&
           previousTail.id === action.itemId;
+        const replacesTailReasoning =
+          settledItems === turn.items &&
+          !action.content &&
+          !action.blocks?.length &&
+          previousTail?.type === "block" &&
+          previousTail.block.type === "thinking";
         if (action.content) {
           if (action.itemId) {
             items = upsertAssistantText(
@@ -447,12 +512,13 @@ export function reduceRuntimeConversationTurns(
           ),
         };
         if (
-          replacesTailText &&
+          (replacesTailText || replacesTailReasoning) &&
           next.items.at(-1) !== previousTail &&
           next.items.length === turn.items.length &&
           next.status === turn.status &&
           next.contentTruncated === turn.contentTruncated &&
-          next.streamingThinkingContent === turn.streamingThinkingContent
+          (replacesTailReasoning ||
+            next.streamingThinkingContent === turn.streamingThinkingContent)
         ) {
           retainProjectionForTailItem(turn, next);
         }

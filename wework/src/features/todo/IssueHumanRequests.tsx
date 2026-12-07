@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { DesktopConversationTranslation } from '@/components/chat/DesktopConversationTranslation'
 import { replyToInteractionProject } from '@/features/notifications/interactionProjectReply'
 import { issueHumanInteraction } from '@/features/notifications/issueHumanInteractions'
@@ -78,9 +79,7 @@ export function IssueHumanRequests({
   const busy = busyState?.owner === resource ? busyState.value : undefined
   const error =
     snapshot.status === 'error'
-      ? snapshot.error instanceof Error
-        ? snapshot.error.message
-        : String(snapshot.error)
+      ? formatOperationError(snapshot.error, t('operation_errors.load_requests'))
       : failure?.owner === resource && failure.receipt === snapshot.data
         ? failure.message
         : undefined

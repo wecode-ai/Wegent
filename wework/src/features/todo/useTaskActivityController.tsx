@@ -556,17 +556,22 @@ export function useTaskActivityController({
         ? indexIssueDiscussion(
             activityEntries,
             new Set([chatCurrentUserId, currentUserId].filter(id => id != null).map(String)),
-            openedReadSequence
+            openedReadSequence,
+            discussionAuthor
           )
         : null,
-    [activityEntries, chatCurrentUserId, currentUserId, openedReadSequence, separateHistory]
+    [
+      activityEntries,
+      chatCurrentUserId,
+      currentUserId,
+      openedReadSequence,
+      separateHistory,
+      discussionAuthor,
+    ]
   )
   const discussionGroups = discussionIndex?.groups
-  const filteredDiscussion = discussionAuthor
-    ? discussionIndex?.byAuthor.get(discussionAuthor)
-    : discussionGroups
   const discussionEntries = separateHistory
-    ? (filteredDiscussion?.[discussionFilter] ?? EMPTY_ACTIVITY_ENTRIES)
+    ? (discussionIndex?.filtered[discussionFilter] ?? EMPTY_ACTIVITY_ENTRIES)
     : activityEntries
   const discussion = {
     entries: discussionEntries,

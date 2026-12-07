@@ -141,6 +141,10 @@ export const composerMarkdownMarks: Record<string, MarkSpec> = {
         style: "text-decoration",
         getAttrs: (value) => (value.includes("line-through") ? null : false),
       },
+      {
+        style: "text-decoration-line",
+        getAttrs: (value) => (value.includes("line-through") ? null : false),
+      },
     ],
   },
   link: {

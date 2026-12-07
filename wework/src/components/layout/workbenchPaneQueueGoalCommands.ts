@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { syncRuntimeGoal } from '@/features/workbench/runtimeTaskLifecycle/goalSynchronization'
 
 import i18n from '@/i18n'
@@ -40,7 +41,9 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
     if (queuedMessage?.runtimeQueued && currentRuntimeTask) {
       setQueuedMessages(messages =>
         messages.map(message =>
-          message.id === id ? { ...message, status: 'sending', notice: '正在取消排队' } : message
+          message.id === id
+            ? { ...message, status: 'sending', notice: i18n.t('workbench.queue_cancelling') }
+            : message
         )
       )
       try {
@@ -53,7 +56,7 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
                   ...message,
                   status: 'failed',
                   notice: undefined,
-                  error: error instanceof Error ? error.message : '取消排队失败',
+                  error: formatOperationError(error, i18n.t('workbench.queue_cancel_failed')),
                 }
               : message
           )
@@ -73,7 +76,9 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
     if (!queuedMessage?.runtimeQueued || !currentRuntimeTask) return
     setQueuedMessages(messages =>
       messages.map(message =>
-        message.id === id ? { ...message, status: 'sending', notice: '正在插队' } : message
+        message.id === id
+          ? { ...message, status: 'sending', notice: i18n.t('workbench.queue_promoting') }
+          : message
       )
     )
     try {
@@ -86,7 +91,7 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
                 ...message,
                 status: 'failed',
                 notice: undefined,
-                error: error instanceof Error ? error.message : '插队失败',
+                error: formatOperationError(error, i18n.t('workbench.queue_promote_failed')),
               }
             : message
         )

@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { CollaborationTranslate } from '../i18n'
-import { requestFailureMessage } from '../controls/requestFailure'
 
 // These messages are the existing workspace/project authorization API contract.
 const authorizationErrors: Record<string, string> = {
@@ -29,8 +28,5 @@ export function environmentAuthorizationError(
   const key = authorizationErrors[message]
   return key
     ? translate(key)
-    : requestFailureMessage(
-        error,
-        translate('todo.settings_connection_failed', '无法连接服务，请检查连接后重试。')
-      )
+    : translate('todo.settings_connection_failed', '无法连接服务，请检查连接后重试。')
 }

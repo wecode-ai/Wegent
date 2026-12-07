@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import type { useDesktopPaneWorkspaceTargets } from './useDesktopPaneWorkspaceTargets'
 import type { DesktopWorkbenchMainProps } from './desktopWorkbenchMainHelpers'
 import type { LocalHarnessDescriptor } from '@/lib/local-terminal'
@@ -337,11 +338,7 @@ export function useDesktopPaneHarnessActions({
           await services?.localHarnessModelApi?.unregisterProxy(proxyToken)
         }
         if (!scope.isCurrent() || centralHarnessRequestIdRef.current !== requestId) return null
-        onError(
-          error instanceof Error
-            ? error.message
-            : t('workbench.harness_start_failed', '启动编码工具失败')
-        )
+        onError(formatOperationError(error, t('workbench.harness_start_failed')))
         return null
       } finally {
         if (scope.isCurrent() && centralHarnessRequestIdRef.current === requestId)
@@ -489,11 +486,7 @@ export function useDesktopPaneHarnessActions({
       })
     } catch (error) {
       if (!scope.isCurrent()) return
-      setCentralHarnessError(
-        error instanceof Error
-          ? error.message
-          : t('workbench.harness_start_failed', '启动编码工具失败')
-      )
+      setCentralHarnessError(formatOperationError(error, t('workbench.harness_start_failed')))
     }
   }
   const startAdditionalHarnessSession = useCallback(
@@ -549,10 +542,7 @@ export function useDesktopPaneHarnessActions({
         }
       } catch (error) {
         if (!scope.isCurrent()) return
-        const message =
-          error instanceof Error
-            ? error.message
-            : t('workbench.harness_start_failed', '启动编码工具失败')
+        const message = formatOperationError(error, t('workbench.harness_start_failed'))
         if (target === 'right') {
           setAdditionalHarnessError(message)
         } else {

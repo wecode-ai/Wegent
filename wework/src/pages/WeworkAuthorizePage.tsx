@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { useAuth } from '@/features/auth/useAuth'
 import { useTranslation } from '@/hooks/useTranslation'
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
@@ -31,10 +32,7 @@ export function WeworkAuthorizePage() {
     : snapshot.status === 'error'
       ? {
           status: 'error',
-          message:
-            snapshot.error instanceof Error
-              ? snapshot.error.message
-              : t('workbench.wework_authorize_failed', '授权失败，请重试'),
+          message: formatOperationError(snapshot.error, t('workbench.wework_authorize_failed')),
         }
       : snapshot.status === 'ready' && snapshot.data === 'approved'
         ? {

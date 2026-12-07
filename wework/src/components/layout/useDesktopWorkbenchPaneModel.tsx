@@ -1,4 +1,5 @@
 import { useDesktopPaneConnectionEvents } from './useDesktopPaneConnectionEvents'
+import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { useDesktopPaneProjectGuide } from './useDesktopPaneProjectGuide'
 import { useDesktopPanePanelActions } from './useDesktopPanePanelActions'
 import { useDesktopPaneLayout } from './useDesktopPaneLayout'
@@ -68,6 +69,10 @@ import {
 } from './desktopWorkbenchMainHelpers'
 export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const paneContext = useDesktopPaneContext(props)
+  recordComponentRenderDiagnostic(
+    'desktop-workbench-pane-model',
+    paneContext.paneVisible && props.workbenchVisible
+  )
 
   const [harnessSessionPickerTarget, setHarnessSessionPickerTarget] = useState<
     'main' | 'right' | null
@@ -825,14 +830,18 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     [compactContextAction]
   )
   const setCurrentGoal = useCallback(() => void setCurrentGoalAction(), [setCurrentGoalAction])
-  const { eventCancellationUnsupported, cancelCurrentEventSubscription, eventSubscriptionScope } =
-    useDesktopPaneConnectionEvents({
-      activeDevice,
-      activeDeviceUnavailable,
-      deviceApi: paneContext.deviceApi,
-      currentRuntimeTask: paneContext.currentRuntimeTask,
-      t: paneContext.t,
-    })
+  const {
+    eventCancellationUnsupported,
+    refreshCurrentEventSubscription,
+    cancelCurrentEventSubscription,
+    eventSubscriptionScope,
+  } = useDesktopPaneConnectionEvents({
+    activeDevice,
+    activeDeviceUnavailable,
+    deviceApi: paneContext.deviceApi,
+    currentRuntimeTask: paneContext.currentRuntimeTask,
+    t: paneContext.t,
+  })
   const pauseCurrentGoal = useCallback(
     () => void pauseCurrentGoalAction(),
     [pauseCurrentGoalAction]
@@ -861,6 +870,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     observeInteractionView: panelSession.observeInteractionView,
     activeDeviceUnavailable,
     eventCancellationUnsupported,
+    refreshCurrentEventSubscription,
     cancelCurrentEventSubscription,
     eventSubscriptionScope,
     ...paneLayout,
