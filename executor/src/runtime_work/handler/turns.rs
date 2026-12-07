@@ -1146,21 +1146,30 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn record_active_goal_thread(&self, local_task_id: &str, thread_id: &str) {
-        {
-            let mut active_goal_turns = self
-                .active_goal_turns
-                .lock()
-                .expect("active Goal turn map lock should not be poisoned");
-            let Some(turn) = active_goal_turns.get_mut(local_task_id) else {
-                return;
-            };
-            turn.direct_thread_id = None;
-            turn.fork_thread_id = None;
-            turn.fork_thread_path = None;
-            turn.resume_thread_id = Some(thread_id.to_owned());
-            turn.initial_thread_goal = None;
+        if self.bind_active_goal_thread(local_task_id, thread_id) {
+            self.set_goal_execution_status(local_task_id, Some("running"));
+            self.persist_active_goal_thread(local_task_id);
         }
-        self.set_goal_execution_status(local_task_id, Some("running"));
+    }
+
+    pub(super) fn bind_active_goal_thread(&self, local_task_id: &str, thread_id: &str) -> bool {
+        let mut active_goal_turns = self
+            .active_goal_turns
+            .lock()
+            .expect("active Goal turn map lock should not be poisoned");
+        let Some(turn) = active_goal_turns.get_mut(local_task_id) else {
+            return false;
+        };
+        turn.direct_thread_id = None;
+        turn.fork_thread_id = None;
+        turn.fork_thread_path = None;
+        turn.resume_thread_id = Some(thread_id.to_owned());
+        turn.initial_thread_goal = None;
+        turn.request.extra.remove(GOAL_NEEDS_ATTENTION_MARKER);
+        true
+    }
+
+    pub(super) fn persist_active_goal_thread(&self, local_task_id: &str) {
         let handler = self.clone();
         let local_task_id = local_task_id.to_owned();
         tokio::spawn(async move {
@@ -1549,6 +1558,9 @@ impl RuntimeWorkRpcHandler {
             .extra
             .remove("deferred_worktree_ref")
             .and_then(|value| value.as_str().map(ToOwned::to_owned));
+        let explicit_ref = git_ref
+            .as_ref()
+            .is_some_and(|value| !value.trim().is_empty());
         let planned_path = turn
             .request
             .extra
@@ -1606,6 +1618,7 @@ impl RuntimeWorkRpcHandler {
                 ("local_task_id", turn.local_task_id.clone()),
                 ("source_path", previous_root),
                 ("workspace_path", record.path.clone()),
+                ("explicit_start_ref", explicit_ref.to_string()),
                 (
                     "runtime_workspace_roots",
                     json!(turn.request.runtime_workspace_roots).to_string(),
@@ -3582,6 +3595,7 @@ impl RuntimeWorkRpcHandler {
                     }
                     handler.settle_native_request_journal(
                         &turn_local_task_id,
+                        active_turn.as_ref().map(|turn| turn.turn_id.as_str()),
                         goal_execution_needs_attention,
                     );
                 }

@@ -695,9 +695,14 @@ export function createDesktopScenario({
   let delegatedActivityEvidence
   const result = `${marker}_RESULT`
   const privateEvidence = `${marker}_PRIVATE`
+  const windowsSandboxConfig =
+    process.platform === 'win32' ? '[windows]\nsandbox = "unelevated"\n' : ''
 
   return {
     requiresCloudEnvironment: true,
+    // Both the desktop and its native peer run filesystem permission probes.
+    codexConfigToml: windowsSandboxConfig,
+    cloudCodexConfigToml: windowsSandboxConfig,
     backendEnv: { WEGENT_BACKEND_PUBLIC_URL: 'http://backend-public-unreachable.invalid:8000' },
     reviewApproval: body => assignmentReview.reviewApproval(body),
 

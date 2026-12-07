@@ -1,3 +1,7 @@
+import {
+  runtimeProjectUiId,
+  standaloneRuntimeProjectKey,
+} from '../../../../packages/chat-core/src/runtime-project.ts'
 import { clickDrawerWithNativeMouse } from './project-create-test-utils.mjs'
 import { createDesktopScenario as createSubagentInterruption } from '../scenarios/streaming-subagent-interruption.scenario.mjs'
 import { waitForRestoredTranscript } from './transcript-restoration.mjs'
@@ -227,13 +231,13 @@ export async function createCloudProjectFixture(
   const selectedWorkspace = project =>
     project?.config?.execution?.deviceId === CLOUD_DEVICE_ID &&
     project.config?.workspace?.localPath?.replace(/\/+$/, '') === workspacePath.replace(/\/+$/, '')
-  const { workbench } = await waitForWorkbenchDebugState(
-    control,
-    state => selectedWorkspace(state.workbench?.currentProject),
-    `The cloud checkpoint did not create the selected project for ${CLOUD_DEVICE_ID}:${workspacePath}`,
-    WORKBENCH_READY_TIMEOUT_MS
+  // The registered workspace can reach the sidebar before pane selection settles.
+  const projectUiId = String(
+    runtimeProjectUiId({
+      stateDeviceId: CLOUD_DEVICE_ID,
+      key: standaloneRuntimeProjectKey(workspacePath),
+    })
   )
-  const projectUiId = String(workbench.currentProject.id)
   const projectRowSelector = `[data-testid="project-row-${projectUiId}"]`
   const projectTitle = await control.command(
     'waitFor',

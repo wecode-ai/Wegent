@@ -124,6 +124,7 @@ pub(super) fn request_is_read_only(method: &str) -> bool {
             | "thread/goal/get"
             | "config/read"
             | "model/list"
+            | "plugin/installed"
     )
 }
 
@@ -333,12 +334,12 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn auth_admission_preserves_a_read_response_before_switching() {
+    async fn auth_admission_preserves_a_plugin_inventory_response_before_switching() {
         let _environment = LaunchEnvironment::new();
         let _activation = crate::services::capability_activation::activate().await;
         let client = echo_router_client().await;
         let (request_id, handle, response_rx) = client
-            .prepare_request_with_process(true, None, "account/rateLimits/read", &Value::Null)
+            .prepare_request_with_process(true, None, "plugin/installed", &Value::Null)
             .await
             .unwrap();
         let admission = client.state_for_auth_mode(Some(CodexAuthMode::LocalSubscription));
@@ -346,7 +347,7 @@ mod tests {
         assert!(futures_util::poll!(&mut admission).is_pending());
 
         handle
-            .write_message(json!({"id":request_id,"result":{"rateLimits":{}}}))
+            .write_message(json!({"id":request_id,"result":{"marketplaces":[]}}))
             .await
             .unwrap();
         let state = timeout(Duration::from_secs(5), admission)
@@ -354,7 +355,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        assert_eq!(response_rx.await.unwrap(), Ok(json!({"rateLimits": {}})));
+        assert_eq!(response_rx.await.unwrap(), Ok(json!({"marketplaces": []})));
         assert_eq!(state.auth_mode, CodexAuthMode::LocalSubscription);
         assert!(state.process.is_none());
     }

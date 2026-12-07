@@ -32,10 +32,20 @@ function tracedPaths(paths) {
 }
 
 async function readTrace(path) {
+  let contents
   try {
-    return JSON.parse(await readFile(path, 'utf8')).traceEvents
+    contents = await readFile(path, 'utf8')
   } catch (error) {
-    if (error.code === 'ENOENT' || error instanceof SyntaxError) return null
+    if (error.code === 'ENOENT') return { state: 'missing' }
+    throw error
+  }
+  try {
+    const { traceEvents } = JSON.parse(contents) ?? {}
+    if (Array.isArray(traceEvents)) return traceEvents
+    return { state: 'missing traceEvents array', bytes: Buffer.byteLength(contents) }
+  } catch (error) {
+    if (error instanceof SyntaxError)
+      return { state: 'invalid JSON', bytes: Buffer.byteLength(contents) }
     throw error
   }
 }

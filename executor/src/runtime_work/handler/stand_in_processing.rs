@@ -1296,12 +1296,7 @@ impl RuntimeWorkRpcHandler {
                     .await?;
                 return Ok(json!({"success":true}));
             }
-            let project = required(event, "projectId")?;
-            config["projectName"] = event["projectName"].clone();
             if kind == "cloud" {
-                config["projectName"] = self
-                    .stand_in_cloud_project_name(project, &config["projectName"])
-                    .await;
                 self.start_cloud_stand_in_with_roles(&[config], &issue)
                     .await?;
             } else {

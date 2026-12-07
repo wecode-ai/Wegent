@@ -104,10 +104,9 @@ impl LocalTaskStore {
                 if started.elapsed() >= budget || commits >= MAX_COMMITS {
                     break;
                 }
-                // Candidate discovery stays outside the write transaction. Take
-                // the writer without waiting, then recheck this bounded chunk
-                // before mutating it. A concurrent commit between planning and
-                // mutation would otherwise prevent WAL snapshot promotion.
+                // Reserve the writer only for this bounded chunk. With a deferred
+                // transaction, a foreground commit between planning and applying
+                // invalidates the snapshot and can starve every maintenance pass.
                 let tx = rusqlite::Transaction::new_unchecked(
                     connection,
                     TransactionBehavior::Immediate,
