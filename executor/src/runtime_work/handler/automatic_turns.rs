@@ -170,7 +170,7 @@ impl RuntimeWorkRpcHandler {
                     "Automatic work has no execution identity",
                 )
             })?;
-        if let Some(connection) = self.backend_connection_snapshot()? {
+        if self.backend_connection_snapshot()?.is_some() {
             // A durable completion carries the model selection without its bearer.
             // Bind the verified device owner before the launch path restores it.
             let saved_cloud_result = super::stand_in_task_results::is_stand_in_result_command(
@@ -180,8 +180,8 @@ impl RuntimeWorkRpcHandler {
                     .unwrap_or(&Value::Null),
             ) && turn.request.model_config["wework_model_kind"] == "cloud"
                 && turn.request.model_config["api_key"].is_null();
-            if saved_cloud_result && connection.authenticated_user_id.is_none() {
-                if self.initialize_connection_service_owner().await? != user {
+            if saved_cloud_result {
+                if self.resolve_or_initialize_runtime_owner().await? != user {
                     return Err(super::stand_in_role_delegation::denied());
                 }
             } else {
@@ -478,12 +478,22 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let backend = format!("http://{}", listener.local_addr().unwrap());
+        let (lookup_started, started) = tokio::sync::oneshot::channel();
+        let (release, lookup_release) = tokio::sync::oneshot::channel();
+        let first_lookup = Arc::new(Mutex::new(Some((lookup_started, lookup_release))));
         let server = tokio::spawn(async move {
             let router = Router::new().route(
                 "/api/devices/runtime-owner",
-                get(|headers: HeaderMap| async move {
-                    assert_eq!(headers["authorization"], "Bearer wg-result-device");
-                    Json(json!({"id":7,"user_name":"owner"}))
+                get(move |headers: HeaderMap| {
+                    let first_lookup = first_lookup.lock().unwrap().take();
+                    async move {
+                        assert_eq!(headers["authorization"], "Bearer wg-result-device");
+                        if let Some((started, release)) = first_lookup {
+                            started.send(()).unwrap();
+                            release.await.unwrap();
+                        }
+                        Json(json!({"id":7,"user_name":"owner"}))
+                    }
                 }),
             );
             axum::serve(listener, router).await.unwrap();
@@ -522,7 +532,32 @@ mod tests {
             "runtime_config":{"codex":{"configured":true}}
         });
 
-        handler.validate_automatic_turn(&turn).await.unwrap();
+        {
+            let initializing = handler.connection_owner_initialization.lock().await;
+            let mut validation = std::pin::pin!(handler.validate_automatic_turn(&turn));
+            tokio::select! {
+                biased;
+                result = &mut validation => panic!("Validation did not wait for the owner: {result:?}"),
+                _ = std::future::ready(()) => {}
+            }
+            let (owner, ()) = tokio::join!(handler.initialize_connection_service_owner(), async {
+                tokio::time::timeout(Duration::from_secs(2), started)
+                    .await
+                    .expect("the account lookup must start before refreshing credentials")
+                    .unwrap();
+                handler
+                    .backend_connection
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .unwrap()
+                    .runtime_auth_token = "refreshed-runtime-credential".into();
+                release.send(()).unwrap();
+            });
+            assert_eq!(owner.unwrap(), 7);
+            drop(initializing);
+            validation.await.unwrap();
+        }
         handler.apply_backend_connection(&mut turn.request);
 
         assert_eq!(turn.request.model_config["api_key"], "wg-result-device");

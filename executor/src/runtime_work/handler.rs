@@ -656,6 +656,7 @@ pub struct RuntimeWorkRpcHandler {
     /// project-space MCP server.
     backend_connection: Arc<Mutex<Option<ConnectionConfig>>>,
     verified_connection_owner: runtime_owner::ConnectionOwnerCache,
+    connection_owner_initialization: Arc<AsyncMutex<()>>,
     remote_comment_scope_cache:
         Arc<Mutex<Option<stand_in_issue_follow::passive::RemoteCommentScopeCache>>>,
     stand_in_intake_workers: Arc<Mutex<stand_in_processing::StandInIntakeWorkers>>,
@@ -1265,6 +1266,7 @@ impl RuntimeWorkRpcHandler {
             ),
             backend_connection,
             verified_connection_owner,
+            connection_owner_initialization: Arc::new(AsyncMutex::new(())),
             remote_comment_scope_cache: Arc::new(Mutex::new(None)),
             stand_in_intake_workers: Arc::new(Mutex::new(Default::default())),
             backend_device_route,

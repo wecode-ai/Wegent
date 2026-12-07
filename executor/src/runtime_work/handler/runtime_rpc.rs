@@ -165,8 +165,7 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         &'a self,
     ) -> Pin<Box<dyn Future<Output = Result<i64, AppIpcError>> + Send + 'a>> {
         Box::pin(async {
-            let initialization = self.task_send_gate("stand-in-owner:connection");
-            let _initializing = initialization.lock().await;
+            let _initializing = self.connection_owner_initialization.lock().await;
             self.initialize_connection_service_owner().await
         })
     }
@@ -374,19 +373,7 @@ impl RuntimeWorkRpcHandler {
                     )
                 };
                 let owner = owner.ok_or_else(denied)?;
-                let mut connection = self.require_runtime_connection()?;
-                let connected_owner = if connection.authenticated_user_id.is_none() {
-                    let initialization = self.task_send_gate("stand-in-owner:connection");
-                    let _initializing = initialization.lock().await;
-                    connection = self.require_runtime_connection()?;
-                    if connection.authenticated_user_id.is_none() {
-                        self.initialize_connection_service_owner().await?
-                    } else {
-                        self.connected_runtime_user(&connection).await?
-                    }
-                } else {
-                    self.connected_runtime_user(&connection).await?
-                };
+                let connected_owner = self.resolve_or_initialize_runtime_owner().await?;
                 if owner != connected_owner {
                     return Err(denied());
                 }
