@@ -1,6 +1,7 @@
 import { inCollaborationSidebar } from './workspace-flows.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
+import { openIssueLinkedTasks } from './issue-linked-tasks.mjs'
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
 import {
@@ -253,6 +254,7 @@ async function verifyPersonalHomeStartWorkWithAssistants(control, { scoped, proj
     'waitFor',
     scoped('[data-testid="issue-conversation-drawers"][data-has-conversation="false"]')
   )
+  await openIssueLinkedTasks(control, scoped)
   const linkedTask = scoped(
     '[data-testid="cloud-todo-task-list"] [data-testid^="cloud-todo-open-task-conversation-"]'
   )

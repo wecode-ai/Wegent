@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict'
 import { openIssueSection } from './issue-linked-tasks.mjs'
 
-export async function verifyIssueCreator(control, scope, expectedName, timeoutMs) {
+export async function verifyIssueCreator(
+  control,
+  scope,
+  expectedName,
+  timeoutMs,
+  { expandedProperties = true } = {}
+) {
   const properties = scope('[data-testid="cloud-todo-more-properties"]')
-  await openIssueSection(control, properties)
+  if (expandedProperties) await openIssueSection(control, properties)
+  const creatorRow = '[data-testid="cloud-todo-detail-creator"]'
   const creator = scope(
-    '[data-testid="cloud-todo-current-assignment"] [data-testid="cloud-todo-detail-creator"]'
+    expandedProperties ? `[data-testid="cloud-todo-current-assignment"] ${creatorRow}` : creatorRow
   )
   await control.command('waitFor', creator, { visible: true, text: expectedName, timeoutMs })
   assert.equal(await control.command('getText', `${creator} .task-detail-rail-key`), '创建人')
@@ -13,7 +20,7 @@ export async function verifyIssueCreator(control, scope, expectedName, timeoutMs
     await control.command('getText', `${creator} .task-detail-rail-value-content`),
     expectedName
   )
-  await control.command('clickWhenEnabled', properties, { timeoutMs })
+  if (expandedProperties) await control.command('clickWhenEnabled', properties, { timeoutMs })
 }
 
 export async function verifyIssueDetailPropertyUi(control, scope, timeoutMs) {
@@ -49,9 +56,11 @@ export async function verifyIssueDetailPropertyUi(control, scope, timeoutMs) {
     await control.command('getComputedStyleValue', `${metadata} .task-detail-rail-prop`, {
       value: 'min-height',
     }),
-    (await control.command('getComputedStyleValue', summary, {
-      value: '--issue-metadata-height',
-    })).trim(),
+    (
+      await control.command('getComputedStyleValue', summary, {
+        value: '--issue-metadata-height',
+      })
+    ).trim(),
     'The participant row must use the shared metadata height'
   )
   assert.equal(
