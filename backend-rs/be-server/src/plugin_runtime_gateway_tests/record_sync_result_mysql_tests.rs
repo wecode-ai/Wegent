@@ -41,6 +41,7 @@ pub(super) async fn verify(
             81001,
             &context.device,
             &payload,
+            None,
         )
         .await?;
         let newer_plan = context.plan().await?;
@@ -163,6 +164,7 @@ async fn paused_ack(
                 81001,
                 &context.device,
                 &newer_plan["payload"],
+                None,
             )
             .await?;
         }
