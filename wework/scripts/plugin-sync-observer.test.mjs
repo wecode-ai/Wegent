@@ -514,6 +514,7 @@ test('observes immutable package identity without retaining download credentials
       'device:sync_capabilities',
       {
         scope: 'plugins',
+        plugin_sync: { version: 2, generation: 32, complete: true },
         plugins: [
           {
             installed_plugin_id: 75,
@@ -539,6 +540,17 @@ test('observes immutable package identity without retaining download credentials
     },
   })
   expect(JSON.stringify(observation)).not.toContain('private-fixture-value')
+  expect(observation.receivedPluginGeneration(75)).toBe(32)
+  observation.gate.receive(
+    '42/local-executor,8["device:sync_capabilities",{"plugin_sync":{"version":2,"generation":31,"complete":false},"plugins":[{"installed_plugin_id":75}]}]'
+  )
+  observation.gate.receive(
+    '42/local-executor,9["device:sync_capabilities",{"plugin_sync":{"version":2,"generation":33,"complete":false},"plugins":[{"installed_plugin_id":77}],"removed_plugins":[{"id":76}]}]'
+  )
+  expect(observation.receivedPluginGeneration(75)).toBe(32)
+  expect(observation.receivedPluginGeneration(76)).toBe(33)
+  expect(observation.receivedPluginGeneration(77)).toBe(33)
+  expect(observation.receivedPluginGeneration(78)).toBeUndefined()
 })
 
 test('binds a real registration record key only to its matching Socket ACK', () => {

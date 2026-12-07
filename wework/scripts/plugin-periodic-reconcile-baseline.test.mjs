@@ -702,6 +702,8 @@ function builtinLifecycleFixture() {
         ...plugin,
         key: `${plugin.name}@official`,
         installedId: plugin.id,
+        generation: 56,
+        receivedGeneration: 56,
         acknowledgement: { success: true },
       })),
       kinds: expected.map(plugin => ({
@@ -733,6 +735,7 @@ test.each([
   ['re-enabled plugin', value => (value.accounts[1].enabled = true)],
   ['unpersisted actual release', value => (value.receipts[0].actual_release_id = 21)],
   ['missing real ACK', value => (value.runtimes[0].acknowledgement = null)],
+  ['new received snapshot is still pending', value => (value.runtimes[0].receivedGeneration = 58)],
   ['changed installation identity', value => (value.accounts[0].id = 99)],
 ])('rejects a false-positive builtin lifecycle result: %s', (_case, change) => {
   const { snapshot, expected } = builtinLifecycleFixture()

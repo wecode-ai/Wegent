@@ -103,11 +103,13 @@ const pluginIds = items => (items ?? []).map(item => String(item.installed_plugi
 // Observe only allowlisted plugin and device metadata. Original traffic always
 // flows through the real transport, except an explicitly held capability frame.
 export function observePluginSyncTransport(proxy, { holdCapability = () => false } = {}) {
+  const receivedGenerations = new Map()
   const observation = {
     capabilities: [],
     acknowledgements: [],
     registrations: [],
     heartbeats: [],
+    receivedPluginGeneration: installedId => receivedGenerations.get(String(installedId)),
   }
   const gate = proxy.holdNextCapabilitySync(holdCapability)
   observation.gate = gate
@@ -128,6 +130,18 @@ export function observePluginSyncTransport(proxy, { holdCapability = () => false
     const packet = socketPacket(text, '42')
     if (packet?.data[0] === 'device:sync_capabilities') {
       const payload = packet.data[1]
+      const installedIds = pluginIds(payload.plugins)
+      const removedIds = pluginIds(payload.removed_plugins)
+      const generation = payload.plugin_sync?.generation
+      if (
+        payload.plugin_sync?.version === 2 &&
+        Number.isSafeInteger(generation) &&
+        generation >= 0
+      ) {
+        for (const id of [...installedIds, ...removedIds]) {
+          receivedGenerations.set(id, Math.max(receivedGenerations.get(id) ?? 0, generation))
+        }
+      }
       observation.capabilities.push({
         at: Date.now(),
         namespace: packet.namespace,
@@ -136,7 +150,7 @@ export function observePluginSyncTransport(proxy, { holdCapability = () => false
         mode: payload.mode,
         scope: payload.scope ?? 'all',
         pluginSync: payload.plugin_sync,
-        pluginIds: pluginIds(payload.plugins),
+        pluginIds: installedIds,
         pluginPackages: Object.fromEntries(
           (payload.plugins ?? []).map(plugin => [
             String(plugin.installed_plugin_id ?? plugin.id),
@@ -149,7 +163,7 @@ export function observePluginSyncTransport(proxy, { holdCapability = () => false
             },
           ])
         ),
-        removedIds: pluginIds(payload.removed_plugins),
+        removedIds,
         skills: (payload.skills ?? []).map(item => item.name),
         mcps: (payload.mcps ?? []).map(item => item.name),
       })

@@ -211,6 +211,11 @@ export function assertBuiltinLifecycleSnapshot(snapshot, expected) {
     assert.equal(runtime.version, plugin.version)
     assert.equal(runtime.checksum, plugin.checksum)
     assert.equal(runtime.enabled, plugin.enabled)
+    assert.equal(
+      runtime.generation,
+      runtime.receivedGeneration,
+      `${plugin.name} has a newer received sync still pending on disk`
+    )
     assert.ok(
       runtime.acknowledgement?.success,
       `${plugin.name} has no matching successful real ACK`
@@ -248,6 +253,8 @@ async function readSnapshot(cloud, target, expected, after, registrationRequest)
       version: plugin.version,
       checksum: plugin.checksum,
       enabled: plugin.enabled,
+      generation: plugin.plugin_sync_generation,
+      receivedGeneration: target.observation.receivedPluginGeneration(plugin.installed_plugin_id),
       acknowledgement: registrationRequest
         ? registrationPluginAcknowledgement(
             target.observation,
@@ -579,9 +586,18 @@ export async function verifyBuiltinLifecycle({
   )
 
   const beforePublication = expected.map(plugin => ({ ...plugin }))
-  await retireBuiltinRuntime(target, backendCompletion, () =>
-    stopProcessGroup(cloud.remoteExecutor)
-  )
+  await retireBuiltinRuntime(target, backendCompletion, async () => {
+    // HTTP completion does not drain Socket.IO batches already received by the Runtime.
+    await waitForSnapshot(
+      cloud,
+      target,
+      beforePublication,
+      0,
+      'The Runtime cannot retire before its latest received plugin sync is acknowledged',
+      Math.min(timeoutMs, 30_000)
+    )
+    await stopProcessGroup(cloud.remoteExecutor)
+  })
   const releases = []
   for (const name of Object.values(STATES)) {
     const source = await nextReleaseSource(resources, resultDir, byName.get(name))
