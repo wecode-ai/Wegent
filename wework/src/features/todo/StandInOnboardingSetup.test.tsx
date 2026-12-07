@@ -7,12 +7,38 @@ import type { StandInExecutorApi } from '@/api/standIn'
 import type { PersonalStandInSettings } from '@/api/personalStandIn'
 import { StandInOnboarding } from './StandInOnboarding'
 import { StandInOnboardingSetup } from './StandInOnboardingSetup'
+import { StandInStoppedRecovery } from './StandInStoppedRecovery'
 import type { StandInConnectionSettings } from './StandInConnectionSettings'
 
 const modelState = vi.hoisted(() => ({
   nativeError: null as string | null,
   resolved: null as RunnerModelIdentity | null,
 }))
+
+test('restores the stopped assistant only after explicitly confirming its execution device', async () => {
+  const onBind = vi.fn(async () => {})
+  render(
+    <StandInStoppedRecovery
+      userId={7}
+      deviceId="local"
+      localDeviceId="local"
+      availableDevices={[]}
+      busy={false}
+      onBind={onBind}
+    />
+  )
+
+  expect(screen.queryByTestId('stand-in-instance-recovery-device')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByTestId('stand-in-instance-resume'))
+  expect(screen.getByTestId('stand-in-instance-recovery-device')).toBeVisible()
+  expect(onBind).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByTestId('stand-in-instance-recovery-cancel'))
+  expect(onBind).not.toHaveBeenCalled()
+
+  fireEvent.click(screen.getByTestId('stand-in-instance-resume'))
+  fireEvent.click(screen.getByTestId('stand-in-instance-bind-7-local'))
+  await waitFor(() => expect(onBind).toHaveBeenCalledExactlyOnceWith('local'))
+})
 
 vi.mock('./useStandInModels', () => ({
   useStandInModels: () => ({

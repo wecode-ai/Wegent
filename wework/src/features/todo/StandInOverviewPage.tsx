@@ -120,6 +120,7 @@ export function StandInOverviewPage({
   onSelectLocation?(deviceId: string, roleId?: string, openSettings?: boolean): void
   initialSelectedRoleId?: string
   headerActions?: ReactNode
+  stoppedContent?: ReactNode
   primarySettingsActions?: ReactNode
   directoryError?: string
   isKnownAssistantDevice?: (id: string) => boolean
@@ -236,13 +237,15 @@ export function StandInOverviewPage({
     setSelectedTeam({ owner: teamOwner, id: team.id })
     setDetailsTarget(null)
   }
+  const deviceStopped = Boolean(props.stoppedContent && deviceId === primaryDeviceId)
+  const live = active && !deviceStopped
   const processing = useStandInProcessingStatus(
     api,
     props.userId,
     deviceId ?? '',
-    active && !!deviceId
+    live && !!deviceId
   )
-  const inbox = useStandInInbox(api, props.userId, deviceId, active)
+  const inbox = useStandInInbox(api, props.userId, deviceId, live)
 
   const observation = useMemo(
     () => ({
@@ -250,6 +253,7 @@ export function StandInOverviewPage({
       userId: props.userId,
       deviceId,
       active,
+      pollProposals: !deviceStopped,
       saved,
       settingsRequestKey,
       onSettingsRequestOpened,
@@ -281,6 +285,7 @@ export function StandInOverviewPage({
       props.userId,
       deviceId,
       active,
+      deviceStopped,
       saved,
       settingsRequestKey,
       onSettingsRequestOpened,
@@ -831,7 +836,12 @@ export function StandInOverviewPage({
     deviceId &&
     linkedConversationAvailable &&
     (state.saved || (!state.loading && !state.error))
-  const chatAvailable = Boolean(conversationAvailable && activeConversationDevice)
+  const stoppedConversation = Boolean(
+    props.stoppedContent && activeConversationDevice === primaryDeviceId
+  )
+  const chatAvailable = Boolean(
+    conversationAvailable && activeConversationDevice && !stoppedConversation
+  )
   const transferredDraft =
     pendingStarter && !roleId && !team && !shared && conversationDevice === pendingStarter.deviceId
       ? pendingStarter
@@ -897,7 +907,7 @@ export function StandInOverviewPage({
               })
             }
           />
-          {!linkedRole && api && saved && (
+          {!deviceStopped && !linkedRole && api && saved && (
             <StandInTeamAndShareControls
               key={teamOwner}
               active={active}
@@ -916,7 +926,7 @@ export function StandInOverviewPage({
               }}
             />
           )}
-          {!shared && api && deviceId && saved && (
+          {!deviceStopped && !shared && api && deviceId && saved && (
             <Tooltip label={t('standIn.delegation.panel')} side="bottom" align="end">
               <ControlButton
                 variant="unstyled"
@@ -999,6 +1009,7 @@ export function StandInOverviewPage({
             linkedConversationAvailable &&
             (team || shared || roleId || !resumeSetup) ? (
               <StandInConversation
+                readOnly={stoppedConversation}
                 delegationPanelOpen={delegationPanelOpen}
                 sidebarTasks={
                   team || shared
@@ -1133,6 +1144,7 @@ export function StandInOverviewPage({
         )}
         {(!conversationAvailable || (resumeSetup && !team && !shared && !roleId)) &&
           renderDetails?.([])}
+        {stoppedConversation && props.stoppedContent}
         <StandInReviewDialog
           open={active && review === 'work'}
           title={t('standIn.workspace.details_activity')}
@@ -1283,7 +1295,8 @@ export function StandInOverviewPage({
               <p className="text-sm text-text-secondary">{t('standIn.workspace.status_clear')}</p>
             )}
         </StandInReviewDialog>
-        {profile &&
+        {!deviceStopped &&
+          profile &&
           (profile !== 'primary' || state.draft || cloudProfileOnly) &&
           createPortal(
             <div
@@ -1513,6 +1526,7 @@ export function StandInOverviewPage({
         onReload: state.reload,
       }}
       startOnDemand={starterHome}
+      managedRecovery={deviceStopped}
       guideOpen={guideOpen}
       onGuideClose={() => setGuideOpen(false)}
       onExampleSelect={text =>

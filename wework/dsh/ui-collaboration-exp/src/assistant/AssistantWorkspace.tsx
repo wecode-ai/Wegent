@@ -12,6 +12,7 @@ import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo } from '@/lib/navigation'
+import { resolveWorkbenchDeviceId } from '@/lib/workbench-device'
 import type { DeviceInfo } from '@/types/api'
 import { useExperienceSources } from '../data/useExperienceSources'
 import { useExperienceTasks } from '../data/useExperienceTasks'
@@ -37,6 +38,7 @@ interface AssistantWorkspaceProps {
   onSelectDevice(deviceId: string): Promise<void>
   onOpenWelcome?(): void
   headerActions?: ReactNode
+  stoppedContent?: ReactNode
   onClose(): void
 }
 
@@ -50,7 +52,7 @@ export default function AssistantWorkspace(props: AssistantWorkspaceProps) {
     props.binding.userId,
     props.binding.deviceId,
     props.localDeviceId,
-    { active: props.active }
+    { active: props.active && !props.stoppedContent }
   )
   const content = (
     <ExperienceThemeProvider>
@@ -71,6 +73,7 @@ export default function AssistantWorkspace(props: AssistantWorkspaceProps) {
             userId={props.binding.userId}
             deviceId={props.binding.deviceId}
             active={props.active}
+            managedRecovery={Boolean(props.stoppedContent)}
             bypass={Boolean(
               props.onOpenWelcome ||
               props.conversation ||
@@ -113,12 +116,18 @@ function AssistantWorkspaceContent({
   onOpenWelcome,
   services: assistantServices,
   headerActions,
+  stoppedContent,
 }: AssistantWorkspaceProps) {
   const { state, services } = useWorkbench()
   const tabs = useOptionalWorkspaceTabs()
   const cloud = useOptionalCloudConnection()
   const { t, i18n } = useTranslation('collaborationExp')
   const { t: common } = useTranslation('common')
+  const stoppedConversation =
+    stoppedContent &&
+    conversation &&
+    resolveWorkbenchDeviceId(state.devices, conversation.deviceId) ===
+      resolveWorkbenchDeviceId(state.devices, binding.deviceId)
   const locale = i18n.language.startsWith('zh') ? 'zh-CN' : 'en'
   const sources = useExperienceSources(services, state.user, cloud.isConnected, locale)
   const viewer = Number(state.user?.id ?? binding.userId)
@@ -129,7 +138,13 @@ function AssistantWorkspaceContent({
     { relevance: 'all' }
   ).flatMap(row => row.conversations.items)
   const [panel, setPanel] = useState<AssistantHomePanel>(null)
-  const assistantSource = useAssistantSourceState(active, true, binding, assistantServices)
+  const assistantSource = useAssistantSourceState(
+    active,
+    !stoppedContent,
+    binding,
+    assistantServices,
+    Boolean(stoppedContent)
+  )
   const taskSearch = tabs?.tabs
     .find(tab => tab.id === COLLABORATION_EXP_TAB_ID)
     ?.contentRoute.split('?')[1]
@@ -184,6 +199,7 @@ function AssistantWorkspaceContent({
         <AssistantHome
           active={active}
           panel={panel}
+          composerOverride={stoppedConversation ? null : stoppedContent}
           onPanelChange={setPanel}
           projects={tasks.projects}
           conversations={conversations}
@@ -212,7 +228,13 @@ function AssistantWorkspaceContent({
       minWidth: 320,
       defaultWidth: 560,
       onBack: () => navigateTo('/stand-in'),
-      content: <AssistantConversationPane active={active} address={conversation} />,
+      content: (
+        <AssistantConversationPane
+          active={active}
+          address={conversation}
+          stoppedContent={stoppedConversation ? stoppedContent : undefined}
+        />
+      ),
     })
   return (
     <AssistantSourceContext.Provider value={assistantSource}>

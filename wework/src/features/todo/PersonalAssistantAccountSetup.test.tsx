@@ -10,6 +10,7 @@ import {
 } from '@/api/personalAssistantAccount'
 import { newStandInRole, type PersonalStandInSettings } from '@/api/personalStandIn'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import i18n from '@/i18n'
 import type { DeviceInfo } from '@/types/api'
 import type { CloudWorkCheckStatus } from '@/types/workbench'
 import { createAssistantSourcesModel } from '../../../dsh/ui-collaboration-exp/src/assistant/assistantSourcesModel'
@@ -195,6 +196,9 @@ test('a denied account refresh hides the previously loaded workspace', async () 
   get.mockRejectedValueOnce(new ApiError('Forbidden', 403))
   fireEvent.click(screen.getByTestId('test-account-reload'))
   expect(await screen.findByTestId('personal-assistant-account-retry')).toBeVisible()
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    i18n.t('common:standIn.errors.permission_denied')
+  )
   expect(screen.queryByText('primary')).toBeNull()
   expect(screen.queryByTestId('personal-assistant-account-refresh-error')).toBeNull()
   // An old save can complete after the account lookup was denied.

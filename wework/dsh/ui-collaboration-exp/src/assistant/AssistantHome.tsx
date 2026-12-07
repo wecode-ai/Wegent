@@ -35,6 +35,7 @@ export function AssistantHome({
   conversations = [],
   onOpenIssue,
   onOpenConversation,
+  composerOverride,
 }: AssistantHomeProps) {
   const { t } = useTranslation('collaborationExp')
   const { services, state, openRuntimeTask } = useWorkbench()
@@ -632,13 +633,15 @@ export function AssistantHome({
         </div>
       </div>
       <div className="assistant-chat-input-dock" data-testid="collaboration-exp-assistant-composer">
-        {source.settings && (
-          <AssistantComposer
-            active={active}
-            settings={source.settings}
-            onCreated={openCreatedConversation}
-          />
-        )}
+        {composerOverride !== undefined
+          ? composerOverride
+          : source.settings && (
+              <AssistantComposer
+                active={active}
+                settings={source.settings}
+                onCreated={openCreatedConversation}
+              />
+            )}
       </div>
     </div>
   )

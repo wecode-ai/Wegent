@@ -337,6 +337,17 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       await control.command('waitFor', '[data-testid="stand-in-project-catalog-retry"]', {
         timeoutMs: uiTimeoutMs,
       })
+      await control.command('waitFor', '[data-testid="stand-in-route-error"]', {
+        text: '目标电脑未允许远程访问',
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-project-catalog-retry"]', {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', '[data-testid="stand-in-route-error"]', {
+        text: '目标电脑未允许远程访问',
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('waitFor', '[data-testid="stand-in-instance-recovery"]', {
         text: '已有对话和连接范围留在原设备',
         timeoutMs: uiTimeoutMs,

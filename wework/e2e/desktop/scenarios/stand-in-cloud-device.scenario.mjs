@@ -198,6 +198,29 @@ export function createDesktopScenario({
       modelResponseTimeoutMs
     )
     await stop(control)
+    const stoppedConversation = testId('stand-in-conversation')
+    await control.command('waitFor', stoppedConversation, {
+      text: holdPrompt,
+      timeoutMs: uiTimeoutMs,
+    })
+    assert.equal(
+      await control.command(
+        'getElementCount',
+        `${stoppedConversation} ${testId('chat-message-input')}`
+      ),
+      '0',
+      'The stopped conversation must remain readable with its composer unavailable'
+    )
+    const picker = testId('stand-in-instance-recovery-device')
+    assert.equal(await control.command('getElementCount', picker), '0')
+    await control.command('clickWhenEnabled', testId('stand-in-instance-resume'), {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('waitFor', picker, { timeoutMs: uiTimeoutMs })
+    await control.command('clickWhenEnabled', testId('stand-in-instance-recovery-cancel'), {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('waitFor', picker, { visible: false, timeoutMs: uiTimeoutMs })
     await until(
       () => heldTurns.get(holdPrompt)?.closed,
       Boolean,
