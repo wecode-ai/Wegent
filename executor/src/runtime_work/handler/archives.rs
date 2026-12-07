@@ -1025,7 +1025,8 @@ impl RuntimeWorkRpcHandler {
             .filter(|path| {
                 self.store
                     .workspace_task_summaries(path, |task| {
-                        task.local_task_id != link.local_task_id
+                        task.status != "archived"
+                            && task.local_task_id != link.local_task_id
                             && task.references_worktree_path(path)
                     })
                     .is_empty()

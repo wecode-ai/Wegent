@@ -12,8 +12,9 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::runtime_work::worktrees::{
-    association_path_key, is_git_repository, resolve_scoped_worktree_path, same_path,
-    PlannedWorktreePrepareSpec, PreparedWorktree, WorktreeManager, WorktreePlan,
+    association_path_key, compute_relative_subpath, is_git_repository, repo_root_and_fingerprint,
+    resolve_scoped_worktree_path, same_path, PlannedWorktreePrepareSpec, PreparedWorktree,
+    WorktreeManager, WorktreePlan,
 };
 
 pub(super) const DEFERRED_WORKTREE_ORIGINAL_ROOT: &str = "deferred_worktree_original_root";
@@ -325,9 +326,21 @@ pub(super) fn plan_task_worktrees_with_context_blocking(
                 continue;
             }
             let root_key = association_path_key(trimmed);
-            if seen_root_keys.insert(root_key) {
-                allowed_context_roots.push(trimmed.to_owned());
+            if !seen_root_keys.insert(root_key) {
+                continue;
             }
+            if let Some((repo_root, fingerprint)) = repo_root_and_fingerprint(Path::new(trimmed)) {
+                if let Some(&group_idx) = groups_by_fingerprint.get(&fingerprint) {
+                    let relative = compute_relative_subpath(Path::new(trimmed), &repo_root)
+                        .map_err(|error| AppIpcError::new(worktree_error_code(&error), error))?;
+                    groups[group_idx].roots.push(DeferredWorktreeRootSpec {
+                        original_root: trimmed.to_owned(),
+                        subpath: subpath_string(&relative),
+                    });
+                    continue;
+                }
+            }
+            allowed_context_roots.push(trimmed.to_owned());
         }
     }
 

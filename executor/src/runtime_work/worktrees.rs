@@ -277,6 +277,24 @@ struct WorktreeState {
     settings: WorktreeSettings,
     known_roots: Vec<String>,
     records: HashMap<String, ManagedWorktree>,
+    #[serde(skip)]
+    target_identity_index: HashMap<String, String>,
+}
+
+impl WorktreeState {
+    fn rebuild_target_identity_index(&mut self) {
+        self.target_identity_index = self
+            .records
+            .iter()
+            .map(|(key, record)| (target_identity_key(Path::new(&record.path)), key.clone()))
+            .collect();
+    }
+
+    fn record_by_target_identity(&self, identity_key: &str) -> Option<&ManagedWorktree> {
+        self.target_identity_index
+            .get(identity_key)
+            .and_then(|record_key| self.records.get(record_key))
+    }
 }
 
 #[derive(Clone)]
@@ -449,21 +467,9 @@ impl WorktreeManager {
         let root = PathBuf::from(&state.settings.resolved_worktree_root);
         let root_writable = probe_directory_writable(&root)
             .map_err(|error| WorktreeValidationFailure::new("worktree_root_unwritable", error));
-        let records_by_identity = state
-            .records
-            .values()
-            .filter_map(|record| {
-                let common = record.git_common_dir.as_deref()?;
-                Some((
-                    target_identity_key(Path::new(&record.path)),
-                    canonical_or_normalized(Path::new(common)),
-                ))
-            })
-            .collect();
         Ok(WorktreePlanSession {
             worktree_id: worktree_id.to_owned(),
             state,
-            records_by_identity,
             root,
             root_writable,
         })
@@ -1118,20 +1124,36 @@ impl WorktreeManager {
                 continue;
             }
             let raw_path = Path::new(trimmed);
-            let managed_root = managed_worktree_root_for_path(raw_path, &state.known_roots)
-                .unwrap_or_else(|| raw_path.to_path_buf());
-            let key = normalized_path_key(&managed_root);
-            let mut record = state.records.get(&key).cloned();
+            let raw_key = normalized_path_key(raw_path);
+            let mut record = state.records.get(&raw_key).cloned();
             #[cfg(windows)]
             if record.is_none() {
                 record = state
                     .records
                     .values()
-                    .find(|record| same_path(&key, &record.path))
+                    .find(|record| same_path(&raw_key, &record.path))
                     .cloned();
             }
-            if record.is_none() && ensure_managed_path(&managed_root, &state.known_roots).is_ok() {
-                record = discovered_worktree_record(&managed_root, &self.device_id);
+            if record.is_none() {
+                let managed_root = managed_worktree_root_for_path(raw_path, &state.known_roots)
+                    .unwrap_or_else(|| raw_path.to_path_buf());
+                let mapped_key = normalized_path_key(&managed_root);
+                if mapped_key != raw_key {
+                    record = state.records.get(&mapped_key).cloned();
+                    #[cfg(windows)]
+                    if record.is_none() {
+                        record = state
+                            .records
+                            .values()
+                            .find(|record| same_path(&mapped_key, &record.path))
+                            .cloned();
+                    }
+                }
+                if record.is_none()
+                    && ensure_managed_path(&managed_root, &state.known_roots).is_ok()
+                {
+                    record = discovered_worktree_record(&managed_root, &self.device_id);
+                }
             }
             if let Some(record) = record {
                 if seen.insert(normalized_path_key(Path::new(&record.path))) {
@@ -1810,6 +1832,7 @@ impl WorktreeManager {
                 .to_string();
         let root = PathBuf::from(&state.settings.resolved_worktree_root);
         remember_root(&mut state.known_roots, &root);
+        state.rebuild_target_identity_index();
         state
     }
 
@@ -2094,7 +2117,6 @@ impl WorktreeValidationFailure {
 pub struct WorktreePlanSession {
     worktree_id: String,
     state: WorktreeState,
-    records_by_identity: HashMap<String, String>,
     root: PathBuf,
     root_writable: Result<(), WorktreeValidationFailure>,
 }
@@ -2136,7 +2158,7 @@ impl WorktreePlanSession {
             repository_name,
             &repository.repo_root_fingerprint,
             used_dir_names,
-            &self.records_by_identity,
+            &self.state,
             &repository.git_common_dir,
         )?;
         let path = self.root.join(&self.worktree_id).join(dir_name);
@@ -2153,6 +2175,12 @@ impl WorktreePlanSession {
 
 pub(crate) fn is_git_repository(path: &Path) -> bool {
     repository_info(path).is_ok()
+}
+
+pub(crate) fn repo_root_and_fingerprint(path: &Path) -> Option<(PathBuf, String)> {
+    repository_info(path)
+        .ok()
+        .map(|info| (info.repo_root, info.repo_root_fingerprint))
 }
 
 fn worktree_preflight(
@@ -2547,13 +2575,17 @@ pub(crate) fn target_dir_name_valid(
 
 fn dir_candidate_conflicts(
     candidate_path: &Path,
-    records_by_identity: &HashMap<String, String>,
+    state: &WorktreeState,
     git_common_dir: &Path,
 ) -> bool {
     let key = target_identity_key(candidate_path);
     let expected_common = canonical_or_normalized(git_common_dir);
-    if let Some(existing_common) = records_by_identity.get(&key) {
-        if existing_common != &expected_common {
+    if let Some(existing) = state.record_by_target_identity(&key) {
+        if existing
+            .git_common_dir
+            .as_deref()
+            .is_some_and(|dir| canonical_or_normalized(Path::new(dir)) != expected_common)
+        {
             return true;
         }
     }
@@ -2580,17 +2612,13 @@ fn allocate_worktree_dir_name(
     repository_name: &str,
     fingerprint: &str,
     used_dir_names: &mut HashSet<String>,
-    records_by_identity: &HashMap<String, String>,
+    state: &WorktreeState,
     git_common_dir: &Path,
 ) -> Result<String, String> {
     let container = root.join(worktree_id);
     let base_key = dir_name_identity_key(repository_name);
     if !used_dir_names.contains(&base_key)
-        && !dir_candidate_conflicts(
-            &container.join(repository_name),
-            records_by_identity,
-            git_common_dir,
-        )
+        && !dir_candidate_conflicts(&container.join(repository_name), state, git_common_dir)
     {
         used_dir_names.insert(base_key);
         return Ok(repository_name.to_owned());
@@ -2604,11 +2632,7 @@ fn allocate_worktree_dir_name(
         let candidate = format!("{repository_name}-{}", &hex[..len]);
         let candidate_key = dir_name_identity_key(&candidate);
         if !used_dir_names.contains(&candidate_key)
-            && !dir_candidate_conflicts(
-                &container.join(&candidate),
-                records_by_identity,
-                git_common_dir,
-            )
+            && !dir_candidate_conflicts(&container.join(&candidate), state, git_common_dir)
         {
             used_dir_names.insert(candidate_key);
             return Ok(candidate);
@@ -3487,6 +3511,7 @@ mod tests {
                 },
                 known_roots: vec![managed_root.display().to_string()],
                 records: HashMap::new(),
+                ..WorktreeState::default()
             })
             .unwrap();
 
@@ -3730,6 +3755,7 @@ mod tests {
                 },
                 known_roots: vec![managed_root.display().to_string()],
                 records: HashMap::from([(normalized_path_key(&planned), record)]),
+                ..WorktreeState::default()
             })
             .unwrap();
 
@@ -4410,6 +4436,7 @@ mod tests {
                 },
                 known_roots: vec![managed_root.display().to_string()],
                 records: HashMap::new(),
+                ..WorktreeState::default()
             })
             .unwrap();
         let managed = managed_root.join("task-1/source");

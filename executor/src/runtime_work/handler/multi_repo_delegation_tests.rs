@@ -1176,6 +1176,96 @@ fn archived_cleanup_preserves_secondary_worktree_referenced_by_active_task() {
             Path::new(&wt_b).is_dir(),
             "shared secondary worktree must be preserved"
         );
+
+        // Once the other task sharing wt_b is also archived, cleanup releases wt_b.
+        handler.store.update_task("task-active", |link| {
+            link.status = "archived".into();
+        });
+        let summary_after_archive = handler
+            .cleanup_archived_conversations(json!({
+                "items": [{"taskId": "task-archived", "workspacePath": wt_a}]
+            }))
+            .await
+            .unwrap();
+        assert_eq!(summary_after_archive["success"], true);
+        assert!(
+            !Path::new(&wt_b).exists(),
+            "worktree referenced only by archived tasks must be released"
+        );
+        let _ = fs::remove_dir_all(root);
+    });
+}
+
+#[test]
+fn enclosing_context_root_of_isolated_repo_is_rebased_into_worktree() {
+    let _lock = crate::test_env::lock();
+    let temp = tempfile::tempdir().unwrap();
+    let repo_a = temp.path().join("repo-a");
+    let subdir_a = repo_a.join("packages").join("app");
+    let sibling_empty = temp.path().join("sibling-empty");
+    init_repo(&repo_a, "main", &[("packages/app/index.txt", "ok\n")]);
+    fs::create_dir_all(&sibling_empty).unwrap();
+    assert!(std::process::Command::new("git")
+        .arg("init")
+        .current_dir(&sibling_empty)
+        .status()
+        .unwrap()
+        .success());
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (handler, root) = isolated_runtime_work_handler("enclosing-context-rebase");
+        handler
+            .worktrees
+            .update_settings(WorktreeSettingsPatch {
+                worktree_root: Some(temp.path().join("worktrees").display().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let (planned, extra) = plan_task_worktrees_with_context_blocking(
+            &handler.worktrees,
+            "task-scoped-context",
+            &subdir_a.display().to_string(),
+            None,
+            &[],
+            &[
+                repo_a.display().to_string(),
+                sibling_empty.display().to_string(),
+            ],
+            &[],
+            false,
+        )
+        .unwrap();
+        assert_eq!(planned.managed_worktree_paths.len(), 1);
+        let mut turn = worktree_turn(
+            "task-scoped-context",
+            &planned.primary_scoped_path,
+            vec![
+                repo_a.display().to_string(),
+                sibling_empty.display().to_string(),
+            ],
+            extra,
+        );
+        handler.prepare_deferred_worktree(&mut turn).await.unwrap();
+        assert_eq!(turn.request.runtime_workspace_roots.len(), 2);
+        assert!(
+            same_path(
+                &turn.request.runtime_workspace_roots[0],
+                &planned.managed_worktree_paths[0]
+            ),
+            "enclosing repo root must map to the isolated worktree, not original checkout"
+        );
+        assert!(
+            same_path(
+                &turn.request.runtime_workspace_roots[1],
+                &sibling_empty.display().to_string()
+            ),
+            "unselected empty sibling repo must remain a context directory"
+        );
         let _ = fs::remove_dir_all(root);
     });
 }
