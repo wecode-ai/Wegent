@@ -153,6 +153,21 @@ function accountState(plugin) {
 }
 
 export function assertBuiltinLifecycleSnapshot(snapshot, expected) {
+  assertBuiltinSnapshot(snapshot, expected, false)
+}
+
+export function assertBuiltinOfflineSnapshot(snapshot, expected, retired) {
+  assertBuiltinLifecycleSnapshot(retired.snapshot, expected)
+  assert.ok(
+    Number.isSafeInteger(retired.stoppedAt) &&
+      retired.snapshot.verifiedAt <= retired.stoppedAt &&
+      snapshot.observedAt >= retired.stoppedAt,
+    'Offline receipt evidence must follow an acknowledged live snapshot and Runtime stop'
+  )
+  assertBuiltinSnapshot(snapshot, expected, true)
+}
+
+function assertBuiltinSnapshot(snapshot, expected, offline) {
   const active = expected.filter(plugin => !plugin.uninstalled)
   const accountsById = Map.groupBy(snapshot.accounts, plugin => plugin.pluginId)
   const runtimesById = Map.groupBy(snapshot.runtimes, plugin => plugin.pluginId)
@@ -221,10 +236,22 @@ export function assertBuiltinLifecycleSnapshot(snapshot, expected) {
       `${plugin.name} has no matching successful real ACK`
     )
     const receipt = receiptsById.get(plugin.id)
-    assert.equal(receipt?.state, 'installed', `${plugin.name} did not persist its installation ACK`)
+    if (offline && receipt?.state === 'failed') {
+      assert.equal(
+        receipt.error_code,
+        'PLUGIN_SYNC_FAILED',
+        `${plugin.name} has an unrelated offline installation failure`
+      )
+    } else {
+      assert.equal(
+        receipt?.state,
+        'installed',
+        `${plugin.name} did not persist its installation ACK`
+      )
+      assert.ok(!receipt.error_code)
+    }
     assert.equal(receipt.desired_release_id, plugin.releaseId)
     assert.equal(receipt.actual_release_id, plugin.releaseId)
-    assert.ok(!receipt.error_code)
   }
 }
 
@@ -267,6 +294,7 @@ async function readSnapshot(cloud, target, expected, after, registrationRequest)
           }),
     }))
   return {
+    observedAt: Date.now(),
     accounts: inventory.items
       .filter(plugin => ids.has(Number(plugin.spec.pluginId)))
       .map(accountState),
@@ -600,9 +628,10 @@ export async function verifyBuiltinLifecycle({
   )
 
   const beforePublication = expected.map(plugin => ({ ...plugin }))
+  let retiredSnapshot
   await retireBuiltinRuntime(target, backendCompletion, async () => {
     // HTTP completion does not drain Socket.IO batches already received by the Runtime.
-    await waitForSnapshot(
+    retiredSnapshot = await waitForSnapshot(
       cloud,
       target,
       beforePublication,
@@ -612,6 +641,8 @@ export async function verifyBuiltinLifecycle({
     )
     await stopProcessGroup(cloud.remoteExecutor)
   })
+  const retired = { snapshot: retiredSnapshot, stoppedAt: Date.now() }
+  evidence.push({ case: 'builtin-runtime-stopped-after-persisted-installation-acks', ...retired })
   const releases = []
   for (const name of Object.values(STATES)) {
     const source = await nextReleaseSource(resources, resultDir, byName.get(name))
@@ -666,11 +697,11 @@ export async function verifyBuiltinLifecycle({
   )
 
   const beforeRegistration = await readSnapshot(cloud, target, beforePublication, 0)
-  assertBuiltinLifecycleSnapshot(beforeRegistration, beforePublication)
   evidence.push({
     case: 'published-builtin-updates-have-not-upgraded-account-or-stopped-runtime',
     snapshot: beforeRegistration,
   })
+  assertBuiltinOfflineSnapshot(beforeRegistration, beforePublication, retired)
   const automatic = await reconnectCloud(cloud, target, timeoutMs, registrationWindowMs)
   const snapshot = await waitForSnapshot(
     cloud,

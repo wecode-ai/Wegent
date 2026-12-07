@@ -15,6 +15,7 @@ import {
 } from '../e2e/desktop/modules/plugin-reconcile-schedule.mjs'
 import {
   assertBuiltinLifecycleSnapshot,
+  assertBuiltinOfflineSnapshot,
   builtinRegistrationDeadline,
   cloudRegistrationReadiness,
   completedBuiltinRegistration,
@@ -725,6 +726,30 @@ function builtinLifecycleFixture() {
 test('accepts a builtin auto upgrade while retaining disabled, manual and uninstalled choices', () => {
   const { snapshot, expected } = builtinLifecycleFixture()
   expect(() => assertBuiltinLifecycleSnapshot(snapshot, expected)).not.toThrow()
+})
+
+test.each([
+  ['PLUGIN_SYNC_FAILED', true],
+  ['PACKAGE_CORRUPT', false],
+  ['', false],
+])('requires a prior installed snapshot for an offline receipt failure: %s', (errorCode, valid) => {
+  const { snapshot, expected } = builtinLifecycleFixture()
+  snapshot.verifiedAt = 1000
+  const retired = { snapshot: structuredClone(snapshot), stoppedAt: 1100 }
+  snapshot.observedAt = 1200
+  snapshot.receipts[0].state = 'failed'
+  snapshot.receipts[0].error_code = errorCode
+  const verify = () => assertBuiltinOfflineSnapshot(snapshot, expected, retired)
+  if (valid) {
+    expect(verify).not.toThrow()
+    snapshot.receipts[0].actual_release_id += 1
+    expect(verify).toThrow()
+    snapshot.receipts[0].actual_release_id -= 1
+    retired.snapshot.runtimes[0].acknowledgement = null
+    expect(verify).toThrow()
+  } else {
+    expect(verify).toThrow()
+  }
 })
 
 test.each([
