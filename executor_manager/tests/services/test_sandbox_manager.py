@@ -769,6 +769,26 @@ class TestSandboxManager:
         restore.assert_awaited_once_with(sandbox)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("receipt", "accepted"),
+        [
+            ({}, False),
+            ({"success": "true"}, False),
+            ({"success": True, "skipped": False}, True),
+            ({"success": True, "skipped": True}, True),
+        ],
+    )
+    async def test_restore_after_create_requires_explicit_acknowledgment(
+        self, sandbox_manager_with_mock_redis, sample_sandbox, mocker, receipt, accepted
+    ):
+        manager = sandbox_manager_with_mock_redis
+        mocker.patch.object(
+            manager, "_post_workspace_archive_callback", return_value=receipt
+        )
+
+        assert await manager._restore_sandbox_after_create(sample_sandbox) is accepted
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("prepare_status", [200, 404, 403, 500])
     async def test_ensure_workspace_negotiates_only_missing_legacy_protocol(
         self,

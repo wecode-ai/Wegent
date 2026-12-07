@@ -1611,7 +1611,7 @@ class SandboxManager(metaclass=SingletonMeta):
             action="restore",
             sandbox=sandbox,
         )
-        return data is not None
+        return data is not None and data.get("success") is True
 
     @trace_async(
         span_name="sandbox.ensure_workspace",
