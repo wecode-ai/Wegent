@@ -441,7 +441,7 @@ export interface WorkbenchContextValue {
     address: RuntimeTaskAddress
   ) => Promise<RuntimeTaskIMNotificationSubscriptionResponse>
   refreshWorkLists: RefreshWorkLists
-  refreshDevices: () => Promise<void>
+  refreshDevices: (options?: { cloudOnly?: boolean }) => Promise<void>
   upgradeDevice: (deviceId: string) => Promise<void>
   createProject: (
     data: CreateProjectRequest,

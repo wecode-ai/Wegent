@@ -55,6 +55,7 @@ export function CloudWorkPage() {
   const isDesktop = isElectronRuntime()
   const {
     state,
+    cloudWorkStatus,
     services,
     selectProject,
     openRuntimeTask,
@@ -75,6 +76,16 @@ export function CloudWorkPage() {
     [devices, projects]
   )
   const cloudConnection = useOptionalCloudConnection()
+  const deviceCheck = cloudWorkStatus.deviceInventory
+  const loadingDevices =
+    cloudConnection.isConnected && (deviceCheck === 'idle' || deviceCheck === 'syncing')
+  const refreshCloudDevices = async () => {
+    try {
+      await refreshDevices({ cloudOnly: true })
+    } catch (error) {
+      console.warn('[Wework] Failed to refresh cloud devices.', error)
+    }
+  }
   const computerCollection = useMemo(
     () => createSettingsDeviceCollection(cloudConnection),
     [cloudConnection]
@@ -239,21 +250,42 @@ export function CloudWorkPage() {
                       />
                     </div>
                   )}
+                  {deviceCheck === 'unavailable' && (
+                    <div role="alert" className="mb-4 flex items-center justify-between gap-2">
+                      <p className="text-sm text-destructive">
+                        {t('workbench.cloud_work_devices_load_failed')}
+                      </p>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 md:min-h-8"
+                        data-testid="cloud-work-devices-retry"
+                        onClick={() => void refreshCloudDevices()}
+                      >
+                        {t('workbench.retry')}
+                      </Button>
+                    </div>
+                  )}
                   {cloudDevices.length > 0 ? (
                     <DeviceSection
                       title={t('workbench.cloud_work_available_devices', '云端与远程设备')}
                       devices={cloudDevices}
-                      onChanged={refreshDevices}
+                      onChanged={refreshCloudDevices}
                       icon={Cloud}
                     />
-                  ) : (
+                  ) : loadingDevices ? (
+                    <p role="status" className="text-sm text-text-secondary">
+                      {t('workbench.cloud_work_devices_loading')}
+                    </p>
+                  ) : deviceCheck !== 'unavailable' ? (
                     <div
                       data-testid="cloud-work-devices-empty"
                       className="rounded-xl border border-border px-4 py-8 text-center text-sm text-text-secondary"
                     >
                       {t('workbench.cloud_work_no_devices', '还没有可用的云端设备')}
                     </div>
-                  )}
+                  ) : null}
                 </section>
 
                 <section data-testid="cloud-work-projects-section">
