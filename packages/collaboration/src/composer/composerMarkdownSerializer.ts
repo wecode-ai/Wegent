@@ -88,6 +88,24 @@ export function serializedOffsetFromPosition(
   return result.positions.get(position) ?? 0;
 }
 
+export function isPositionInTableCell(doc: PMNode, position: number): boolean {
+  const resolved = doc.resolve(position);
+  for (let depth = resolved.depth; depth > 0; depth--) {
+    const typeName = resolved.node(depth).type.name;
+    if (typeName === "table_cell" || typeName === "table_header") return true;
+  }
+  return false;
+}
+
+export function serializeComposerLinkNode(
+  node: PMNode,
+  options?: { inCell?: boolean },
+): string {
+  const label = String(node.attrs.label ?? "");
+  const url = String(node.attrs.url ?? "");
+  return serializeComposerLink({ label, url }, options);
+}
+
 export function positionFromSerializedOffset(
   doc: PMNode,
   offset: number,
@@ -352,12 +370,7 @@ class MarkdownWriter {
     } else if (node.type.name === "composer_mention") {
       this.emit(String(node.attrs.reference));
     } else if (node.type.name === "composer_link") {
-      this.emit(
-        serializeComposerLink({
-          label: String(node.attrs.label ?? ""),
-          url: String(node.attrs.url),
-        }),
-      );
+      this.emit(serializeComposerLinkNode(node, { inCell }));
     } else if (node.type.name === "hard_break")
       this.emit(inCell ? "<br>" : "\n");
     this.at(position + node.nodeSize);

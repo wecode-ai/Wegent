@@ -7218,4 +7218,38 @@ describe('Issue permission separation in the real shared editor', () => {
       'Keep the unfinished issue'
     )
   })
+
+  it('keeps the Issue drawer open when the same board card is clicked during dismissal', async () => {
+    const { api } = createApi()
+    await render(
+      <PlatformHarness
+        api={api}
+        start={{
+          ...initialLocation,
+          platformView: 'spaces',
+          projectId: project.id,
+          projectView: 'board',
+          issueId: issue.id,
+        }}
+      />
+    )
+    expect(byTestId('collaboration-issue-detail')).not.toBeNull()
+
+    const exit = Promise.withResolvers<void>()
+    const animation = { playState: 'running', finished: exit.promise }
+    Element.prototype.getAnimations = vi.fn(() => [animation] as unknown as Animation[])
+
+    await click(byTestId('cloud-todo-detail-close'))
+    expect(byTestId('issue-conversation-drawers').getAttribute('data-dismissing')).toBe('true')
+
+    await click(byTestId(`cloud-todo-card-${issue.id}`))
+    expect(byTestId('issue-conversation-drawers').getAttribute('data-dismissing')).toBe('false')
+
+    await act(async () => {
+      animation.playState = 'finished'
+      exit.resolve()
+      await Promise.resolve()
+    })
+    expect(container.querySelector('[data-testid="collaboration-issue-detail"]')).not.toBeNull()
+  })
 })
