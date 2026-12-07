@@ -887,7 +887,9 @@ async fn verify(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
             .n,
         0
     );
+    Box::pin(recovery::verify_legacy_native_reconnect(&api, token, mysql)).await?;
     grant_scopes::verify(&api, token, &plugins).await?;
+    Box::pin(recovery::verify_legacy_socket_logins(&plugins)).await?;
     mysql
         .execute("UPDATE users SET is_active=0 WHERE id=?", (OWNER,))
         .await?;

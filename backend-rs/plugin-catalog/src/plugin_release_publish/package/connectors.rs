@@ -44,7 +44,7 @@ pub(super) fn parse_connectors(manifest: &Value) -> Result<Value, FastApiError> 
                 policy
             }
         };
-        let local_auth = parse_local_auth(item.get("localAuth"));
+        let mut local_auth = parse_local_auth(item.get("localAuth"));
         let account_auth = match item.get("accountAuth") {
             None => None,
             Some(value) => Some(
@@ -52,6 +52,35 @@ pub(super) fn parse_connectors(manifest: &Value) -> Result<Value, FastApiError> 
                     .ok_or_else(|| bad_request("Invalid plugin accountAuth declaration"))?,
             ),
         };
+        if let Some(recovery) = item
+            .get("localAuth")
+            .and_then(|auth| auth.get("managedRecovery"))
+        {
+            let object = recovery
+                .as_object()
+                .filter(|object| object.len() == 1)
+                .ok_or_else(|| bad_request("Invalid plugin managedRecovery declaration"))?;
+            let environment = object
+                .get("sourceDirectoryEnvironment")
+                .and_then(Value::as_str)
+                .ok_or_else(|| bad_request("Invalid plugin managedRecovery declaration"))?;
+            let definition = account_auth
+                .as_ref()
+                .ok_or_else(|| bad_request("managedRecovery requires accountAuth"))?;
+            if definition["localEnvironment"][environment]["type"] != "directory" {
+                return Err(bad_request(
+                    "managedRecovery requires a declared local directory",
+                ));
+            }
+            let auth = local_auth
+                .as_mut()
+                .and_then(Value::as_object_mut)
+                .ok_or_else(|| bad_request("managedRecovery requires valid localAuth"))?;
+            auth.insert(
+                "managedRecovery".into(),
+                json!({"sourceDirectoryEnvironment":environment}),
+            );
+        }
         let mut connector = Map::new();
         connector.insert("slug".into(), json!(slug));
         for key in ["displayName", "description"] {

@@ -235,17 +235,40 @@ async fn no_transfer(
 pub(super) enum ExchangeOutcome {
     Fresh(Value),
     Replayed(Value),
+    CommittedRefusal {
+        code: &'static str,
+        body: Value,
+        replayed: bool,
+    },
 }
 
 impl ExchangeOutcome {
     pub(super) fn is_replayed(&self) -> bool {
-        matches!(self, Self::Replayed(_))
+        matches!(
+            self,
+            Self::Replayed(_) | Self::CommittedRefusal { replayed: true, .. }
+        )
+    }
+
+    pub(super) fn refusal_code(&self) -> Option<&'static str> {
+        match self {
+            Self::CommittedRefusal { code, .. } => Some(*code),
+            _ => None,
+        }
     }
 
     pub(super) fn into_response(self) -> Value {
-        let (Self::Fresh(mut value) | Self::Replayed(mut value)) = self;
-        value["success"] = json!(true);
-        value
+        match self {
+            Self::Fresh(mut value) | Self::Replayed(mut value) => {
+                value["success"] = json!(true);
+                value
+            }
+            Self::CommittedRefusal { code, mut body, .. } => {
+                body["success"] = json!(false);
+                body["error"] = json!(code);
+                body
+            }
+        }
     }
 }
 
@@ -264,6 +287,7 @@ pub(super) async fn exchange(
         | "plugin.auth.oauth.revocations"
         | "plugin.auth.oauth.revoke_begin"
         | "plugin.auth.oauth.revoke_finish"
+        | "plugin.auth.recovery"
         | "plugin.auth.local_lifecycle" => operations::exchange(tx, p, operation, data).await,
         "plugin.auth.automatic"
         | "plugin.auth.prepare"

@@ -1,0 +1,150 @@
+//! Fixed public adapter failures; raw callback text never crosses this boundary.
+use super::super::AuthError;
+use serde::Deserialize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CredentialEffect {
+    None,
+    Unchanged,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AdapterFailure {
+    pub error: AuthError,
+    pub credential_effect: CredentialEffect,
+    pub stage: &'static str,
+}
+
+impl From<AuthError> for AdapterFailure {
+    fn from(error: AuthError) -> Self {
+        Self {
+            error,
+            credential_effect: CredentialEffect::Unknown,
+            stage: "command",
+        }
+    }
+}
+
+impl AdapterFailure {
+    pub(crate) fn before_provider(error: AuthError) -> Self {
+        Self {
+            credential_effect: CredentialEffect::None,
+            ..error.into()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PublicFailure {
+    status: String,
+    code: String,
+    stage: Option<String>,
+    credential_effect: Option<String>,
+}
+
+pub(super) fn parse(bytes: &[u8]) -> Option<AdapterFailure> {
+    // A business command may write output before its final SDK failure result.
+    let bytes = bytes
+        .trim_ascii_end()
+        .rsplit(|byte| *byte == b'\n')
+        .next()?;
+    if bytes.len() > 4096 {
+        return None;
+    }
+    let result: PublicFailure = serde_json::from_slice(bytes).ok()?;
+    if result.status != "error" {
+        return None;
+    }
+    let error = public_code(&result.code)?;
+    let stage = match result.stage.as_deref() {
+        Some("source_probe") => "source_probe",
+        Some("source_read") => "source_read",
+        Some("source_validate") => "source_validate",
+        Some("authorize") => "authorize",
+        Some("browser_start") => "browser_start",
+        Some("browser_callback") => "browser_callback",
+        Some("account_verify") => "account_verify",
+        Some("export") => "export",
+        Some("detach") => "detach",
+        Some("refresh") => "refresh",
+        Some("revoke") => "revoke",
+        Some("run") => "run",
+        Some("health") => "health",
+        Some("login") => "login",
+        Some("logout") => "logout",
+        _ => "command",
+    };
+    Some(AdapterFailure {
+        error,
+        stage,
+        credential_effect: match result.credential_effect.as_deref() {
+            Some("none") => CredentialEffect::None,
+            Some("unchanged") => CredentialEffect::Unchanged,
+            _ => CredentialEffect::Unknown,
+        },
+    })
+}
+
+pub(crate) fn public_code(value: &str) -> Option<AuthError> {
+    const CODES: &[&str] = &[
+        "plugin_auth_adapter_failed",
+        "plugin_auth_source_missing",
+        "plugin_auth_source_unavailable",
+        "plugin_auth_source_busy",
+        "plugin_auth_source_changed",
+        "plugin_auth_source_detach_failed",
+        "plugin_auth_oauth_source_unavailable",
+        "plugin_auth_invalid_credential",
+        "plugin_auth_invalid_output",
+        "plugin_auth_invalid_local_configuration",
+        "plugin_auth_health_failed",
+        "plugin_auth_permission_denied",
+        "plugin_auth_invalid_expiry",
+        "plugin_auth_invalid_provider_response",
+        "plugin_auth_account_mismatch",
+        "plugin_auth_account_unverified",
+        "plugin_auth_login_failed",
+        "plugin_auth_provider_unavailable",
+        "plugin_auth_reconnect_required",
+        "plugin_auth_oauth_failed",
+        "plugin_auth_user_cancelled",
+        "plugin_auth_invalid_command",
+        "plugin_auth_operation_unsupported",
+        "plugin_auth_broker_unavailable",
+        "plugin_auth_backend_unavailable",
+        "plugin_auth_device_not_granted",
+        "plugin_auth_refresh_in_progress",
+    ];
+    CODES
+        .iter()
+        .find(|code| **code == value)
+        .map(|code| AuthError(code))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_fixed_failures_and_defaults_old_or_unknown_effects_to_unknown() {
+        let failure = parse(br#"{"status":"error","code":"plugin_auth_oauth_source_unavailable","stage":"export","credentialEffect":"none"}"#).unwrap();
+        assert_eq!(failure.error.0, "plugin_auth_oauth_source_unavailable");
+        assert_eq!(failure.credential_effect, CredentialEffect::None);
+        let old = parse(br#"{"status":"error","code":"plugin_auth_adapter_failed"}"#).unwrap();
+        assert_eq!(old.credential_effect, CredentialEffect::Unknown);
+        let after_output = parse(
+            br#"partial business output
+{"status":"error","code":"plugin_auth_permission_denied","stage":"run"}
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            after_output.error,
+            AuthError("plugin_auth_permission_denied")
+        );
+        assert!(parse(br#"{"status":"error","code":"synthetic-private-secret"}"#).is_none());
+        assert!(parse(br#"{"status":"error","code":"plugin_auth_adapter_failed","secret":"synthetic-private-secret"}"#).is_none());
+    }
+}

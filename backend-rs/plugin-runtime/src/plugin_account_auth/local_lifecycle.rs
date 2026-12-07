@@ -106,6 +106,111 @@ pub(crate) fn login_pending(document: &Value, logical: &str, binding: &Value) ->
         .is_some_and(|value| value == binding)
 }
 
+pub(super) async fn authorization_pending(
+    transaction: &mut impl MysqlTransaction,
+    user: i64,
+    source: &str,
+    slug: &str,
+    binding: &super::route::DeviceBinding,
+) -> Result<Option<Value>, AuthFailure> {
+    let row: Option<LocalPolicyRow> = transaction
+        .fetch_optional(policy_query(), (user, policy_name(source, slug)))
+        .await
+        .map_err(|_| AuthFailure::Internal)?;
+    Ok(row.and_then(|row| {
+        let proof = &row.json["spec"]["pendingAuthorizationAttempts"][&binding.logical_device_id];
+        (login_pending(&row.json, &binding.logical_device_id, &binding.document)
+            && proof["binding"] == binding.document
+            && proof["id"].is_string()
+            && proof["account_id"].is_string())
+        .then(|| proof.clone())
+    }))
+}
+
+pub(super) async fn validate_authorization(
+    tx: &mut impl MysqlTransaction,
+    user: i64,
+    spec: &Value,
+) -> Result<(), AuthFailure> {
+    // A legacy login records user intent, not evidence of a new OAuth grant.
+    // Only intents carrying a proof must revalidate it at consumption time.
+    if spec["local_login"] != true
+        || spec["auth_definition"]["credentialType"] != "oauth2"
+        || spec["authorization_attempt_id"].is_null()
+        || spec["state"] == "completed"
+    {
+        return Ok(());
+    }
+    let binding = super::route::DeviceBinding {
+        logical_device_id: spec["device_id"]
+            .as_str()
+            .ok_or(AuthFailure::Internal)?
+            .to_owned(),
+        document: spec["binding"].clone(),
+    };
+    let proof = authorization_pending(
+        tx,
+        user,
+        spec["source_identity"]
+            .as_str()
+            .ok_or(AuthFailure::Internal)?,
+        spec["connector_slug"]
+            .as_str()
+            .ok_or(AuthFailure::Internal)?,
+        &binding,
+    )
+    .await?;
+    if proof.is_none_or(|proof| {
+        proof["id"] != spec["authorization_attempt_id"]
+            || proof["account_id"] != spec["expected_account_id"]
+    }) {
+        return Err(AuthFailure::Refusal("plugin_auth_reconnect_required"));
+    }
+    Ok(())
+}
+
+async fn record_authorization(
+    tx: &mut impl MysqlTransaction,
+    user: i64,
+    source: &str,
+    slug: &str,
+    binding: &super::route::DeviceBinding,
+    target: &Value,
+    account: Option<&str>,
+) -> Result<(), AuthFailure> {
+    let row: DeviceKindRow = tx
+        .fetch_one(policy_query(), (user, policy_name(source, slug)))
+        .await
+        .map_err(|_| AuthFailure::Internal)?;
+    let mut document = row.json;
+    let spec = &mut document["spec"];
+    let previous_proof = spec["pendingAuthorizationAttempts"][&binding.logical_device_id].clone();
+    if !spec["pendingAuthorizationAttempts"].is_object() {
+        spec["pendingAuthorizationAttempts"] = json!({});
+    }
+    spec["pendingAuthorizationAttempts"]
+        .as_object_mut()
+        .ok_or(AuthFailure::Internal)?
+        .remove(&binding.logical_device_id);
+    if let (Some(id), Some(account)) = (target["authorization_attempt_id"].as_str(), account) {
+        if !spec["lastAuthorizationAttempts"].is_object() {
+            spec["lastAuthorizationAttempts"] = json!({});
+        }
+        if spec["lastAuthorizationAttempts"][&binding.logical_device_id] != id {
+            spec["pendingAuthorizationAttempts"][&binding.logical_device_id] =
+                json!({"id":id,"account_id":account,"binding":binding.document});
+            spec["lastAuthorizationAttempts"][&binding.logical_device_id] = json!(id);
+        } else if previous_proof["id"] == id
+            && previous_proof["account_id"] == account
+            && previous_proof["binding"] == binding.document
+        {
+            spec["pendingAuthorizationAttempts"][&binding.logical_device_id] = previous_proof;
+        }
+    }
+    tx.execute("UPDATE kinds SET json=?,updated_at=NOW() WHERE id=? AND user_id=? AND kind='ConnectorLocalAuthPolicy' AND namespace='plugin-auth' AND name=?",(document,row.id,user,row.name)).await.map_err(|_| AuthFailure::Internal)?;
+    Ok(())
+}
+
 pub(super) async fn finish_login<T: MysqlTransaction>(
     transaction: &mut T,
     lease: &super::automation::Lease<'_>,
@@ -133,6 +238,9 @@ pub(super) async fn finish_login<T: MysqlTransaction>(
             .as_object_mut()
             .ok_or(AuthFailure::Internal)?
             .remove(device);
+        if let Some(proofs) = row.json["spec"]["pendingAuthorizationAttempts"].as_object_mut() {
+            proofs.remove(device);
+        }
         let document = crate::json_compat::python_json_value(&row.json);
         lease
             .verify_owned()
@@ -157,6 +265,7 @@ pub(super) async fn exchange_on<T: MysqlTransaction>(
     plugin_id: i64,
     slug: &str,
     action: &str,
+    target: &Value,
 ) -> Result<Value, AuthFailure> {
     use crate::device_identity::DeviceType;
 
@@ -191,10 +300,46 @@ pub(super) async fn exchange_on<T: MysqlTransaction>(
     }
     let source = connections::source_identity(&spec["source"]);
     if action == "login" {
+        let mut expected_account = target["account_id"].as_str().map(str::to_owned);
+        if let Some(name) = target["connection_id"].as_str() {
+            let row = connections::find_connection(transaction, user_id, name)
+                .await?
+                .ok_or(AuthFailure::Refusal("plugin_auth_connection_not_found"))?;
+            let connection = &row.json["spec"];
+            if connection["installedPluginId"] != plugin_id
+                || connection["sourceIdentity"] != source
+                || connection["connectorSlug"] != slug
+                || expected_account
+                    .as_ref()
+                    .is_some_and(|account| connection["accountId"] != *account)
+            {
+                return Err(AuthFailure::Refusal("plugin_auth_account_mismatch"));
+            }
+            expected_account = connection["accountId"].as_str().map(str::to_owned);
+        }
         let binding = super::route::device_binding_on(transaction, user_id, device_id)
             .await
             .map_err(AuthFailure::from_reason)?;
+        let oauth = spec["components"]["connectors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|connector| {
+                connector["slug"] == slug && connector["accountAuth"]["credentialType"] == "oauth2"
+            });
         set_policy(transaction, lease, user_id, &source, slug, Some(&binding)).await?;
+        if oauth {
+            record_authorization(
+                transaction,
+                user_id,
+                &source,
+                slug,
+                &binding,
+                target,
+                expected_account.as_deref(),
+            )
+            .await?;
+        }
         super::migrations::create(
             transaction,
             lease,
@@ -204,7 +349,7 @@ pub(super) async fn exchange_on<T: MysqlTransaction>(
                 connector_slug: slug.to_owned(),
                 device_id: device_id.to_owned(),
                 expected_revision: 0,
-                expected_account_id: None,
+                expected_account_id: expected_account,
                 operation: super::migrations::MigrationOperation::Export,
             },
             true,
@@ -213,9 +358,30 @@ pub(super) async fn exchange_on<T: MysqlTransaction>(
         .await?;
         return Ok(json!({"success": true, "status": "ok"}));
     }
-    let rows = connections::connection_rows(transaction, user_id, &source, slug, None)
+    let rows = if let Some(name) = target["connection_id"].as_str() {
+        let row = connections::find_connection(transaction, user_id, name)
+            .await?
+            .ok_or(AuthFailure::Refusal("plugin_auth_connection_not_found"))?;
+        if row.json["spec"]["sourceIdentity"] != source
+            || row.json["spec"]["connectorSlug"] != slug
+            || target["account_id"]
+                .as_str()
+                .is_some_and(|account| row.json["spec"]["accountId"] != account)
+        {
+            return Err(AuthFailure::Refusal("plugin_auth_account_mismatch"));
+        }
+        vec![row]
+    } else {
+        connections::connection_rows(
+            transaction,
+            user_id,
+            &source,
+            slug,
+            target["account_id"].as_str(),
+        )
         .await
-        .map_err(|_| AuthFailure::Internal)?;
+        .map_err(|_| AuthFailure::Internal)?
+    };
     if action == "logout" {
         logout(transaction, lease, user_id, device_id, &source, slug, rows).await?;
         return Ok(json!({"success": true, "status": "ok"}));
@@ -224,26 +390,56 @@ pub(super) async fn exchange_on<T: MysqlTransaction>(
         .await
         .map_err(|_| AuthFailure::Internal)?
     {
-        return Ok(json!({"success": true, "status": "need_login"}));
+        let mut result = super::lifecycle_state::disabled("plugin_auth_sync_disabled");
+        result["success"] = json!(true);
+        return Ok(result);
     }
     let binding = super::route::device_binding_on(transaction, user_id, device_id)
         .await
         .map_err(AuthFailure::from_reason)?;
+    if rows
+        .iter()
+        .filter(|row| {
+            row.json["spec"]["status"] == "connected"
+                && row.json["spec"]["deviceGrants"].get(&binding.logical_device_id)
+                    == Some(&binding.document)
+        })
+        .take(2)
+        .count()
+        > 1
+    {
+        return Ok(
+            json!({"success":true,"status":"error","managedState":"unavailable","probeOutcome":"confirmed","reasonCode":"plugin_auth_account_selection_required","actionScope":"managed"}),
+        );
+    }
     for row in &rows {
         let spec = &row.json["spec"];
         if spec["status"] == "connected"
             && spec["deviceGrants"].get(&binding.logical_device_id) == Some(&binding.document)
         {
             connections::current_plugin(transaction, user_id, spec).await?;
-            let status = if spec["oauthRefresh"]["state"] == "uncertain" {
-                "need_login"
-            } else {
-                "ok"
-            };
-            return Ok(json!({"success": true, "status": status}));
+            let mut result = super::lifecycle_state::projected(
+                spec,
+                &row.name,
+                super::revocations::unix_seconds(),
+            );
+            result["success"] = json!(true);
+            return Ok(result);
         }
     }
-    Ok(json!({"success": true, "status": (!rows.is_empty()).then_some("need_login")}))
+    if !rows.is_empty() {
+        let disconnected = rows
+            .iter()
+            .any(|row| row.json["spec"]["status"] == "disconnected");
+        let mut result = super::lifecycle_state::disabled(if disconnected {
+            "plugin_auth_disconnected"
+        } else {
+            "plugin_auth_device_not_granted"
+        });
+        result["success"] = json!(true);
+        return Ok(result);
+    }
+    Ok(json!({"success": true, "status": Value::Null}))
 }
 
 pub async fn set_policy<T: MysqlTransaction>(
@@ -302,6 +498,19 @@ fn policy_document(
         if let Some(native) = previous.get("pendingNativeLogins") {
             spec["pendingNativeLogins"] = if enabled { native.clone() } else { json!({}) };
         }
+        for key in ["pendingNativeLoginTargets", "pendingAuthorizationAttempts"] {
+            if let Some(value) = previous.get(key) {
+                spec[key] = if enabled { value.clone() } else { json!({}) };
+            }
+        }
+        for key in [
+            "lastNativeAuthorizationAttempts",
+            "lastAuthorizationAttempts",
+        ] {
+            if let Some(value) = previous.get(key) {
+                spec[key] = value.clone();
+            }
+        }
         if let Some(revision) = previous.get("revision") {
             spec["revision"] = json!(
                 revision
@@ -350,6 +559,10 @@ async fn logout<T: MysqlTransaction>(
     {
         let mut document = row.json;
         let spec = &mut document["spec"];
+        super::recovery::retire_pending(transaction, user_id, spec).await?;
+        if spec["authRecovery"].is_object() {
+            spec["authRecovery"]["state"] = json!("cancelled");
+        }
         if spec["credentialType"] == "oauth2" {
             let binding = super::route::device_binding_on(transaction, user_id, device_id)
                 .await

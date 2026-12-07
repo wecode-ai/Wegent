@@ -26,7 +26,11 @@ from wegent_plugin_auth import (  # noqa: E402
 )
 from wegent_plugin_auth import adapter as adapter_module  # noqa: E402
 from wegent_plugin_auth import (  # noqa: E402
+    authorization_context,
+    emit_diagnostic,
+    error_result,
     local_configuration,
+    managed_binding,
 )
 from wegent_plugin_auth.transport import (  # noqa: E402
     MAX_FRAME_BYTES,
@@ -74,6 +78,99 @@ def frame(payload):
 
 
 class SDKTests(unittest.TestCase):
+    def test_root_projection_is_bounded_scoped_and_does_not_read_inventory(self):
+        import hashlib
+
+        from wegent_plugin_auth.runtime import _installed_id
+
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            plugin = home / "plugin"
+            plugin.mkdir()
+            bindings = home / "account-a"
+            (bindings / "roots").mkdir(parents=True)
+            key = hashlib.sha256(plugin.resolve().as_posix().encode()).hexdigest()
+            projection = bindings / "roots" / (key + ".json")
+            with patch.dict(
+                os.environ,
+                {"WEGENT_PLUGIN_AUTH_BINDING_HOME": str(bindings)},
+                clear=True,
+            ):
+                self.assertIsNone(managed_binding(plugin, "sample"))
+                projection.write_text(json.dumps({"installed_plugin_id": 42}))
+                (bindings / "42-sample.json").write_text(
+                    json.dumps({"account_id": "alice", "connection_id": "c" * 64})
+                )
+                # No executor home or capabilities inventory exists in this process.
+                self.assertEqual(_installed_id(plugin), 42)
+                self.assertEqual(
+                    managed_binding(plugin, "sample")["account_id"], "alice"
+                )
+                projection.write_text(json.dumps({"ambiguous": True}))
+                with self.assertRaises(AuthError):
+                    managed_binding(plugin, "sample")
+            with patch.dict(
+                os.environ,
+                {"WEGENT_PLUGIN_AUTH_BINDING_HOME": str(home / "account-b")},
+                clear=True,
+            ):
+                self.assertIsNone(managed_binding(plugin, "sample"))
+
+    def test_safe_callback_failure_keeps_code_and_effect_without_private_output(self):
+        def unavailable():
+            print(SECRET)
+            emit_diagnostic("source_probe", "plugin_auth_source_missing")
+            raise AuthError(
+                "plugin_auth_oauth_source_unavailable",
+                stage="source_validate",
+                credential_effect="none",
+            )
+
+        output, diagnostics = io.StringIO(), io.StringIO()
+        with (
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(diagnostics),
+            patch.object(adapter_module, "open_pipe", return_value=io.BytesIO()),
+        ):
+            self.assertEqual(make_adapter(export=unavailable).main(["export"]), 1)
+        self.assertEqual(
+            json.loads(output.getvalue()),
+            {
+                "status": "error",
+                "code": "plugin_auth_oauth_source_unavailable",
+                "stage": "source_validate",
+                "credentialEffect": "none",
+            },
+        )
+        self.assertIn(
+            '"error_code": "plugin_auth_source_missing"', diagnostics.getvalue()
+        )
+        self.assertNotIn(SECRET, output.getvalue() + diagnostics.getvalue())
+        self.assertEqual(
+            error_result(RuntimeError(SECRET))["credentialEffect"], "unknown"
+        )
+
+    def test_authorization_context_rejects_secrets_and_ambiguous_configuration(self):
+        key = "WEGENT_PLUGIN_AUTH_CONTEXT"
+        value = {
+            "purpose": "managed_recovery",
+            "attempt_id": "a" * 64,
+            "source_configuration": {"GLAB_CONFIG_DIR": "/isolated/source"},
+            "use_keyring": False,
+            "action_scope": "managed",
+        }
+        with patch.dict(os.environ, {key: json.dumps(value)}, clear=True):
+            self.assertEqual(authorization_context(), value)
+        for raw in (
+            '{"token":"' + SECRET + '"}',
+            '{"purpose":"local","purpose":"managed_recovery"}',
+            '{"source_configuration":{"GLAB_CONFIG_DIR":"relative"}}',
+        ):
+            with patch.dict(os.environ, {key: raw}, clear=True):
+                with self.assertRaises(AuthError) as failure:
+                    authorization_context()
+                self.assertNotIn(SECRET, str(failure.exception))
+
     def test_local_configuration_is_explicit_bounded_and_does_not_override_environment(
         self,
     ):

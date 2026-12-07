@@ -91,6 +91,8 @@ pub struct LocalAuthComponent {
     pub poll_interval_seconds: RawJson,
     pub timeout_seconds: RawJson,
     pub logout_on_uninstall: RawJson,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_recovery: Option<RawJson>,
 }
 
 /// Normalized `components` object of a marketplace item.

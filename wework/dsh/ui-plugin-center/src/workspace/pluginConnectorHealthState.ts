@@ -10,8 +10,9 @@ import { LOCAL_CONNECTOR_AUTH_CHANGED_EVENT } from '@/api/local/localConnectorAu
 import { isGithubCliTarget } from '@/api/local/githubCli'
 import {
   localConnectorAuthHealth,
-  localQrManageActionFromHealth,
+  localConnectorAuthDisplayState,
   pluginLocalConnectorAuthTarget,
+  type PluginConnectorAuthState,
 } from '@/api/local/localConnectorAuth'
 import { getErrorMessage } from '@/lib/error-message'
 import type { InstalledPluginItem } from '@/components/plugins/PluginManagementRows'
@@ -36,7 +37,7 @@ interface HealthReadReceipt {
 
 export function createPluginConnectorHealthState(key: string) {
   let input: HealthInput | undefined
-  let snapshot: { states: Record<string, 'connected' | 'disconnected'>; error: string | null } = {
+  let snapshot: { states: Record<string, PluginConnectorAuthState>; error: string | null } = {
     states: {},
     error: null,
   }
@@ -102,7 +103,8 @@ export function createPluginConnectorHealthState(key: string) {
       connectors.map(async ({ connector, target }) => {
         try {
           const health = await localConnectorAuthHealth(target)
-          if (health.status === 'error')
+          const state = localConnectorAuthDisplayState(health)
+          if (state === null)
             throw new Error(
               isGithubCliTarget(target)
                 ? latest.t(`workbench.${health.errorCode || 'gh_health_failed'}`, {
@@ -110,11 +112,7 @@ export function createPluginConnectorHealthState(key: string) {
                   })
                 : latest.t('workbench.plugins_local_auth_health_failed')
             )
-          return [
-            connector.slug,
-            localQrManageActionFromHealth(health) === 'logout' ? 'connected' : 'disconnected',
-            null,
-          ] as const
+          return [connector.slug, state, null] as const
         } catch (error) {
           return [
             connector.slug,
@@ -193,7 +191,7 @@ export function createPluginConnectorHealthState(key: string) {
       invalidateOperation()
       publish({ states: {}, error: null })
     },
-    remember(slug: string, connected: 'connected' | 'disconnected') {
+    remember(slug: string, connected: PluginConnectorAuthState) {
       if (!observers.size || !input?.usableOnThisDevice) return
       invalidateOperation()
       publish({ states: { ...snapshot.states, [slug]: connected }, error: null })

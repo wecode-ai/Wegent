@@ -150,6 +150,9 @@ pub trait DeviceUpgradeHandler: Send + Sync + 'static {
 }
 
 pub trait LocalBackendTransport: Clone + Send + Sync + 'static {
+    fn plugin_auth_account_scope(&self) -> Option<Value> {
+        None
+    }
     fn connect<'a>(&'a self, config: &'a LocalBackendConfig) -> TransportFuture<'a, ()>;
     fn disconnect<'a>(&'a self) -> TransportFuture<'a, ()>;
     fn call<'a>(
@@ -497,6 +500,12 @@ where
             self.client
                 .transport
                 .on("plugin.auth.changed", self.plugin_auth_changed_handler());
+        }
+        if matches!(self.client.config.device_type.as_str(), "local" | "app") {
+            self.client.transport.on(
+                "plugin.auth.source_resync_requested",
+                self.plugin_auth_source_resync_handler(),
+            );
         }
         self.client.transport.on(
             DEVICE_START_TERMINAL_SESSION_EVENT,

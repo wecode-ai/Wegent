@@ -1,5 +1,6 @@
 //! Wake cloud authorization after a committed native credential change.
 
+use brz_mysql::FromMysqlRow;
 use brz_redis::{Redis, RedisService};
 use serde_json::json;
 
@@ -39,6 +40,49 @@ pub(super) async fn publish(redis: Option<&RedisService>, user_id: i64, targets:
                 "Plugin authentication notification unavailable"
             );
         }
+    }
+}
+
+/// The queue is durable; this targeted event only shortens a Socket source's
+/// discovery latency. Native sources claim through the existing audit cycle.
+pub(super) async fn publish_recovery(
+    mysql: &brz_mysql::MysqlService,
+    redis: Option<&RedisService>,
+    user_id: i64,
+    response: &serde_json::Value,
+) {
+    let Some(redis) = redis else { return };
+    let Some(connection) = response["connection_id"].as_str() else {
+        return;
+    };
+    #[derive(FromMysqlRow)]
+    struct Connection {
+        json: serde_json::Value,
+    }
+    let Ok(Some(row))=mysql.fetch_optional::<_,_,Connection>(
+        "SELECT json FROM kinds WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=? AND is_active=1 LIMIT 1",(user_id,connection),
+    ).await else {return};
+    let slot = &row.json["spec"]["authRecovery"];
+    if slot["request_id"] != response["request_id"] || slot["source"]["kind"] != "device" {
+        return;
+    };
+    let Some(runtime) = slot["source"]["binding"]["runtimeDeviceId"].as_str() else {
+        return;
+    };
+    let payload = json!({"request_id":slot["request_id"],"connection_id":connection,"installed_plugin_id":slot["installed_plugin_id"]});
+    let message = crate::socketio_emit::device_execution_message(
+        "plugin.auth.source_resync_requested",
+        &payload,
+        "/local-executor",
+        &format!("device:{user_id}:{runtime}"),
+    );
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        redis.publish(crate::socketio_emit::SOCKETIO_CHANNEL, message),
+    )
+    .await;
+    if !matches!(result, Ok(Ok(_))) {
+        tracing::warn!(user_id, "Plugin source recovery notification unavailable");
     }
 }
 

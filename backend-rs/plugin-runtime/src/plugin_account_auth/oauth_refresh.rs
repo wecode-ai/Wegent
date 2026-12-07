@@ -22,7 +22,7 @@ pub(super) async fn begin_on<T: MysqlTransaction>(
     connections::coordinate_owner(transaction, lease, user_id).await?;
     let (row, package, credential) =
         execution::resolve_on(transaction, user_id, device_id, data).await?;
-    let mut document = row.json;
+    let mut document = row.json.clone();
     let spec = &mut document["spec"];
     let account = spec["accountId"].as_str().ok_or(AuthFailure::Internal)?;
     let transfer =
@@ -41,9 +41,6 @@ pub(super) async fn begin_on<T: MysqlTransaction>(
     if !execution::requires_refresh(&payload, now) {
         return Ok(json!({"success":true,"state":"ready"}));
     }
-    if !has_refresh_token(&payload) {
-        return Err(RECONNECT);
-    }
     let operation = &spec["oauthRefresh"];
     let state = operation["state"].as_str();
     if state == Some("in_flight")
@@ -53,8 +50,12 @@ pub(super) async fn begin_on<T: MysqlTransaction>(
     {
         return Err(AuthFailure::Refusal("plugin_auth_refresh_in_progress"));
     }
-    if matches!(state, Some("in_flight" | "uncertain")) {
-        return Err(RECONNECT);
+    if !has_refresh_token(&payload) || matches!(state, Some("in_flight" | "uncertain")) {
+        let (recovery, replayed) =
+            super::recovery::after_refresh_failure(transaction, user_id, row).await?;
+        return Ok(
+            json!({"success":false,"error":"plugin_auth_reconnect_required", "recovery":recovery,"replayed":replayed}),
+        );
     }
     let binding = route::device_binding_on(transaction, user_id, device_id)
         .await
@@ -84,7 +85,7 @@ pub(super) async fn finish_on<T: MysqlTransaction>(
     let binding = route::device_binding_on(transaction, user_id, device_id)
         .await
         .map_err(AuthFailure::from_reason)?;
-    let mut document = row.json;
+    let mut document = row.json.clone();
     let spec = &mut document["spec"];
     let operation = &spec["oauthRefresh"];
     if operation["id"] != data["operation_id"]
@@ -94,7 +95,15 @@ pub(super) async fn finish_on<T: MysqlTransaction>(
         return Err(AuthFailure::Refusal("plugin_auth_operation_mismatch"));
     }
     if operation["state"] == "finished" {
-        return Ok(json!({"success":true,"state":"finished"}));
+        return Ok(json!({"success":true,"state":"finished","replayed":true}));
+    }
+    let succeeded = data["succeeded"] == true;
+    let attempted = data["attempted"].as_bool().unwrap_or(true);
+    if !succeeded
+        && ((operation["state"] == "uncertain" && attempted)
+            || (operation["state"] == "cancelled" && !attempted))
+    {
+        return Ok(json!({"success":true,"state":operation["state"],"replayed":true}));
     }
     let revocation = &spec["oauthRevocation"];
     let revoking = spec["status"] == "disconnected"
@@ -113,8 +122,6 @@ pub(super) async fn finish_on<T: MysqlTransaction>(
     {
         return Err(RECONNECT);
     }
-    let succeeded = data["succeeded"] == true;
-    let attempted = data["attempted"].as_bool().unwrap_or(true);
     if succeeded {
         let payload = refresh_result(data, &spec["accountId"], now)?;
         let encrypted = CredentialCipher::from_environment()?.encrypt(
@@ -124,6 +131,14 @@ pub(super) async fn finish_on<T: MysqlTransaction>(
         if revoking {
             spec["oauthRevocation"]["credential"] = encrypted;
         } else {
+            let previous = spec.clone();
+            super::recovery::retire_pending(transaction, user_id, &previous).await?;
+            super::lifecycle_state::replaced(
+                spec,
+                &previous,
+                &crate::json_compat::python_json_value(&payload),
+                None,
+            );
             spec["credential"] = encrypted;
         }
     }
@@ -147,7 +162,18 @@ pub(super) async fn finish_on<T: MysqlTransaction>(
     };
     spec["oauthRefresh"]["state"] = json!(state);
     connections::advance_on(transaction, lease, row.id, &mut document).await?;
-    Ok(json!({"success":true,"state":state}))
+    let mut response = json!({"success":true,"state":state});
+    if state == "uncertain" && !revoking {
+        let updated = crate::device_identity::DeviceKindRow {
+            json: document,
+            ..row
+        };
+        response["recovery"] =
+            super::recovery::after_refresh_failure(transaction, user_id, updated)
+                .await?
+                .0;
+    }
+    Ok(response)
 }
 
 fn refresh_result(data: &Value, account: &Value, now: f64) -> Result<Value, AuthFailure> {

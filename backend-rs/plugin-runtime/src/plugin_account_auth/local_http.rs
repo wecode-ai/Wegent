@@ -368,7 +368,27 @@ async fn exchange_write(
         )
         .await;
     }
-    Ok(outcome.into_response())
+    let replayed = outcome.is_replayed();
+    let refusal = outcome.refusal_code();
+    let response = outcome.into_response();
+    let recovery = if body.operation == "plugin.auth.recovery" && body.data["action"] == "request" {
+        &response
+    } else {
+        &response["recovery"]
+    };
+    if !replayed && recovery["state"] == "pending" {
+        super::notifications::publish_recovery(
+            &app.mysql,
+            app.redis.as_ref(),
+            principal.user_id,
+            recovery,
+        )
+        .await;
+    }
+    if let Some(code) = refusal {
+        return Err(ExchangeFailure::Request(safe_error(fail(code))));
+    }
+    Ok(response)
 }
 
 async fn release_lease(
@@ -656,6 +676,7 @@ fn read_only(operation: &str, data: &Value) -> bool {
             | "plugin.auth.oauth.revocations"
     ) || operation == "plugin.auth.automatic" && data["prepare_only"] == true
         || operation == "plugin.auth.local_lifecycle" && data["action"] == "status"
+        || operation == "plugin.auth.recovery" && data["action"] == "pending"
 }
 
 #[cfg(test)]

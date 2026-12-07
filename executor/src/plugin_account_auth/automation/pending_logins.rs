@@ -8,16 +8,58 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{Mutex as AsyncMutex, Notify},
+    sync::{watch, Mutex as AsyncMutex, Notify},
     time::Instant,
 };
 
 pub(super) type Target = (u64, String);
 
-#[derive(Default)]
 pub(in crate::plugin_account_auth) struct PendingLogins {
     state: Mutex<PendingLoginState>,
     ready: Notify,
+    completed: Notify,
+    owner: watch::Sender<u64>,
+}
+
+impl Default for PendingLogins {
+    fn default() -> Self {
+        Self {
+            state: Mutex::default(),
+            ready: Notify::new(),
+            completed: Notify::new(),
+            owner: watch::channel(0).0,
+        }
+    }
+}
+
+/// Removing the last live gate is O(1), including installation churn.
+pub(in crate::plugin_account_auth) struct ActionGate {
+    owner: Weak<PendingLogins>,
+    id: u64,
+    mutex: Arc<AsyncMutex<()>>,
+}
+
+impl std::ops::Deref for ActionGate {
+    type Target = AsyncMutex<()>;
+    fn deref(&self) -> &Self::Target {
+        &self.mutex
+    }
+}
+
+impl Drop for ActionGate {
+    fn drop(&mut self) {
+        if let Some(owner) = self.owner.upgrade() {
+            let mut state = owner.state.lock().expect("pending plugin logins");
+            if Arc::strong_count(&self.mutex) == 1
+                && state
+                    .actions
+                    .get(&self.id)
+                    .is_some_and(|gate| Weak::ptr_eq(gate, &Arc::downgrade(&self.mutex)))
+            {
+                state.actions.remove(&self.id);
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -92,6 +134,7 @@ impl PendingLoginBatch {
         }
         state.processing.remove(key);
         self.logins.ready.notify_one();
+        self.logins.completed.notify_waiters();
     }
 
     pub(super) fn finish_remaining(&mut self, outcome: LoginOutcome) {
@@ -110,6 +153,8 @@ impl Drop for PendingLoginBatch {
                 state.processing.remove(key);
             }
         }
+        drop(state);
+        self.logins.completed.notify_waiters();
     }
 }
 
@@ -150,10 +195,44 @@ impl PendingLogins {
     pub(in crate::plugin_account_auth) fn clear_owner(&self) {
         let mut state = self.state.lock().expect("pending plugin logins");
         state.revision += 1;
+        self.owner.send_replace(state.revision);
         state.entries.clear();
         state.processing.clear();
         state.actions.clear();
         state.registered.clear();
+        self.completed.notify_waiters();
+    }
+
+    pub(in crate::plugin_account_auth) async fn wait_registered(
+        &self,
+        revision: u64,
+        key: &Target,
+        deadline: Instant,
+    ) -> Result<(), super::super::AuthError> {
+        loop {
+            let changed = self.completed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let state = self.state.lock().expect("pending plugin logins");
+                if state.revision != revision {
+                    return Err(super::super::AuthError("plugin_auth_execution_cancelled"));
+                }
+                if state
+                    .registered
+                    .get(key)
+                    .is_some_and(|until| *until > Instant::now())
+                {
+                    return Ok(());
+                }
+                if !state.entries.contains_key(key) && !state.processing.contains(key) {
+                    return Err(super::super::AuthError("plugin_auth_reconnect_required"));
+                }
+            }
+            tokio::time::timeout_at(deadline, changed)
+                .await
+                .map_err(|_| super::super::AuthError("plugin_auth_timeout"))?;
+        }
     }
 
     pub(super) fn invalidate_registrations(&self, revision: u64, id: Option<u64>) {
@@ -207,18 +286,32 @@ impl PendingLogins {
         }
     }
 
-    pub(super) fn action_gate(&self, revision: u64, id: u64) -> Option<Arc<AsyncMutex<()>>> {
+    pub(in crate::plugin_account_auth) fn subscribe_owner(&self) -> watch::Receiver<u64> {
+        self.owner.subscribe()
+    }
+
+    pub(in crate::plugin_account_auth) fn action_gate(
+        self: &Arc<Self>,
+        revision: u64,
+        id: u64,
+    ) -> Option<ActionGate> {
         let mut state = self.state.lock().expect("pending plugin logins");
         if state.revision != revision {
             return None;
         }
-        state.actions.retain(|_, gate| gate.strong_count() != 0);
-        if let Some(gate) = state.actions.get(&id).and_then(Weak::upgrade) {
-            return Some(gate);
-        }
-        let gate = Arc::new(AsyncMutex::new(()));
-        state.actions.insert(id, Arc::downgrade(&gate));
-        Some(gate)
+        let mutex = match state.actions.get(&id).and_then(Weak::upgrade) {
+            Some(gate) => gate,
+            None => {
+                let gate = Arc::new(AsyncMutex::new(()));
+                state.actions.insert(id, Arc::downgrade(&gate));
+                gate
+            }
+        };
+        Some(ActionGate {
+            owner: Arc::downgrade(self),
+            id,
+            mutex,
+        })
     }
 
     pub(in crate::plugin_account_auth) fn contains_installation(&self, installed_id: u64) -> bool {

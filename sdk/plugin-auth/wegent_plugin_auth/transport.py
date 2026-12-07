@@ -17,6 +17,17 @@ MAX_FRAME_BYTES = 65536
 class AuthError(RuntimeError):
     """A failure whose message contains no credential material."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        stage: str | None = None,
+        credential_effect: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.stage = stage
+        self.credential_effect = credential_effect
+
 
 def open_pipe(mode: str) -> BinaryIO:
     try:

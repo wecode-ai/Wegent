@@ -367,6 +367,11 @@ plugin_auth!(
 );
 plugin_auth!("plugin.auth.enroll", enroll, plugin_account_auth::ENROLL);
 plugin_auth!("plugin.auth.read", read, plugin_account_auth::READ);
+plugin_auth!(
+    "plugin.auth.recovery",
+    recovery,
+    plugin_account_auth::RECOVERY
+);
 /// `on_runtime_tasks_pull`: one Executor-owned execution claim plus its due
 /// workspace cleanup intents.
 #[brz_socket_io::event("runtime.tasks.pull", namespace = "/local-executor")]

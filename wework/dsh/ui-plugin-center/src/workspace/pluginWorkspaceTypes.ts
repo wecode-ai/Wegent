@@ -9,6 +9,7 @@ import type { createPluginWorkspaceOperations } from '@/components/plugins/works
 import type { createPluginConnectorHealthState } from './pluginConnectorHealthState'
 import type { createPluginPublicationState } from './pluginPublicationState'
 import type { PluginDetailActionError } from './pluginDetailActionError'
+import type { PluginConnectorAuthState } from '@/api/local/localConnectorAuth'
 
 export interface PendingMarketplaceInstall {
   item: PluginMarketplaceItem
@@ -32,7 +33,7 @@ export interface PluginWorkspaceServices {
   connectorHealth: ReturnType<typeof createPluginConnectorHealthState>
   selectedMarketplacePluginId: string | number | null
   selectedPluginId: string | number | null
-  localConnectorAuthBySlug: Record<string, 'connected' | 'disconnected'>
+  localConnectorAuthBySlug: Record<string, PluginConnectorAuthState>
   setPluginDetailActionError(value: PluginDetailActionError | null): void
   selectedMarketplacePlugin: PluginMarketplaceItem | null
   selectedMarketplacePluginDetail: InstalledPluginItem | null

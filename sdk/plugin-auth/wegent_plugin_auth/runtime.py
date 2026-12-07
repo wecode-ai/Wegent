@@ -11,9 +11,11 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Iterator, Optional, Sequence
 
+from .diagnostics import PUBLIC_AUTH_CODES
 from .transport import AuthError
 
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+_INSTALLATION_CACHE: dict[tuple[str, str], tuple[tuple[int, int, int], int]] = {}
 # Match the desktop transport envelope: 16m preparation, 5m native request
 # headroom, and 5s transport overhead. Individual action deadlines stay unchanged.
 BROKER_REQUEST_TIMEOUT_SECONDS = 21 * 60 + 5
@@ -31,7 +33,7 @@ def native_execution_scope():
         _NATIVE_EXECUTION.reset(token)
 
 
-PUBLIC_ERRORS = frozenset(
+PUBLIC_ERRORS = PUBLIC_AUTH_CODES | frozenset(
     {
         "plugin_auth_device_not_granted",
         "plugin_auth_refresh_in_progress",
@@ -40,6 +42,13 @@ PUBLIC_ERRORS = frozenset(
         "plugin_auth_backend_unavailable",
         "plugin_auth_revision_conflict",
         "plugin_auth_package_sync_required",
+        "plugin_auth_definition_changed",
+        "plugin_auth_sync_disabled",
+        "plugin_auth_recovery_pending",
+        "plugin_auth_recovery_not_completed",
+        "plugin_auth_recovery_expired",
+        "plugin_auth_source_retry_pending",
+        "plugin_auth_connection_mismatch",
         "plugin_auth_broker_busy",
         "plugin_auth_invalid_command",
         "plugin_auth_exchange_rejected",
@@ -73,6 +82,11 @@ def _entry_roots(entry: dict, capabilities: Path) -> Iterator[Path]:
 
 
 def _installed_id(plugin_root: Path) -> int:
+    from .authorization import _root_installation
+
+    projected = _root_installation(plugin_root)
+    if projected is not None:
+        return projected
     home = os.environ.get("WEGENT_EXECUTOR_HOME", "")
     if not home:
         raise AuthError("plugin_auth_package_sync_required")
@@ -80,8 +94,14 @@ def _installed_id(plugin_root: Path) -> int:
     manifest = capabilities / "manifest-v2.json"
     if manifest.is_symlink() or manifest.stat().st_size > 8 * 1024 * 1024:
         raise AuthError("plugin_auth_package_sync_required")
-    entries = json.loads(manifest.read_text(encoding="utf-8"))["plugins"]
     root = plugin_root.resolve(strict=True)
+    info = manifest.stat()
+    signature = (info.st_mtime_ns, info.st_size, info.st_ino)
+    key = (str(manifest), str(root))
+    cached = _INSTALLATION_CACHE.get(key)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    entries = json.loads(manifest.read_text(encoding="utf-8"))["plugins"]
     matches = []
     for entry in entries.values():
         if entry.get("managed") is not True or entry.get("enabled") is not True:
@@ -90,6 +110,9 @@ def _installed_id(plugin_root: Path) -> int:
             matches.append(entry["installed_plugin_id"])
     if len(matches) != 1 or type(matches[0]) is not int or matches[0] <= 0:
         raise AuthError("plugin_auth_package_sync_required")
+    if len(_INSTALLATION_CACHE) >= 64:
+        _INSTALLATION_CACHE.pop(next(iter(_INSTALLATION_CACHE)))
+    _INSTALLATION_CACHE[key] = (signature, matches[0])
     return matches[0]
 
 

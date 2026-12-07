@@ -1,5 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+
+#[test]
+fn failed_projection_retries_the_same_inventory_after_storage_recovers() {
+    let home = tempfile::tempdir().unwrap();
+    let scope = json!({"user_id":1});
+    let mut reconciler = Reconciler::default();
+    reconciler.project_changed_roots(home.path(), Some(scope.clone()), &HashMap::new());
+    assert!(reconciler.projected_inventory);
+    let directory = super::super::authorization::directory(home.path(), &scope).join("bindings");
+    fs::create_dir_all(&directory).unwrap();
+    let blocked = directory.join("root-owners");
+    fs::write(&blocked, "blocked").unwrap();
+    let inventory = HashMap::from([(1, json!({"managed":false}))]);
+    reconciler.project_changed_roots(home.path(), Some(scope.clone()), &inventory);
+    assert!(!reconciler.projected_inventory);
+    reconciler.inventory = Arc::new(inventory.clone());
+    fs::remove_file(blocked).unwrap();
+    reconciler.project_changed_roots(home.path(), Some(scope), &inventory);
+    assert!(reconciler.projected_inventory);
+}
 use crate::local::backend::{EventHandler, LocalBackendConfig};
 use std::{
     collections::VecDeque,
@@ -537,7 +557,7 @@ async fn unchanged_or_removed_inventory_does_not_rediscover_credentials() {
     fs::write(&path, manifest.to_string()).unwrap();
     let calls = Arc::new(Mutex::new(VecDeque::new()));
     let mut reconciler = Reconciler {
-        inventory: installed_inventory(home.path()).unwrap(),
+        inventory: installed_inventory(home.path()).unwrap().into(),
         ..Default::default()
     };
     reconciler
@@ -619,4 +639,34 @@ async fn cloud_cold_start_requests_missing_grants_for_empty_inventory_while_loca
         .await
         .unwrap();
     assert!(local_calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn abandoned_login_batch_wakes_registration_waiters() {
+    let logins = Arc::new(PendingLogins::default());
+    let target = (42, "mail".to_owned());
+    logins.submit(target.0, target.1.clone());
+    let batch = logins.take();
+    let waiting = logins.clone();
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let observed = ready.clone();
+    let task = tokio::spawn(async move {
+        observed.notify_one();
+        waiting
+            .wait_registered(
+                0,
+                &target,
+                tokio::time::Instant::now() + Duration::from_secs(90),
+            )
+            .await
+    });
+    ready.notified().await;
+    drop(batch);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(AuthError("plugin_auth_reconnect_required"))
+    );
 }

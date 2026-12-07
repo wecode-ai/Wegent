@@ -53,22 +53,39 @@ pub(super) fn validate(settings: Option<&BTreeMap<String, Setting>>) -> Result<(
     Ok(())
 }
 
-pub(super) fn capture(
+pub(super) fn capture_with_context(
     settings: Option<&BTreeMap<String, Setting>>,
     operation: Option<&str>,
+    context: Option<&serde_json::Value>,
 ) -> Result<Option<String>, AuthError> {
     if !matches!(operation, Some("export" | "detach" | "authorize")) {
         return Ok(None);
     }
+    let source = context.and_then(|value| value["source_configuration"].as_object());
     let Some(settings) = settings else {
-        return Ok(None);
+        return if source.is_some_and(|source| !source.is_empty()) {
+            Err(AuthError("plugin_auth_invalid_local_configuration"))
+        } else {
+            Ok(None)
+        };
     };
+    if source.is_some_and(|source| source.keys().any(|name| !settings.contains_key(name))) {
+        return Err(AuthError("plugin_auth_invalid_local_configuration"));
+    }
     let mut selected = BTreeMap::new();
     for (name, setting) in settings {
-        let value = match std::env::var(name) {
-            Ok(value) if !value.is_empty() => value,
-            Ok(_) | Err(std::env::VarError::NotPresent) => continue,
-            Err(_) => return Err(AuthError("plugin_auth_invalid_local_configuration")),
+        // An isolated attempt overrides the original source without reading it.
+        let value = if let Some(value) = source.and_then(|source| source.get(name)) {
+            value
+                .as_str()
+                .map(str::to_owned)
+                .ok_or(AuthError("plugin_auth_invalid_local_configuration"))?
+        } else {
+            match std::env::var(name) {
+                Ok(value) if !value.is_empty() => value,
+                Ok(_) | Err(std::env::VarError::NotPresent) => continue,
+                Err(_) => return Err(AuthError("plugin_auth_invalid_local_configuration")),
+            }
         };
         if !accepts(setting, &value) {
             return Err(AuthError("plugin_auth_invalid_local_configuration"));
@@ -117,8 +134,25 @@ mod tests {
             "synthetic-secret"
         ));
         for operation in ["run", "refresh", "revoke"] {
-            assert!(capture(Some(&settings), Some(operation)).unwrap().is_none());
+            assert!(capture_with_context(Some(&settings), Some(operation), None)
+                .unwrap()
+                .is_none());
         }
+        let context = json!({"source_configuration":{"DWS_CONFIG_DIR":directory.path()}});
+        let captured = capture_with_context(Some(&settings), Some("export"), Some(&context))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&captured).unwrap()["DWS_CONFIG_DIR"],
+            json!(directory.path())
+        );
+        assert!(
+            capture_with_context(Some(&settings), Some("refresh"), Some(&context))
+                .unwrap()
+                .is_none()
+        );
+        let undeclared = json!({"source_configuration":{"PYTHONPATH":directory.path()}});
+        assert!(capture_with_context(Some(&settings), Some("export"), Some(&undeclared)).is_err());
     }
 
     #[test]

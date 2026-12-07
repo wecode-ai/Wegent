@@ -40,7 +40,9 @@ pub(super) struct Reconciler {
     owner_revision: u64,
     pending_logins: Arc<PendingLogins>,
     cloud: bool,
-    inventory: HashMap<u64, Value>,
+    inventory: Arc<HashMap<u64, Value>>,
+    projected_inventory: bool,
+    inventory_updates: Option<tokio::sync::watch::Sender<super::recovery::Inventory>>,
     retry_signal: Option<PathBuf>,
     retry_signal_value: Option<Vec<u8>>,
 }
@@ -59,11 +61,27 @@ impl Reconciler {
             owner_revision: pending_logins.revision(),
             pending_logins,
             cloud,
-            inventory: HashMap::new(),
+            inventory: Arc::default(),
+            projected_inventory: false,
+            inventory_updates: None,
             retry_signal: super::e2e_retry_signal(),
             retry_signal_value: None,
         }
     }
+    pub(super) fn with_inventory_updates(
+        mut self,
+        updates: tokio::sync::watch::Sender<super::recovery::Inventory>,
+    ) -> Self {
+        self.inventory_updates = Some(updates);
+        self
+    }
+
+    fn publish_inventory(&self) {
+        if let Some(updates) = &self.inventory_updates {
+            updates.send_replace(Some((self.owner_revision, self.inventory.clone())));
+        }
+    }
+
     pub async fn reconcile<T: super::PluginAuthTransport>(
         &mut self,
         transport: T,
@@ -71,9 +89,11 @@ impl Reconciler {
     ) -> Result<(), AuthError> {
         self.sync_owner();
         let inventory = installed_inventory(home)?;
+        self.project_changed_roots(home, transport.account_scope(), &inventory);
         let mut ids: Vec<_> = inventory.keys().copied().collect();
         ids.sort_unstable();
-        self.inventory = inventory;
+        self.inventory = Arc::new(inventory);
+        self.publish_inventory();
         if self.cloud && ids.is_empty() {
             self.retries.clear();
             self.failures.clear();
@@ -95,11 +115,13 @@ impl Reconciler {
     ) -> Result<(), AuthError> {
         self.sync_owner();
         let inventory = installed_inventory(home)?;
+        self.project_changed_roots(home, transport.account_scope(), &inventory);
         let ids: Vec<_> = inventory
             .iter()
             .filter_map(|(id, entry)| (self.inventory.get(id) != Some(entry)).then_some(*id))
             .collect();
-        self.inventory = inventory;
+        self.inventory = Arc::new(inventory);
+        self.publish_inventory();
         for id in &ids {
             self.invalidate(*id);
         }
@@ -112,6 +134,26 @@ impl Reconciler {
         self.failures.retain(|(target, _), _| *target != id);
         self.pending_logins
             .invalidate_registrations(self.owner_revision, Some(id));
+    }
+
+    fn project_changed_roots(
+        &mut self,
+        home: &Path,
+        scope: Option<Value>,
+        inventory: &HashMap<u64, Value>,
+    ) {
+        if self.projected_inventory && self.inventory.as_ref() == inventory {
+            return;
+        }
+        self.projected_inventory = false;
+        if let Err(error) = super::authorization::project_inventory(home, scope, inventory) {
+            crate::logging::log_executor_event(
+                "plugin auth routing projection deferred",
+                &[("code", error.0.to_owned())],
+            );
+        } else {
+            self.projected_inventory = true;
+        }
     }
 
     pub fn next_retry(&mut self) -> Option<Instant> {
@@ -202,7 +244,8 @@ impl Reconciler {
         if self.owner_revision != revision {
             self.retries.clear();
             self.failures.clear();
-            self.inventory.clear();
+            self.inventory = Arc::default();
+            self.projected_inventory = false;
             self.owner_revision = revision;
         }
     }
