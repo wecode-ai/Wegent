@@ -80,6 +80,7 @@ const defaultAppIcon = (command: SlashCommand) => (
 export function ComposerAutocompleteInput<Project = unknown, Conversation = unknown>({
   value,
   onChange,
+  trackPositions,
   onBlur,
   onCompositionStart,
   onCompositionEnd,
@@ -92,13 +93,16 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   rows,
   textareaRef,
   className,
+  ariaLabel,
   scrollContainerClassName,
   nativeEmptyCaret = false,
   skillMenuClassName = 'w-[min(28rem,calc(100vw-2rem))]',
   slashMenuClassName = skillMenuClassName,
   disableAutocomplete = false,
+  hidden = false,
   onKeyDown,
   onPasteFiles,
+  onPendingPathTransfer,
   onOpenSkillFile,
   workspaceTarget,
   workspaceFileApi,
@@ -446,6 +450,8 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
         editorRef.current?.focus()
       },
       getValue: () => editorRef.current?.getSnapshot().value ?? valueRef.current,
+      applyExternalInsertion: (before, anchor, references) =>
+        editorRef.current?.applyExternalInsertion(before, anchor, references),
       captureInsertion: () => editorRef.current?.captureInsertion() ?? null,
       insertReference: reference => {
         const editor = editorRef.current
@@ -690,6 +696,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
         selectMentionCandidate,
         workspaceTarget,
         onPickWorkspacePaths,
+        onPendingPathTransfer,
         onPasteFiles,
         setActionError,
       }),
@@ -706,6 +713,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       selectMentionCandidate,
       workspaceTarget,
       onPickWorkspacePaths,
+      onPendingPathTransfer,
       onPasteFiles,
       autocompleteState,
     ]
@@ -843,6 +851,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     commitEditorValue,
     disabled,
     onPasteFiles,
+    onPendingPathTransfer,
     services: transferServices,
   })
 
@@ -856,7 +865,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     modelSelectorOpen
 
   return (
-    <div ref={setPopupAnchor} className="relative min-w-0 flex-1 w-full">
+    <div ref={setPopupAnchor} hidden={hidden} className="relative min-w-0 flex-1 w-full">
       <ComposerErrorBanner error={transferError || actionError} />
       {Bindings && (
         <Bindings
@@ -872,9 +881,11 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
         key="composer-editor-multiline-paste-v3"
         ref={editorRef}
         value={value}
-        onChange={nextValue => {
+        trackPositions={trackPositions}
+        onChange={(nextValue, mapPosition) => {
           autocompleteState.setEditorValue(nextValue)
-          onChange(nextValue)
+          if (mapPosition) onChange(nextValue, mapPosition)
+          else onChange(nextValue)
         }}
         onSnapshotChange={handleEditorSnapshot}
         onKeyDown={handleEditorKeyDown}
@@ -903,6 +914,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
         disabled={disabled}
         prediction={predictionHidden ? null : prediction}
         placeholder={placeholder}
+        ariaLabel={ariaLabel}
         testId={testId}
         rows={rows}
         textareaRef={textareaRef}
@@ -920,7 +932,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
           editorRef.current?.focus()
         }}
       />
-      {(showSkillMenu || showSlashMenu || modelMenuOpen) && (
+      {!hidden && (showSkillMenu || showSlashMenu || modelMenuOpen) && (
         <ComposerAutocompletePopup
           anchor={popupAnchor}
           editorRef={textareaRef}
@@ -1002,7 +1014,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
           )}
         </ComposerAutocompletePopup>
       )}
-      {editingLink && (
+      {!hidden && editingLink && (
         <LinkEditPopover
           key={`${editingLink.url}-${editingLink.label}`}
           payload={{ url: editingLink.url, label: editingLink.label }}

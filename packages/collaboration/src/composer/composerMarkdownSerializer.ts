@@ -4,7 +4,7 @@ import { serializeComposerLink } from "./composerLinks";
 interface SerializedDocument {
   text: string;
   positions: Map<number, number>;
-  textblockPositions?: [number, number][];
+  offsetLookup?: ReturnType<typeof buildOffsetLookup>;
 }
 
 const cache = new WeakMap<PMNode, SerializedDocument>();
@@ -106,54 +106,84 @@ export function serializeComposerLinkNode(
   return serializeComposerLink({ label, url }, options);
 }
 
-export function positionFromSerializedOffset(
-  doc: PMNode,
-  offset: number,
-): number {
-  const serializedDocument = serializeMarkdownDocument(doc);
-  const { positions } = serializedDocument;
-  const textblockPositions = (serializedDocument.textblockPositions ??=
-    Array.from(positions).filter(
-      ([position]) => doc.resolve(position).parent.isTextblock,
-    ));
-  let result = 1;
-  let distance = Infinity;
-  for (const [position, serialized] of textblockPositions) {
-    const current = Math.abs(serialized - offset);
-    // Atomic references snap forward; normal text positions map exactly.
-    if (current < distance || (serialized >= offset && current === distance)) {
-      result = position;
-      distance = current;
-    }
-  }
-  // Offsets inside an atomic reference belong to its end, never its label.
+function buildOffsetLookup(doc: PMNode, positions: Map<number, number>) {
+  const textblocks: { offset: number; first: number; last: number }[] = [];
+  const atoms: { offset: number; end: number; position: number }[] = [];
   doc.descendants((node, position) => {
+    if (node.isTextblock) {
+      // Textblock positions are written in document order by MarkdownWriter.
+      const last = position + 1 + node.content.size;
+      for (let cursor = position + 1; cursor <= last; cursor++) {
+        const offset = positions.get(cursor);
+        if (offset === undefined) continue;
+        const previous = textblocks.at(-1);
+        if (previous?.offset === offset) previous.last = cursor;
+        else textblocks.push({ offset, first: cursor, last: cursor });
+      }
+    }
     if (!node.isInline || !node.isAtom || node.isText) return true;
-    const start = positions.get(position);
+    const offset = positions.get(position);
     const end = positions.get(position + node.nodeSize);
-    if (
-      start !== undefined &&
-      end !== undefined &&
-      offset > start &&
-      offset < end
-    ) {
-      result = position + node.nodeSize;
+    if (offset !== undefined && end !== undefined) {
+      atoms.push({ offset, end, position: position + node.nodeSize });
     }
     return false;
   });
-  return result;
+  return { textblocks, atoms };
+}
+
+function firstAtOrAfter(entries: readonly { offset: number }[], offset: number) {
+  let low = 0;
+  let high = entries.length;
+  while (low < high) {
+    const mid = low + Math.floor((high - low) / 2);
+    if (entries[mid].offset < offset) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+export function positionFromSerializedOffset(
+  doc: PMNode,
+  offset: number,
+  exactBias: -1 | 1 = 1,
+): number {
+  const serialized = serializeMarkdownDocument(doc);
+  const { atoms, textblocks } = (serialized.offsetLookup ??= buildOffsetLookup(
+    doc,
+    serialized.positions,
+  ));
+  // Offsets inside an atomic reference belong to its end, never its label.
+  const atom = atoms[firstAtOrAfter(atoms, offset) - 1];
+  if (atom && offset < atom.end) return atom.position;
+
+  const index = firstAtOrAfter(textblocks, offset);
+  const before = textblocks[index - 1];
+  const after = textblocks[index];
+  if (after && (!before || after.offset - offset <= offset - before.offset)) {
+    return after.offset === offset && exactBias === -1 ? after.first : after.last;
+  }
+  return before?.first ?? 1;
 }
 
 class MarkdownWriter {
   text = "";
   positions = new Map<number, number>();
   prefix = "";
+  private lastWasNewline = false;
 
   emit(value: string) {
+    if (!value) return;
+    if (!this.prefix) {
+      this.text += value;
+      this.lastWasNewline = value.endsWith("\n");
+      return;
+    }
     for (const character of value) {
-      if (this.text.endsWith("\n") && character !== "\n")
+      if (this.lastWasNewline && character !== "\n")
         this.text += this.prefix;
       this.text += character;
+      this.lastWasNewline = character === "\n";
     }
   }
 

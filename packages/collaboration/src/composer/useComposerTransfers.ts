@@ -1,3 +1,4 @@
+import type { ComposerPosition } from './composerInputTypes'
 import { useCallback, useRef, useState, type RefObject } from 'react'
 import { SELECTED_TEXT_DRAG_TYPE } from '@wegent/chat-core/selected-text-drag'
 import type { ComposerEditorHandle } from './ComposerProseMirrorEditor'
@@ -27,13 +28,17 @@ export const browserComposerTransferServices: ComposerTransferServices = {
   }),
 }
 export function workspacePathReferenceText(entries: ComposerPathEntry[]): string {
-  return entries.map(entry => createComposerPathReference(entry.path, entry.isDirectory)).join(' ')
+  return workspacePathReferences(entries).join(' ')
+}
+export function workspacePathReferences(entries: readonly ComposerPathEntry[]): string[] {
+  return entries.map(entry => createComposerPathReference(entry.path, entry.isDirectory))
 }
 export function useComposerTransfers({
   editorRef,
   commitEditorValue,
   disabled,
   onPasteFiles,
+  onPendingPathTransfer,
   onTransferReadyChange,
   services = browserComposerTransferServices,
 }: {
@@ -41,6 +46,7 @@ export function useComposerTransfers({
   commitEditorValue: (value: string, cursor: number) => void
   disabled?: boolean
   onPasteFiles?: (files: File[]) => void | Promise<void>
+  onPendingPathTransfer?: (transfer: Promise<ComposerPathTransfer>, position: ComposerPosition) => void
   onTransferReadyChange?: (ready: boolean) => void
   services?: ComposerTransferServices
 }) {
@@ -107,6 +113,23 @@ export function useComposerTransfers({
     [commitEditorValue, editorRef]
   )
 
+  const runPathTransfer = useCallback(
+    (data: DataTransfer, source: 'clipboard' | 'drop') => {
+      runTransfer(() => {
+        const accept = ({ attachmentFiles, referenceEntries }: ComposerPathTransfer) => {
+          insertPathReferences(referenceEntries)
+          return attachmentFiles.length > 0 ? onPasteFiles?.(attachmentFiles) : undefined
+        }
+        const transfer = services.resolveTransfer(data, source)
+        if (!(transfer instanceof Promise)) return accept(transfer)
+        if (!onPendingPathTransfer) return transfer.then(accept)
+        onPendingPathTransfer(transfer, editorRef.current?.getPosition() ?? { offset: 0 })
+        return transfer.then(() => undefined, () => undefined)
+      })
+    },
+    [editorRef, insertPathReferences, onPasteFiles, onPendingPathTransfer, runTransfer, services]
+  )
+
   const handlePaste = useCallback(
     (event: ClipboardEvent) => {
       if (!event.clipboardData) return false
@@ -115,14 +138,7 @@ export function useComposerTransfers({
       const files = Array.from(clipboardData.files)
       if (files.length > 0 || services.hasPathTransfer(clipboardData)) {
         event.preventDefault()
-        runTransfer(() => {
-          const accept = ({ attachmentFiles, referenceEntries }: ComposerPathTransfer) => {
-            insertPathReferences(referenceEntries)
-            return attachmentFiles.length > 0 ? onPasteFiles?.(attachmentFiles) : undefined
-          }
-          const transfer = services.resolveTransfer(clipboardData, 'clipboard')
-          return transfer instanceof Promise ? transfer.then(accept) : accept(transfer)
-        })
+        runPathTransfer(clipboardData, 'clipboard')
         return true
       }
       if (!onPasteFiles) return false
@@ -132,7 +148,7 @@ export function useComposerTransfers({
       runTransfer(() => onPasteFiles([textAttachment]))
       return true
     },
-    [disabled, insertPathReferences, onPasteFiles, runTransfer, services]
+    [disabled, onPasteFiles, runPathTransfer, runTransfer, services]
   )
 
   const handleDrop = useCallback(
@@ -168,25 +184,10 @@ export function useComposerTransfers({
         return false
       event.preventDefault()
       event.stopPropagation()
-      runTransfer(() => {
-        const accept = ({ attachmentFiles, referenceEntries }: ComposerPathTransfer) => {
-          insertPathReferences(referenceEntries)
-          return attachmentFiles.length > 0 ? onPasteFiles?.(attachmentFiles) : undefined
-        }
-        const transfer = services.resolveTransfer(dataTransfer, 'drop')
-        return transfer instanceof Promise ? transfer.then(accept) : accept(transfer)
-      })
+      runPathTransfer(dataTransfer, 'drop')
       return true
     },
-    [
-      commitEditorValue,
-      disabled,
-      editorRef,
-      insertPathReferences,
-      onPasteFiles,
-      runTransfer,
-      services,
-    ]
+    [commitEditorValue, disabled, editorRef, runPathTransfer, services]
   )
 
   return {

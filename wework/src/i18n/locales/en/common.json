@@ -4349,6 +4349,8 @@
     "message_sequence_submit_failed": "Could not queue the message group",
     "message_sequence_save_failed": "Could not save the quick phrase",
     "message_sequence_attachment_unavailable": "Could not read the message group attachments",
+    "message_sequence_attachment_reselect": "Could not read the attachment. Select it again.",
+    "message_sequence_remove_failed_attachment": "Remove failed attachment",
     "message_sequence_attached_files": "Attached files",
     "message_sequence_original_device_required": "Select the original device to retry this message group.",
     "message_sequence_edit_pending": "Edit queued message",
