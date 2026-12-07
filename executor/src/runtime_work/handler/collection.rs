@@ -274,6 +274,49 @@ impl RuntimeWorkRpcHandler {
         gate
     }
 
+    pub(super) async fn lock_worktree_lifecycle_paths(
+        &self,
+        paths: &[String],
+    ) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+        let mut keys: Vec<String> = paths
+            .iter()
+            .map(|path| {
+                let key = crate::runtime_work::worktrees::association_path_key(path);
+                if cfg!(any(windows, target_os = "macos")) {
+                    key.to_lowercase()
+                } else {
+                    key
+                }
+            })
+            .filter(|key| !key.is_empty())
+            .collect();
+        keys.sort();
+        keys.dedup();
+        let gates: Vec<Arc<AsyncMutex<()>>> = {
+            let mut map = self
+                .worktree_lifecycle_gates
+                .lock()
+                .expect("worktree lifecycle gate map lock should not be poisoned");
+            map.retain(|_, gate| gate.strong_count() > 0);
+            keys.into_iter()
+                .map(|key| {
+                    if let Some(gate) = map.get(&key).and_then(Weak::upgrade) {
+                        gate
+                    } else {
+                        let gate = Arc::new(AsyncMutex::new(()));
+                        map.insert(key, Arc::downgrade(&gate));
+                        gate
+                    }
+                })
+                .collect()
+        };
+        let mut guards = Vec::with_capacity(gates.len());
+        for gate in gates {
+            guards.push(gate.lock_owned().await);
+        }
+        guards
+    }
+
     pub(super) fn upsert_local_task(&self, link: RuntimeTaskLink) {
         self.project_runtime_link_status(&link);
         self.store.upsert_task(link);

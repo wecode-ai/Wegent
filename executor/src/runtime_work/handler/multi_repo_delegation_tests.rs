@@ -1177,7 +1177,9 @@ fn archived_cleanup_preserves_secondary_worktree_referenced_by_active_task() {
             "shared secondary worktree must be preserved"
         );
 
-        // Once the other task sharing wt_b is also archived, cleanup releases wt_b.
+        // Once the other task sharing wt_b is also archived, cleaning only task-archived
+        // releases wt_b on disk while preserving a restorable snapshot for task-active.
+        fs::write(Path::new(&wt_b).join("uncommitted.txt"), "keep-me\n").unwrap();
         handler.store.update_task("task-active", |link| {
             link.status = "archived".into();
         });
@@ -1191,6 +1193,16 @@ fn archived_cleanup_preserves_secondary_worktree_referenced_by_active_task() {
         assert!(
             !Path::new(&wt_b).exists(),
             "worktree referenced only by archived tasks must be released"
+        );
+        // Unarchiving the sibling archived task must restore wt_b and its uncommitted edits.
+        let unarchived = handler
+            .unarchive_task(json!({"taskId": "task-active"}))
+            .await
+            .unwrap();
+        assert_eq!(unarchived["accepted"], true, "{unarchived}");
+        assert_eq!(
+            fs::read_to_string(Path::new(&wt_b).join("uncommitted.txt")).unwrap(),
+            "keep-me\n"
         );
         let _ = fs::remove_dir_all(root);
     });
