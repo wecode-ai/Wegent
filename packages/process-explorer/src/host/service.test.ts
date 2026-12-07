@@ -169,6 +169,26 @@ describe('ProcessExplorerService', () => {
     ])
   })
 
+  it('does not introduce an unparented helper born after the fresh system table was read', async () => {
+    const table = deferredSystemTable()
+    let utilityStarted = false
+    const metrics = () => [
+      metric(10, 'Browser'),
+      ...(utilityStarted ? [metric(44, 'Utility')] : []),
+    ]
+    const { service } = createService({ metrics, systemTable: table, platform: 'win32' })
+    const pending = service.snapshot({ fresh: true })
+    await vi.waitFor(() => expect(table.read).toHaveBeenCalledOnce())
+    utilityStarted = true
+    table.complete()
+
+    const snapshot = await pending
+    expect(snapshot.processes).toEqual([
+      expect.objectContaining({ pid: 10 }),
+      expect.objectContaining({ pid: 40, parentPid: 10 }),
+    ])
+  })
+
   it('bounds fresh waits without accumulating external collectors behind a hung read', async () => {
     vi.useFakeTimers()
     try {
