@@ -10,7 +10,7 @@ import {
 import type { PluginReference } from '@wegent/chat-core/plugin-reference'
 import type { ComposerEditorServices } from './ComposerEditorServices'
 import type { ComposerPrediction } from './ComposerPredictionContext'
-import type { ComposerLinkPayload } from './composerLinks'
+import type { ComposerLinkEditRange, ComposerLinkPayload } from './composerLinks'
 import { createComposerEditorWidget } from './composerEditorWidget'
 export interface ComposerEditorSnapshot {
   value: string
@@ -48,7 +48,7 @@ export interface ComposerProseMirrorEditorProps {
   onEditComposerLink?: (
     payload: ComposerLinkPayload,
     anchor?: HTMLElement,
-    range?: { start: number; end: number }
+    range?: ComposerLinkEditRange
   ) => void
   onClick: () => void
   onFocus: () => void
