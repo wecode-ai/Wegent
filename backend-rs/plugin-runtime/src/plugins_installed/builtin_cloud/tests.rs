@@ -90,6 +90,42 @@ fn defaults_require_the_exact_system_catalog_and_ready_release() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn reconcile_releases_only_completed_transactions_with_confirmed_rollback() {
+    let database_error = || brz_mysql::MysqlError::Database {
+        code: Some(1213),
+        sql_state: Some("40001".into()),
+        message: "fixture transaction conflict".into(),
+    };
+    assert!(can_release_reconcile_lease::<()>(&Ok(Ok(())), false));
+    assert!(can_release_reconcile_lease::<()>(
+        &Ok(Err(database_error())),
+        true
+    ));
+    assert!(!can_release_reconcile_lease::<()>(
+        &Ok(Err(database_error())),
+        false
+    ));
+    assert!(!can_release_reconcile_lease::<()>(
+        &Ok(Err(brz_mysql::MysqlError::TransactionRollback {
+            operation: Box::new(database_error()),
+            rollback: Box::new(database_error()),
+        })),
+        true
+    ));
+    assert!(!can_release_reconcile_lease::<()>(
+        &Ok(Err(brz_mysql::MysqlError::QueryTimedOut)),
+        true
+    ));
+    let elapsed = tokio::time::timeout(
+        std::time::Duration::from_millis(1),
+        std::future::pending::<()>(),
+    )
+    .await
+    .unwrap_err();
+    assert!(!can_release_reconcile_lease::<()>(&Err(elapsed), true));
+}
+
 #[tokio::test]
 async fn hidden_cloud_installs_require_authoritative_ownership_with_constant_queries() {
     use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
@@ -163,11 +199,19 @@ pub(crate) async fn mysql_contract() {
         let snapshot = load_snapshot(&mut &mysql,7).await.unwrap();
         let installed = snapshot.installations.values().next().unwrap();
         let installed_id = installed.id;
-        mysql.execute("CREATE UNIQUE INDEX builtin_devices_by_name ON kinds(user_id,kind(32),name(128),namespace(32))",()).await.unwrap();
+        // This probe exercises target projection rather than object-store signing.
+        // The fixture release has no package bytes, so keep its native configuration.
+        mysql.execute("UPDATE kinds SET json=JSON_REMOVE(json,'$.spec.packageRef') WHERE id=?",(installed_id,)).await.unwrap();
+        registration_alias_snapshot(&mysql,&redis,installed_id).await;
+        mysql.execute("UPDATE kinds SET json=? WHERE id=?",(installed.json.0.to_value().to_string(),installed_id)).await.unwrap();
+        mysql.execute("ALTER TABLE kinds MODIFY kind VARCHAR(50) NOT NULL DEFAULT '', MODIFY name VARCHAR(100) NOT NULL DEFAULT '', MODIFY namespace VARCHAR(100) NOT NULL DEFAULT ''",()).await.unwrap();
+        let migration: Value = serde_json::from_str(include_str!("../../../../migrations/revisions/d2b9e7c4a6f1.json")).unwrap();
+        mysql.execute(migration["upgrade"][0]["sql"][0].as_str().unwrap(),()).await.unwrap();
         let device_values: Vec<_> = (0..100).map(|index|format!("(7,'Device','unrelated-device-{index}','default',JSON_OBJECT('spec',JSON_OBJECT('deviceType','local')),true)")).collect();
         mysql.execute(format!("INSERT INTO kinds (user_id,kind,name,namespace,json,is_active) VALUES {}",device_values.join(",")),()).await.unwrap();
         let explain: String = mysql.fetch_one("EXPLAIN FORMAT=JSON SELECT json FROM kinds WHERE user_id=7 AND kind='Device' AND namespace='default' AND name='cloud-fixture' AND is_active=true LIMIT 1",()).await.unwrap();
         let explain: Value = serde_json::from_str(&explain).unwrap();
+        assert_eq!(explain["query_block"]["table"]["key"],"idx_kinds_name_kind_ns_active","the Device lookup uses the shipped index");
         assert_eq!(explain["query_block"]["table"]["rows_examined_per_scan"],1,"first-install Device lookup examines one indexed record");
         let observed = crate::plugins_installed::test_support::ObservedMysql::new(mysql.clone());
         let item = crate::plugins_installed::kind_to_item(&crate::plugins_installed::KindRow { id:installed_id,json:installed.json.0.to_value() }).unwrap();
@@ -205,6 +249,77 @@ pub(crate) async fn mysql_contract() {
         assert_eq!(skipped.created_count+skipped.updated_count,0,"registration must preserve uninstall intent");
         large_batch_documents_preserve_json_and_fences(&mysql).await;
     }).await;
+}
+
+async fn registration_alias_snapshot(
+    mysql: &brz_mysql::MysqlService,
+    redis: &brz_redis::RedisService,
+    installed_id: i64,
+) {
+    use crate::plugins_installed::registration_sync::{CapabilityDispatch, DispatchOutcome};
+    use brz_redis::Redis;
+
+    struct Probe(std::sync::Mutex<Option<Value>>);
+    #[async_trait::async_trait]
+    impl CapabilityDispatch for Probe {
+        async fn dispatch(
+            &self,
+            socket_id: &str,
+            payload: &Value,
+            _: std::time::Duration,
+        ) -> DispatchOutcome {
+            assert_eq!(socket_id, "builtin-registration-socket");
+            *self.0.lock().unwrap() = Some(payload.clone());
+            DispatchOutcome::Cancelled
+        }
+    }
+    let state = PluginState {
+        mysql: mysql.clone(),
+        redis: Some(redis.clone()),
+        auth: crate::config::AuthConfig {
+            jwt_key: "builtin-registration-contract".into(),
+            legacy_jwt_keys: vec![],
+            algorithm: "HS256".into(),
+        },
+        attachment_http: brz_http::Client::new(),
+        entity_resolvers: crate::permissions::EntityResolvers::public(mysql.clone()),
+        socketio_rpc: None,
+    };
+    for features in [json!({}), json!({"pluginSync":{"protocolVersion":2}})] {
+        let versioned = features.get("pluginSync").is_some();
+        let key = "device:online:7:runtime-route";
+        redis
+            .set(
+                key,
+                json!({"socket_id":"builtin-registration-socket","runtime_features":features})
+                    .to_string(),
+            )
+            .await
+            .unwrap();
+        let probe = Probe(std::sync::Mutex::new(None));
+        let result =
+            crate::sync_registration_capabilities(&state, 7, "runtime-route", true, &probe).await;
+        redis.del(key).await.unwrap();
+        assert!(
+            result.is_none(),
+            "the projection probe stops before acknowledging delivery"
+        );
+        let payload = probe
+            .0
+            .into_inner()
+            .unwrap()
+            .expect("registration dispatched its first snapshot");
+        assert_eq!(payload["device_id"], "runtime-route");
+        assert_eq!(payload.get("plugin_sync").is_some(), versioned);
+        assert!(
+            payload["plugins"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|plugin| plugin["installed_plugin_id"] == installed_id),
+            "a zero-receipt cloud alias includes its builtin on the first registration snapshot"
+        );
+    }
 }
 
 async fn large_batch_documents_preserve_json_and_fences(mysql: &impl Mysql) {

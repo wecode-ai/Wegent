@@ -280,13 +280,16 @@ async fn builtin_plugin_reconcile_is_cloud_scoped_and_failure_preserves_account_
         ("cloud", None),
         ("remote", Some(0)),
     ] {
-        config.device_type = device_type.to_owned();
+        config.device_type = "local".to_owned();
         tokio::time::timeout(
             Duration::from_secs(2),
             client::reconcile_device_plugins(
                 &config,
-                "record-route-42",
-                record_id,
+                &RegisteredDevice {
+                    route_id: "record-route-42".to_owned(),
+                    record_id,
+                    device_type: device_type.to_owned(),
+                },
                 client::PluginReconcileTrigger::Periodic,
             ),
         )
@@ -379,10 +382,12 @@ async fn registration_starts_bounded_builtin_reconcile_without_waiting_for_http(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut config = backend_config("submitted-device-name");
     config.backend_url = format!("http://{}", listener.local_addr().unwrap());
+    config.device_type = "local".to_owned();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let transport = RuntimeWorkPollTransport::default();
-    *transport.register_ack.lock().unwrap() =
-        Some(json!({"success":true,"device_route_id":"registered-route-99","device_record_id":99}));
+    *transport.register_ack.lock().unwrap() = Some(
+        json!({"success":true,"device_route_id":"registered-route-99","device_record_id":99,"device_type":"cloud"}),
+    );
     let runner = LocalBackendRunner::new_for_app_sidecar(config.clone(), transport.clone());
     tokio::time::timeout(Duration::from_secs(2), runner.connect_and_register())
         .await
@@ -440,6 +445,116 @@ async fn registration_starts_bounded_builtin_reconcile_without_waiting_for_http(
         .expect("periodic reconciliation must reuse the registration request sequence");
     assert_eq!(calls.load(AtomicOrdering::SeqCst), 3);
     assert_eq!(account_calls.load(AtomicOrdering::SeqCst), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn busy_plugin_reconcile_keeps_only_the_latest_registration() {
+    use axum::{extract::Query, http::StatusCode, routing::post, Json};
+
+    let release = Arc::new(Notify::new());
+    let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let builtin_requests = requests.clone();
+    let app = Router::new()
+        .route(
+            "/api/plugins/builtin/reconcile",
+            post({
+                let release = release.clone();
+                move |Query(query): Query<std::collections::HashMap<String, String>>,
+                      Json(body): Json<Value>| {
+                    let (requests, release) = (builtin_requests.clone(), release.clone());
+                    async move {
+                        let record_id = body["deviceRecordId"].as_i64().unwrap();
+                        assert_eq!(body["deviceId"], format!("registered-route-{record_id}"));
+                        requests
+                            .send(("builtin", record_id, query["trigger"].clone()))
+                            .unwrap();
+                        if record_id == 41 {
+                            release.notified().await;
+                            return StatusCode::SERVICE_UNAVAILABLE;
+                        }
+                        StatusCode::OK
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/plugins/installed/sync-device",
+            post(
+                move |Query(query): Query<std::collections::HashMap<String, String>>| {
+                    let requests = requests.clone();
+                    async move {
+                        let record_id = query["device_id"]
+                            .strip_prefix("registered-route-")
+                            .unwrap()
+                            .parse::<i64>()
+                            .unwrap();
+                        requests
+                            .send(("account", record_id, query["trigger"].clone()))
+                            .unwrap();
+                        StatusCode::OK
+                    }
+                },
+            ),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = backend_config("reported-local-device");
+    config.device_type = "local".to_owned();
+    config.backend_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let transport = RuntimeWorkPollTransport::default();
+    let runner = LocalBackendRunner::new_for_app_sidecar(config, transport.clone());
+    for record_id in [41, 42, 43] {
+        *transport.register_ack.lock().unwrap() = Some(json!({
+            "success": true,
+            "device_route_id": format!("registered-route-{record_id}"),
+            "device_record_id": record_id,
+            "device_type": "cloud",
+        }));
+        tokio::time::timeout(Duration::from_secs(2), runner.connect_and_register())
+            .await
+            .expect("re-registration must not wait for the active HTTP request")
+            .unwrap();
+        if record_id == 41 {
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(2), received.recv())
+                    .await
+                    .expect("first registration must start builtin reconciliation")
+                    .unwrap(),
+                ("builtin", 41, "registration".to_owned())
+            );
+        }
+    }
+    runner.trigger_plugin_reconcile(client::PluginReconcileTrigger::Periodic);
+    assert_eq!(
+        runner
+            .plugin_reconcile_pending_registration
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .record_id,
+        Some(43)
+    );
+    release.notify_one();
+    for expected in [("account", 41), ("builtin", 43), ("account", 43)] {
+        let request = tokio::time::timeout(Duration::from_secs(2), received.recv())
+            .await
+            .expect("the active sequence must drain the latest pending registration")
+            .unwrap();
+        assert_eq!(request, (expected.0, expected.1, "registration".to_owned()));
+    }
+    drop(
+        tokio::time::timeout(Duration::from_secs(2), runner.plugin_reconcile_lock.lock())
+            .await
+            .expect("the coalesced registration must finish and release admission"),
+    );
+    assert!(received.try_recv().is_err());
+    assert!(runner
+        .plugin_reconcile_pending_registration
+        .lock()
+        .unwrap()
+        .is_none());
     server.abort();
 }
 
@@ -659,7 +774,11 @@ async fn socket_close_invalidates_ready_status_and_reconnects_before_heartbeat()
         LocalBackendRunner::new_for_app_sidecar(backend_config("local-device"), transport.clone())
             .with_connection_status(Arc::clone(&connection_status))
             .with_device_route_id_slot(Arc::clone(&route_slot));
-    *runner.device_record_id.lock().unwrap() = Some(42);
+    *runner.registered_device.lock().unwrap() = Some(RegisteredDevice {
+        route_id: "app-record-42".to_owned(),
+        record_id: Some(42),
+        device_type: "app".to_owned(),
+    });
     runner.register_handlers();
     let on_close = transport
         .close_handler
@@ -672,7 +791,7 @@ async fn socket_close_invalidates_ready_status_and_reconnects_before_heartbeat()
 
     assert!(!connection_status.load(Ordering::Acquire));
     assert!(route_slot.lock().unwrap().is_none());
-    assert!(runner.device_record_id.lock().unwrap().is_none());
+    assert!(runner.registered_device.lock().unwrap().is_none());
     let stable_connection =
         tokio::time::timeout(Duration::from_secs(1), runner.heartbeat_until_reconnect())
             .await

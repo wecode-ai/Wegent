@@ -88,6 +88,7 @@ async def test_device_register_does_not_wait_for_capability_sync(monkeypatch):
         "success": True,
         "device_id": "device-1",
         "device_route_id": "device-1",
+        "device_type": "local",
     }
     sync_release.set()
 
@@ -148,11 +149,13 @@ async def test_device_register_debounces_repeated_db_upserts(monkeypatch):
         "success": True,
         "device_id": "device-1",
         "device_route_id": "device-1",
+        "device_type": "local",
     }
     assert second == {
         "success": True,
         "device_id": "device-1",
         "device_route_id": "device-1",
+        "device_type": "local",
     }
     assert len(upsert_calls) == 1
 
@@ -269,6 +272,7 @@ async def test_local_device_register_does_not_match_cloud_device_by_ip(monkeypat
         "success": True,
         "device_id": "hw-local",
         "device_route_id": "device-1",
+        "device_type": "local",
     }
     match_cloud_device.assert_not_awaited()
     assert len(upsert_calls) == 1
@@ -326,6 +330,7 @@ async def test_device_register_uses_tcp_client_ip_not_reported_payload(monkeypat
         "success": True,
         "device_id": "hw-local",
         "device_route_id": "device-1",
+        "device_type": "local",
     }
     assert upsert_calls[0][1][3] == "203.0.113.20"
     assert upsert_calls[0][1][6] == "192.168.0.190"
@@ -396,6 +401,7 @@ async def test_device_register_passes_app_device_type_and_app_device_id(monkeypa
         "success": True,
         "device_id": "local-app-device",
         "device_route_id": "app-record-70",
+        "device_type": "app",
     }
     assert len(upsert_calls) == 1
     assert upsert_calls[0][1][4] == DeviceType.APP.value
@@ -462,6 +468,7 @@ async def test_cloud_device_register_matches_cloud_device(monkeypatch):
         "success": True,
         "device_id": "standalone-admin-device",
         "device_route_id": "standalone-admin-device",
+        "device_type": "cloud",
     }
     match_cloud_device.assert_awaited_once_with(
         7,

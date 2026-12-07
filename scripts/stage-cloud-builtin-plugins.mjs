@@ -11,6 +11,7 @@ export async function stageCloudBuiltinPlugins(
   workspaceRoot = fileURLToPath(new URL("../", import.meta.url)),
   destination = resolve(workspaceRoot, "backend-rs/init_data/bundled-plugins"),
 ) {
+  const sourceRevision = cloudSourceRevision(workspaceRoot);
   await copyBundledPluginResources(
     resolve(workspaceRoot, "wework"),
     destination,
@@ -45,7 +46,15 @@ export async function stageCloudBuiltinPlugins(
       ),
     });
   }
-  const sourceRevision =
+  await writeFile(
+    resolve(destination, "build.json"),
+    `${JSON.stringify({ sourceRevision, plugins })}\n`,
+  );
+  return destination;
+}
+
+function cloudSourceRevision(workspaceRoot) {
+  const revision = (
     process.env.WEWORK_SOURCE_SHA ||
     process.env.GITHUB_SHA ||
     process.env.CI_COMMIT_SHA ||
@@ -53,13 +62,17 @@ export async function stageCloudBuiltinPlugins(
       ? execFileSync("git", ["rev-parse", "HEAD"], {
           cwd: workspaceRoot,
           encoding: "utf8",
-        }).trim()
-      : "");
-  await writeFile(
-    resolve(destination, "build.json"),
-    `${JSON.stringify({ sourceRevision, plugins })}\n`,
-  );
-  return destination;
+        })
+      : "")
+  )
+    .trim()
+    .toLowerCase();
+  if (!/^[a-f0-9]{40,64}$/.test(revision)) {
+    throw new Error(
+      "WEWORK_SOURCE_SHA must identify a 40-64 character hexadecimal source revision",
+    );
+  }
+  return revision;
 }
 
 if (

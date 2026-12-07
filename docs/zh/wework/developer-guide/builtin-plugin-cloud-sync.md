@@ -10,9 +10,9 @@ sidebar_position: 31
 
 Backend 和 standalone 镜像构建会运行 `scripts/stage-cloud-builtin-plugins.mjs`，复用正式资源物化逻辑，将文档引用、嵌套插件和共享设置资源完整放入 `init_data/bundled-plugins`。发布包包含公共默认配置，不包含用户配置、凭证或桌面原生二进制。
 
-本地开发先运行 `node scripts/stage-cloud-builtin-plugins.mjs`。可用 `BUILTIN_CLOUD_PLUGINS_DIR` 指定独立的物化输出目录。构建索引包含源码修订及每个插件的内容指纹。后端启动后在后台核对官方目录；相同内容跳过文件读取和包扫描。变化的包在 blocking worker 准备并扫描，再通过既有不可变官方 Release 事务发布。发布失败保留既有版本，并按插件记录错误，不阻塞后端上线。
+本地开发先运行 `node scripts/stage-cloud-builtin-plugins.mjs`，默认输出为 `backend-rs/init_data/bundled-plugins`。`BUILTIN_CLOUD_PLUGINS_DIR` 仅指定 Backend 读取已物化资源的目录，不改变 staging 脚本的默认输出。构建索引包含源码修订及每个插件的内容指纹。后端启动后在后台核对官方目录；相同内容跳过文件读取和包扫描。变化的包在 blocking worker 准备并扫描，再通过既有不可变官方 Release 事务发布。发布失败保留既有版本，并按插件记录错误，不阻塞后端上线。
 
-插件内容变化必须提升插件 manifest 版本。同版本不同内容会被正式发布契约拒绝。发布日志的 `prepared_count`、`skipped_count` 可核对冷启动和暖启动行为。镜像构建可以传入 `WEWORK_SOURCE_SHA` 保留精确源码修订。
+插件内容变化必须提升插件 manifest 版本。同版本不同内容会被正式发布契约拒绝。发布日志的 `prepared_count`、`skipped_count` 可核对冷启动和暖启动行为。镜像构建须传入完整的 `WEWORK_SOURCE_SHA`；staging 与正式发布均拒绝空值和格式无效的源码修订。
 
 ## 自动安装与更新
 
@@ -21,6 +21,8 @@ Backend 和 standalone 镜像构建会运行 `scripts/stage-cloud-builtin-plugin
 默认协调只处理精确的官方内置身份：平台拥有、官方 namespace、名称出自默认市场声明。没有历史安装记录时创建账号安装；已有 inactive 或 uninstalled 记录视为用户卸载，绝不自动复活。仅 `updatePolicy=auto` 的有效安装推进版本，保留 `enabled`、组件状态和其他设置。手动更新选择保持不变；多设备并发通过现有安装写锁与版本栅栏协调。
 
 服务端写入 `spec.sourcePayload.builtinCloud=true`。该安装仅向 cloud/remote 设备投影，包括完整快照、单插件变更、注册准备、本地 pull 和卸载清理。桌面随包资源与云安装按官方标识关联，避免重复加载或重复卡片；用户同名插件保持独立。
+
+账号安装查询在没有设备回执、设备别名尚未解析时仍展示账号期望清单，`status.devices` 保持为空。这不表示设备已经安装，也不授权设备交付；已解析的 app/local 目标仍过滤云端内置安装。
 
 ## 能力、配置与验证
 

@@ -208,6 +208,7 @@ mod tests {
     #[test]
     fn reconnect_must_keep_the_initial_runtime_and_change_the_current_socket() {
         let route = |device: &str, instance: Option<&str>, socket: &str| OnlineRoute {
+            logical_device_id: device.to_owned(),
             runtime_device_id: device.to_owned(),
             runtime_instance_id: instance.map(str::to_owned),
             socket_id: socket.to_owned(),

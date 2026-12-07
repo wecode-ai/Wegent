@@ -66,6 +66,9 @@ pub async fn publish_bundled_official(
     source_revision: &str,
     source_hash: &str,
 ) -> Result<(), FastApiError> {
+    let source_revision = metadata::normalize_commit_sha(source_revision).ok_or_else(|| {
+        unprocessable("Bundled plugin source revision must be 40-64 hexadecimal characters")
+    })?;
     crate::transaction_outcome::run(
         mysql,
         async |transaction| {
@@ -78,7 +81,7 @@ pub async fn publish_bundled_official(
                 "public",
                 0,
                 0,
-                source_revision,
+                &source_revision,
                 json!({"kind": "bundled", "sourceRevision": source_revision, "sourceHash": source_hash}),
                 &prepared.parsed,
                 prepared.security_report,

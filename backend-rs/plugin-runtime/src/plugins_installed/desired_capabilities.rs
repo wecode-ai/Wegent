@@ -200,7 +200,7 @@ pub(super) async fn build_local_plugins<Q: MysqlQuery>(
             revisions.insert(row.id.to_string(), Value::from(revision));
         }
         if row.is_active && is_synced_install(&json) {
-            prepared.push(plugin_payload::prepare(&row, &json, None, true));
+            prepared.push(plugin_payload::prepare(row, &json, None, true));
         }
     }
     let plugins = render_plugin_batch(query, user_id, prepared).await?;

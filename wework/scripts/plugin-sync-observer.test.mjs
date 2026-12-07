@@ -202,6 +202,21 @@ test('accepts the exact ACK for a current full sync superseding the setup delta'
   expect(
     acknowledgedPluginGeneration(observation, { plugin_sync_generation: 7 }, 71, initial)
   ).toEqual(ack(initial))
+  // A later periodic delivery must not prove a completed registration HTTP request.
+  for (const beforeAt of [current.at - 1, current.at + 5]) {
+    expect(
+      acknowledgedPluginGeneration(observation, { plugin_sync_generation: 8 }, 71, {
+        ...initial,
+        beforeAt,
+      })
+    ).toBeNull()
+  }
+  expect(
+    acknowledgedPluginGeneration(observation, { plugin_sync_generation: 8 }, 71, {
+      ...initial,
+      beforeAt: ack(current).at,
+    })
+  ).toEqual(ack(current))
 })
 
 test.each(['missing', 'failed', 'namespace', 'id', 'version', 'generation', 'complete', 'plugin'])(

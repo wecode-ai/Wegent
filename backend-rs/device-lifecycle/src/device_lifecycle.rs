@@ -48,6 +48,7 @@ struct RegisterAck<'a> {
     success: bool,
     device_id: &'a str,
     device_route_id: &'a str,
+    device_type: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     device_record_id: Option<i64>,
 }
@@ -348,6 +349,7 @@ async fn register_session(
         // so the Runtime can address this exact installation even when
         // historical records share its name.
         device_route_id: &route_id,
+        device_type: payload.device_type.value(),
         device_record_id,
     })
     .expect("a registration acknowledgement serializes");

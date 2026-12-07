@@ -38,6 +38,8 @@ pub struct RegisteredDevice {
     pub route_id: String,
     /// The owned Device Kind primary key returned by this registration.
     pub record_id: Option<i64>,
+    /// Effective type after the backend validates a managed cloud identity.
+    pub device_type: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,9 +153,15 @@ where
             .and_then(|payload| payload.get("device_record_id"))
             .and_then(Value::as_i64)
             .filter(|id| *id > 0);
+        let device_type = payload
+            .and_then(|payload| payload.get("device_type"))
+            .and_then(Value::as_str)
+            .unwrap_or(&self.config.device_type)
+            .to_owned();
         Ok(Some(RegisteredDevice {
             route_id,
             record_id,
+            device_type,
         }))
     }
 
@@ -550,7 +558,7 @@ fn numeric_backend_id(value: &str) -> Result<Value, String> {
         .map_err(|_| format!("backend task identity is not numeric: {trimmed}"))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PluginReconcileTrigger {
     Registration,
     Periodic,
@@ -567,13 +575,13 @@ impl PluginReconcileTrigger {
 
 pub(super) async fn reconcile_device_plugins(
     config: &LocalBackendConfig,
-    device_id: &str,
-    device_record_id: Option<i64>,
+    registration: &RegisteredDevice,
     trigger: PluginReconcileTrigger,
 ) -> Result<(), String> {
-    if matches!(config.device_type.as_str(), "cloud" | "remote") {
+    let device_id = registration.route_id.as_str();
+    if matches!(registration.device_type.as_str(), "cloud" | "remote") {
         let started = std::time::Instant::now();
-        let result = if let Some(record_id) = device_record_id.filter(|id| *id > 0) {
+        let result = if let Some(record_id) = registration.record_id.filter(|id| *id > 0) {
             reconcile_builtin_plugins(config, device_id, record_id, trigger).await
         } else {
             crate::logging::log_executor_event(

@@ -362,7 +362,8 @@ async fn first_install_receipts_record_only_successfully_acknowledged_releases()
                 None
             );
         }
-        let result = SyncResult::from_ack("device", &ack);
+        let mut result = SyncResult::from_ack("device", &ack);
+        result.desired_plugin_snapshot = Some(snapshot.clone());
         let mut flush = PendingFlush::default();
         record_desired_install(
             &mut &fixture.mysql,
@@ -382,6 +383,31 @@ async fn first_install_receipts_record_only_successfully_acknowledged_releases()
         assert_eq!(insert.release_id, 42, "{status:?}");
         assert_eq!(insert.actual_release_id, actual_release_id, "{status:?}");
     }
+
+    let legacy = SyncResult::from_ack(
+        "device",
+        &json!({"success":true,"plugins":[{"id":2,"status":"synced","version":"0.0.17","checksum":"sha256:older"}]}),
+    );
+    let mut flush = PendingFlush::default();
+    record_desired_install(
+        &mut &fixture.mysql,
+        7,
+        "device",
+        &installed,
+        &legacy,
+        legacy.plugins.first().cloned(),
+        &mut flush,
+    )
+    .await
+    .unwrap();
+    let [PendingWrite::Insert(insert)] = flush.writes.as_slice() else {
+        panic!("Expected one snapshot-free legacy receipt");
+    };
+    assert_eq!(insert.release_id, 42);
+    assert_eq!(
+        insert.actual_release_id, 0,
+        "a generic ACK cannot claim the current release"
+    );
 }
 
 /// Source `current_legacy_plugin_ids` fences a legacy acknowledgement with the

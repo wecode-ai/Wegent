@@ -15,6 +15,36 @@ const STATES = {
 
 const installationId = plugin => Number(plugin.metadata.labels.id)
 
+export function builtinRegistrationDeadline(registration, windowMs) {
+  assert.ok(
+    Number.isFinite(registration?.acknowledgedAt),
+    'Builtin registration must have its real successful ACK'
+  )
+  return registration.acknowledgedAt + windowMs
+}
+
+export function completedBuiltinRegistration(observation, registration, windowMs) {
+  const deadline = builtinRegistrationDeadline(registration, windowMs)
+  const request = observation.reconciliations.find(
+    value => value.trigger === 'registration' && value.at >= registration.acknowledgedAt
+  )
+  if (!request?.completedAt) return null
+  const builtin = observation.writes.find(
+    value =>
+      value.path === '/api/plugins/builtin/reconcile' &&
+      value.trigger === 'registration' &&
+      value.at >= registration.acknowledgedAt
+  )
+  assert.equal(builtin?.statusCode, 200, 'Automatic builtin registration reconciliation failed')
+  assert.ok(
+    builtin.completedAt <= request.at,
+    'Account sync preceded committed builtin desired state'
+  )
+  assert.equal(request.statusCode, 200, 'Automatic registration package sync failed')
+  assert.ok(request.completedAt < deadline, 'Builtin registration waited for a periodic timer')
+  return { registration, builtin, request, deadline }
+}
+
 export function cloudRegistrationReadiness(observation, baseline) {
   if (
     observation.registrations.length <= baseline.registrationCount ||
@@ -149,7 +179,7 @@ export function assertBuiltinLifecycleSnapshot(snapshot, expected) {
   }
 }
 
-async function readSnapshot(cloud, target, expected, after) {
+async function readSnapshot(cloud, target, expected, after, before = Infinity) {
   const ids = new Set(expected.map(plugin => plugin.pluginId))
   const [inventory, text, kinds, receipts] = await Promise.all([
     pluginApi(cloud, '/plugins/installed'),
@@ -179,6 +209,7 @@ async function readSnapshot(cloud, target, expected, after) {
         plugin.installed_plugin_id,
         {
           at: after,
+          beforeAt: before,
           pluginSync: { generation: 0 },
         }
       ),
@@ -193,13 +224,13 @@ async function readSnapshot(cloud, target, expected, after) {
   }
 }
 
-async function waitForSnapshot(cloud, target, expected, after, label, timeoutMs) {
+async function waitForSnapshot(cloud, target, expected, after, label, timeoutMs, window) {
   let lastError
   let snapshot
   try {
     await until(
       async () => {
-        snapshot = await readSnapshot(cloud, target, expected, after)
+        snapshot = await readSnapshot(cloud, target, expected, after, window?.request.completedAt)
         assert.equal(
           new Set(snapshot.accounts.map(plugin => plugin.pluginId)).size,
           snapshot.accounts.length,
@@ -212,6 +243,11 @@ async function waitForSnapshot(cloud, target, expected, after, label, timeoutMs)
         )
         try {
           assertBuiltinLifecycleSnapshot(snapshot, expected)
+          snapshot.verifiedAt = Date.now()
+          assert.ok(
+            !window || snapshot.verifiedAt < window.deadline,
+            'Registration receipts were not verified before the first periodic tick'
+          )
           return true
         } catch (error) {
           lastError = error
@@ -220,7 +256,7 @@ async function waitForSnapshot(cloud, target, expected, after, label, timeoutMs)
       },
       Boolean,
       label,
-      timeoutMs
+      window ? Math.min(timeoutMs, Math.max(1, window.deadline - Date.now())) : timeoutMs
     )
   } catch (error) {
     throw new Error(`${label}: ${lastError?.message ?? error.message}`, {
@@ -314,37 +350,13 @@ async function reconnectCloud(cloud, target, timeoutMs, registrationWindowMs) {
   assert.equal(registration.runtimeInstanceId, previous.runtimeInstanceId)
   assert.equal(registration.deviceRecordId, Number(target.device.id))
   assert.equal(registration.deviceRouteId, target.deviceRouteId)
-  const deadline = registration.acknowledgedAt + registrationWindowMs
-  const request = await until(
-    () =>
-      target.observation.reconciliations.find(
-        value =>
-          value.trigger === 'registration' &&
-          value.at >= registration.acknowledgedAt &&
-          value.completedAt
-      ),
+  const deadline = builtinRegistrationDeadline(registration, registrationWindowMs)
+  return until(
+    () => completedBuiltinRegistration(target.observation, registration, registrationWindowMs),
     Boolean,
     'Automatic registration did not complete its ordinary plugin sync after reconnect',
     Math.min(timeoutMs, Math.max(1, deadline - Date.now()))
   )
-  assert.equal(request.statusCode, 200, 'The automatic registration package sync failed')
-  assert.ok(request.completedAt < deadline, 'Builtin upgrade waited for a later periodic timer')
-  const builtin = target.observation.writes.find(
-    value =>
-      value.path === '/api/plugins/builtin/reconcile' &&
-      value.trigger === 'registration' &&
-      value.at >= registration.acknowledgedAt
-  )
-  assert.equal(
-    builtin?.statusCode,
-    200,
-    'The automatic builtin request did not accept the registration Device key'
-  )
-  assert.ok(
-    builtin.completedAt <= request.at,
-    'Runtime synced packages before builtin coordination committed'
-  )
-  return { registration, builtin, request }
 }
 
 async function changeState(cloud, target, plugin, update) {
@@ -360,12 +372,72 @@ async function changeState(cloud, target, plugin, update) {
   assert.ok(response.ok, `Builtin state change failed: ${plugin.name} HTTP ${response.status}`)
 }
 
+function desktopRepairRequests(target, plugin, startedAt, completedAt) {
+  const request = target.observation.reconciliations.find(
+    value =>
+      value.path === `/api/plugins/installed/${plugin.installedId}/sync-device` &&
+      value.deviceId === target.deviceRouteId &&
+      value.at >= startedAt &&
+      value.completedAt <= completedAt &&
+      value.statusCode === 200
+  )
+  assert.ok(request, 'No successful ordinary individual sync occurred during the desktop pass')
+  const catalogRead = target.proxy.requests.find(
+    value =>
+      value.path === '/api/plugins/marketplace' &&
+      value.method === 'GET' &&
+      Date.parse(value.receivedAt) >= startedAt &&
+      Date.parse(value.completedAt) <= completedAt &&
+      value.responseCompleted &&
+      value.status === 200
+  )
+  assert.ok(catalogRead, 'The desktop repair pass did not read its real pending marketplace')
+  return { request, catalogRead }
+}
+
+async function verifyDesktopRepair(cloud, control, { target, plugin }, timeoutMs) {
+  const startedAt = Date.now()
+  const changed = await cloud.executeDatabase(
+    "UPDATE plugin_device_installations SET state='pending', actual_release_id=0, error_code='', error_message='', attempt_count=0 WHERE user_id=%s AND device_id=%s AND installed_kind_id=%s",
+    [1, target.persistedDeviceId, plugin.installedId]
+  )
+  assert.equal(changed, 1, 'The ordinary desktop repair fixture has no exact receipt')
+  const pass = JSON.parse(
+    await control.command('runPluginAutoUpdatePass', 'body', {
+      value: `${target.proxy.url}/api`,
+      timeoutMs: Math.min(timeoutMs, 30_000),
+    })
+  )
+  const completedAt = Date.now()
+  assert.equal(pass.localSyncAvailable, false, 'The checkpoint must exercise individual repair')
+  assert.equal(pass.result?.failedCount, 0, 'The real desktop repair pass failed')
+  assert.equal(pass.result.updatedCount, 0, 'The pending repair unexpectedly advanced a release')
+  const requests = desktopRepairRequests(target, plugin, startedAt, completedAt)
+  const [receipt] = await cloud.queryDatabase(
+    'SELECT state, desired_release_id, actual_release_id FROM plugin_device_installations WHERE user_id=%s AND device_id=%s AND installed_kind_id=%s',
+    [1, target.persistedDeviceId, plugin.installedId]
+  )
+  assert.equal(receipt?.state, 'installed')
+  assert.equal(receipt.actual_release_id, plugin.releaseId)
+  assert.equal(receipt.desired_release_id, plugin.releaseId)
+  return {
+    installedPluginId: plugin.installedId,
+    startedAt,
+    completedAt,
+    pass,
+    ...requests,
+    receipt,
+  }
+}
+
 export async function verifyBuiltinLifecycle({
   cloud,
   target,
   resources,
   listings,
   desktopObservation,
+  desktopRepair,
+  control,
   resultDir,
   evidence,
   timeoutMs,
@@ -464,9 +536,10 @@ export async function verifyBuiltinLifecycle({
     cloud,
     target,
     expected,
-    automatic.registration.acknowledgedAt,
+    automatic.request.at,
     'Automatic builtin update did not preserve disabled/manual/uninstalled choices',
-    timeoutMs
+    timeoutMs,
+    automatic
   )
   evidence.push({
     case: 'automatic-builtin-registration-upgrade-preserves-user-choices',
@@ -481,6 +554,7 @@ export async function verifyBuiltinLifecycle({
     'builtin-new-release-preserves-state-and-identities',
     timeoutMs
   )
+  const repair = await verifyDesktopRepair(cloud, control, desktopRepair, timeoutMs)
   const installedIds = new Set(expected.map(plugin => String(plugin.id)))
   const desktopSyncRequests = desktopObservation.writes.filter(request => {
     const match = /^\/api\/plugins\/installed\/(\d+)\/sync-device$/.exec(request.path)
@@ -488,6 +562,8 @@ export async function verifyBuiltinLifecycle({
   })
   evidence.push({
     case: 'cloud-builtins-do-not-trigger-desktop-individual-sync',
+    configuration: { pluginLocalSyncEnabled: false },
+    desktopRepair: repair,
     installedPluginIds: [...installedIds],
     individualSyncRequestCount: desktopSyncRequests.length,
     requests: desktopSyncRequests,

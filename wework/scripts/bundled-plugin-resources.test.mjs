@@ -1,10 +1,12 @@
 // @vitest-environment node
 
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, describe, expect, test } from 'vitest'
+import { promisify } from 'node:util'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { materializeBundledPluginResources } from './lib/bundled-plugin-resources.mjs'
 import { stageCloudBuiltinPlugins } from '../../scripts/stage-cloud-builtin-plugins.mjs'
@@ -14,13 +16,22 @@ let fixtureRoot
 afterEach(async () => {
   if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true })
   fixtureRoot = undefined
+  vi.unstubAllEnvs()
 })
 
 describe('bundled plugin resources', () => {
   test('stages complete portable cloud releases from the default marketplace', async () => {
     fixtureRoot = await mkdtemp(join(tmpdir(), 'wework-cloud-builtin-resources-'))
     const workspaceRoot = fileURLToPath(new URL('../../', import.meta.url))
-    await stageCloudBuiltinPlugins(workspaceRoot, fixtureRoot)
+    await promisify(execFile)(process.execPath, [
+      '--no-experimental-strip-types',
+      '--input-type=module',
+      '-e',
+      'const { stageCloudBuiltinPlugins } = await import(process.argv[1]); await stageCloudBuiltinPlugins(process.argv[2], process.argv[3])',
+      new URL('../../scripts/stage-cloud-builtin-plugins.mjs', import.meta.url).href,
+      workspaceRoot,
+      fixtureRoot,
+    ])
     const root = join(fixtureRoot, 'wework-personal')
     const catalog = JSON.parse(
       await readFile(join(root, '.agents/plugins/marketplace.json'), 'utf8')
@@ -48,6 +59,12 @@ describe('bundled plugin resources', () => {
       readFile(join(root, 'plugins/wework-image-generation-builtin/.mcp.json'), 'utf8')
     ).resolves.toContain('node')
     expect(await readdir(fixtureRoot)).not.toContain('bin')
+  })
+  test('rejects invalid source provenance before materializing resources', async () => {
+    fixtureRoot = await mkdtemp(join(tmpdir(), 'wework-cloud-builtin-provenance-'))
+    vi.stubEnv('WEWORK_SOURCE_SHA', 'invalid-source-revision')
+    await expect(stageCloudBuiltinPlugins(fixtureRoot)).rejects.toThrow('WEWORK_SOURCE_SHA')
+    expect(await readdir(fixtureRoot)).toEqual([])
   })
   test('keeps the Wework Space release identity consistent across harnesses', async () => {
     const marketplaceRoot = fileURLToPath(

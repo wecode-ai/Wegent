@@ -376,6 +376,73 @@ def test_builtin_cloud_delivery_accepts_owned_runtime_aliases_only(test_db, test
     assert [item["installed_plugin_id"] for item in payload["plugins"]] == [builtin.id]
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("device_type", [DeviceType.CLOUD, DeviceType.APP])
+async def test_selected_builtin_keeps_owned_type_across_offline_alias_probe(
+    test_db, test_user, monkeypatch, device_type
+):
+    from app.services.device import capability_sync_service as sync_module
+    from app.services.device import runtime_route as route_module
+
+    installed = _create_installed_plugin(test_db, test_user.id, name="cloud-builtin")
+    installed.json = {
+        **installed.json,
+        "spec": {**installed.json["spec"], "sourcePayload": {"builtinCloud": True}},
+    }
+    test_db.add(
+        Kind(
+            user_id=test_user.id,
+            kind="Device",
+            name="logical-target",
+            namespace="default",
+            is_active=True,
+            json={
+                "spec": {
+                    "deviceType": device_type.value,
+                    "deviceId": "runtime-alias",
+                    "appDeviceId": "runtime-alias",
+                }
+            },
+        )
+    )
+    test_db.commit()
+    resolver = route_module.RuntimeRouteResolver(
+        session_factory=lambda: nullcontext(test_db)
+    )
+    monkeypatch.setattr(sync_module, "runtime_route_resolver", resolver)
+    monkeypatch.setattr(
+        route_module.device_service,
+        "get_device_online_info",
+        AsyncMock(side_effect=[None, {"socket_id": "socket-reconnected"}]),
+    )
+    expected_ids = [installed.id] if device_type == DeviceType.CLOUD else []
+    sio = FakeSio(
+        {
+            "success": True,
+            "plugins": [{"id": item, "status": "synced"} for item in expected_ids],
+        }
+    )
+    monkeypatch.setattr(sync_module, "get_sio", lambda: sio)
+    service = DeviceCapabilitySyncService(session_factory=lambda: nullcontext(test_db))
+
+    result = await service.sync_device_capabilities(
+        test_db,
+        user=test_user,
+        device_id="runtime-alias",
+        skill_ids=[],
+        installed_plugin_ids=[installed.id],
+        mode="replace",
+    )
+
+    assert result.success is True
+    assert len(sio.calls) == 1
+    payload = sio.calls[0]["payload"]
+    assert payload["mode"] == "replace"
+    assert [
+        item["installed_plugin_id"] for item in payload.get("plugins", [])
+    ] == expected_ids
+
+
 def test_builtin_cloud_projection_queries_do_not_grow_per_plugin(test_db, test_user):
     from sqlalchemy import event
 

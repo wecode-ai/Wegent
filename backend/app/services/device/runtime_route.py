@@ -32,11 +32,13 @@ class RuntimeRouteError(RuntimeError):
         *,
         retryable: bool = False,
         details: dict[str, Any] | None = None,
+        device_type: DeviceType | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.retryable = retryable
         self.details = details or {}
+        self.device_type = device_type
 
 
 @dataclass(frozen=True)
@@ -210,6 +212,7 @@ class RuntimeRouteResolver:
                 f"Device '{identity.logical_device_id}' is offline",
                 retryable=True,
                 details={"deviceId": identity.logical_device_id},
+                device_type=identity.device_type,
             )
 
         socket_id = online_info.get("socket_id")
@@ -219,6 +222,7 @@ class RuntimeRouteResolver:
                 f"Device '{identity.logical_device_id}' has no current Runtime socket",
                 retryable=True,
                 details={"deviceId": identity.logical_device_id},
+                device_type=identity.device_type,
             )
 
         reported_instance_id = str(online_info.get("runtime_instance_id") or "").strip()
@@ -231,6 +235,7 @@ class RuntimeRouteResolver:
                 f"Device '{identity.logical_device_id}' reported a stale Runtime route",
                 retryable=True,
                 details={"deviceId": identity.logical_device_id},
+                device_type=identity.device_type,
             )
 
         return RuntimeRoute(

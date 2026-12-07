@@ -119,8 +119,8 @@ where
         if let Ok(mut route_id) = self.device_route_id.lock() {
             *route_id = None;
         }
-        if let Ok(mut record_id) = self.device_record_id.lock() {
-            *record_id = None;
+        if let Ok(mut registration) = self.registered_device.lock() {
+            *registration = None;
         }
         let epoch = *self.connection_epoch.lock().expect("connection epoch lock");
         self.client.connect().await?;
@@ -130,6 +130,7 @@ where
             .await
         {
             Ok(Some(registration)) => {
+                let cloud_target = matches!(registration.device_type.as_str(), "cloud" | "remote");
                 if let Some(handler) = &self.session_handler {
                     handler
                         .lock()
@@ -141,7 +142,7 @@ where
                     return Err(error);
                 }
                 self.trigger_runtime_work_poll();
-                if matches!(self.client.config.device_type.as_str(), "cloud" | "remote") {
+                if cloud_target {
                     self.trigger_plugin_reconcile(PluginReconcileTrigger::Registration);
                 }
                 Ok(())
@@ -158,37 +159,46 @@ where
     }
 
     pub(super) fn trigger_plugin_reconcile(&self, trigger: PluginReconcileTrigger) {
-        // Reconnects and periodic ticks share one bounded request sequence.
-        let Ok(guard) = Arc::clone(&self.plugin_reconcile_lock).try_lock_owned() else {
-            return;
-        };
-        let config = Arc::clone(&self.client.config);
-        let device_record_id = self.device_record_id.lock().ok().and_then(|slot| *slot);
-        let device_id = self
-            .device_route_id
+        let Some(mut registration) = self
+            .registered_device
             .lock()
             .ok()
             .and_then(|slot| slot.clone())
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| config.device_id.clone());
+        else {
+            return;
+        };
+        let config = Arc::clone(&self.client.config);
+        if registration.route_id.trim().is_empty() {
+            registration.route_id = config.device_id.clone();
+        }
+        // Retain only the newest registration while sharing one request sequence.
+        let mut pending = self
+            .plugin_reconcile_pending_registration
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if trigger == PluginReconcileTrigger::Registration {
+            *pending = Some(registration.clone());
+        }
+        let Ok(guard) = Arc::clone(&self.plugin_reconcile_lock).try_lock_owned() else {
+            return;
+        };
+        let request = pending
+            .take()
+            .map(|registration| (registration, PluginReconcileTrigger::Registration))
+            .unwrap_or((registration, trigger));
+        drop(pending);
         // The backend may answer over this same socket while reconciling.
         // Keep registration, heartbeats and task admission independent of it.
         let mut task = self
             .plugin_reconcile_task
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *task = Some(tokio::spawn(async move {
-            let _guard = guard;
-            if let Err(error) =
-                reconcile_device_plugins(&config, &device_id, device_record_id, trigger).await
-            {
-                write_executor_error_line(&format_executor_log(
-                    "plugin reconcile fallback failed",
-                    &[("error", error)],
-                ));
-            }
-        }));
+        *task = Some(tokio::spawn(reconcile_registered_plugins(
+            config,
+            request,
+            guard,
+            Arc::clone(&self.plugin_reconcile_pending_registration),
+        )));
     }
 
     /// Publish readiness atomically with respect to connection-close notifications.
@@ -202,10 +212,7 @@ where
             return Err("local backend connection closed during registration".to_owned());
         }
         if let Ok(mut slot) = self.device_route_id.lock() {
-            *slot = (!registration.route_id.is_empty()).then_some(registration.route_id);
-        }
-        if let Ok(mut slot) = self.device_record_id.lock() {
-            *slot = registration.record_id;
+            *slot = (!registration.route_id.is_empty()).then(|| registration.route_id.clone());
         }
         log_executor_event(
             "local backend device record registered",
@@ -217,6 +224,9 @@ where
                     .unwrap_or_default(),
             )],
         );
+        if let Ok(mut slot) = self.registered_device.lock() {
+            *slot = Some(registration);
+        }
         self.connection_status.store(true, Ordering::Release);
         crate::plugin_account_auth::broker::request_reconcile(None);
         self.connector_sync_trigger.notify_one();
@@ -342,5 +352,38 @@ where
             ));
         }
         observed_successful_heartbeat
+    }
+}
+
+async fn reconcile_registered_plugins(
+    config: Arc<LocalBackendConfig>,
+    mut request: (RegisteredDevice, PluginReconcileTrigger),
+    guard: tokio::sync::OwnedMutexGuard<()>,
+    pending_registration: Arc<Mutex<Option<RegisteredDevice>>>,
+) {
+    let mut admission = Some(guard);
+    loop {
+        if let Err(error) = reconcile_device_plugins(&config, &request.0, request.1).await {
+            write_executor_error_line(&format_executor_log(
+                "plugin reconcile fallback failed",
+                &[("error", error)],
+            ));
+        }
+        let next = {
+            let mut pending = pending_registration
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let next = pending.take();
+            if next.is_none() {
+                // Release admission under the same lock used to queue registrations.
+                // A new registration must either wake this sequence or start its own.
+                drop(admission.take());
+            }
+            next
+        };
+        let Some(registration) = next else {
+            return;
+        };
+        request = (registration, PluginReconcileTrigger::Registration);
     }
 }

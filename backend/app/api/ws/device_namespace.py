@@ -1892,6 +1892,7 @@ class DeviceNamespace(socketio.AsyncNamespace):
             "success": True,
             "device_id": payload.device_id,
             "device_route_id": route_id,
+            "device_type": payload.device_type.value,
         }
 
     @trace_async("device.register.capability_sync", tracer_name="backend.device")

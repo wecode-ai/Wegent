@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::plugin_sync_protocol::{WRITE_BUDGET, retry_plugin_receipt};
 use super::write_coordination::{
@@ -324,47 +325,70 @@ async fn reconcile<M: Mysql, R: brz_redis::Redis>(
         deadline,
     )
     .await?;
+    let operation_failed = AtomicBool::new(false);
     let outcome = tokio::time::timeout_at(
         lease.deadline,
         mysql.with_transaction_options(
             MysqlTransactionOptions::default()
                 .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
             async |tx| {
-                lease.verify_owned().await?;
-                let mut query = &mut *tx;
-                if !owned_cloud_record(&mut query, user_id, device_id, device_record_id).await? {
-                    return Err(coordination_error("BUILTIN_CLOUD_DEVICE_REQUIRED"));
-                }
-                let snapshot = load_snapshot(&mut query, user_id).await?;
-                let (mutations, mut response) = plan(&snapshot)?;
-                // Newly published defaults discovered while waiting are handled on the next pass.
-                let owned: BTreeSet<_> = pending.iter().map(|item| item.name.as_str()).collect();
-                let mutations: Vec<_> = mutations
-                    .into_iter()
-                    .filter(|item| owned.contains(item.name.as_str()))
-                    .collect();
-                response.created_count = mutations.iter().filter(|item| item.id.is_none()).count();
-                response.updated_count = mutations.len() - response.created_count;
-                response.skipped_count = builtin_plugin_names().len() - mutations.len();
-                write_mutations(tx, user_id, &mutations).await?;
-                if !mutations.is_empty() {
+                let result = async {
+                    lease.verify_owned().await?;
                     let mut query = &mut *tx;
-                    super::plugin_sync_protocol::touch_desired_state(&mut query, user_id).await?;
+                    if !owned_cloud_record(&mut query, user_id, device_id, device_record_id).await?
+                    {
+                        return Err(coordination_error("BUILTIN_CLOUD_DEVICE_REQUIRED"));
+                    }
+                    let snapshot = load_snapshot(&mut query, user_id).await?;
+                    let (mutations, mut response) = plan(&snapshot)?;
+                    // Newly published defaults discovered while waiting are handled on the next pass.
+                    let owned: BTreeSet<_> =
+                        pending.iter().map(|item| item.name.as_str()).collect();
+                    let mutations: Vec<_> = mutations
+                        .into_iter()
+                        .filter(|item| owned.contains(item.name.as_str()))
+                        .collect();
+                    response.created_count =
+                        mutations.iter().filter(|item| item.id.is_none()).count();
+                    response.updated_count = mutations.len() - response.created_count;
+                    response.skipped_count = builtin_plugin_names().len() - mutations.len();
+                    write_mutations(tx, user_id, &mutations).await?;
+                    if !mutations.is_empty() {
+                        let mut query = &mut *tx;
+                        super::plugin_sync_protocol::touch_desired_state(&mut query, user_id)
+                            .await?;
+                    }
+                    lease.verify_owned().await?;
+                    Ok(response)
                 }
-                lease.verify_owned().await?;
-                Ok(response)
+                .await;
+                operation_failed.store(result.is_err(), Ordering::Relaxed);
+                result
             },
         ),
     )
-    .await
-    .unwrap_or_else(|_| Err(coordination_error("plugin_write_lease_lost")));
-    if matches!(
-        &outcome,
-        Ok(_) | Err(brz_mysql::MysqlError::InvalidQuery { .. })
-    ) {
+    .await;
+    if can_release_reconcile_lease(&outcome, operation_failed.load(Ordering::Relaxed)) {
         lease.release().await;
     }
-    outcome
+    outcome.unwrap_or_else(|_| Err(coordination_error("plugin_write_lease_lost")))
+}
+
+fn can_release_reconcile_lease<T>(
+    outcome: &Result<MysqlResult<T>, tokio::time::error::Elapsed>,
+    operation_failed: bool,
+) -> bool {
+    match outcome {
+        Ok(Ok(_)) => true,
+        Ok(Err(
+            brz_mysql::MysqlError::QueryTimedOut
+            | brz_mysql::MysqlError::TransactionRollback { .. },
+        ))
+        | Err(_) => false,
+        // brz-mysql returns the callback's original error only after a
+        // successful rollback. BEGIN/COMMIT failures have no such guarantee.
+        Ok(Err(_)) => operation_failed,
+    }
 }
 
 /// Both installation revisions advance in one batched CAS, sharing the desktop writer fences.

@@ -10,9 +10,9 @@ The bundled marketplace declaration is the single source of default plugin names
 
 Backend and standalone images run `scripts/stage-cloud-builtin-plugins.mjs`. It reuses resource materialization to include documentation references, nested plugins, and shared settings in `init_data/bundled-plugins`. Packages contain public defaults, without user configuration, credentials, or desktop native binaries.
 
-For local development, run `node scripts/stage-cloud-builtin-plugins.mjs`. `BUILTIN_CLOUD_PLUGINS_DIR` selects an isolated staged directory. The build index records the source revision and each plugin's content fingerprint. After startup, a background pass checks the official catalog. Unchanged packages skip file loading and scanning. Changed packages are prepared and scanned on blocking workers, then published through the existing immutable release transaction. Individual failures retain published versions and do not block backend availability.
+For local development, run `node scripts/stage-cloud-builtin-plugins.mjs`, which writes to `backend-rs/init_data/bundled-plugins` by default. `BUILTIN_CLOUD_PLUGINS_DIR` selects the backend's input directory for already staged resources; it does not change the staging script's default output. The build index records the source revision and each plugin's content fingerprint. After startup, a background pass checks the official catalog. Unchanged packages skip file loading and scanning. Changed packages are prepared and scanned on blocking workers, then published through the existing immutable release transaction. Individual failures retain published versions and do not block backend availability.
 
-Change the plugin manifest version whenever package content changes. The publisher rejects different content under an existing version. Publication logs expose `prepared_count` and `skipped_count` for cold and warm verification. Image builds can supply `WEWORK_SOURCE_SHA` for exact source provenance.
+Change the plugin manifest version whenever package content changes. The publisher rejects different content under an existing version. Publication logs expose `prepared_count` and `skipped_count` for cold and warm verification. Image builds must supply the complete `WEWORK_SOURCE_SHA`; staging and official publication reject empty or malformed source revisions.
 
 ## Automatic installation and updates
 
@@ -21,6 +21,8 @@ After successful registration and on the existing approximately 10–12 minute r
 Only exact official built-ins qualify: platform ownership, official namespace, and a name from the default marketplace declaration. Missing historical account installations are created. Inactive or uninstalled records preserve the user's opt-out. Only active installations with `updatePolicy=auto` advance versions, preserving `enabled`, component state, and other settings. Manual update choices remain unchanged. Existing write leases and revision fences coordinate concurrent devices.
 
 The server records `spec.sourcePayload.builtinCloud=true`. These installations are projected only to cloud/remote devices, including complete snapshots, deltas, registration preparation, local pull, and removal queues. Desktop bundled resources and cloud releases are associated by official identity to avoid duplicate loading and cards. User-created plugins with the same name remain independent.
+
+When no device receipts exist and the requested device alias is unresolved, account installation queries retain the desired account inventory with an empty `status.devices`. This neither reports an actual device installation nor authorizes delivery. Resolved app/local targets still exclude cloud built-ins.
 
 ## Capabilities, configuration, and verification
 

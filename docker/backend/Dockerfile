@@ -8,7 +8,7 @@ WORKDIR /app
 COPY wework/resources/bundled-plugins ./wework/resources/bundled-plugins
 COPY wework/dsh ./wework/dsh
 COPY wework/scripts/lib ./wework/scripts/lib
-COPY wework/electron/src/runtime/component-content-hash.ts ./wework/electron/src/runtime/component-content-hash.ts
+COPY wework/electron/src/runtime/component-content-hash-runtime.mjs ./wework/electron/src/runtime/component-content-hash-runtime.mjs
 COPY docs ./docs
 COPY scripts/stage-cloud-builtin-plugins.mjs ./scripts/stage-cloud-builtin-plugins.mjs
 ARG WEWORK_SOURCE_SHA

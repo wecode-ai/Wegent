@@ -194,9 +194,10 @@ pub struct LocalBackendRunner<
     runtime_pull_pending: Arc<AtomicBool>,
     plugin_reconcile_lock: Arc<AsyncMutex<()>>,
     plugin_reconcile_task: Mutex<Option<JoinHandle<()>>>,
+    plugin_reconcile_pending_registration: Arc<Mutex<Option<RegisteredDevice>>>,
     /// Latest backend-assigned record route id for this Runtime registration.
     device_route_id: Arc<Mutex<Option<String>>>,
-    device_record_id: Arc<Mutex<Option<i64>>>,
+    registered_device: Arc<Mutex<Option<RegisteredDevice>>>,
     external_plugin_auth_broker: bool,
     connector_sync_trigger: Arc<Notify>,
 }
@@ -401,8 +402,9 @@ where
             runtime_pull_pending: Arc::new(AtomicBool::new(false)),
             plugin_reconcile_lock: Arc::new(AsyncMutex::new(())),
             plugin_reconcile_task: Mutex::new(None),
+            plugin_reconcile_pending_registration: Arc::new(Mutex::new(None)),
             device_route_id: Arc::new(Mutex::new(None)),
-            device_record_id: Arc::new(Mutex::new(None)),
+            registered_device: Arc::new(Mutex::new(None)),
             external_plugin_auth_broker: false,
             connector_sync_trigger: Arc::new(Notify::new()),
         }

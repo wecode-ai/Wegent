@@ -312,7 +312,9 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
             route = await runtime_route_resolver.resolve(
                 user_id=user_id, submitted_device_id=device_id
             )
-        except RuntimeRouteError:
+        except RuntimeRouteError as exc:
+            if device_types is not None and exc.device_type is not None:
+                device_types[device_id] = exc.device_type
             return False
         if device_types is not None:
             device_types[device_id] = route.device_type

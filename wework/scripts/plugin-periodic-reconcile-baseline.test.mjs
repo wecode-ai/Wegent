@@ -11,7 +11,9 @@ import {
 } from '../e2e/desktop/scenarios/plugin-periodic-reconcile.scenario.mjs'
 import {
   assertBuiltinLifecycleSnapshot,
+  builtinRegistrationDeadline,
   cloudRegistrationReadiness,
+  completedBuiltinRegistration,
 } from '../e2e/desktop/scenarios/plugin-periodic-reconcile-builtins.mjs'
 
 test('requires the restarted cloud registration ACK and a heartbeat from that connection', () => {
@@ -45,8 +47,41 @@ test('requires the restarted cloud registration ACK and a heartbeat from that co
   const heartbeat = { at: 121, deviceId: baseline.deviceId }
   observation.heartbeats.push(heartbeat)
   expect(cloudRegistrationReadiness(observation, baseline)).toEqual({ registration, heartbeat })
+  expect(builtinRegistrationDeadline(registration, 90_000)).toBe(90_120)
+  expect(() => builtinRegistrationDeadline({ at: 110 }, 90_000)).toThrow('real successful ACK')
   registration.deviceRecordId = 77
   expect(cloudRegistrationReadiness(observation, baseline)).toBeNull()
+})
+
+test.each([
+  'builtin-failed',
+  'account-failed',
+  'builtin-pending',
+  'account-before-builtin',
+  'late',
+])('rejects an incomplete registration delivery chain: %s', fault => {
+  const registration = { at: 100, acknowledgedAt: 120 }
+  const builtin = {
+    path: '/api/plugins/builtin/reconcile',
+    trigger: 'registration',
+    at: 121,
+    completedAt: 130,
+    statusCode: 200,
+  }
+  const request = { trigger: 'registration', at: 131, completedAt: 150, statusCode: 200 }
+  const observation = { writes: [builtin], reconciliations: [request] }
+  expect(completedBuiltinRegistration(observation, registration, 90_000)).toEqual({
+    registration,
+    builtin,
+    request,
+    deadline: 90_120,
+  })
+  if (fault === 'builtin-failed') builtin.statusCode = 503
+  if (fault === 'account-failed') request.statusCode = 503
+  if (fault === 'builtin-pending') delete builtin.completedAt
+  if (fault === 'account-before-builtin') request.at = 129
+  if (fault === 'late') request.completedAt = 90_120
+  expect(() => completedBuiltinRegistration(observation, registration, 90_000)).toThrow()
 })
 
 test('measures periodic scheduling from registration despite variable request latency', () => {

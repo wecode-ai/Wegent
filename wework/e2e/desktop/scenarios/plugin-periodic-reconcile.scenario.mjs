@@ -23,7 +23,9 @@ import { startRealObjectStorage } from '../modules/real-object-storage.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 import {
   builtinRegistrationSnapshot,
+  builtinRegistrationDeadline,
   cloudRegistrationReadiness,
+  completedBuiltinRegistration,
   verifyBuiltinLifecycle,
 } from './plugin-periodic-reconcile-builtins.mjs'
 
@@ -497,7 +499,7 @@ export async function createDesktopScenario({
   async function verifyBuiltinRegistration(target) {
     const registration = target.observation.registrations.at(-1)
     assert.ok(registration, 'Cloud builtin installation requires an observed real registration')
-    const deadline = registration.at + MIN_RECONCILE_DELAY_MS
+    const deadline = builtinRegistrationDeadline(registration, MIN_RECONCILE_DELAY_MS)
     const progress = {
       case: 'builtin-registration-last-state',
       target: target.kind,
@@ -511,9 +513,12 @@ export async function createDesktopScenario({
       async () => {
         progress.at = Date.now()
         progress.stage = 'waiting-registration-sync'
-        const request = target.observation.reconciliations.find(
-          value => value.trigger === 'registration' && value.at >= registration.at
+        const completed = completedBuiltinRegistration(
+          target.observation,
+          registration,
+          MIN_RECONCILE_DELAY_MS
         )
+        const request = completed?.request
         progress.request = request ?? null
         if (!request?.completedAt) return null
         progress.stage = 'waiting-account-installs'
@@ -542,7 +547,8 @@ export async function createDesktopScenario({
           const listing = builtinListings.find(value => value.name === item.spec.source.pluginKey)
           const persisted = byId.get(id)
           const acknowledgement = acknowledgedPluginGeneration(target.observation, runtime, id, {
-            at: registration.at,
+            at: request.at,
+            beforeAt: request.completedAt,
             pluginSync: { generation: 0 },
           })
           return {
@@ -577,22 +583,27 @@ export async function createDesktopScenario({
       `${target.kind} registration did not install and acknowledge every official builtin`,
       Math.min(workbenchReadyTimeoutMs, Math.max(1, deadline - Date.now()))
     )
-    const builtin = target.observation.writes.find(
-      value =>
-        value.path === '/api/plugins/builtin/reconcile' &&
-        value.trigger === 'registration' &&
-        value.at >= registration.at
+    const { builtin } = completedBuiltinRegistration(
+      target.observation,
+      registration,
+      MIN_RECONCILE_DELAY_MS
     )
-    assert.ok(builtin, 'No automatic builtin reconciliation followed real cloud registration')
-    assert.ok(builtin.at <= settled.request.at, 'Account sync preceded builtin desired state')
     assert.equal(settled.request.deviceId, target.deviceRouteId)
     assert.ok(
       settled.request.completedAt < deadline,
       'Initial builtin installation waited for the production periodic timer'
     )
+    const verifiedAt = Date.now()
+    assert.ok(
+      verifiedAt < deadline,
+      'Builtin receipts were not verified before the first periodic tick'
+    )
     evidence.push({
       case: 'registration-installs-official-builtins-before-first-periodic-tick',
       target: target.kind,
+      registration,
+      deadline,
+      verifiedAt,
       builtin,
       request: settled.request,
       plugins: settled.plugins,
@@ -745,6 +756,7 @@ export async function createDesktopScenario({
       targets.map(target => verifyTargetRecovery(target, item, retained, componentStates))
     )
     await captureScreenshot(control, 'plugin-periodic-reconcile.png', 'body')
+    return { target: targets[0], plugin: retained }
   }
 
   async function verifyTargetRecovery(target, item, retained, componentStates) {
@@ -877,6 +889,7 @@ export async function createDesktopScenario({
     backendEnv: {
       ...objectStorage.backendEnv,
       BUILTIN_CLOUD_PLUGINS_DIR: builtinResources,
+      PLUGIN_LOCAL_SYNC_ENABLED: 'false',
     },
     appEnvironment,
     async prepareCloud({ backendUrl, authToken }) {
@@ -936,13 +949,15 @@ export async function createDesktopScenario({
     },
     async verify(control) {
       try {
-        await verifyRecovery(control)
+        const desktopRepair = await verifyRecovery(control)
         await verifyBuiltinLifecycle({
           cloud,
           target: builtinTarget,
           resources: builtinResources,
           listings: builtinListings,
           desktopObservation: observation,
+          desktopRepair,
+          control,
           resultDir,
           evidence,
           timeoutMs: workbenchReadyTimeoutMs,

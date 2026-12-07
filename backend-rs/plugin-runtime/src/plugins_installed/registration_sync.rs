@@ -26,7 +26,7 @@ use crate::PluginState;
 use super::desired_capabilities::{
     build_desired_capabilities_for_registration, capability_snapshot,
 };
-use super::online_route::{OnlineRouteResolution, resolve_online_route, supports_plugin_delta};
+use super::online_route::{OnlineRouteResolution, resolve_online_route};
 use super::record_sync_result::SyncResult;
 use super::sync_device::{DESIRED_STATE_SYNC_ATTEMPTS, ack_argument, log_build_error};
 
@@ -322,19 +322,43 @@ pub async fn sync_registration_capabilities(
     include_plugins: bool,
     dispatch: &dyn CapabilityDispatch,
 ) -> Option<SyncResult> {
-    // `sync_current_device_capabilities`: the route is resolved once before
-    // the build to negotiate the plugin protocol; the result selects the
-    // versioned loader for every build and reload in this round trip.
-    let versioned = include_plugins && supports_plugin_delta(state, user_id, device_id).await;
-    let mut payload =
-        match build_registration_payload(state, user_id, device_id, include_plugins, versioned)
-            .await
-        {
-            Ok(payload) => payload,
-            Err(()) => return None,
+    // Reuse the resolved record identity for snapshot projection: a Runtime
+    // alias need not equal its Device name, including before its first receipt.
+    let (versioned, snapshot_device_id) = if include_plugins {
+        let route = match resolve_online_route(state, user_id, device_id).await {
+            Ok(OnlineRouteResolution::Ready(route)) => route,
+            Ok(OnlineRouteResolution::Unavailable(reason)) => {
+                return Some(SyncResult::failure(device_id, None, reason));
+            }
+            Err(error) => {
+                tracing::error!(?error, user_id, "registration capability route read failed");
+                return None;
+            }
         };
+        (
+            super::plugin_sync_protocol::supports_plugin_sync_v2(
+                route.online.get("runtime_features"),
+            ),
+            route.logical_device_id,
+        )
+    } else {
+        (false, device_id.to_owned())
+    };
+    let mut payload = match build_registration_payload(
+        state,
+        user_id,
+        &snapshot_device_id,
+        include_plugins,
+        versioned,
+    )
+    .await
+    {
+        Ok(payload) => payload,
+        Err(()) => return None,
+    };
     let mut last: Option<SyncResult> = None;
     for _attempt in 1..=DESIRED_STATE_SYNC_ATTEMPTS {
+        // Payload preparation can span a reconnect; dispatch only to a fresh socket.
         let route = match resolve_online_route(state, user_id, device_id).await {
             Ok(OnlineRouteResolution::Ready(route)) => route,
             Ok(OnlineRouteResolution::Unavailable(reason)) => {
@@ -412,13 +436,18 @@ pub async fn sync_registration_capabilities(
         if !result.acknowledged {
             return Some(result);
         }
-        let latest =
-            match build_registration_payload(state, user_id, device_id, include_plugins, versioned)
-                .await
-            {
-                Ok(payload) => payload,
-                Err(()) => return None,
-            };
+        let latest = match build_registration_payload(
+            state,
+            user_id,
+            &snapshot_device_id,
+            include_plugins,
+            versioned,
+        )
+        .await
+        {
+            Ok(payload) => payload,
+            Err(()) => return None,
+        };
         if capability_snapshot(&latest) == capability_snapshot(&payload) {
             return Some(result);
         }

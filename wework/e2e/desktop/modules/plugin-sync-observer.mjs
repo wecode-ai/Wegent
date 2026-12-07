@@ -189,6 +189,7 @@ export function acknowledgedPluginGeneration(observation, plugin, installedId, b
   const request = observation.capabilities.find(
     value =>
       value.at >= baseline.at &&
+      value.at <= (baseline.beforeAt ?? Infinity) &&
       value.pluginSync?.generation === plugin?.plugin_sync_generation &&
       value.pluginSync.generation >= baseline.pluginSync.generation &&
       value.pluginIds.includes(String(installedId))
@@ -198,6 +199,7 @@ export function acknowledgedPluginGeneration(observation, plugin, installedId, b
     observation.acknowledgements.find(
       value =>
         value.at >= request.at &&
+        value.at <= (baseline.beforeAt ?? Infinity) &&
         value.id === request.id &&
         value.namespace === request.namespace &&
         value.success === true &&
