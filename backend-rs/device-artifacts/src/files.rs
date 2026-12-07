@@ -47,10 +47,10 @@ pub(super) async fn download(
         )
         .await?
     } else {
-        let base = super::source::executor_base(state, source).await?;
+        let manager = super::source::manager_url();
         executor_file(
             state,
-            &base,
+            &manager,
             source,
             metadata.task_id,
             subtask_id,
@@ -87,7 +87,7 @@ pub(super) fn file_response(
 
 pub(super) async fn subscription_snapshot(
     state: &DeviceArtifactState,
-    base: &str,
+    manager: &str,
     source: &Source,
     task_id: i64,
     subtask_id: i64,
@@ -96,11 +96,10 @@ pub(super) async fn subscription_snapshot(
     if request.file_size > MAX_FILE_BYTES as u64 {
         return Err(too_large());
     }
-    // Declaration callers have a 30-second timeout. The address and root
-    // checks can take up to 20 seconds before snapshot retrieval starts.
+    // Keep snapshot retrieval within the declaration caller's 30-second timeout.
     let bytes = executor_file(
         state,
-        base,
+        manager,
         source,
         task_id,
         subtask_id,
@@ -200,7 +199,7 @@ async fn device_file(
 
 async fn executor_file(
     state: &DeviceArtifactState,
-    base: &str,
+    manager: &str,
     source: &Source,
     task_id: i64,
     subtask_id: i64,
@@ -210,19 +209,31 @@ async fn executor_file(
     let mut query = ArtifactQuery::new(source, task_id, subtask_id);
     query.root_path = Some(source.workspace_root.clone());
     query.path = Some(path.to_owned());
-    let response = state
-        .attachment_http
-        .get(format!(
-            "{}/filesystem/artifact",
-            base.trim_end_matches('/')
-        ))
-        .map_err(|_| unavailable())?
-        .query(&query)
-        .timeout(timeout)
-        .send()
+    let response = super::source::manager_artifact_request(state, manager, source, &query, timeout)
         .await
         .map_err(|_| unavailable())?;
     bounded_body(response, MAX_FILE_BYTES).await
+}
+
+#[cfg(test)]
+pub(super) async fn executor_file_via_manager(
+    state: &DeviceArtifactState,
+    manager: &str,
+    source: &Source,
+    task_id: i64,
+    subtask_id: i64,
+    path: &str,
+) -> Result<Vec<u8>, FastApiError> {
+    executor_file(
+        state,
+        manager,
+        source,
+        task_id,
+        subtask_id,
+        path,
+        Duration::from_secs(130),
+    )
+    .await
 }
 
 pub(super) async fn bounded_body(
@@ -232,6 +243,9 @@ pub(super) async fn bounded_body(
     let code = response.status();
     if matches!(code.as_u16(), 400 | 403 | 404 | 413) {
         return Err(FastApiError::detail(code, "Artifact file is unavailable"));
+    }
+    if matches!(code.as_u16(), 503 | 504) {
+        return Err(unavailable());
     }
     if !code.is_success() {
         return Err(file_error("Artifact file request failed"));
