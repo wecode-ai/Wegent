@@ -6,6 +6,10 @@ sidebar_position: 31
 
 内置市场声明是默认插件名称的唯一来源。桌面继续使用随包资源；云设备使用同源码构建、平台拥有的 `wework-official` 插件版本。交付与账号安装、设备实际安装回执分别记录。
 
+开源版支持通过“添加设备”生成自建 Docker 远程设备的启动命令。该设备以 `DEVICE_TYPE=remote`、`EXECUTOR_MODE=local` 运行长期在线的 Runtime，使用本文的注册和周期同步流程。平台托管云设备的创建由部署方提供；传统按任务启动的 `EXECUTOR_MODE=docker` 执行器不使用这个设备注册流程。
+
+公共默认插件可在开源版发布并同步。内部专属插件需要由内部发行版接入自己的市场声明、构建资源和访问权限；仅设置 `BUILTIN_CLOUD_PLUGINS_DIR` 不会扩展编译时的默认插件清单。内部资源和凭证不应放入公共默认包。这里的官方公共目录属于当前 Backend 实例，发布不会自动上传到外部公共市场。
+
 ## 发布与部署
 
 Backend 和 standalone 镜像构建会运行 `scripts/stage-cloud-builtin-plugins.mjs`，复用正式资源物化逻辑，将文档引用、嵌套插件和共享设置资源完整放入 `init_data/bundled-plugins`。发布包包含公共默认配置，不包含用户配置、凭证或桌面原生二进制。

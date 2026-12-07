@@ -45,6 +45,37 @@ export function completedBuiltinRegistration(observation, registration, windowMs
   return { registration, builtin, request, deadline }
 }
 
+export function registrationPluginAcknowledgement(observation, request, expected) {
+  if (!expected?.id || !expected.checksum) return null
+  const capability = observation.capabilities.find(value => {
+    const plugin = value.pluginPackages?.[expected.id]
+    return (
+      value.at >= request.at &&
+      value.at <= request.completedAt &&
+      value.deviceId === request.deviceId &&
+      value.scope === 'plugins' &&
+      value.pluginSync?.complete === true &&
+      value.pluginIds.includes(String(expected.id)) &&
+      ['pluginId', 'releaseId', 'version', 'checksum', 'enabled'].every(
+        field => plugin?.[field] === expected[field]
+      )
+    )
+  })
+  if (!capability) return null
+  // Bind early delivery to the exact observed package and generation even if
+  // a later timer advances the manifest before Electron can inspect its state.
+  return acknowledgedPluginGeneration(
+    observation,
+    { plugin_sync_generation: capability.pluginSync.generation },
+    expected.id,
+    {
+      at: capability.at,
+      beforeAt: request.completedAt,
+      pluginSync: capability.pluginSync,
+    }
+  )
+}
+
 export function cloudRegistrationReadiness(observation, baseline) {
   if (
     observation.registrations.length <= baseline.registrationCount ||
@@ -179,8 +210,9 @@ export function assertBuiltinLifecycleSnapshot(snapshot, expected) {
   }
 }
 
-async function readSnapshot(cloud, target, expected, after, before = Infinity) {
+async function readSnapshot(cloud, target, expected, after, registrationRequest) {
   const ids = new Set(expected.map(plugin => plugin.pluginId))
+  const byInstalledId = new Map(expected.map(plugin => [plugin.id, plugin]))
   const [inventory, text, kinds, receipts] = await Promise.all([
     pluginApi(cloud, '/plugins/installed'),
     readFile(join(target.home, 'capabilities/manifest-v2.json'), 'utf8'),
@@ -203,16 +235,16 @@ async function readSnapshot(cloud, target, expected, after, before = Infinity) {
       version: plugin.version,
       checksum: plugin.checksum,
       enabled: plugin.enabled,
-      acknowledgement: acknowledgedPluginGeneration(
-        target.observation,
-        plugin,
-        plugin.installed_plugin_id,
-        {
-          at: after,
-          beforeAt: before,
-          pluginSync: { generation: 0 },
-        }
-      ),
+      acknowledgement: registrationRequest
+        ? registrationPluginAcknowledgement(
+            target.observation,
+            registrationRequest,
+            byInstalledId.get(Number(plugin.installed_plugin_id))
+          )
+        : acknowledgedPluginGeneration(target.observation, plugin, plugin.installed_plugin_id, {
+            at: after,
+            pluginSync: { generation: 0 },
+          }),
     }))
   return {
     accounts: inventory.items
@@ -230,7 +262,7 @@ async function waitForSnapshot(cloud, target, expected, after, label, timeoutMs,
   try {
     await until(
       async () => {
-        snapshot = await readSnapshot(cloud, target, expected, after, window?.request.completedAt)
+        snapshot = await readSnapshot(cloud, target, expected, after, window?.request)
         assert.equal(
           new Set(snapshot.accounts.map(plugin => plugin.pluginId)).size,
           snapshot.accounts.length,
@@ -244,10 +276,6 @@ async function waitForSnapshot(cloud, target, expected, after, label, timeoutMs,
         try {
           assertBuiltinLifecycleSnapshot(snapshot, expected)
           snapshot.verifiedAt = Date.now()
-          assert.ok(
-            !window || snapshot.verifiedAt < window.deadline,
-            'Registration receipts were not verified before the first periodic tick'
-          )
           return true
         } catch (error) {
           lastError = error
@@ -256,7 +284,7 @@ async function waitForSnapshot(cloud, target, expected, after, label, timeoutMs,
       },
       Boolean,
       label,
-      window ? Math.min(timeoutMs, Math.max(1, window.deadline - Date.now())) : timeoutMs
+      timeoutMs
     )
   } catch (error) {
     throw new Error(`${label}: ${lastError?.message ?? error.message}`, {
@@ -401,7 +429,7 @@ async function verifyDesktopRepair(cloud, control, { target, plugin }, timeoutMs
     "UPDATE plugin_device_installations SET state='pending', actual_release_id=0, error_code='', error_message='', attempt_count=0 WHERE user_id=%s AND device_id=%s AND installed_kind_id=%s",
     [1, target.persistedDeviceId, plugin.installedId]
   )
-  assert.equal(changed, 1, 'The ordinary desktop repair fixture has no exact receipt')
+  assert.equal(changed.affected, 1, 'The ordinary desktop repair fixture has no exact receipt')
   const pass = JSON.parse(
     await control.command('runPluginAutoUpdatePass', 'body', {
       value: `${target.proxy.url}/api`,
@@ -427,6 +455,40 @@ async function verifyDesktopRepair(cloud, control, { target, plugin }, timeoutMs
     pass,
     ...requests,
     receipt,
+  }
+}
+
+function pausePluginRequests(proxy) {
+  const previous = proxy.rule
+  const inFlight = proxy.requests.filter(
+    entry => entry.path.startsWith('/api/plugins/') && !entry.responseCompleted && !entry.cancelled
+  )
+  const held = []
+  proxy.rule = (entry, request) => {
+    if (!entry.path.startsWith('/api/plugins/')) return previous(entry, request)
+    held.push(entry)
+    return 'pause-request'
+  }
+  return {
+    inFlight,
+    restore() {
+      proxy.rule = previous
+      for (const entry of held) entry.cancel?.()
+    },
+  }
+}
+
+async function quiescePublication(cloud, target) {
+  const remote = pausePluginRequests(target.proxy)
+  try {
+    await until(
+      () => remote.inFlight.every(entry => entry.responseCompleted || entry.cancelled),
+      Boolean,
+      'Existing Runtime plugin requests did not finish before official builtin publication'
+    )
+    await stopProcessGroup(cloud.remoteExecutor)
+  } finally {
+    remote.restore()
   }
 }
 
@@ -478,6 +540,8 @@ export async function verifyBuiltinLifecycle({
     timeoutMs
   )
 
+  const beforePublication = expected.map(plugin => ({ ...plugin }))
+  await quiescePublication(cloud, target)
   const releases = []
   for (const name of Object.values(STATES)) {
     const source = await nextReleaseSource(resources, resultDir, byName.get(name))
@@ -531,6 +595,12 @@ export async function verifyBuiltinLifecycle({
     timeoutMs
   )
 
+  const beforeRegistration = await readSnapshot(cloud, target, beforePublication, 0)
+  assertBuiltinLifecycleSnapshot(beforeRegistration, beforePublication)
+  evidence.push({
+    case: 'published-builtin-updates-have-not-upgraded-account-or-stopped-runtime',
+    snapshot: beforeRegistration,
+  })
   const automatic = await reconnectCloud(cloud, target, timeoutMs, registrationWindowMs)
   const snapshot = await waitForSnapshot(
     cloud,

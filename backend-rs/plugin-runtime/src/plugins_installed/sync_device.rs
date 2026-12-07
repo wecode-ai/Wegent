@@ -40,9 +40,7 @@ use super::EPOCH;
 use super::auth;
 use super::catalog_reconcile::reconcile_installed_catalog_refs;
 use super::desired_capabilities::{BuildError, build_desired_capabilities, capability_snapshot};
-use super::online_route::{
-    OnlineRoute, OnlineRouteResolution, resolve_online_route, supports_plugin_delta,
-};
+use super::online_route::{OnlineRoute, OnlineRouteResolution, resolve_online_route};
 use super::plugin_sync_protocol::{
     WRITE_BUDGET, load_versioned_registration_payload, register_plugin_snapshot_intent,
     retry_plugin_receipt, supports_plugin_sync_v2, validate_plugin_ack,
@@ -382,12 +380,22 @@ async fn acquire_sync_installations<'a>(
 /// A device that advertises the versioned plugin protocol receives a
 /// `plugin_sync` snapshot for every build and reload of this round trip; every
 /// other device keeps the legacy desired-state payload.
-async fn sync_latest_device_capabilities(
+pub(super) async fn sync_latest_device_capabilities(
     state: &PluginState,
     user_id: i64,
     device_id: &str,
 ) -> Result<SyncResult, FastApiError> {
-    let versioned = supports_plugin_delta(state, user_id, device_id).await;
+    // Reuse the protocol route read to pin the snapshot to its owned Device.
+    // Runtime aliases can differ from the canonical name before the first receipt.
+    let (versioned, snapshot_device_id) =
+        match resolve_online_route(state, user_id, device_id).await? {
+            OnlineRouteResolution::Ready(route) => (
+                supports_plugin_sync_v2(route.online.get("runtime_features")),
+                route.logical_device_id,
+            ),
+            OnlineRouteResolution::Unavailable(_) => (false, device_id.to_owned()),
+        };
+    let device_id = snapshot_device_id.as_str();
     let mut payload = load_capabilities_payload(state, user_id, device_id, versioned)
         .await
         .map_err(|error| {
@@ -621,6 +629,17 @@ where
         .fetch_all(DESIRED_INSTALLS_QUERY, (user_id,))
         .await?;
     desired.retain(|row| installed_ids.is_none_or(|ids| ids.contains(&row.id)));
+    let hidden = super::builtin_cloud::hidden_for_target(
+        session,
+        user_id,
+        &normalized_device_id,
+        desired
+            .iter()
+            .filter_map(|row| super::builtin_cloud::marked_value(row.id, &row.json))
+            .collect(),
+    )
+    .await?;
+    desired.retain(|row| !hidden.contains(&row.id));
     let mut changed = 0usize;
     // The session's identity map is seeded by `reconcile_plugin_device_rows`'s
     // leading read (primary-key ascending), so the flush emits the UPDATE

@@ -30,6 +30,7 @@ where
         let device_route_id = Arc::clone(&self.device_route_id);
         let registered_device = Arc::clone(&self.registered_device);
         let pending_registration = Arc::clone(&self.plugin_reconcile_pending_registration);
+        let reconcile_task = Arc::clone(&self.plugin_reconcile_task);
         Arc::new(move || {
             {
                 let mut epoch = connection_epoch.lock().expect("connection epoch lock");
@@ -43,6 +44,15 @@ where
                 }
                 if let Ok(mut pending) = pending_registration.lock() {
                     *pending = None;
+                }
+                if let Some(task) = reconcile_task
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .as_ref()
+                {
+                    // Retain the handle so reconnect can join its cancellation
+                    // before admitting the next registration's sequence.
+                    task.abort();
                 }
             }
             write_executor_log_line("local backend connection closed; reconnect requested");

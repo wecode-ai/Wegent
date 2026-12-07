@@ -15,6 +15,30 @@ use super::{
 pub(super) mod retry;
 use retry::{RetryBackoff, AUTHENTICATION_RETRY_PREFIX};
 
+/// Low-frequency plugin drift fallback. Registration sync and change
+/// notifications carry the common paths; this only covers missed signals.
+const PLUGIN_RECONCILE_INTERVAL: Duration = Duration::from_secs(600);
+/// Extra per-runtime spread so fleets do not reconcile in lockstep.
+const PLUGIN_RECONCILE_JITTER_SECS: u64 = 120;
+
+/// Stable per-runtime offset for the plugin reconcile fallback.
+fn plugin_reconcile_delay(runtime_instance_id: &str) -> Duration {
+    let mut hash = 0xcbf29ce484222325_u64;
+    for byte in runtime_instance_id.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let interval = config::duration_from_env(
+        "LOCAL_PLUGIN_RECONCILE_INTERVAL",
+        PLUGIN_RECONCILE_INTERVAL.as_secs(),
+    );
+    let jitter = config::duration_from_env(
+        "LOCAL_PLUGIN_RECONCILE_JITTER",
+        PLUGIN_RECONCILE_JITTER_SECS,
+    );
+    interval + Duration::from_secs(hash % jitter.as_secs())
+}
+
 impl<T, R> LocalBackendRunner<T, R>
 where
     T: LocalBackendTransport,
@@ -116,11 +140,29 @@ where
     }
 
     pub async fn connect_and_register(&self) -> Result<(), String> {
-        if let Ok(mut route_id) = self.device_route_id.lock() {
-            *route_id = None;
-        }
-        if let Ok(mut registration) = self.registered_device.lock() {
-            *registration = None;
+        let previous_reconcile = {
+            let _epoch = self.connection_epoch.lock().expect("connection epoch lock");
+            self.connection_status.store(false, Ordering::Release);
+            if let Ok(mut route_id) = self.device_route_id.lock() {
+                *route_id = None;
+            }
+            if let Ok(mut registration) = self.registered_device.lock() {
+                *registration = None;
+            }
+            self.plugin_reconcile_pending_registration
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            self.plugin_reconcile_task
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take()
+        };
+        if let Some(task) = previous_reconcile {
+            task.abort();
+            // Cancellation must drop the old admission guard before a new
+            // registration can enqueue or start its own reconciliation.
+            let _ = task.await;
         }
         let epoch = *self.connection_epoch.lock().expect("connection epoch lock");
         self.client.connect().await?;
@@ -159,6 +201,12 @@ where
     }
 
     pub(super) fn trigger_plugin_reconcile(&self, trigger: PluginReconcileTrigger) {
+        // Close notifications must either retire the installed worker or make
+        // this trigger ineligible before it can publish another worker.
+        let _epoch = self.connection_epoch.lock().expect("connection epoch lock");
+        if !self.connection_status.load(Ordering::Acquire) {
+            return;
+        }
         let Some(mut registration) = self
             .registered_device
             .lock()
@@ -202,7 +250,7 @@ where
     }
 
     /// Publish readiness atomically with respect to connection-close notifications.
-    fn publish_registered_connection(
+    pub(super) fn publish_registered_connection(
         &self,
         registered_epoch: u64,
         registration: RegisteredDevice,

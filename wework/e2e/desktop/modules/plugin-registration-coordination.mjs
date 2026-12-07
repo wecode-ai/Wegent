@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { CLOUD_DEVICE_ID } from './shared.mjs'
 import { holdPluginWriteLease } from './plugin-write-lease.mjs'
+import { observePluginHttpTransport } from './plugin-sync-observer.mjs'
 import {
   installFixture,
   materializedPlugin,
@@ -212,8 +213,17 @@ async function verifySupersededEmptyRegistration({
       payload.skills?.some(skill => skill.name === old.name) &&
       payload.mcps?.some(mcp => mcp.name === old.name)
   )
+  const backendUrl = cloud.remoteExecutorEnv.WEGENT_BACKEND_URL
+  const forward = deviceProxy.forward
+  let observation
   try {
-    await cloud.restartCloudExecutor()
+    await cloud.restartCloudExecutor({
+      beforeSpawn() {
+        // Observe only this restart, after the previous Executor has stopped.
+        observation = observePluginHttpTransport(deviceProxy)
+        cloud.remoteExecutorEnv.WEGENT_BACKEND_URL = deviceProxy.url
+      },
+    })
     const held = await until(
       () => {
         if (gate.error) throw gate.error
@@ -223,6 +233,18 @@ async function verifySupersededEmptyRegistration({
       'The real registration full-all snapshot was not held before Executor delivery',
       timeoutMs
     )
+    // Registration also schedules an account-plugin reconciliation. Let its
+    // real HTTP response settle while the full-all snapshot stays held, so the
+    // explicit overtake below is the last completed plugin-only generation.
+    const registration = await until(
+      () => observation.reconciliations[0],
+      value => Boolean(value?.completedAt),
+      'The restarted Executor did not complete its automatic registration reconciliation'
+    )
+    assert.equal(registration.deviceId, CLOUD_DEVICE_ID)
+    assert.equal(registration.trigger, 'registration')
+    assert.equal(registration.reconcile, true)
+    assert.equal(registration.statusCode, 200)
     const reconciliation = await pluginApi(
       cloud,
       `/plugins/installed/sync-device?device_id=${encodeURIComponent(CLOUD_DEVICE_ID)}&reconcile=true`,
@@ -274,10 +296,13 @@ async function verifySupersededEmptyRegistration({
     evidence.push({
       case: 'empty-plugin-snapshot-overtakes-registration-without-dropping-independent-capabilities',
       registrationGeneration: held.pluginSync.generation,
+      automaticReconciliation: registration,
       pluginGeneration: acknowledged.plugin_sync.generation,
       acknowledgement: gate.acknowledgement,
     })
   } finally {
     gate.release()
+    cloud.remoteExecutorEnv.WEGENT_BACKEND_URL = backendUrl
+    deviceProxy.forward = forward
   }
 }

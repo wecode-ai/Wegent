@@ -6,6 +6,10 @@ sidebar_position: 31
 
 The bundled marketplace declaration is the single source of default plugin names. Desktop uses bundled resources; cloud devices use platform-owned `wework-official` releases built from the same sources. Publication, account installation intent, and device installation receipts remain separate.
 
+The open-source edition generates startup commands for self-managed Docker remote devices through Add Device. These run a long-lived Runtime with `DEVICE_TYPE=remote` and `EXECUTOR_MODE=local`, using the registration and periodic synchronization described here. Deployment providers supply managed cloud provisioning. Traditional per-task executors using `EXECUTOR_MODE=docker` do not use this device registration flow.
+
+Public default plugins can be published and synchronized in the open-source edition. Internal-only plugins require the internal distribution to integrate its own marketplace declaration, build resources, and access controls. Setting `BUILTIN_CLOUD_PLUGINS_DIR` alone does not extend the compiled default plugin list. Keep internal resources and credentials out of public default packages. The official public catalog belongs to the current Backend instance; publication does not automatically upload to an external public marketplace.
+
 ## Publication and deployment
 
 Backend and standalone images run `scripts/stage-cloud-builtin-plugins.mjs`. It reuses resource materialization to include documentation references, nested plugins, and shared settings in `init_data/bundled-plugins`. Packages contain public defaults, without user configuration, credentials, or desktop native binaries.

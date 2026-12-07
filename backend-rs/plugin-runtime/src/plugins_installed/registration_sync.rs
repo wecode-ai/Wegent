@@ -362,20 +362,33 @@ pub async fn sync_registration_capabilities(
         let route = match resolve_online_route(state, user_id, device_id).await {
             Ok(OnlineRouteResolution::Ready(route)) => route,
             Ok(OnlineRouteResolution::Unavailable(reason)) => {
-                return Some(snapshot_failure(device_id, &payload, versioned, reason));
+                return Some(snapshot_failure(
+                    &snapshot_device_id,
+                    &payload,
+                    versioned,
+                    reason,
+                ));
             }
             Err(error) => {
                 tracing::error!(?error, user_id, "registration capability route read failed");
                 return None;
             }
         };
+        if include_plugins && route.logical_device_id != snapshot_device_id {
+            return Some(snapshot_failure(
+                &snapshot_device_id,
+                &payload,
+                versioned,
+                "Device binding changed; retry synchronization",
+            ));
+        }
         if versioned
             && !super::plugin_sync_protocol::supports_plugin_sync_v2(
                 route.online.get("runtime_features"),
             )
         {
             return Some(snapshot_failure(
-                device_id,
+                &snapshot_device_id,
                 &payload,
                 versioned,
                 "Device plugin sync capability changed; retry synchronization",
@@ -383,18 +396,21 @@ pub async fn sync_registration_capabilities(
         }
         if versioned
             && let Err(error) = super::plugin_sync_protocol::register_plugin_snapshot_intent(
-                state, user_id, device_id, &payload,
+                state,
+                user_id,
+                &snapshot_device_id,
+                &payload,
             )
             .await
         {
             tracing::error!(
                 %error,
                 user_id,
-                device_id,
+                device_id = %snapshot_device_id,
                 "plugin snapshot intent registration failed"
             );
             return Some(snapshot_failure(
-                device_id,
+                &snapshot_device_id,
                 &payload,
                 versioned,
                 &error.to_string(),
@@ -421,11 +437,18 @@ pub async fn sync_registration_capabilities(
                     && let Some(error) =
                         super::plugin_sync_protocol::validate_plugin_ack(&payload, ack)
                 {
-                    return Some(snapshot_failure(device_id, &payload, versioned, error));
+                    return Some(snapshot_failure(
+                        &snapshot_device_id,
+                        &payload,
+                        versioned,
+                        error,
+                    ));
                 }
-                SyncResult::from_ack(device_id, ack)
+                SyncResult::from_ack(&snapshot_device_id, ack)
             }
-            DispatchOutcome::Failure(reason) => SyncResult::failure(device_id, None, reason),
+            DispatchOutcome::Failure(reason) => {
+                SyncResult::failure(&snapshot_device_id, None, reason)
+            }
             // The process is stopping, so the source's callback wait never
             // reaches a result and nothing may be persisted.
             DispatchOutcome::Cancelled => return None,
@@ -460,7 +483,7 @@ pub async fn sync_registration_capabilities(
         last = Some(result);
     }
     Some(SyncResult::failure(
-        device_id,
+        &snapshot_device_id,
         last,
         "Capability desired state kept changing during synchronization",
     ))

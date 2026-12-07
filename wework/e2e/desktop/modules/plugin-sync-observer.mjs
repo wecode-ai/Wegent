@@ -63,8 +63,6 @@ export function observePluginSyncTransport(proxy, { holdCapability = () => false
     acknowledgements: [],
     registrations: [],
     heartbeats: [],
-    reconciliations: [],
-    writes: [],
   }
   const gate = proxy.holdNextCapabilitySync(holdCapability)
   observation.gate = gate
@@ -94,6 +92,18 @@ export function observePluginSyncTransport(proxy, { holdCapability = () => false
         scope: payload.scope ?? 'all',
         pluginSync: payload.plugin_sync,
         pluginIds: pluginIds(payload.plugins),
+        pluginPackages: Object.fromEntries(
+          (payload.plugins ?? []).map(plugin => [
+            String(plugin.installed_plugin_id ?? plugin.id),
+            {
+              pluginId: plugin.cloud_plugin_id,
+              releaseId: plugin.release_id,
+              version: plugin.version,
+              checksum: plugin.checksum,
+              enabled: plugin.enabled,
+            },
+          ])
+        ),
         removedIds: pluginIds(payload.removed_plugins),
         skills: (payload.skills ?? []).map(item => item.name),
         mcps: (payload.mcps ?? []).map(item => item.name),
@@ -139,6 +149,13 @@ export function observePluginSyncTransport(proxy, { holdCapability = () => false
     return observeAcknowledgement(text)
   }
 
+  Object.assign(observation, observePluginHttpTransport(proxy))
+  assert.equal(proxy.websockets.size, 0, 'Configure the observer before opening its connection')
+  return observation
+}
+
+export function observePluginHttpTransport(proxy) {
+  const observation = { reconciliations: [], writes: [] }
   const forward = proxy.forward
   proxy.forward = function (request, response) {
     const url = new URL(request.url, this.target)
@@ -156,6 +173,9 @@ export function observePluginSyncTransport(proxy, { holdCapability = () => false
           entry.completedAt = Date.now()
           entry.statusCode = response.statusCode
         })
+        response.once('close', () => {
+          if (entry.completedAt === undefined) entry.closedAt = Date.now()
+        })
       }
       if (request.method === 'POST' && url.pathname.endsWith('/sync-device')) {
         const reconciliation = {
@@ -167,11 +187,13 @@ export function observePluginSyncTransport(proxy, { holdCapability = () => false
           reconciliation.completedAt = Date.now()
           reconciliation.statusCode = response.statusCode
         })
+        response.once('close', () => {
+          if (reconciliation.completedAt === undefined) reconciliation.closedAt = Date.now()
+        })
       }
     }
     return forward.call(this, request, response)
   }
-  assert.equal(proxy.websockets.size, 0, 'Configure the observer before opening its connection')
   return observation
 }
 

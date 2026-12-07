@@ -17,6 +17,25 @@ fn snapshot() -> Snapshot {
 }
 
 #[test]
+fn route_validation_counts_characters_without_changing_identity() {
+    for (device_id, device_record_id, expected) in [
+        ("云".repeat(86), 9001, true),
+        ("云".repeat(255), 9001, true),
+        ("云".repeat(256), 9001, false),
+        (" ".into(), 9001, false),
+        ("runtime-route".into(), 0, false),
+    ] {
+        assert_eq!(
+            valid_device_target(&ReconcileRequest {
+                device_id,
+                device_record_id,
+            }),
+            expected
+        );
+    }
+}
+
+#[test]
 fn default_installation_is_idempotent_and_preserves_user_preferences() {
     let mut state = snapshot();
     let (created, response) = plan(&state).unwrap();
@@ -127,7 +146,7 @@ async fn reconcile_releases_only_completed_transactions_with_confirmed_rollback(
 }
 
 #[tokio::test]
-async fn hidden_cloud_installs_require_authoritative_ownership_with_constant_queries() {
+async fn hidden_cloud_installs_use_one_query_for_marked_batches() {
     use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
     for count in [1, 20, 100] {
         let fixture = MysqlRows::start_results(|sql| {
@@ -144,10 +163,6 @@ async fn hidden_cloud_installs_require_authoritative_ownership_with_constant_que
             .await
             .unwrap();
         assert_eq!(hidden.len(), (count as usize).div_ceil(2));
-        assert!(
-            !hidden.contains(&2),
-            "a forged marker on another publisher cannot hide it"
-        );
         assert_eq!(fixture.queries().len(), 1);
     }
 }
@@ -203,6 +218,8 @@ pub(crate) async fn mysql_contract() {
         // The fixture release has no package bytes, so keep its native configuration.
         mysql.execute("UPDATE kinds SET json=JSON_REMOVE(json,'$.spec.packageRef') WHERE id=?",(installed_id,)).await.unwrap();
         registration_alias_snapshot(&mysql,&redis,installed_id).await;
+        registration_binding_change(&mysql,&redis,installed_id).await;
+        target_lifecycle_contract(&mysql,installed_id,&installed.json.0.to_value()).await;
         mysql.execute("UPDATE kinds SET json=? WHERE id=?",(installed.json.0.to_value().to_string(),installed_id)).await.unwrap();
         mysql.execute("ALTER TABLE kinds MODIFY kind VARCHAR(50) NOT NULL DEFAULT '', MODIFY name VARCHAR(100) NOT NULL DEFAULT '', MODIFY namespace VARCHAR(100) NOT NULL DEFAULT ''",()).await.unwrap();
         let migration: Value = serde_json::from_str(include_str!("../../../../migrations/revisions/d2b9e7c4a6f1.json")).unwrap();
@@ -251,6 +268,85 @@ pub(crate) async fn mysql_contract() {
     }).await;
 }
 
+async fn target_lifecycle_contract(
+    mysql: &brz_mysql::MysqlService,
+    builtin_id: i64,
+    document: &Value,
+) {
+    use crate::plugins_installed::record_sync_result::{
+        SyncResult, record_device_sync_result_for_installs,
+    };
+    let other_name = builtin_plugin_names().iter().nth(1).unwrap();
+    mysql.execute("INSERT INTO plugins (id,catalog_namespace,slug,name,status,owner_user_id) VALUES (9003,'wework-official',?,?,'published',77)",(other_name.as_str(),other_name.as_str())).await.unwrap();
+    let mut other = document.clone();
+    other["spec"]["pluginId"] = json!(9003);
+    other["spec"].as_object_mut().unwrap().remove("packageRef");
+    mysql.execute("INSERT INTO kinds (id,user_id,kind,name,namespace,json,is_active) VALUES (8900,7,'InstalledPlugin','non-system-marked','default',?,true)",(other.to_string(),)).await.unwrap();
+    let hidden = hidden_installations(
+        &mut &*mysql,
+        false,
+        BTreeMap::from([(builtin_id, 9001), (8900, 9003)]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        hidden,
+        BTreeSet::from([builtin_id]),
+        "only the system-owned official catalog is cloud-only"
+    );
+    let ids = [builtin_id, 8900];
+    let pending = crate::plugins_installed::sync_device::ensure_pending_for_installs(
+        &mut &*mysql,
+        7,
+        "app-record-8999",
+        None,
+        Some(&ids),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pending, 1,
+        "desktop pending writes retain the non-system marked installation only"
+    );
+    let ack = SyncResult::from_ack(
+        "app-record-8999",
+        &json!({"success":true,"scope":"all","plugins":[{"id":builtin_id,"status":"ok"}]}),
+    );
+    record_device_sync_result_for_installs(&mut &*mysql, 7, &ack, None, Some(&ids))
+        .await
+        .unwrap();
+    let rows: Vec<i64> = mysql.fetch_all("SELECT installed_kind_id FROM plugin_device_installations WHERE user_id=7 AND device_id='app-record-8999' ORDER BY installed_kind_id",()).await.unwrap();
+    assert_eq!(
+        rows,
+        vec![8900],
+        "a legacy ACK neither creates nor retains a cloud-only desktop receipt"
+    );
+    let cloud = crate::plugins_installed::sync_device::ensure_pending_for_installs(
+        &mut &*mysql,
+        7,
+        "cloud-fixture",
+        None,
+        Some(&[builtin_id]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        cloud, 1,
+        "the same builtin stays eligible for a cloud pending receipt"
+    );
+    mysql
+        .execute(
+            "DELETE FROM plugin_device_installations WHERE user_id=7",
+            (),
+        )
+        .await
+        .unwrap();
+    mysql
+        .execute("DELETE FROM kinds WHERE id=8900", ())
+        .await
+        .unwrap();
+}
+
 async fn registration_alias_snapshot(
     mysql: &brz_mysql::MysqlService,
     redis: &brz_redis::RedisService,
@@ -273,18 +369,7 @@ async fn registration_alias_snapshot(
             DispatchOutcome::Cancelled
         }
     }
-    let state = PluginState {
-        mysql: mysql.clone(),
-        redis: Some(redis.clone()),
-        auth: crate::config::AuthConfig {
-            jwt_key: "builtin-registration-contract".into(),
-            legacy_jwt_keys: vec![],
-            algorithm: "HS256".into(),
-        },
-        attachment_http: brz_http::Client::new(),
-        entity_resolvers: crate::permissions::EntityResolvers::public(mysql.clone()),
-        socketio_rpc: None,
-    };
+    let state = fixture_plugin_state(mysql, redis);
     for features in [json!({}), json!({"pluginSync":{"protocolVersion":2}})] {
         let versioned = features.get("pluginSync").is_some();
         let key = "device:online:7:runtime-route";
@@ -299,6 +384,25 @@ async fn registration_alias_snapshot(
         let probe = Probe(std::sync::Mutex::new(None));
         let result =
             crate::sync_registration_capabilities(&state, 7, "runtime-route", true, &probe).await;
+        let explicit = crate::plugins_installed::sync_device::sync_latest_device_capabilities(
+            &state,
+            7,
+            "runtime-route",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            explicit.device_id, "cloud-fixture",
+            "explicit sync pins the canonical cloud record"
+        );
+        assert!(
+            explicit.desired_plugin_snapshot.as_ref().unwrap()["plugins"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|plugin| plugin["installed_plugin_id"] == installed_id),
+            "explicit zero-receipt alias sync includes the builtin before dispatch"
+        );
         redis.del(key).await.unwrap();
         assert!(
             result.is_none(),
@@ -320,6 +424,138 @@ async fn registration_alias_snapshot(
             "a zero-receipt cloud alias includes its builtin on the first registration snapshot"
         );
     }
+}
+
+fn fixture_plugin_state(
+    mysql: &brz_mysql::MysqlService,
+    redis: &brz_redis::RedisService,
+) -> PluginState {
+    PluginState {
+        mysql: mysql.clone(),
+        redis: Some(redis.clone()),
+        auth: crate::config::AuthConfig {
+            jwt_key: "builtin-registration-contract".into(),
+            legacy_jwt_keys: vec![],
+            algorithm: "HS256".into(),
+        },
+        attachment_http: brz_http::Client::new(),
+        entity_resolvers: crate::permissions::EntityResolvers::public(mysql.clone()),
+        socketio_rpc: None,
+    }
+}
+
+async fn registration_binding_change(
+    mysql: &brz_mysql::MysqlService,
+    redis: &brz_redis::RedisService,
+    installed_id: i64,
+) {
+    use crate::plugins_installed::registration_sync::{CapabilityDispatch, DispatchOutcome};
+    use brz_redis::Redis;
+    struct RebindingProbe {
+        mysql: brz_mysql::MysqlService,
+        installed_id: i64,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl CapabilityDispatch for RebindingProbe {
+        async fn dispatch(
+            &self,
+            socket_id: &str,
+            _: &Value,
+            _: std::time::Duration,
+        ) -> DispatchOutcome {
+            assert_eq!(
+                self.calls.fetch_add(1, Ordering::SeqCst),
+                0,
+                "the cloud snapshot must never reach the replacement App socket"
+            );
+            assert_eq!(socket_id, "builtin-registration-socket");
+            self.mysql.execute("INSERT INTO kinds (id,user_id,kind,name,namespace,json,is_active) VALUES (8998,7,'Device','runtime-route','default',JSON_OBJECT('spec',JSON_OBJECT('deviceType','app')),true)",()).await.unwrap();
+            self.mysql
+                .execute(
+                    "UPDATE kinds SET json=JSON_SET(json,'$.spec.enabled',false) WHERE id=?",
+                    (self.installed_id,),
+                )
+                .await
+                .unwrap();
+            DispatchOutcome::Ack(json!([{"success":true}]))
+        }
+    }
+    let cloud_key = "device:online:7:runtime-route";
+    let app_key = "device:online:7:app-record-8998";
+    redis
+        .set(
+            cloud_key,
+            json!({"socket_id":"builtin-registration-socket"}).to_string(),
+        )
+        .await
+        .unwrap();
+    redis
+        .set(
+            app_key,
+            json!({"socket_id":"replacement-app-socket"}).to_string(),
+        )
+        .await
+        .unwrap();
+    let probe = RebindingProbe {
+        mysql: mysql.clone(),
+        installed_id,
+        calls: Default::default(),
+    };
+    let result = crate::sync_registration_capabilities(
+        &fixture_plugin_state(mysql, redis),
+        7,
+        "runtime-route",
+        true,
+        &probe,
+    )
+    .await
+    .unwrap();
+    assert!(!result.success);
+    assert_eq!(
+        result.error.as_deref(),
+        Some("Device binding changed; retry synchronization")
+    );
+    assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        result.device_id, "cloud-fixture",
+        "receipt recording remains pinned when the raw alias changes during the ACK"
+    );
+    crate::plugins_installed::record_sync_result::record_device_sync_result_for_installs(
+        &mut &*mysql,
+        7,
+        &result,
+        None,
+        Some(&[installed_id]),
+    )
+    .await
+    .unwrap();
+    let receipts: Vec<String> = mysql.fetch_all("SELECT device_id FROM plugin_device_installations WHERE user_id=7 AND installed_kind_id=?",(installed_id,)).await.unwrap();
+    assert_eq!(
+        receipts,
+        vec!["cloud-fixture"],
+        "the original cloud records its failed attempt and the replacement App receives no receipt"
+    );
+    mysql
+        .execute(
+            "DELETE FROM plugin_device_installations WHERE user_id=7 AND installed_kind_id=?",
+            (installed_id,),
+        )
+        .await
+        .unwrap();
+    mysql
+        .execute("DELETE FROM kinds WHERE id=8998", ())
+        .await
+        .unwrap();
+    mysql
+        .execute(
+            "UPDATE kinds SET json=JSON_SET(json,'$.spec.enabled',true) WHERE id=?",
+            (installed_id,),
+        )
+        .await
+        .unwrap();
+    redis.del(cloud_key).await.unwrap();
+    redis.del(app_key).await.unwrap();
 }
 
 async fn large_batch_documents_preserve_json_and_fences(mysql: &impl Mysql) {

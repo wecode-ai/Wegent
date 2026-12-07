@@ -7,6 +7,7 @@ import {
   assertRetainedPluginUnchanged,
   latestPluginSyncRequest,
   observedRetainedPluginSync,
+  observePluginHttpTransport,
   observePluginSyncTransport,
 } from '../e2e/desktop/modules/plugin-sync-observer.mjs'
 
@@ -259,9 +260,64 @@ test('rejects unobserved, older and unrelated generations even with successful A
   }
 })
 
-test('records a reconciliation as complete only after its HTTP response finishes', () => {
-  const response = new EventEmitter()
-  response.statusCode = 200
+test.each([
+  ['combined', observePluginSyncTransport],
+  ['HTTP', observePluginHttpTransport],
+])(
+  '%s observer records a reconciliation as complete only after its HTTP response finishes',
+  (_name, observe) => {
+    const response = new EventEmitter()
+    response.statusCode = 200
+    const proxy = {
+      target: 'http://localhost',
+      websockets: new Set(),
+      holdNextCapabilitySync: () => ({ receive() {}, observeAcknowledgement() {} }),
+      forward() {},
+    }
+    const observation = observe(proxy)
+    proxy.forward(
+      {
+        method: 'POST',
+        url: '/api/plugins/installed/sync-device?reconcile=true&trigger=registration',
+      },
+      response
+    )
+    expect(observation.reconciliations).toHaveLength(1)
+    expect(observation.reconciliations[0].trigger).toBe('registration')
+    expect(observation.reconciliations[0].completedAt).toBeUndefined()
+    response.emit('finish')
+    expect(observation.reconciliations[0].completedAt).toBeGreaterThanOrEqual(
+      observation.reconciliations[0].at
+    )
+    expect(observation.reconciliations[0].statusCode).toBe(200)
+    const builtinResponse = new EventEmitter()
+    builtinResponse.statusCode = 200
+    proxy.forward(
+      { method: 'POST', url: '/api/plugins/builtin/reconcile?trigger=registration' },
+      builtinResponse
+    )
+    const builtin = observation.writes.at(-1)
+    expect(builtin.completedAt).toBeUndefined()
+    builtinResponse.emit('finish')
+    expect(builtin.completedAt).toBeGreaterThanOrEqual(builtin.at)
+    expect(builtin.statusCode).toBe(200)
+    const cancelled = new EventEmitter()
+    proxy.forward(
+      {
+        method: 'POST',
+        url: '/api/plugins/installed/sync-device?reconcile=true&trigger=periodic',
+      },
+      cancelled
+    )
+    cancelled.emit('close')
+    const interrupted = observation.reconciliations.at(-1)
+    expect(interrupted.completedAt).toBeUndefined()
+    expect(interrupted.closedAt).toBeGreaterThanOrEqual(interrupted.at)
+    expect(interrupted.statusCode).toBeUndefined()
+  }
+)
+
+test('observes immutable package identity without retaining download credentials or configuration', () => {
   const proxy = {
     target: 'http://localhost',
     websockets: new Set(),
@@ -269,32 +325,36 @@ test('records a reconciliation as complete only after its HTTP response finishes
     forward() {},
   }
   const observation = observePluginSyncTransport(proxy)
-  proxy.forward(
-    {
-      method: 'POST',
-      url: '/api/plugins/installed/sync-device?reconcile=true&trigger=registration',
+  observation.gate.receive(
+    `42/local-executor,7${JSON.stringify([
+      'device:sync_capabilities',
+      {
+        scope: 'plugins',
+        plugins: [
+          {
+            installed_plugin_id: 75,
+            cloud_plugin_id: 11,
+            release_id: 22,
+            version: '2.0.0',
+            checksum: 'sha256:expected',
+            enabled: false,
+            download_path: '/download?token=private-fixture-value',
+            config: { secret: 'private-fixture-value' },
+          },
+        ],
+      },
+    ])}`
+  )
+  expect(observation.capabilities[0].pluginPackages).toEqual({
+    75: {
+      pluginId: 11,
+      releaseId: 22,
+      version: '2.0.0',
+      checksum: 'sha256:expected',
+      enabled: false,
     },
-    response
-  )
-  expect(observation.reconciliations).toHaveLength(1)
-  expect(observation.reconciliations[0].trigger).toBe('registration')
-  expect(observation.reconciliations[0].completedAt).toBeUndefined()
-  response.emit('finish')
-  expect(observation.reconciliations[0].completedAt).toBeGreaterThanOrEqual(
-    observation.reconciliations[0].at
-  )
-  expect(observation.reconciliations[0].statusCode).toBe(200)
-  const builtinResponse = new EventEmitter()
-  builtinResponse.statusCode = 200
-  proxy.forward(
-    { method: 'POST', url: '/api/plugins/builtin/reconcile?trigger=registration' },
-    builtinResponse
-  )
-  const builtin = observation.writes.at(-1)
-  expect(builtin.completedAt).toBeUndefined()
-  builtinResponse.emit('finish')
-  expect(builtin.completedAt).toBeGreaterThanOrEqual(builtin.at)
-  expect(builtin.statusCode).toBe(200)
+  })
+  expect(JSON.stringify(observation)).not.toContain('private-fixture-value')
 })
 
 test('binds a real registration record key only to its matching Socket ACK', () => {

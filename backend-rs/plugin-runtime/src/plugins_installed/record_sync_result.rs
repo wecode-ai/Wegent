@@ -166,6 +166,17 @@ where
         .fetch_all(DESIRED_INSTALLS_QUERY, (user_id,))
         .await?;
     installs.retain(|row| installed_ids.is_none_or(|ids| ids.contains(&row.id)));
+    let hidden = super::builtin_cloud::hidden_for_target(
+        session,
+        user_id,
+        &canonical_id,
+        installs
+            .iter()
+            .filter_map(super::builtin_cloud::marked_row)
+            .collect(),
+    )
+    .await?;
+    installs.retain(|row| !hidden.contains(&row.id));
     // Source `current_legacy_plugin_ids` fences a legacy acknowledgement: only
     // installs whose desired payload is byte-identical to the one dispatched
     // may be rewritten. The fence re-loads that payload by the dispatched
@@ -182,6 +193,7 @@ where
         .plugins
         .iter()
         .filter_map(|item| item.id.as_i64().map(|id| (id, item.clone())))
+        .filter(|(id, _)| !hidden.contains(id))
         .collect();
     // Source `_record_removed_installs` receives `set(plugin_results)`: a
     // reported plugin item acknowledges its install attempt even when a newer

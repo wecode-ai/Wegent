@@ -8,12 +8,13 @@ import {
   assertReconcileSchedule,
   settleReconcileBaselines,
   settleRetainedPluginBaseline,
-} from '../e2e/desktop/scenarios/plugin-periodic-reconcile.scenario.mjs'
+} from '../e2e/desktop/modules/plugin-reconcile-schedule.mjs'
 import {
   assertBuiltinLifecycleSnapshot,
   builtinRegistrationDeadline,
   cloudRegistrationReadiness,
   completedBuiltinRegistration,
+  registrationPluginAcknowledgement,
 } from '../e2e/desktop/scenarios/plugin-periodic-reconcile-builtins.mjs'
 
 test('requires the restarted cloud registration ACK and a heartbeat from that connection', () => {
@@ -89,7 +90,11 @@ test('measures periodic scheduling from registration despite variable request la
   const reconciliations = [
     { at: 1_795_007_248_258, reconcile: true, trigger: 'periodic' },
     { at: 1_795_007_338_152, reconcile: true, trigger: 'periodic' },
-  ]
+  ].map(request => ({
+    ...request,
+    path: '/api/plugins/installed/sync-device',
+    deviceId: 'runtime-route',
+  }))
   reconciliations.unshift({ at: registeredAt + 25, reconcile: true, trigger: 'registration' })
   expect(reconciliations[2].at - reconciliations[1].at).toBe(89_894)
   expect(assertReconcileSchedule({ reconciliations }, registeredAt, reconciliations[2])).toEqual({
@@ -97,7 +102,7 @@ test('measures periodic scheduling from registration despite variable request la
     elapsedMs: 180_057,
   })
   for (const at of [registeredAt + 179_999, registeredAt + 226_001]) {
-    const request = { at, reconcile: true, trigger: 'periodic' }
+    const request = { ...reconciliations[2], at }
     expect(() =>
       assertReconcileSchedule(
         { reconciliations: [reconciliations[0], reconciliations[1], request] },
@@ -107,6 +112,83 @@ test('measures periodic scheduling from registration despite variable request la
     ).toThrow('did not use the configured')
   }
 })
+
+test.each(['completedAt', 'closedAt'])(
+  'permits a skipped tick only while a real automatic sequence was in flight until %s',
+  completed => {
+    const first = {
+      at: 119_000,
+      [completed]: 220_000,
+      path: '/api/plugins/installed/sync-device',
+      deviceId: 'runtime-route',
+      reconcile: true,
+      trigger: 'periodic',
+    }
+    const request = { ...first, at: 299_000 }
+    delete request[completed]
+    const observation = {
+      reconciliations: [first, request],
+      writes: [90_000, 270_000].map(at => ({
+        at,
+        completedAt: at + 29_000,
+        path: '/api/plugins/builtin/reconcile',
+        trigger: 'periodic',
+      })),
+    }
+    expect(assertReconcileSchedule(observation, 0, request)).toEqual({
+      ticks: 3,
+      elapsedMs: 270_000,
+    })
+    first[completed] = 179_999
+    expect(() => assertReconcileSchedule(observation, 0, request)).toThrow('did not use')
+    first[completed] = 270_001
+    expect(() => assertReconcileSchedule(observation, 0, request)).toThrow('bounded HTTP')
+    first[completed] = 220_000
+    first.trigger = 'e2e-duplicate'
+    expect(() => assertReconcileSchedule(observation, 0, request)).toThrow('did not use')
+  }
+)
+
+test.each(['version', 'checksum', 'releaseId', 'pluginId', 'enabled', 'identity', 'late-ack'])(
+  'binds registration delivery to the observed package and early ACK even after a later generation: %s',
+  fault => {
+    const expected = {
+      id: 75,
+      pluginId: 11,
+      releaseId: 22,
+      version: '2.0.0',
+      checksum: 'sha256:expected',
+      enabled: false,
+    }
+    const request = { at: 100, completedAt: 200, deviceId: 'runtime-route' }
+    const capability = {
+      at: 110,
+      id: '6',
+      namespace: '/local-executor,',
+      deviceId: request.deviceId,
+      scope: 'plugins',
+      pluginIds: ['75'],
+      pluginPackages: { 75: { ...expected } },
+      pluginSync: { version: 2, generation: 31, complete: true },
+    }
+    const acknowledgement = { ...capability, at: 120, success: true }
+    const later = {
+      ...capability,
+      at: 300,
+      id: '7',
+      pluginSync: { version: 2, generation: 32, complete: true },
+    }
+    const observation = {
+      capabilities: [capability, later],
+      acknowledgements: [acknowledgement, { ...later, at: 310, success: true }],
+    }
+    expect(registrationPluginAcknowledgement(observation, request, expected)).toBe(acknowledgement)
+    if (fault === 'identity') capability.pluginIds = ['76']
+    else if (fault === 'late-ack') acknowledgement.at = 201
+    else capability.pluginPackages[75][fault] = 'different'
+    expect(registrationPluginAcknowledgement(observation, request, expected)).toBeNull()
+  }
+)
 
 async function fixture() {
   const home = await mkdtemp(join(tmpdir(), 'plugin-reconcile-baseline-'))
@@ -211,6 +293,52 @@ test('revalidates every timer window after asynchronous baseline settlement', as
   const settled = await settleReconcileBaselines(targets, first.retained, 1000)
   expect(settled).toHaveLength(2)
   for (const target of targets) expect(target.baseline.scheduledAt).toBe(94_999)
+})
+
+test('reserves the setup margin from builtin admission despite a 29-second account lag', async () => {
+  const { target, retained, before, write } = await fixture()
+  let now = 65_000
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+  onTestFinished(() => clock.mockRestore())
+  target.baseline.registeredAt = -88_000
+  target.observation.writes = [
+    {
+      path: '/api/plugins/builtin/reconcile',
+      trigger: 'periodic',
+      at: 2_000,
+      completedAt: 30_999,
+    },
+  ]
+  target.observation.reconciliations = [{ at: 31_000, completedAt: 32_000, trigger: 'periodic' }]
+  target.observation.capabilities[0].at = 31_100
+  target.observation.acknowledgements[0].at = 31_200
+  const timer = setTimeout(async () => {
+    now = 124_000
+    target.observation.writes.push({
+      path: '/api/plugins/builtin/reconcile',
+      trigger: 'periodic',
+      at: 92_000,
+      completedAt: 120_999,
+    })
+    target.observation.reconciliations.push({
+      at: 121_000,
+      completedAt: 122_000,
+      trigger: 'periodic',
+    })
+    const request = {
+      ...target.observation.capabilities[0],
+      at: 121_100,
+      id: 'next-admitted-tick',
+      pluginSync: { version: 2, generation: 32, complete: true },
+    }
+    target.observation.capabilities.push(request)
+    target.observation.acknowledgements.push({ ...request, at: 121_200, success: true })
+    await write({ ...before, plugin_sync_generation: 32 })
+  }, 100)
+  onTestFinished(() => clearTimeout(timer))
+  const settled = await settleReconcileBaselines([target], retained, 1000)
+  expect(settled[0].plugin.plugin_sync_generation).toBe(32)
+  expect(target.baseline.scheduledAt).toBe(92_000)
 })
 
 test.each(['checksum', 'enabled', 'component_states', 'runtime'])(

@@ -19,6 +19,15 @@ import {
   observedRetainedPluginSync,
   observePluginSyncTransport,
 } from '../modules/plugin-sync-observer.mjs'
+import {
+  RECONCILE_ENV,
+  MIN_RECONCILE_DELAY_MS,
+  MAX_RECONCILE_DELAY_MS,
+  assertReconcileSchedule,
+  latestReconcileAt,
+  pluginRuntime,
+  settleReconcileBaselines,
+} from '../modules/plugin-reconcile-schedule.mjs'
 import { startRealObjectStorage } from '../modules/real-object-storage.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 import {
@@ -26,165 +35,9 @@ import {
   builtinRegistrationDeadline,
   cloudRegistrationReadiness,
   completedBuiltinRegistration,
+  registrationPluginAcknowledgement,
   verifyBuiltinLifecycle,
 } from './plugin-periodic-reconcile-builtins.mjs'
-
-const RECONCILE_ENV = {
-  LOCAL_PLUGIN_RECONCILE_INTERVAL: '90',
-  LOCAL_PLUGIN_RECONCILE_JITTER: '18',
-  LOCAL_HEARTBEAT_INTERVAL: '1',
-}
-const MIN_RECONCILE_DELAY_MS = Number(RECONCILE_ENV.LOCAL_PLUGIN_RECONCILE_INTERVAL) * 1_000
-const MAX_RECONCILE_DELAY_MS =
-  MIN_RECONCILE_DELAY_MS + Number(RECONCILE_ENV.LOCAL_PLUGIN_RECONCILE_JITTER) * 1_000
-const REGISTRATION_ACK_TIMEOUT_MS = 10_000
-const SETUP_RECONCILE_MARGIN_MS = 30_000
-
-function latestReconcileAt(observation, beforeAt) {
-  return observation.reconciliations
-    .filter(value => value.trigger === 'periodic' && value.at < beforeAt)
-    .at(-1)?.at
-}
-
-export function assertReconcileSchedule(observation, registeredAt, request) {
-  const ticks = observation.reconciliations.filter(
-    value =>
-      value.trigger === 'periodic' &&
-      value.reconcile &&
-      value.at >= registeredAt &&
-      value.at <= request.at
-  ).length
-  assert.ok(ticks > 0, 'Recovery must have an observed periodic reconcile request')
-  // Registration is observed before its ACK starts the timer. Successive HTTP
-  // arrival times are not timer starts: variable transport latency can make
-  // their difference shorter than the configured minimum interval.
-  const elapsedMs = request.at - registeredAt
-  assert.ok(
-    elapsedMs >= ticks * MIN_RECONCILE_DELAY_MS &&
-      elapsedMs <= ticks * MAX_RECONCILE_DELAY_MS + REGISTRATION_ACK_TIMEOUT_MS,
-    `Periodic request ${ticks} did not use the configured ${MIN_RECONCILE_DELAY_MS}–${MAX_RECONCILE_DELAY_MS}ms schedule: ${elapsedMs}ms since registration`
-  )
-  return { ticks, elapsedMs }
-}
-
-// Fixture setup can cross a production timer tick on a loaded runner. Align the
-// fault injection before the next tick instead of changing the timer interval.
-async function waitForSafeReconcileWindow(target) {
-  const { observation, baseline } = target
-  while (true) {
-    const scheduledAt = latestReconcileAt(observation, Date.now()) ?? baseline.registeredAt
-    if (scheduledAt + MIN_RECONCILE_DELAY_MS - Date.now() > SETUP_RECONCILE_MARGIN_MS) {
-      return scheduledAt
-    }
-    const reconciliationCount = observation.reconciliations.filter(
-      value => value.trigger === 'periodic'
-    ).length
-    await until(
-      () =>
-        observation.reconciliations.filter(value => value.trigger === 'periodic').length >
-        reconciliationCount,
-      Boolean,
-      `${target.kind} did not reach the next production reconcile window`,
-      MAX_RECONCILE_DELAY_MS + REGISTRATION_ACK_TIMEOUT_MS
-    )
-  }
-}
-
-// A complete reconciliation advances ordering metadata for all managed plugins.
-// Compare the unrelated plugin's actual identity, content, state and runtime.
-function pluginRuntime(plugin) {
-  return Object.fromEntries(
-    [
-      'managed',
-      'name',
-      'key',
-      'marketplace',
-      'installed_plugin_id',
-      'cloud_plugin_id',
-      'version',
-      'checksum',
-      'enabled',
-      'component_states',
-      'store_path',
-      'runtime',
-      'previous',
-    ].map(key => [key, plugin[key]])
-  )
-}
-
-function baselineSyncComplete(target, request) {
-  const reconciliation = target.observation.reconciliations?.at(-1)
-  return (
-    !reconciliation ||
-    (reconciliation.completedAt !== undefined && request?.at >= reconciliation.at)
-  )
-}
-
-// Waiting for another Runtime's safe window can cross this Runtime's timer.
-// Refresh ordering metadata only after its observed generation is acknowledged.
-export async function settleRetainedPluginBaseline(target, retained, timeoutMs) {
-  return until(
-    async () => {
-      const plugin = await materializedPlugin(target.home, retained.installedId)
-      assert.deepEqual(
-        pluginRuntime(plugin),
-        pluginRuntime(target.retainedBefore),
-        'Reconcile window alignment altered the retained plugin runtime'
-      )
-      const request = latestPluginSyncRequest(
-        target.observation.capabilities.filter(value =>
-          value.pluginIds.includes(String(retained.installedId))
-        )
-      )
-      return {
-        plugin,
-        request,
-        acknowledgement: request
-          ? acknowledgedPluginGeneration(target.observation, plugin, retained.installedId, request)
-          : null,
-      }
-    },
-    value =>
-      // A timer request may already be in flight before its capability arrives.
-      baselineSyncComplete(target, value.request) &&
-      value.acknowledgement?.success === true &&
-      value.plugin.plugin_sync_generation === value.request.pluginSync.generation,
-    `${target.kind} retained plugin baseline did not settle after window alignment`,
-    timeoutMs
-  )
-}
-
-export async function settleReconcileBaselines(targets, retained, timeoutMs) {
-  return until(
-    async () => {
-      await Promise.all(targets.map(waitForSafeReconcileWindow))
-      const settled = await Promise.all(
-        targets.map(target => settleRetainedPluginBaseline(target, retained, timeoutMs))
-      )
-      // Filesystem reads and ACK settlement can outlive an earlier safe window.
-      // All targets must still be safe at the same fault-injection boundary.
-      const now = Date.now()
-      const scheduled = targets.map(
-        target => latestReconcileAt(target.observation, now) ?? target.baseline.registeredAt
-      )
-      if (
-        scheduled.some(
-          (at, index) =>
-            at + MIN_RECONCILE_DELAY_MS - now <= SETUP_RECONCILE_MARGIN_MS ||
-            !baselineSyncComplete(targets[index], settled[index].request)
-        )
-      )
-        return null
-      for (const [index, target] of targets.entries()) {
-        target.baseline.scheduledAt = scheduled[index]
-      }
-      return settled
-    },
-    Boolean,
-    'Runtime baselines did not settle inside a shared safe reconcile window',
-    MAX_RECONCILE_DELAY_MS + timeoutMs
-  )
-}
 
 // Only the selected real Socket.IO change frame is withheld. MySQL, APIs,
 // Electron, IPC, Executor, package storage and the timer remain real.
@@ -546,10 +399,13 @@ export async function createDesktopScenario({
           const runtime = runtimes.get(id)
           const listing = builtinListings.find(value => value.name === item.spec.source.pluginKey)
           const persisted = byId.get(id)
-          const acknowledgement = acknowledgedPluginGeneration(target.observation, runtime, id, {
-            at: request.at,
-            beforeAt: request.completedAt,
-            pluginSync: { generation: 0 },
+          const acknowledgement = registrationPluginAcknowledgement(target.observation, request, {
+            id,
+            pluginId: Number(item.spec.pluginId),
+            releaseId: listing.latestReleaseId,
+            version: listing.version,
+            checksum: item.spec.packageRef?.checksum,
+            enabled: item.spec.enabled,
           })
           return {
             id,
@@ -581,7 +437,7 @@ export async function createDesktopScenario({
       },
       value => value?.ready,
       `${target.kind} registration did not install and acknowledge every official builtin`,
-      Math.min(workbenchReadyTimeoutMs, Math.max(1, deadline - Date.now()))
+      workbenchReadyTimeoutMs
     )
     const { builtin } = completedBuiltinRegistration(
       target.observation,
@@ -594,10 +450,6 @@ export async function createDesktopScenario({
       'Initial builtin installation waited for the production periodic timer'
     )
     const verifiedAt = Date.now()
-    assert.ok(
-      verifiedAt < deadline,
-      'Builtin receipts were not verified before the first periodic tick'
-    )
     evidence.push({
       case: 'registration-installs-official-builtins-before-first-periodic-tick',
       target: target.kind,
@@ -720,6 +572,10 @@ export async function createDesktopScenario({
     // A third real Runtime completes the account mutation. Both observed
     // Runtimes lose their own delta; neither reconnects nor manually refreshes.
     await update(item, REMOTE_DOCKER_DEVICE_ID, { enabled: false, componentStates })
+    // This third eligible Runtime has completed its account mutation. Retire
+    // it before publishing builtin updates so only the tested registration
+    // can advance their account releases later in this checkpoint.
+    await cloud.stopRemoteDockerExecutorAndWaitOffline()
     for (const target of targets) {
       const held = await until(
         () => {
@@ -742,8 +598,11 @@ export async function createDesktopScenario({
       assert.equal((await materializedPlugin(target.home, item.installedId)).enabled, true)
       target.recoveryStartedAt = Date.now()
       target.baseline.scheduledAt =
-        latestReconcileAt(target.observation, target.recoveryStartedAt) ??
-        target.baseline.registeredAt
+        latestReconcileAt(
+          target.observation,
+          target.recoveryStartedAt,
+          target.baseline.registeredAt
+        ) ?? target.baseline.registeredAt
       evidence.push({
         case: 'real-runtime-state-change-notification-lost',
         target: target.kind,

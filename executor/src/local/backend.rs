@@ -103,29 +103,6 @@ const RUNTIME_EVENT_EVENT: &str = "runtime:event";
 const RUNTIME_TASKS_AVAILABLE_EVENT: &str = "runtime.tasks.available";
 const RUNTIME_EVENT_CONNECTION_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Low-frequency plugin drift fallback. Registration sync and change
-/// notifications carry the common paths; this only covers missed signals.
-const PLUGIN_RECONCILE_INTERVAL: Duration = Duration::from_secs(600);
-/// Extra per-runtime spread so fleets do not reconcile in lockstep.
-const PLUGIN_RECONCILE_JITTER_SECS: u64 = 120;
-
-/// Stable per-runtime offset for the plugin reconcile fallback.
-fn plugin_reconcile_delay(runtime_instance_id: &str) -> Duration {
-    let mut hash = 0xcbf29ce484222325_u64;
-    for byte in runtime_instance_id.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    let interval = config::duration_from_env(
-        "LOCAL_PLUGIN_RECONCILE_INTERVAL",
-        PLUGIN_RECONCILE_INTERVAL.as_secs(),
-    );
-    let jitter = config::duration_from_env(
-        "LOCAL_PLUGIN_RECONCILE_JITTER",
-        PLUGIN_RECONCILE_JITTER_SECS,
-    );
-    interval + Duration::from_secs(hash % jitter.as_secs())
-}
 const DEVICE_UPGRADE_EVENT: &str = "device:upgrade";
 const DEVICE_RUN_EXTENSION_EVENT: &str = "device:run_extension";
 const APP_IPC_DEVICE_ID_ENV: &str = "WEGENT_APP_IPC_DEVICE_ID";
@@ -193,7 +170,7 @@ pub struct LocalBackendRunner<
     runtime_pull_lock: Arc<AsyncMutex<()>>,
     runtime_pull_pending: Arc<AtomicBool>,
     plugin_reconcile_lock: Arc<AsyncMutex<()>>,
-    plugin_reconcile_task: Mutex<Option<JoinHandle<()>>>,
+    plugin_reconcile_task: Arc<Mutex<Option<JoinHandle<()>>>>,
     plugin_reconcile_pending_registration: Arc<Mutex<Option<RegisteredDevice>>>,
     /// Latest backend-assigned record route id for this Runtime registration.
     device_route_id: Arc<Mutex<Option<String>>>,
@@ -214,7 +191,7 @@ where
         }
         if let Some(task) = self
             .plugin_reconcile_task
-            .get_mut()
+            .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
         {
@@ -401,7 +378,7 @@ where
             runtime_pull_lock: Arc::new(AsyncMutex::new(())),
             runtime_pull_pending: Arc::new(AtomicBool::new(false)),
             plugin_reconcile_lock: Arc::new(AsyncMutex::new(())),
-            plugin_reconcile_task: Mutex::new(None),
+            plugin_reconcile_task: Arc::new(Mutex::new(None)),
             plugin_reconcile_pending_registration: Arc::new(Mutex::new(None)),
             device_route_id: Arc::new(Mutex::new(None)),
             registered_device: Arc::new(Mutex::new(None)),

@@ -63,8 +63,7 @@ async fn reconcile_builtin_plugins(
     #[auth] user: RuntimeAccount,
     body: ReconcileRequest,
 ) -> Result<ReconcileResponse, FastApiError> {
-    if body.device_id.trim().is_empty() || body.device_id.len() > 255 || body.device_record_id <= 0
-    {
+    if !valid_device_target(&body) {
         return Err(FastApiError::detail(
             brz_http_server::StatusCode::UNPROCESSABLE_ENTITY,
             "INVALID_DEVICE_ID",
@@ -92,6 +91,12 @@ async fn reconcile_builtin_plugins(
         }
         _ => super::write_coordination::http_error(error),
     })
+}
+
+fn valid_device_target(body: &ReconcileRequest) -> bool {
+    !body.device_id.trim().is_empty()
+        && body.device_id.chars().nth(255).is_none()
+        && body.device_record_id > 0
 }
 
 async fn owned_cloud_record<Q: MysqlQuery>(
@@ -466,6 +471,22 @@ pub(super) async fn hidden_installations<Q: MysqlQuery>(
         .into_iter()
         .filter_map(|(id, plugin)| official.contains(&plugin).then_some(id))
         .collect())
+}
+
+/// Keep target selection identical for pending rows, legacy receipts and payloads.
+pub(super) async fn hidden_for_target<Q: MysqlQuery>(
+    query: &mut Q,
+    user_id: i64,
+    canonical_device_id: &str,
+    marked: BTreeMap<i64, i64>,
+) -> MysqlResult<BTreeSet<i64>> {
+    if marked.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let cloud = indexed_cloud_target(query, user_id, canonical_device_id)
+        .await?
+        .unwrap_or(false);
+    hidden_installations(query, cloud, marked).await
 }
 
 #[derive(Default, Deserialize)]
