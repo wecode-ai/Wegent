@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import {
   captureMemorySample,
   captureTotalMemorySample,
@@ -36,6 +38,33 @@ import {
 import { captureVerificationScreenshot } from './workspace-flows.mjs'
 
 const MEMORY_RESPONSE_TIMEOUT_MS = 30_000
+const execFileAsync = promisify(execFile)
+
+async function captureConcurrentMemoryRegions(sample) {
+  const groups = sample.groups.filter(
+    group => group.group === 'codex-app-server' || group.group === 'webkit-webcontent'
+  )
+  const regions = await Promise.all(
+    groups.flatMap(group =>
+      group.pids.map(async pid => {
+        try {
+          const { stdout } = await execFileAsync('/usr/bin/vmmap', ['-summary', String(pid)], {
+            timeout: 3_000,
+            maxBuffer: 256 * 1024,
+          })
+          const start = stdout.indexOf('REGION TYPE')
+          return { group: group.group, pid, summary: start < 0 ? null : stdout.slice(start) }
+        } catch (error) {
+          return { group: group.group, pid, error: error.code ?? error.name }
+        }
+      })
+    )
+  )
+  await writeFile(
+    join(resultDir, 'concurrent-memory-regions.json'),
+    JSON.stringify(regions, null, 2)
+  )
+}
 
 async function ensureTaskRowVisible(control, taskRowTestId) {
   for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -238,6 +267,14 @@ async function verifyConcurrentTaskMemory({ composerSelector, control }) {
     )}\n`,
     'utf8'
   )
+  if (settledGrowthKiB > CONCURRENT_MEMORY_MAX_SETTLED_GROWTH_KIB) {
+    await captureConcurrentMemoryRegions(settled).catch(error =>
+      console.warn(
+        '[desktop-e2e] Concurrent memory region capture failed:',
+        error.code ?? error.name
+      )
+    )
+  }
   assert.ok(
     peakGrowthKiB <= CONCURRENT_MEMORY_MAX_PEAK_GROWTH_KIB,
     `Wework physical footprint grew by ${peakGrowthKiB} KiB with ten concurrent tasks`
