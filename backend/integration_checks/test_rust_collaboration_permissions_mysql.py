@@ -81,6 +81,7 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
                 }
                 query = SQL.format(
                     columns="loop_items.id AS project_id",
+                    project_columns="access.project_id",
                     user_id=int(user_id),
                     direct_index=" FORCE INDEX (idx_resource_members_entity_lookup)",
                     parent_filter="",
@@ -109,6 +110,7 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
                 for project_id in ("1001", "9999"):
                     point_query = SQL.format(
                         columns="loop_items.id AS project_id",
+                        project_columns="access.project_id",
                         user_id=int(user_id),
                         direct_index="",
                         parent_filter=f" AND resource_id = {int(project_id)}",
@@ -126,6 +128,7 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
                     ] == expected_point_rows
                     bounded_query = SQL.format(
                         columns="loop_items.id AS project_id",
+                        project_columns="access.project_id",
                         user_id=int(user_id),
                         direct_index="",
                         parent_filter=f" AND resource_id IN ({int(project_id)})",
