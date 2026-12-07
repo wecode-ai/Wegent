@@ -125,7 +125,6 @@ export function createDesktopScenario({
   let cloudEnvironment
   let runtimeCloud
   let snapshotResourceUsage
-  let assignmentPlanDatabaseUrl
   let remoteExecutorRuntimeLogPath
   let restartDesktopApp
   let reverseWorkerRequests = 0
@@ -255,7 +254,6 @@ export function createDesktopScenario({
     },
     setCloudEnvironment(cloud) {
       runtimeCloud = cloud
-      assignmentPlanDatabaseUrl = cloud.databaseUrl
       snapshotResourceUsage = () => cloud.snapshotResourceUsage()
       remoteExecutorRuntimeLogPath = cloud.remoteExecutorRuntimeLogPath
       actionConfirmation = createCloudActionConfirmation(
@@ -276,7 +274,7 @@ export function createDesktopScenario({
       // The runner finalizes the resource budget before scenario cleanup.
       try {
         assert.ok(
-          assignmentPlanDatabaseUrl,
+          runtimeCloud?.databaseUrl,
           'The assignment plan requires the isolated CI database'
         )
         const { stdout } = await run(
@@ -288,6 +286,7 @@ export function createDesktopScenario({
             join(repoRoot, 'wework/e2e/desktop/support/assignment-history-query-plan.py'),
             String(project.id),
             String(user.id),
+            runtimeCloud.backendLogPath,
           ],
           {
             cwd: join(repoRoot, 'backend'),
@@ -296,7 +295,7 @@ export function createDesktopScenario({
               PYTHONPATH: [join(repoRoot, 'backend'), repoRoot, process.env.PYTHONPATH]
                 .filter(Boolean)
                 .join(delimiter),
-              WEWORK_E2E_DATABASE_URL: assignmentPlanDatabaseUrl,
+              WEWORK_E2E_DATABASE_URL: runtimeCloud.databaseUrl,
             },
             timeout: 20_000,
           }

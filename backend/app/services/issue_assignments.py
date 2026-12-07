@@ -574,6 +574,8 @@ class IssueAssignmentService:
             len(issue_ids),
             len(comments),
         )
+        if len(issue_ids) == 4:
+            logger.info("assignment_history_four_issue_ids=%s", ",".join(issue_ids))
         return comments
 
     @staticmethod

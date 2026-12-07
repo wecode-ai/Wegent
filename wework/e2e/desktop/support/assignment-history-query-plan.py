@@ -2,7 +2,10 @@
 
 import json
 import os
+import re
 import sys
+from collections import Counter
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import create_engine
@@ -29,13 +32,39 @@ from app.services.issue_assignments import (
 class Explain(Executable, ClauseElement):
     inherit_cache = False
 
-    def __init__(self, statement: Select[Any]) -> None:
+    def __init__(self, statement: Select[Any], *, analyze: bool = False) -> None:
         self.statement = statement
+        self.analyze = analyze
 
 
 @compiles(Explain, "mysql")
 def compile_explain(element: Explain, compiler: SQLCompiler, **kwargs: Any) -> str:
-    return "EXPLAIN FORMAT=JSON " + compiler.process(element.statement, **kwargs)
+    prefix = "EXPLAIN ANALYZE " if element.analyze else "EXPLAIN FORMAT=JSON "
+    return prefix + compiler.process(element.statement, **kwargs)
+
+
+def replay_four_issue_plan(db: Session, backend_log: str) -> dict | None:
+    """Analyze the most frequent observed batch on the cleanup snapshot."""
+    batches = Counter(
+        re.findall(
+            r"assignment_history_four_issue_ids=([\w-]+(?:,[\w-]+){3})(?=\s|$)",
+            Path(backend_log).read_text(encoding="utf-8", errors="replace"),
+        )
+    )
+    if not batches:
+        return None
+    ids, occurrences = batches.most_common(1)[0]
+    query = issue_assignment_service._assignment_history_query(db, ids.split(","))
+    connection = db.connection()
+    return {
+        "observedOccurrences": occurrences,
+        "optimizerEstimate": json.loads(
+            connection.execute(Explain(query.statement)).scalar_one()
+        ),
+        "analyzedPlan": connection.execute(
+            Explain(query.statement, analyze=True)
+        ).scalar_one(),
+    }
 
 
 def compare_plans(db: Session, issue_ids: list[str]) -> dict:
@@ -80,7 +109,7 @@ def main() -> None:
     url = make_url(os.environ["WEWORK_E2E_DATABASE_URL"])
     if url.host != "127.0.0.1" or not (url.database or "").startswith("wework_e2e_"):
         raise ValueError("Assignment plans require isolated E2E MySQL")
-    project_id, user_id_arg = sys.argv[1:]
+    project_id, user_id_arg, backend_log = sys.argv[1:]
     user_id = int(user_id_arg)
     engine = create_engine(url)
     with Session(engine) as db:
@@ -121,6 +150,7 @@ def main() -> None:
             result["single"] = compare_plans(db, issue_ids[:1])
         if len(issue_ids) > 1:
             result["batch"] = compare_plans(db, issue_ids)
+        result["observedFourIssueReplay"] = replay_four_issue_plan(db, backend_log)
         print(json.dumps(result))
 
 
