@@ -658,8 +658,7 @@ impl RuntimeWorkRpcHandler {
         }
         let mut connection = self.require_runtime_connection()?;
         if connection.authenticated_user_id.is_none() {
-            let initialization = self.task_send_gate("stand-in-owner:connection");
-            let _initializing = initialization.lock().await;
+            let _initializing = self.connection_owner_initialization.lock().await;
             connection = self.require_runtime_connection()?;
             if connection.authenticated_user_id.is_none() {
                 self.initialize_connection_service_owner().await?;

@@ -1,6 +1,10 @@
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex, Weak,
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Weak,
+    },
 };
 
 use tokio::{
@@ -10,17 +14,75 @@ use tokio::{
     time::{timeout, Duration},
 };
 
-use super::client::DispatchTask;
 use crate::asynchronous::socket::Socket;
 
 pub(super) const CLEANUP_TIMEOUT: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+pub(super) struct DispatchTasks {
+    next_id: u64,
+    active: BTreeMap<u64, (JoinHandle<()>, bool)>,
+}
+
+impl DispatchTasks {
+    pub(super) fn spawn(
+        tasks: &Arc<Mutex<Self>>,
+        shutdown: &AtomicBool,
+        task: impl Future<Output = ()> + Send + 'static,
+        terminal: bool,
+    ) {
+        let mut registry = tasks.lock().unwrap();
+        if shutdown.load(Ordering::Acquire) {
+            return;
+        }
+        let id = registry.next_id;
+        registry.next_id = id.checked_add(1).expect("dispatch identifier exhausted");
+        let tasks = Arc::downgrade(tasks);
+        // Hold the lock through registration so even a synchronous completion
+        // removes its own handle after it is inserted.
+        let handle = tokio::spawn(async move {
+            let _cleanup = DispatchCompletion { tasks, id };
+            task.await;
+        });
+        registry.active.insert(id, (handle, terminal));
+    }
+
+    pub(super) fn abort(&mut self, include_terminal: bool) {
+        self.active.retain(|_, (task, terminal)| {
+            if include_terminal || !*terminal {
+                task.abort();
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.active.is_empty()
+    }
+}
+
+struct DispatchCompletion {
+    tasks: Weak<Mutex<DispatchTasks>>,
+    id: u64,
+}
+
+impl Drop for DispatchCompletion {
+    fn drop(&mut self) {
+        if let Some(tasks) = self.tasks.upgrade() {
+            tasks.lock().unwrap().active.remove(&self.id);
+        }
+    }
+}
 
 /// Cleanup remains armed across awaits, including failed/cancelled setup.
 pub(super) struct TransportCleanup {
     socket: Option<Arc<RwLock<Socket>>>,
     runtime: Handle,
     reader_shutdown: Option<Arc<AtomicBool>>,
-    cancel_dispatch: Option<Arc<Mutex<Vec<DispatchTask>>>>,
+    cancel_dispatch: Option<Arc<Mutex<DispatchTasks>>>,
     cancel_reader: Option<Weak<ClientLifetime>>,
 }
 
@@ -43,7 +105,7 @@ impl TransportCleanup {
 
     pub(super) fn for_disconnect(
         socket: Arc<RwLock<Socket>>,
-        tasks: Arc<Mutex<Vec<DispatchTask>>>,
+        tasks: Arc<Mutex<DispatchTasks>>,
         lifetime: Weak<ClientLifetime>,
     ) -> Self {
         let mut cleanup = Self::new(socket);
@@ -83,9 +145,7 @@ impl Drop for TransportCleanup {
                 lifetime.abort_reader();
             }
             if let Some(tasks) = self.cancel_dispatch.take() {
-                for (task, _) in tasks.lock().unwrap().drain(..) {
-                    task.abort();
-                }
+                tasks.lock().unwrap().abort(true);
             }
             self.runtime.spawn(async move {
                 Self::disconnect(&socket).await;
@@ -98,7 +158,7 @@ impl Drop for TransportCleanup {
 /// a cycle through either its poll handle or its dispatch handles.
 pub(super) struct ClientLifetime {
     pub(super) poll_task: Mutex<Option<JoinHandle<()>>>,
-    dispatch_tasks: Arc<Mutex<Vec<DispatchTask>>>,
+    dispatch_tasks: Arc<Mutex<DispatchTasks>>,
     shutdown: Arc<AtomicBool>,
     _cleanup: TransportCleanup,
 }
@@ -106,7 +166,7 @@ pub(super) struct ClientLifetime {
 impl ClientLifetime {
     pub(super) fn new(
         socket: Arc<RwLock<Socket>>,
-        dispatch_tasks: Arc<Mutex<Vec<DispatchTask>>>,
+        dispatch_tasks: Arc<Mutex<DispatchTasks>>,
         shutdown: Arc<AtomicBool>,
     ) -> Self {
         Self {
@@ -128,8 +188,6 @@ impl Drop for ClientLifetime {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Release);
         self.abort_reader();
-        for (task, _) in self.dispatch_tasks.lock().unwrap().drain(..) {
-            task.abort();
-        }
+        self.dispatch_tasks.lock().unwrap().abort(true);
     }
 }

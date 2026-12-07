@@ -156,6 +156,7 @@ pub struct LocalBackendRunner<
     runner: R,
     command_handler: Arc<dyn DeviceCommandHandler>,
     runtime_work_handler: Option<Arc<dyn RuntimeWorkHandler>>,
+    device_role_relay: Option<Arc<wegent_execution_contracts::ipc::DeviceRoleRelay>>,
     task_controller: Option<Arc<dyn LocalTaskController>>,
     capability_sync_handler: Option<Arc<dyn CapabilitySyncRpcHandler>>,
     session_handler: Option<Arc<Mutex<LocalSessionHandler>>>,
@@ -319,6 +320,34 @@ where
         )
         .with_connection(client.config.clone(), connection_snapshot.clone());
         let mut backend = Self::from_client_and_runner(client, runner.clone());
+        let role_transport = backend.client.transport.clone();
+        let role_config = backend.client.config.clone();
+        let role_snapshot = connection_snapshot.clone();
+        let relay: Arc<wegent_execution_contracts::ipc::DeviceRoleRelay> =
+            Arc::new(move |payload, timeout| {
+                let transport = role_transport.clone();
+                let is_current = role_snapshot.lock().ok().is_some_and(|snapshot| {
+                    snapshot.as_ref().is_some_and(|current| {
+                        current.backend_url == role_config.backend_url
+                            && config::normalize_token(&current.auth_token)
+                                == role_config.auth_token
+                            && role_config
+                                .authenticated_user_id
+                                .is_none_or(|owner| current.authenticated_user_id == Some(owner))
+                    })
+                });
+                Box::pin(async move {
+                    if !is_current {
+                        return Err("The device relay connection changed".to_owned());
+                    }
+                    transport.call("runtime:request", payload, timeout).await
+                })
+            });
+        runtime_work_handler.bind_device_role_relay(
+            backend.client.config.backend_url.clone(),
+            Arc::downgrade(&relay),
+        );
+        backend.device_role_relay = Some(relay);
         backend.connection_snapshot = connection_snapshot;
         backend.task_controller = Some(Arc::new(runner));
         backend.runtime_work_handler = Some(runtime_work_handler);
@@ -365,6 +394,7 @@ where
             runner,
             command_handler: Arc::new(CommandHandler),
             runtime_work_handler: None,
+            device_role_relay: None,
             task_controller: None,
             capability_sync_handler: None,
             session_handler: None,
