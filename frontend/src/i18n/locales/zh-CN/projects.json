@@ -102,6 +102,18 @@
   "delete": {
     "title": "删除对话分组",
     "description": "确定要删除对话分组「{{name}}」吗？分组中的对话不会被删除，只会解除与分组的关联。",
+    "descriptionAll": "删除「{{name}}」及本次确认的任务，其中包括已归档的任务。",
+    "includeTasks": "同时删除文件夹内的全部任务",
+    "confirmAll_one": "删除文件夹和 {{count}} 个任务",
+    "confirmAll_other": "删除文件夹和 {{count}} 个任务",
+    "loadingScope": "正在统计任务…",
+    "previewFailed": "无法获取任务列表，请取消勾选后重试。",
+    "requestFailed": "无法开始删除任务，请重试。",
+    "previewChanged": "开始删除前，文件夹里的任务增加了。请核对更新后的数量。",
+    "progress": "已删除 {{count}} 个任务",
+    "partial": "已删除 {{count}} 个任务，还有 {{remaining}} 个任务待删除。文件夹已保留。",
+    "newTasks": "已删除 {{count}} 个任务。文件夹内还有新移入的任务，已保留文件夹。",
+    "retry": "重试删除",
     "confirm": "删除",
     "cancel": "取消"
   },

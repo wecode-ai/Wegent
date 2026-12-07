@@ -1373,6 +1373,25 @@ pub async fn handle(
                 is_subscription: scope.is_subscription,
                 task_json: scope.task_json.clone(),
             });
+            let project_id = payload.project_id.unwrap_or_default();
+            // Keep the destination active through the new task's commit, ordered
+            // against folder deletion's exclusive project lock.
+            if continuation.is_none() && project_id != 0
+                && sql.fetch_optional_row(
+                    RouteKey::None,
+                    "SELECT id FROM projects WHERE id = ? AND user_id = ? AND client_origin = ? AND is_active = 1 FOR SHARE",
+                    vec![
+                        StatementArg::Int(project_id),
+                        StatementArg::Int(user_id),
+                        StatementArg::Str(payload.client_origin.clone()),
+                    ],
+                ).await.map_err(|error| {
+                    tracing::error!(%error, project_id, user_id, "chat:send project lookup failed");
+                    FastApiError::internal()
+                })?.is_none()
+            {
+                return Ok(Completion::Rollback(Err(error_ack("Project not found"))));
+            }
             let generation = payload.generation_options();
             let user_result = payload.image_result(generation.as_ref());
             let input = SetupChatSessionInput {
@@ -1401,7 +1420,7 @@ pub async fn handle(
                     title: payload.title.as_deref(),
                     task_type: Some(payload.effective_task_type()),
                     source: CHAT_SHELL_SOURCE,
-                    project_id: payload.project_id.unwrap_or(0),
+                    project_id,
                     api_key_name: None,
                     model_id: payload.force_override_bot_model.as_deref(),
                     force_override_bot_model: payload.force_override_bot_model.is_some(),
@@ -1416,7 +1435,7 @@ pub async fn handle(
                 },
                 repository,
                 client_origin: &payload.client_origin,
-                project_id: payload.project_id.unwrap_or(0),
+                project_id,
                 // The `tasks.updated_at` column binds SQLAlchemy's
                 // `datetime.now()` (space-separated), while the CRD's
                 // `status.updatedAt` keeps the `isoformat()` "T" shape

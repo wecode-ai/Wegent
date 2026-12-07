@@ -45,6 +45,7 @@ from app.schemas.shared_task import (
 )
 from app.schemas.task import (
     ArchivedTaskListResponse,
+    ProjectTaskBulkDeleteResponse,
     PromptDraftGenerateRequest,
     PromptDraftGenerateResponse,
     TaskArchiveBatchResponse,
@@ -289,7 +290,10 @@ def delete_archived_tasks(
     return {"message": "Archived chats deleted successfully", "count": count}
 
 
-@router.delete("/bulk", response_model=TaskArchiveBatchResponse)
+@router.delete(
+    "/bulk", response_model=ProjectTaskBulkDeleteResponse | TaskArchiveBatchResponse
+)
+@trace_sync("bulk_delete_tasks", "tasks.api")
 def bulk_delete_tasks(
     request: TaskBulkDeleteRequest,
     client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
@@ -297,6 +301,20 @@ def bulk_delete_tasks(
     db: Session = Depends(get_db),
 ) -> TaskArchiveBatchResponse:
     """Soft delete up to 50 tasks owned by the current user."""
+    if request.project_id is not None:
+        deleted, failed = task_kinds_service.bulk_delete_project_tasks(
+            db=db,
+            project_id=request.project_id,
+            task_ids=request.task_ids,
+            user_id=current_user.id,
+            client_origin=client_origin,
+        )
+        return ProjectTaskBulkDeleteResponse(
+            message="Project task deletion batch processed",
+            count=len(deleted),
+            deleted_task_ids=deleted,
+            failed_task_ids=failed,
+        )
     count = task_kinds_service.bulk_delete_tasks(
         db=db,
         task_ids=request.task_ids,

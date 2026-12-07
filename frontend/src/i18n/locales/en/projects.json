@@ -102,6 +102,18 @@
   "delete": {
     "title": "Delete Project",
     "description": "Are you sure you want to delete project \"{{name}}\"? Tasks in the project will not be deleted, only the association will be removed.",
+    "descriptionAll": "Delete \"{{name}}\" and its confirmed tasks, including archived tasks.",
+    "includeTasks": "Also delete all tasks in this folder",
+    "confirmAll_one": "Delete folder and {{count}} task",
+    "confirmAll_other": "Delete folder and {{count}} tasks",
+    "loadingScope": "Counting tasks…",
+    "previewFailed": "Couldn't load the tasks. Uncheck the option and try again.",
+    "requestFailed": "Couldn't start task deletion. Try again.",
+    "previewChanged": "More tasks were added before deletion started. Review the updated count.",
+    "progress": "Tasks deleted so far: {{count}}",
+    "partial": "Deleted {{count}} tasks. {{remaining}} tasks still to delete. The folder was kept.",
+    "newTasks": "Deleted {{count}} tasks. The folder was kept because it contains tasks added since confirmation.",
+    "retry": "Retry deletion",
     "confirm": "Delete",
     "cancel": "Cancel"
   },

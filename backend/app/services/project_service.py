@@ -11,7 +11,7 @@ Projects are containers for organizing tasks. Each task can belong to one projec
 import logging
 import posixpath
 import re
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import HTTPException
 from sqlalchemy import func
@@ -30,6 +30,8 @@ from app.schemas.project import (
     ProjectCreate,
     ProjectListResponse,
     ProjectResponse,
+    ProjectTaskDeletionCount,
+    ProjectTaskDeletionScope,
     ProjectTaskResponse,
     ProjectUpdate,
     ProjectWithTasksResponse,
@@ -1491,7 +1493,12 @@ def create_project_conversation(
 
 
 def delete_project(
-    db: Session, project_id: int, user_id: int, client_origin: Optional[str] = None
+    db: Session,
+    project_id: int,
+    user_id: int,
+    client_origin: Optional[str] = None,
+    *,
+    require_empty: bool = False,
 ) -> None:
     """
     Delete a project (soft delete).
@@ -1507,19 +1514,18 @@ def delete_project(
     Raises:
         HTTPException: If project not found
     """
-    query = db.query(Project).filter(
-        Project.id == project_id,
-        Project.user_id == user_id,
-        Project.is_active == True,
+    project = _get_active_project(
+        db, project_id, user_id, client_origin, lock="update" if require_empty else None
     )
-    if client_origin:
-        query = query.filter(Project.client_origin == client_origin)
-    project = query.first()
-
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-
-    if client_origin != CLIENT_ORIGIN_WEWORK:
+    if require_empty:
+        if task_store.project_has_tasks_for_deletion(
+            db,
+            project_id=project_id,
+            user_id=user_id,
+            client_origin=project.client_origin,
+        ):
+            raise HTTPException(status_code=409, detail="Project still contains tasks")
+    elif client_origin != CLIENT_ORIGIN_WEWORK:
         # Frontend project deletion intentionally moves project tasks to history.
         task_store.clear_project_for_owned_tasks(
             db,
@@ -1531,6 +1537,22 @@ def delete_project(
     # Soft delete the project
     project.is_active = False
     db.commit()
+
+
+def project_task_deletion_scope(
+    db: Session, project_id: int, user_id: int, client_origin: str, *, count_only: bool
+) -> ProjectTaskDeletionScope | ProjectTaskDeletionCount:
+    project = _get_active_project(db, project_id, user_id, client_origin)
+    if count_only:
+        return ProjectTaskDeletionCount(
+            count=task_store.count_project_tasks_for_deletion(
+                db, project_id=project.id, user_id=user_id, client_origin=client_origin
+            )
+        )
+    ids = task_store.project_task_ids_for_deletion(
+        db, project_id=project.id, user_id=user_id, client_origin=client_origin
+    )
+    return ProjectTaskDeletionScope(task_ids=[str(task_id) for task_id in ids])
 
 
 def archive_project_chats(
@@ -1576,19 +1598,8 @@ def add_task_to_project(
     Raises:
         HTTPException: If project or task not found, or task already in a project
     """
-    project = _get_active_project(db, project_id, user_id, client_origin=client_origin)
-
-    # Verify task exists and belongs to user
-    task = task_store.get_task_by_states(
-        db,
-        task_id=task_id,
-        states=[TaskResource.STATE_ACTIVE],
-        user_id=user_id,
-        client_origin=client_origin,
-    )
-
-    if not task:
-        raise HTTPException(status_code=404, detail="Task not found")
+    task = _lock_owned_active_task(db, task_id, user_id, client_origin)
+    project = _get_active_project(db, project_id, user_id, client_origin, lock="share")
 
     # Update task's project_id
     task_store.update_fields(
@@ -1630,16 +1641,9 @@ def remove_task_from_project(
     _get_active_project(db, project_id, user_id, client_origin=client_origin)
 
     # Find task and verify it belongs to this project
-    task = task_store.get_active_project_task(
-        db,
-        task_id=task_id,
-        project_id=project_id,
-        owner_user_id=user_id,
-        client_origin=client_origin,
+    task = _lock_owned_active_task(
+        db, task_id, user_id, client_origin, project_id=project_id
     )
-
-    if not task:
-        raise HTTPException(status_code=404, detail="Task not found in project")
 
     # Remove task from project by setting project_id to 0 (default value for no project)
     task_store.update_fields(db, task=task, project_id=0)
@@ -1651,8 +1655,36 @@ def remove_task_from_project(
     db.commit()
 
 
+def _lock_owned_active_task(
+    db: Session,
+    task_id: int,
+    user_id: int,
+    client_origin: str | None,
+    *,
+    project_id: int | None = None,
+) -> TaskResource:
+    task = task_store.get_by_id_for_update(db, task_id=task_id, owner_user_id=user_id)
+    if (
+        task is None
+        or task.kind != "Task"
+        or task.is_active != TaskResource.STATE_ACTIVE
+        or (client_origin is not None and task.client_origin != client_origin)
+        or (project_id is not None and task.project_id != project_id)
+    ):
+        detail = (
+            "Task not found in project" if project_id is not None else "Task not found"
+        )
+        raise HTTPException(status_code=404, detail=detail)
+    return task
+
+
 def _get_active_project(
-    db: Session, project_id: int, user_id: int, client_origin: Optional[str] = None
+    db: Session,
+    project_id: int,
+    user_id: int,
+    client_origin: Optional[str] = None,
+    *,
+    lock: Literal["share", "update"] | None = None,
 ) -> Project:
     """Return an active project owned by a user."""
 
@@ -1663,6 +1695,8 @@ def _get_active_project(
     )
     if client_origin:
         query = query.filter(Project.client_origin == client_origin)
+    if lock:
+        query = query.populate_existing().with_for_update(read=lock == "share")
     project = query.first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")

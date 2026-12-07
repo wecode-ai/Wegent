@@ -37,13 +37,14 @@ interface ProjectContextValue {
   refreshProjects: () => Promise<void>
   createProject: (data: CreateProjectRequest) => Promise<ProjectWithTasks | null>
   updateProject: (id: number, data: UpdateProjectRequest) => Promise<ProjectWithTasks | null>
-  deleteProject: (id: number) => Promise<boolean>
+  deleteProject: (id: number, requireEmpty?: boolean) => Promise<boolean>
 
   // Task associations
   addTaskToProject: (projectId: number, taskId: number) => Promise<ProjectTask | null>
   removeTaskFromProject: (projectId: number, taskId: number) => Promise<boolean>
   projectTaskPages: Record<number, ProjectTaskPageState>
   loadProjectTasks: (projectId: number, loadMore?: boolean) => Promise<void>
+  reloadProjectTasks: (projectId: number) => Promise<void>
   loadAllProjectTasks: (projectId: number) => Promise<void>
 
   // UI state
@@ -109,6 +110,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
     loadAllProjectTasks,
     resetProjectTasks,
     refreshProjectTaskHead,
+    reloadProjectTasks,
   } = useProjectTaskPages(accountKey, projectsRef, updateProjects)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -316,9 +318,17 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
 
   // Delete project
   const deleteProject = useCallback(
-    async (id: number): Promise<boolean> => {
+    async (id: number, requireEmpty = false): Promise<boolean> => {
       try {
-        await projectApis.deleteProject(id)
+        if (requireEmpty) {
+          try {
+            await projectApis.deleteProject(id, true)
+          } catch (error) {
+            if (!(error instanceof ApiError && error.status === 404)) throw error
+          }
+        } else {
+          await projectApis.deleteProject(id)
+        }
         // Remove from local state
         updateProjects(prev => prev.filter(p => p.id !== id))
         resetProjectTasks(new Set(projectsRef.current.map(project => project.id)))
@@ -328,6 +338,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
         })
         return true
       } catch (err) {
+        if (requireEmpty && err instanceof ApiError && err.status === 409) throw err
         const message = err instanceof Error ? err.message : 'Failed to delete project'
         toast({
           title: t('toast.deleteFailed'),
@@ -541,6 +552,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
     removeTaskFromProject,
     projectTaskPages,
     loadProjectTasks,
+    reloadProjectTasks,
     loadAllProjectTasks,
     toggleProjectExpanded,
     expandedProjects,

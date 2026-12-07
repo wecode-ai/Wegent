@@ -323,10 +323,18 @@ MAX_TASK_DELETE_BATCH_SIZE = 50
 class TaskBulkDeleteRequest(BaseModel):
     """Request body for bulk task deletion."""
 
+    project_id: int | None = Field(default=None, gt=0)
     task_ids: list[int] = Field(
         min_length=1,
         max_length=MAX_TASK_DELETE_BATCH_SIZE,
     )
+
+
+class ProjectTaskBulkDeleteResponse(TaskArchiveBatchResponse):
+    """Outcome of deleting a confirmed batch in a project."""
+
+    failed_task_ids: list[str]
+    deleted_task_ids: list[str]
 
 
 class PipelineStageInfo(BaseModel):

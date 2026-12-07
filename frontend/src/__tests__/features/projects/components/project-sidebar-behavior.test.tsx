@@ -5,6 +5,8 @@
 import '@testing-library/jest-dom'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
+import { projectApis } from '@/apis/projects'
+import { taskApis } from '@/apis/tasks'
 import { ProjectDeleteDialog } from '@/features/projects/components/ProjectDeleteDialog'
 import { ProjectSection } from '@/features/projects/components/ProjectSection'
 import TaskMenu from '@/features/tasks/components/sidebar/TaskMenu'
@@ -22,6 +24,7 @@ const setProjectSectionCollapsedMock = jest.fn()
 const setSelectedProjectTaskIdMock = jest.fn()
 const setSelectedTaskMock = jest.fn()
 const loadProjectTasksMock = jest.fn()
+const reloadProjectTasksMock = jest.fn()
 let selectedProjectTaskMock: ProjectTask | null = null
 let projectTaskPagesMock: Record<
   number,
@@ -154,6 +157,7 @@ jest.mock('@/features/projects/contexts/projectContext', () => ({
     isWorkspaceEnabled: isWorkspaceEnabledMock,
     projectTaskPages: projectTaskPagesMock,
     loadProjectTasks: loadProjectTasksMock,
+    reloadProjectTasks: reloadProjectTasksMock,
   }),
 }))
 
@@ -433,5 +437,48 @@ describe('project sidebar behavior', () => {
       expect(deleteProjectMock).toHaveBeenCalledWith(pathlessProject.id)
       expect(handleOpenChange).toHaveBeenCalledWith(false)
     })
+  })
+
+  test('retries only failed tasks and deletes the project after a successful batch', async () => {
+    const taskIds = Array.from({ length: 53 }, (_, index) => String(index + 1))
+    jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: taskIds.length - 1 })
+    const scope = jest
+      .spyOn(projectApis, 'getTaskDeletionScope')
+      .mockResolvedValue({ task_ids: taskIds })
+    const bulkDelete = jest
+      .spyOn(taskApis, 'bulkDeleteProjectTasks')
+      .mockResolvedValueOnce({
+        deleted_task_ids: taskIds.slice(1, 10),
+        failed_task_ids: [taskIds[0]],
+      })
+      .mockImplementation(async (_projectId, ids) => ({
+        deleted_task_ids: ids,
+        failed_task_ids: [],
+      }))
+    const handleOpenChange = jest.fn()
+    try {
+      render(<ProjectDeleteDialog open onOpenChange={handleOpenChange} project={pathlessProject} />)
+      fireEvent.click(screen.getByTestId('project-delete-include-tasks'))
+      const confirm = screen.getByTestId('project-delete-confirm')
+      await waitFor(() => expect(confirm).toBeEnabled())
+      expect(scope).not.toHaveBeenCalled()
+      fireEvent.click(confirm)
+      await screen.findByText('delete.previewChanged')
+      expect(bulkDelete).not.toHaveBeenCalled()
+
+      fireEvent.click(confirm)
+      await screen.findByText('delete.partial')
+
+      expect(bulkDelete.mock.calls.flatMap(([, batch]) => batch)).toEqual(taskIds)
+      expect(deleteProjectMock).not.toHaveBeenCalled()
+      expect(handleOpenChange).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByText('delete.retry'))
+
+      await waitFor(() => expect(handleOpenChange).toHaveBeenCalledWith(false))
+      expect(bulkDelete).toHaveBeenLastCalledWith(pathlessProject.id, [taskIds[0]])
+      expect(deleteProjectMock).toHaveBeenCalledWith(pathlessProject.id, true)
+    } finally {
+      jest.restoreAllMocks()
+    }
   })
 })

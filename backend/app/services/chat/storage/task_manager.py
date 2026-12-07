@@ -243,6 +243,7 @@ def create_new_task(
                 Project.client_origin == params.client_origin,
                 Project.is_active == True,
             )
+            .with_for_update(read=True)
             .first()
         )
         if not project_exists:

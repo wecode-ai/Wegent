@@ -66,6 +66,16 @@ class ProjectTaskListResponse(BaseModel):
     next_cursor: Optional[str] = Field(None, description="Cursor for the next page")
 
 
+class ProjectTaskDeletionScope(BaseModel):
+    """Active and archived task IDs for the owning user's delete confirmation."""
+
+    task_ids: list[str]
+
+
+class ProjectTaskDeletionCount(BaseModel):
+    count: int
+
+
 class ProjectExecutionConfig(BaseModel):
     """Execution target for a workspace project."""
 

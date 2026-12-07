@@ -484,6 +484,23 @@ class TaskStore(Protocol):
         sort_by: Literal["updated_at", "created_at"] = "updated_at",
     ) -> list[ProjectTaskSummary]: ...
 
+    def project_task_ids_for_deletion(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        user_id: int,
+        client_origin: str | None,
+    ) -> list[int]: ...
+
+    def project_has_tasks_for_deletion(
+        self, db: Session, *, project_id: int, user_id: int, client_origin: str | None
+    ) -> bool: ...
+
+    def count_project_tasks_for_deletion(
+        self, db: Session, *, project_id: int, user_id: int, client_origin: str | None
+    ) -> int: ...
+
     def count_active_tasks_by_project(
         self,
         db: Session,
@@ -560,7 +577,7 @@ class TaskStore(Protocol):
 
     def set_archive_state(
         self, db: Session, *, task: TaskResource, state: int, commit: bool = True
-    ) -> None: ...
+    ) -> bool: ...
 
     def soft_delete_task(
         self, db: Session, *, task: TaskResource, payload: dict[str, Any]
@@ -771,6 +788,10 @@ class SubtaskStore(Protocol):
     def list_by_task_unfiltered(
         self, db: Session, *, task_id: int, owner_user_id: Optional[int] = None
     ) -> list[Subtask]: ...
+
+    def list_pending_executor_refs_for_task(
+        self, db: Session, *, task_id: int, owner_user_id: int
+    ) -> list[tuple[str | None, str]]: ...
 
     def list_ids_by_task(
         self,

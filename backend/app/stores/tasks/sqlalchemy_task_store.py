@@ -7,9 +7,9 @@ import logging
 import uuid
 from datetime import datetime
 from time import perf_counter
-from typing import Any, Callable, Literal, Optional, Sequence
+from typing import Any, Callable, Iterator, Literal, Optional, Sequence
 
-from sqlalchemy import and_, exists, func, or_, text, tuple_
+from sqlalchemy import and_, exists, func, or_, text, tuple_, union_all
 from sqlalchemy.orm import Query, Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -1279,6 +1279,61 @@ class SqlAlchemyTaskStore:
                 counts[project_id] = counts.get(project_id, 0) + count
         return counts
 
+    def project_task_ids_for_deletion(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        user_id: int,
+        client_origin: str | None,
+    ) -> list[int]:
+        """Read only IDs, using the same disjoint sources as project task listing."""
+        queries = [
+            query.with_entities(model.id)
+            for model, query in self._project_task_deletion_queries(
+                db, project_id=project_id, user_id=user_id, client_origin=client_origin
+            )
+        ]
+        # One statement captures both sources at the same point under READ COMMITTED.
+        statement = union_all(*(query.statement for query in queries))
+        return list(db.execute(statement).scalars())
+
+    def project_has_tasks_for_deletion(
+        self, db: Session, *, project_id: int, user_id: int, client_origin: str | None
+    ) -> bool:
+        return any(
+            query.with_entities(model.id).first() is not None
+            for model, query in self._project_task_deletion_queries(
+                db, project_id=project_id, user_id=user_id, client_origin=client_origin
+            )
+        )
+
+    def count_project_tasks_for_deletion(
+        self, db: Session, *, project_id: int, user_id: int, client_origin: str | None
+    ) -> int:
+        return sum(
+            query.with_entities(func.count(model.id)).scalar() or 0
+            for model, query in self._project_task_deletion_queries(
+                db, project_id=project_id, user_id=user_id, client_origin=client_origin
+            )
+        )
+
+    def _project_task_deletion_queries(
+        self, db: Session, *, project_id: int, user_id: int, client_origin: str | None
+    ) -> Iterator[tuple[type, Query]]:
+        for model, query in self._task_query_sources(db, owner_user_ids=[user_id]):
+            query = query.filter(
+                model.project_id == project_id,
+                model.user_id == user_id,
+                model.kind == "Task",
+                model.is_active.in_(
+                    (TaskResource.STATE_ACTIVE, TaskResource.STATE_ARCHIVED)
+                ),
+            )
+            if client_origin:
+                query = query.filter(model.client_origin == client_origin)
+            yield model, query
+
     def _task_query_sources(
         self, db: Session, *, owner_user_ids: Sequence[int] | None = None
     ) -> list[tuple[type, Query]]:
@@ -1492,17 +1547,19 @@ class SqlAlchemyTaskStore:
 
     def set_archive_state(
         self, db: Session, *, task: TaskResource, state: int, commit: bool = True
-    ) -> None:
-        original_updated_at = task.updated_at
-        db.query(TaskResource).filter(TaskResource.id == task.id).update(
-            {
-                TaskResource.is_active: state,
-                TaskResource.updated_at: original_updated_at,
-            },
-            synchronize_session="fetch",
+    ) -> bool:
+        model = type(task)
+        changed = (
+            db.query(model)
+            .filter(model.id == task.id, model.is_active == task.is_active)
+            .update(
+                {model.is_active: state, model.updated_at: model.updated_at},
+                synchronize_session="fetch",
+            )
         )
         if commit:
             db.commit()
+        return bool(changed)
 
     def soft_delete_task(
         self, db: Session, *, task: TaskResource, payload: dict[str, Any]

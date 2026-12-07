@@ -263,6 +263,7 @@ class TaskOperationsMixin:
                     Project.client_origin == obj_in.client_origin,
                     Project.is_active == True,
                 )
+                .with_for_update(read=True)
                 .first()
             )
             if not project_exists:
@@ -676,34 +677,78 @@ class TaskOperationsMixin:
         task_id: int,
         user_id: int,
         client_origin: Optional[str] = None,
-    ) -> None:
+        project_id: int | None = None,
+    ) -> bool:
         """
         Delete user Task and handle running subtasks.
         """
         logger.info(f"Deleting task with id: {task_id}")
-        from app.core.async_utils import execute_async_safely
-        from app.services.execution import get_executor_runtime_client
-
         # Preserve the existing OpenAPI delete response contract: deletion is
         # keyed by task id, while archived tasks are also accepted.
-        task = task_stores.task_store.get_active_or_archived_task(
-            db, task_id=task_id, client_origin=client_origin
-        )
+        if project_id is None:
+            task = task_stores.task_store.get_active_or_archived_task(
+                db, task_id=task_id, client_origin=client_origin
+            )
+        else:
+            task = task_stores.task_store.get_by_id_for_update(
+                db, task_id=task_id, owner_user_id=user_id
+            )
+            if (
+                task is None
+                or task.user_id != user_id
+                or task.kind != "Task"
+                or task.project_id != project_id
+                or task.client_origin != client_origin
+            ):
+                db.rollback()
+                return False
+            if task.is_active not in (
+                TaskResource.STATE_ACTIVE,
+                TaskResource.STATE_ARCHIVED,
+            ):
+                already_deleted = task.is_active == TaskResource.STATE_DELETED
+                db.rollback()
+                return already_deleted
 
         if task and task.user_id != user_id:
             task = self._handle_member_leave(
                 db, task_id, user_id, client_origin=client_origin
             )
             if task is None:
-                return
+                return False
         elif not task:
             task = self._handle_member_leave(
                 db, task_id, user_id, client_origin=client_origin
             )
             if task is None:
-                return  # User left the group chat
+                return False  # User left the group chat
 
-        # Get all subtasks for the task
+        if project_id is None:
+            executor_refs = self._get_task_delete_executor_refs(db, task)
+        else:
+            executor_refs = (
+                task_stores.subtask_store.list_pending_executor_refs_for_task(
+                    db, task_id=task_id, owner_user_id=task.user_id
+                )
+            )
+        device_ids = {
+            name[7:] for _, name in executor_refs if name.startswith("device-")
+        }
+        executor_keys = {
+            (namespace, name)
+            for namespace, name in executor_refs
+            if not name.startswith("device-")
+        }
+        self._cleanup_deleted_task_runtime(task_id, user_id, executor_keys, device_ids)
+        self._mark_task_deleted(db, task)
+        self._cleanup_task_memories(task.user_id, task_id)
+        db.commit()
+        return True
+
+    def _get_task_delete_executor_refs(
+        self, db: Session, task: TaskResource
+    ) -> list[tuple[str | None, str]]:
+        task_id = task.id
         task_subtasks = task_stores.subtask_store.list_by_task_unfiltered(
             db,
             task_id=task_id,
@@ -728,27 +773,36 @@ class TaskOperationsMixin:
                 subtask.executor_deleted_at,
             )
 
-        # Collect unique executor keys and device IDs
-        unique_executor_keys = set()
-        device_ids = set()
-        for subtask in task_subtasks:
-            if subtask.executor_name and not subtask.executor_deleted_at:
-                # Check if this is a device task
-                if subtask.executor_name.startswith("device-"):
-                    # Extract device_id from executor_name (format: "device-{device_id}")
-                    device_id = subtask.executor_name[7:]  # Remove "device-" prefix
-                    device_ids.add(device_id)
-                else:
-                    unique_executor_keys.add(
-                        (subtask.executor_namespace, subtask.executor_name)
-                    )
+        return [
+            (subtask.executor_namespace, subtask.executor_name)
+            for subtask in task_subtasks
+            if subtask.executor_name and not subtask.executor_deleted_at
+        ]
+
+    def _mark_task_deleted(self, db: Session, task: TaskResource) -> None:
+        task_stores.subtask_store.mark_task_subtasks_deleted(
+            db, task_id=task.id, owner_user_id=task.user_id
+        )
+        task_stores.task_store.soft_delete_task(
+            db, task=task, payload=mark_task_deleted_payload(task.json)
+        )
+
+    def _cleanup_deleted_task_runtime(
+        self,
+        task_id: int,
+        user_id: int,
+        unique_executor_keys: set[tuple[str | None, str]],
+        device_ids: set[str],
+    ) -> None:
+        from app.core.async_utils import execute_async_safely
+        from app.services.execution import get_executor_runtime_client
+
         logger.info(
             "[delete_task] Runtime cleanup targets task_id=%s executors=%s devices=%s",
             task_id,
-            sorted(unique_executor_keys),
-            sorted(device_ids),
+            list(unique_executor_keys),
+            list(device_ids),
         )
-
         runtime_client = get_executor_runtime_client()
         sandbox_lookup = execute_async_safely(
             runtime_client.get_sandbox,
@@ -834,26 +888,6 @@ class TaskOperationsMixin:
                     f"Failed to send close-session to device {device_id}: {str(e)}"
                 )
 
-        # Update all subtasks to DELETE status
-        task_stores.subtask_store.mark_task_subtasks_deleted(
-            db,
-            task_id=task_id,
-            owner_user_id=task.user_id,
-        )
-
-        # Update task status to DELETE
-        task_stores.task_store.soft_delete_task(
-            db,
-            task=task,
-            payload=mark_task_deleted_payload(task.json),
-        )
-
-        # Clean up long-term memories associated with this task (fire-and-forget)
-        # This runs in background and doesn't block task deletion
-        self._cleanup_task_memories(task.user_id, task_id)
-
-        db.commit()
-
     def list_archived_tasks(
         self,
         db: Session,
@@ -892,7 +926,10 @@ class TaskOperationsMixin:
             state=TaskResource.STATE_ACTIVE,
             client_origin=client_origin,
         )
-        self._set_task_archive_state(db, task, TaskResource.STATE_ARCHIVED)
+        if not task_stores.task_store.set_archive_state(
+            db, task=task, state=TaskResource.STATE_ARCHIVED
+        ):
+            raise HTTPException(status_code=404, detail="Task not found")
 
     def unarchive_task(
         self,
@@ -911,7 +948,10 @@ class TaskOperationsMixin:
             state=TaskResource.STATE_ARCHIVED,
             client_origin=client_origin,
         )
-        self._set_task_archive_state(db, task, TaskResource.STATE_ACTIVE)
+        if not task_stores.task_store.set_archive_state(
+            db, task=task, state=TaskResource.STATE_ACTIVE
+        ):
+            raise HTTPException(status_code=404, detail="Task not found")
 
     def archive_all_user_chats(
         self, db: Session, *, user_id: int, client_origin: Optional[str] = None
@@ -1010,6 +1050,32 @@ class TaskOperationsMixin:
                 )
         return count
 
+    def bulk_delete_project_tasks(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        task_ids: list[int],
+        user_id: int,
+        client_origin: str,
+    ) -> tuple[list[str], list[str]]:
+        deleted, failed = [], []
+        for task_id in dict.fromkeys(task_ids):
+            try:
+                if self.delete_task(
+                    db,
+                    task_id=task_id,
+                    user_id=user_id,
+                    client_origin=client_origin,
+                    project_id=project_id,
+                ):
+                    deleted.append(str(task_id))
+            except Exception:
+                db.rollback()
+                logger.exception("Failed to delete project task task_id=%s", task_id)
+                failed.append(str(task_id))
+        return deleted, failed
+
     def delete_all_personal_tasks(
         self,
         db: Session,
@@ -1048,25 +1114,13 @@ class TaskOperationsMixin:
         for task in tasks:
             if not self._is_archivable_chat(task):
                 continue
-            self._set_task_archive_state(
-                db, task, TaskResource.STATE_ARCHIVED, commit=False
-            )
-            archived_count += 1
+            if task_stores.task_store.set_archive_state(
+                db, task=task, state=TaskResource.STATE_ARCHIVED, commit=False
+            ):
+                archived_count += 1
         if archived_count:
             db.commit()
         return archived_count
-
-    def _set_task_archive_state(
-        self,
-        db: Session,
-        task: TaskResource,
-        state: int,
-        *,
-        commit: bool = True,
-    ) -> None:
-        task_stores.task_store.set_archive_state(
-            db, task=task, state=state, commit=commit
-        )
 
     def _get_owned_task_for_archive(
         self,
