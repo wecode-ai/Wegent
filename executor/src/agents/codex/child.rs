@@ -129,6 +129,12 @@ impl CodexAppServerChild {
         self.catalog = catalog;
     }
 
+    pub(super) fn has_catalog_inputs_revision(&self, revision: [u8; 32]) -> bool {
+        self.catalog
+            .as_ref()
+            .is_some_and(|catalog| catalog.has_catalog_inputs_revision(revision))
+    }
+
     pub(super) fn track_exit(&self, pending: &Arc<PendingProcessExits>) {
         self.exit_proof.track(pending);
     }
