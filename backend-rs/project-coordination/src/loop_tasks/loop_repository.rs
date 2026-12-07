@@ -37,7 +37,7 @@ pub fn has_permission(user_role: &str, required_role: &str) -> bool {
     role_level(user_role) <= role_level(required_role)
 }
 
-/// Shared ordered assignment-event query for transactional and ordinary reads.
+/// Ordered comment query used by the transactional assignment reads.
 pub fn item_comments_query() -> String {
     format!(
         "SELECT {CLOUD_CONTEXT_COLUMNS} \nFROM loop_items \n\
@@ -52,11 +52,14 @@ pub fn item_comments_query() -> String {
 /// Ordered assignment-event projection for single or batched Issue reads.
 fn assignment_comments_query(size: usize) -> String {
     let placeholders = vec!["?"; size].join(", ");
+    // MySQL can scan all comments for large IN lists even with the event predicate.
+    // Keep the JSON predicate for the original comparison semantics.
     format!(
-        "SELECT {CLOUD_CONTEXT_COLUMNS} \nFROM loop_items \n\
+        "SELECT {CLOUD_CONTEXT_COLUMNS} \nFROM loop_items FORCE INDEX (idx_loop_items_comment_event) \n\
          WHERE loop_items.loop_item_id IN ({placeholders}) \
          AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
              ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
+         AND loop_items.comment_event_type = 'assignment' \
          AND JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, '$.event_type')) = 'assignment' \
          AND loop_items.resource_type IN ('comment') \
          ORDER BY loop_items.created_at, loop_items.id"

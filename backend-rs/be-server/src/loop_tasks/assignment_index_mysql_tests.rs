@@ -61,6 +61,9 @@ async fn seed(mysql: &MysqlService, schema: Schema) {
             .await
             .unwrap();
     }
+    wegent_backend_test_support::install_comment_event_index(mysql)
+        .await
+        .unwrap();
     let unset = if sentinel { "''" } else { "NULL" };
     for id in ["issue-1", "empty-issue", "rollback-issue"] {
         mysql
@@ -109,6 +112,11 @@ async fn seed(mysql: &MysqlService, schema: Schema) {
             "17",
             serde_json::json!({"event_type":"assignment", "action":"assign", "target_type":"human", "target_id":"9"}),
             true,
+        ),
+        (
+            "18",
+            serde_json::json!({"event_type":"assignment ", "action":"unassign", "assignment_event_id":"12"}),
+            false,
         ),
     ] {
         mysql
