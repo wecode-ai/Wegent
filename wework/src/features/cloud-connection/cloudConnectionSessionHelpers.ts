@@ -20,6 +20,7 @@ import {
   type CloudCredentialMode,
   type CloudConnectionRuntimeConfig,
   type CloudConnectionSnapshot,
+  type StoredCloudConnection,
 } from './cloudConnectionStorage'
 
 export const DEFAULT_AUTH_POLL_INTERVAL_MS = 2000
@@ -234,7 +235,9 @@ export function connectionSnapshot(
   }
 }
 
-export function persistSnapshot(snapshot: CloudConnectionSnapshot): void {
+export function buildStoredCloudConnection(
+  snapshot: CloudConnectionSnapshot
+): StoredCloudConnection | null {
   if (
     snapshot.status !== 'connected' ||
     !snapshot.backendUrl ||
@@ -245,10 +248,10 @@ export function persistSnapshot(snapshot: CloudConnectionSnapshot): void {
     !snapshot.user ||
     !snapshot.connectedAt
   ) {
-    return
+    return null
   }
 
-  const stored = {
+  return {
     backendUrl: snapshot.backendUrl,
     apiBaseUrl: snapshot.apiBaseUrl,
     socketBaseUrl: snapshot.socketBaseUrl,
@@ -262,10 +265,22 @@ export function persistSnapshot(snapshot: CloudConnectionSnapshot): void {
     user: snapshot.user,
     connectedAt: snapshot.connectedAt,
   }
+}
+
+export function persistDesktopCloudConnection(stored: StoredCloudConnection | null): Promise<void> {
+  if (!stored) return Promise.resolve()
+  return updateAppPreferences({ cloudConnection: { ...stored } })
+    .then(() => undefined)
+    .catch(error => {
+      console.error('[CloudConnection] Failed to persist desktop cloud connection', error)
+    })
+}
+
+export function persistSnapshot(snapshot: CloudConnectionSnapshot): Promise<void> {
+  const stored = buildStoredCloudConnection(snapshot)
+  if (!stored) return Promise.resolve()
   saveStoredCloudConnection(stored)
-  void updateAppPreferences({ cloudConnection: stored }).catch(error => {
-    console.error('[CloudConnection] Failed to persist desktop cloud connection', error)
-  })
+  return persistDesktopCloudConnection(stored)
 }
 
 export function getCloudErrorMessage(error: unknown, t: TFunction): string {

@@ -45,6 +45,8 @@ import {
   snapshotFromConnection,
   snapshotFromStored,
   connectionSnapshot,
+  buildStoredCloudConnection,
+  persistDesktopCloudConnection,
   persistSnapshot,
   getCloudErrorMessage,
 } from './cloudConnectionSessionHelpers'
@@ -135,13 +137,19 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
   const applyConnectedSnapshot = (
     nextSnapshot: CloudConnectionSnapshot,
     commitRevision: number,
-    disconnectRevision: number
+    disconnectRevision: number,
+    options?: { skipDesktopPreferences?: boolean }
   ) => {
     setSnapshot(current => {
       if (disconnectEpoch !== disconnectRevision || publishedCommit !== commitRevision) {
         return current
       }
-      persistSnapshot(nextSnapshot)
+      if (options?.skipDesktopPreferences) {
+        const stored = buildStoredCloudConnection(nextSnapshot)
+        if (stored) saveStoredCloudConnection(stored)
+      } else {
+        void persistSnapshot(nextSnapshot)
+      }
       return nextSnapshot
     })
   }
@@ -237,21 +245,37 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
           // Native commit has linearized. A newer pending candidate cannot
           // revoke this active owner; a later successful commit replaces it.
           if (commitRevision > publishedCommit) {
-            publishedCommit = commitRevision
-            ownerGeneration += 1
-            initialRefreshStarted = true
-            applyConnectedSnapshot(
-              connectionSnapshot(
-                config,
-                session.web_url,
-                pollResult.accessToken,
-                user,
-                pollResult.credentialMode ?? 'desktop_refresh',
-                socketBaseUrlOverride
-              ),
-              commitRevision,
-              disconnectRevision
+            const connectedSnapshot = connectionSnapshot(
+              config,
+              session.web_url,
+              pollResult.accessToken,
+              user,
+              pollResult.credentialMode ?? 'desktop_refresh',
+              socketBaseUrlOverride
             )
+            const stored = buildStoredCloudConnection(connectedSnapshot)
+            // Wait for app-preferences.json persistence before publishing the
+            // connected UI state so an immediate app restart or forced exit
+            // after sign-in still restores the cloud session on launch.
+            await persistDesktopCloudConnection(stored)
+            if (disconnectEpoch !== disconnectRevision) {
+              if (stored) {
+                void updateAppPreferences({ cloudConnection: null }).catch(error => {
+                  console.error('[CloudConnection] Failed to clear desktop cloud connection', error)
+                })
+              }
+              throw new Error('Cloud connection was cancelled')
+            }
+            if (commitRevision > publishedCommit) {
+              publishedCommit = commitRevision
+              ownerGeneration += 1
+              initialRefreshStarted = true
+              applyConnectedSnapshot(connectedSnapshot, commitRevision, disconnectRevision, {
+                skipDesktopPreferences: true,
+              })
+            } else {
+              void persistDesktopCloudConnection(buildStoredCloudConnection(snapshot))
+            }
           }
         } finally {
           credentialCommits.delete(commit)
