@@ -164,6 +164,9 @@ $diagnostics = @([System.Windows.Automation.AutomationElement]::RootElement.Find
 throw 'The isolated app did not display its native Core plugin decision'
 `
     const startedAt = Date.now()
+    // PowerShell cold-loads UIAutomation assemblies and compiles NativePluginPointer
+    // via Add-Type before entering its inner 10 s dialog lookup deadline.
+    const windowsOptions = { ...options, timeout: 30_000 }
     try {
       const result = await execute(
         'powershell.exe',
@@ -173,7 +176,7 @@ throw 'The isolated app did not display its native Core plugin decision'
           '-EncodedCommand',
           Buffer.from(script, 'utf16le').toString('base64'),
         ],
-        options
+        windowsOptions
       )
       console.info('[native-plugin-decision] Windows helper completed', {
         applicationProcessId: pid,

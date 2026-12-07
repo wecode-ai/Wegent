@@ -500,3 +500,25 @@ test('retains a failed native search and records real X11 properties before clea
     log.mockRestore()
   }
 })
+
+test('gives Windows PowerShell cold-start headroom while keeping the 10 s dialog deadline', async () => {
+  Object.defineProperty(process, 'platform', { value: 'win32' })
+  const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+  native.execute.mockResolvedValue({ stdout: '', stderr: '' })
+  try {
+    await withNativePluginDecision(
+      { applicationProcessId: 456, command: vi.fn() },
+      async () => 'ok'
+    )
+    expect(native.execute).toHaveBeenCalledWith(
+      'powershell.exe',
+      expect.arrayContaining(['-NoProfile', '-NonInteractive', '-EncodedCommand']),
+      expect.objectContaining({ timeout: 30_000, encoding: 'utf8' })
+    )
+    const encoded = native.execute.mock.calls[0][1][3]
+    const decoded = Buffer.from(encoded, 'base64').toString('utf16le')
+    expect(decoded).toContain('$deadline = [DateTime]::UtcNow.AddSeconds(10)')
+  } finally {
+    info.mockRestore()
+  }
+})
