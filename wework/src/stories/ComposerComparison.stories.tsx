@@ -1,6 +1,7 @@
 import {
   ComposerMessageSequenceEditor,
   type ComposerMessageStep,
+  type SequenceStepEditors,
 } from '@/components/chat/composer/ComposerMessageSequenceEditor'
 import { ListOrdered } from 'lucide-react'
 import { TextInputDialog } from '@wegent/collaboration/controls/TextInputDialog'
@@ -15,7 +16,7 @@ import type { RuntimeGoal } from '@/types/api'
 import { AppPreferencesContext } from '@/features/app-preferences/appPreferencesContext'
 import { defaultAppPreferences } from '@/desktop/appPreferences'
 import type { UnifiedModel, ModelOptions } from '@wegent/chat-core/models'
-import { useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { userEvent, within } from 'storybook/test'
 import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
@@ -274,7 +275,17 @@ function MessageSequencePreview() {
   )
   const input = useRef<ChatInputHandle>(null)
   const [value, setValue] = useState('')
-  const [steps, setSteps] = useState<ComposerMessageStep[]>([])
+  const [steps, renderSteps] = useState<ComposerMessageStep[]>([])
+  const stepsRef = useRef(steps)
+  const stepEditors = useRef<SequenceStepEditors>(new Map())
+  const getStepEditors = useCallback(() => stepEditors.current, [])
+  const setSteps = (
+    update: ComposerMessageStep[] | ((current: ComposerMessageStep[]) => ComposerMessageStep[])
+  ) => {
+    const next = typeof update === 'function' ? update(stepsRef.current) : update
+    stepsRef.current = next
+    renderSteps(next)
+  }
   const [open, setOpen] = useState(false)
   const [dialog, setDialog] = useState<
     { kind: 'save' } | { kind: 'edit'; id: string; content: string } | null
@@ -446,6 +457,12 @@ function MessageSequencePreview() {
                 <ComposerMessageSequenceEditor
                   id="sequence-draft-panel"
                   steps={steps}
+                  readStep={id => {
+                    const current = stepsRef.current
+                    const index = current.findIndex(step => step.id === id)
+                    if (index >= 0) return { step: current[index], index }
+                  }}
+                  getStepEditors={getStepEditors}
                   valid={valid}
                   onChange={setSteps}
                   onReturn={() => {

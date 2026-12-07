@@ -31,7 +31,9 @@ import { createComposerDocument } from './composerProseMirrorModel'
 import {
   ComposerMessageSequenceEditor,
   type ComposerMessageStep,
+  type ReadSequenceStep,
   type SequenceEditorContext,
+  type SequenceStepEditors,
 } from './ComposerMessageSequenceEditor'
 import { resolveSequenceStepTransfers, SequenceTransferError } from './composerMessageSequenceStep'
 import { pickComposerWorkspacePaths } from './desktopComposerServices'
@@ -65,6 +67,7 @@ type DraftListener = () => void
 interface SequenceDraftEntry {
   draft: SequenceDraft | null
   listeners: Set<DraftListener>
+  editors: SequenceStepEditors
 }
 
 const sequenceDrafts = new WeakMap<ScopedDraftStore, Map<string, SequenceDraftEntry>>()
@@ -73,7 +76,7 @@ function sequenceDraftEntry(owner: ScopedDraftStore, scope: string) {
   let scopes = sequenceDrafts.get(owner)
   if (!scopes) sequenceDrafts.set(owner, (scopes = new Map()))
   let entry = scopes.get(scope)
-  if (!entry) scopes.set(scope, (entry = { draft: null, listeners: new Set() }))
+  if (!entry) scopes.set(scope, (entry = { draft: null, listeners: new Set(), editors: new Map() }))
   return entry
 }
 
@@ -107,7 +110,11 @@ function useSequenceDraft(owner: ScopedDraftStore | undefined, scope: string) {
     },
     [owner, scope]
   )
-  return [draft, update] as const
+  const getStepEditors = useCallback(
+    () => (owner ? sequenceDraftEntry(owner, scope).editors : undefined),
+    [owner, scope]
+  )
+  return [draft, update, read, getStepEditors] as const
 }
 
 function newMessage(content = '', mode: QuickPhraseMode = 'normal'): ComposerMessageStep {
@@ -153,7 +160,10 @@ export function useComposerMessageSequence({
 }) {
   const { t } = useTranslation('common')
   const panelId = useId()
-  const [draft, setDraft] = useSequenceDraft(target?.draftOwner, target?.scope ?? '')
+  const [draft, setDraft, readSequenceDraft, getStepEditors] = useSequenceDraft(
+    target?.draftOwner,
+    target?.scope ?? ''
+  )
   const owner = target?.draftOwner
   const admissionScope = target?.scope ?? ''
   const subscribeAdmission = useCallback(
@@ -168,6 +178,15 @@ export function useComposerMessageSequence({
   useSyncExternalStore(subscribeAdmission, readAdmission, readAdmission)
   const [saving, setSaving] = useState(false)
   const visible = target && draft?.scope === target.scope ? draft : null
+  const readStep = useCallback<ReadSequenceStep>(
+    id => {
+      const steps = readSequenceDraft()?.steps
+      if (!steps) return
+      const index = steps.findIndex(step => step.id === id)
+      if (index >= 0) return { step: steps[index], index }
+    },
+    [readSequenceDraft]
+  )
   const updateSteps = useCallback(
     (update: (steps: ComposerMessageStep[]) => ComposerMessageStep[]) => {
       setDraft(current => {
@@ -340,6 +359,8 @@ export function useComposerMessageSequence({
       <ComposerMessageSequenceEditor
         id={panelId}
         steps={visible.steps}
+        readStep={readStep}
+        getStepEditors={getStepEditors}
         allowFiles={Boolean(target.prepare)}
         disabled={disabled}
         busy={busy}

@@ -4,6 +4,12 @@ import { EditorState } from 'prosemirror-state'
 import { Activity, Suspense, createRef, startTransition, useState } from 'react'
 import { describe, expect, test, vi } from 'vitest'
 import { ComposerProseMirrorEditor, type ComposerEditorHandle } from './ComposerProseMirrorEditor'
+import { workspacePathReferenceText } from '@wegent/collaboration/composer'
+import {
+  applyStepTransfer,
+  resolveSequenceStepTransfers,
+  type ComposerMessageStep,
+} from './composerMessageSequenceStep'
 import {
   composerSchema,
   createComposerDocument,
@@ -111,7 +117,7 @@ describe('ComposerProseMirrorEditor', () => {
     })
     const reference = ' ' + GMAIL_REFERENCE + ' '
     const withReference = edited.slice(0, tracked.offset) + reference + edited.slice(tracked.offset)
-    act(() => handle.applyExternalInsertion(edited, withReference))
+    act(() => handle.applyExternalInsertion(edited, tracked, reference))
     expect(handle.getSnapshot()).toMatchObject({
       value: withReference,
       selectionOffset: 6 + reference.length,
@@ -121,23 +127,109 @@ describe('ComposerProseMirrorEditor', () => {
     expect(editor.querySelector('[data-composer-skill-reference]')).toBeInTheDocument()
   })
 
-  test('returns canonical Markdown from an asynchronous insertion in a heading', () => {
+  test.each(['native', 'serialized'])('inserts at a heading end with a %s anchor', kind => {
     const before = '# Heading'
     const { editorRef } = renderEditor(before)
     const editor = screen.getByTestId('composer-editor')
     const handle = editorRef.current!
     act(() => {
       editor.focus()
-      handle.setValue(before, 4)
+      const heading = editor.querySelector('h1')!.firstChild!
+      window.getSelection()!.setBaseAndExtent(heading, 7, heading, 7)
+      fireEvent(document, new Event('selectionchange'))
     })
+    const anchor = handle.getPosition()!
+    act(() => handle.setValue(before, 4))
     const reference = before + ' ' + GMAIL_REFERENCE
     let applied
     act(() => {
-      applied = handle.applyExternalInsertion(before, reference + ' ')
+      const position = kind === 'native' ? anchor : { offset: anchor.offset }
+      applied = handle.applyExternalInsertion(before, position, ' ' + GMAIL_REFERENCE)
     })
     expect(applied).toMatchObject({ value: reference })
     expect(handle.getSnapshot()).toMatchObject({ value: reference, selectionOffset: 4 })
   })
+
+  test.each(['**', '`'])('preserves %s formatting around a background insertion', delimiter => {
+    const before = delimiter + 'alpha beta' + delimiter
+    const { editorRef } = renderEditor(before)
+    const handle = editorRef.current!
+    act(() => {
+      handle.setValue(before, delimiter.length + 'alpha'.length)
+      handle.applyExternalInsertion(before, handle.getPosition()!, ' ' + GMAIL_REFERENCE)
+    })
+    expect(handle.getSnapshot().value).toBe(
+      delimiter + 'alpha ' + GMAIL_REFERENCE + ' beta' + delimiter
+    )
+  })
+
+  test('keeps a trailing paragraph anchor when reopening a heading draft', () => {
+    const value = '# Heading'
+    const previous = renderEditor(value)
+    act(() => previous.editorRef.current!.setValue(value, value.length))
+    const anchor = previous.editorRef.current!.getPosition()!
+    previous.unmount()
+
+    const { editorRef } = renderEditor(value)
+    act(() => editorRef.current!.applyExternalInsertion(value, anchor, GMAIL_REFERENCE))
+    expect(editorRef.current!.getSnapshot().value).toBe(value + '\n\n' + GMAIL_REFERENCE)
+  })
+
+  test('keeps an anchor in unchanged text when appending a Markdown quick phrase', () => {
+    const value = 'alpha beta'
+    const { editorRef, onChange } = renderEditor(
+      value,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true
+    )
+    const handle = editorRef.current!
+    act(() => handle.setValue(value, 5))
+    const anchor = handle.getPosition()!
+    act(() => handle.setValue(value + '\n## heading'))
+    expect(onChange.mock.lastCall![1](anchor).offset).toBe(5)
+  })
+
+  test.each([0, 1])(
+    'keeps same-position reference order when transfer %s resolves first',
+    async first => {
+      const content = 'a b'
+      const { editorRef } = renderEditor(content)
+      const handle = editorRef.current!
+      act(() => handle.setValue(content, 1))
+      const position = handle.getPosition()!
+      const paths = ['/workspace/first', '/workspace/second'].map(path => ({
+        path,
+        isDirectory: true,
+      }))
+      const transfers = paths.map(entry => ({
+        position,
+        result: Promise.resolve({ attachmentFiles: [], referenceEntries: [entry] }),
+      }))
+      const draft: ComposerMessageStep = {
+        id: 'step',
+        mode: 'normal',
+        content,
+        pendingTransfers: transfers,
+      }
+      let current = draft
+      for (const index of [first, 1 - first]) {
+        const transfer = current.pendingTransfers!.find(
+          item => item.result === transfers[index].result
+        )!
+        const result = await transfer.result
+        act(() => {
+          current = applyStepTransfer(current, transfer, result, handle.applyExternalInsertion)
+        })
+      }
+      const expected = 'a ' + workspacePathReferenceText(paths) + ' b'
+      expect(handle.getSnapshot().value).toBe(expected)
+      expect(current.content).toBe(expected)
+      expect((await resolveSequenceStepTransfers(draft)).content).toBe(expected)
+    }
+  )
 
   test('releases the editor value accessor when a retained DOM node is unmounted', async () => {
     const { unmount } = renderEditor('draft')

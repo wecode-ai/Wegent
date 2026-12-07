@@ -22,7 +22,11 @@ export interface ComposerEditorSnapshot {
 
 export interface ComposerEditorHandle {
   getPosition: () => ComposerPosition | undefined
-  applyExternalInsertion(before: string, after: string): ComposerAppliedInsertion | undefined
+  applyExternalInsertion(
+    before: string,
+    anchor: ComposerPosition,
+    text: string
+  ): ComposerAppliedInsertion | undefined
   captureInsertion: () => { insertText(text: string): boolean }
   element: HTMLElement | null
   focus: () => void

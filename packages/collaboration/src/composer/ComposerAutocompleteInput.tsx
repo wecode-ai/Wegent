@@ -450,7 +450,8 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
         editorRef.current?.focus()
       },
       getValue: () => editorRef.current?.getSnapshot().value ?? valueRef.current,
-      applyExternalInsertion: (before, after) => editorRef.current?.applyExternalInsertion(before, after),
+      applyExternalInsertion: (before, anchor, text) =>
+        editorRef.current?.applyExternalInsertion(before, anchor, text),
       captureInsertion: () => editorRef.current?.captureInsertion() ?? null,
       insertReference: reference => {
         const editor = editorRef.current

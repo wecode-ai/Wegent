@@ -19,7 +19,11 @@ export interface ComposerAppliedInsertion {
 }
 
 export interface ComposerInputHandle {
-  applyExternalInsertion?(before: string, after: string): ComposerAppliedInsertion | undefined
+  applyExternalInsertion?(
+    before: string,
+    anchor: ComposerPosition,
+    text: string
+  ): ComposerAppliedInsertion | undefined
   captureInsertion?(): { insertText(text: string): boolean } | null
   readonly element: HTMLElement | null
   focus(): void

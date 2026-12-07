@@ -45,10 +45,16 @@ export type SequenceEditorContext = Pick<
 >
 
 export type { ComposerMessageStep } from './composerMessageSequenceStep'
+export type SequenceStepEditors = Map<string, ComposerTextareaHandle>
+export type ReadSequenceStep = (
+  id: string
+) => { step: ComposerMessageStep; index: number } | undefined
 
 export function ComposerMessageSequenceEditor({
   id,
   steps,
+  readStep,
+  getStepEditors,
   onChange,
   onReturn,
   onAdd,
@@ -63,6 +69,8 @@ export function ComposerMessageSequenceEditor({
 }: {
   id: string
   steps: ComposerMessageStep[]
+  readStep: ReadSequenceStep
+  getStepEditors: () => SequenceStepEditors | undefined
   valid: boolean
   editorContext?: SequenceEditorContext
   projectPhrases?: QuickPhrase[]
@@ -120,6 +128,8 @@ export function ComposerMessageSequenceEditor({
                 editorContext={editorContext}
                 projectPhrases={projectPhrases}
                 onChange={onChange}
+                readStep={readStep}
+                getStepEditors={getStepEditors}
                 focusRequested={focusStep === step.id}
                 onFocused={clearFocusRequest}
               />
@@ -177,6 +187,8 @@ const SequenceStep = memo(function SequenceStep({
   focusRequested,
   onFocused,
   onChange,
+  readStep,
+  getStepEditors,
 }: {
   step: ComposerMessageStep
   number: number
@@ -186,6 +198,8 @@ const SequenceStep = memo(function SequenceStep({
   editorContext?: SequenceEditorContext
   projectPhrases?: QuickPhrase[]
   onChange: (update: (steps: ComposerMessageStep[]) => ComposerMessageStep[]) => void
+  readStep: ReadSequenceStep
+  getStepEditors: () => SequenceStepEditors | undefined
   focusRequested: boolean
   onFocused: () => void
 }) {
@@ -193,6 +207,19 @@ const SequenceStep = memo(function SequenceStep({
   const fileInput = useRef<HTMLInputElement>(null)
   const textarea = useRef<HTMLElement>(null)
   const editor = useRef<ComposerTextareaHandle>(null)
+  const registerEditor = useCallback(
+    (handle: ComposerTextareaHandle | null) => {
+      if (!handle) return
+      const editors = getStepEditors()
+      editor.current = handle
+      editors?.set(step.id, handle)
+      return () => {
+        editor.current = null
+        if (editors?.get(step.id) === handle) editors.delete(step.id)
+      }
+    },
+    [getStepEditors, step.id]
+  )
   useEditorFocusRequest(editor, focusRequested, {
     enabled: focusRequested && !disabled,
     animationFrame: true,
@@ -230,13 +257,21 @@ const SequenceStep = memo(function SequenceStep({
       pathTransferFailed: false,
     }))
     void result.then(
-      resolved =>
-        update(current => {
-          const pending = current.pendingTransfers?.find(item => item.result === result)
-          return pending
-            ? applyStepTransfer(current, pending, resolved, editor.current?.applyExternalInsertion)
-            : {}
-        }),
+      resolved => {
+        const current = readStep(step.id)
+        const pending = current?.step.pendingTransfers?.find(item => item.result === result)
+        if (!current || !pending) return
+        const active = getStepEditors()?.get(step.id)
+        const next = applyStepTransfer(
+          current.step,
+          pending,
+          resolved,
+          active?.applyExternalInsertion
+        )
+        onChange(steps =>
+          steps[current.index] === current.step ? steps.with(current.index, next) : steps
+        )
+      },
       // An admitted snapshot still owns the rejected promise.
       () =>
         update(current => ({
@@ -338,7 +373,7 @@ const SequenceStep = memo(function SequenceStep({
       <div className="min-w-0">
         <ComposerTextarea
           {...editorContext}
-          ref={editor}
+          ref={registerEditor}
           textareaRef={textarea}
           bindDesktopComposer={false}
           value={step.content}

@@ -258,9 +258,9 @@ describe('ChatInput', () => {
     expect(step.content).toBe(
       'Please Read ' +
         workspacePathReferenceText([paths[0]]) +
-        '  more ' +
+        ' more ' +
         workspacePathReferenceText([paths[1]]) +
-        '  details'
+        ' details'
     )
     expect(step.files).toEqual(files)
   })
@@ -349,6 +349,61 @@ describe('ChatInput', () => {
       resolveTransfer.mockRestore()
     }
   )
+
+  test('preserves the caret when an attachment resolves after reopening its message group', async () => {
+    const file = new File(['details'], 'details.pdf')
+    const entry = { path: '/workspace/details.pdf', isDirectory: false }
+    const result = { referenceEntries: [entry], attachmentFiles: [] }
+    let complete!: (value: typeof result) => void
+    vi.spyOn(
+      desktopComposer.desktopComposerTransferServices,
+      'resolveTransfer'
+    ).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          complete = resolve
+        })
+    )
+
+    render(
+      <ChatInput
+        value="alpha beta"
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        disabled={false}
+        variant="desktop"
+        messageSequenceTarget={{
+          scope: 'reopened-group',
+          draftOwner: createScopedDraftStore(),
+          prepare: vi.fn(),
+          submit: vi.fn(),
+        }}
+      />
+    )
+    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    const editor = screen.getByTestId('sequence-content-1')
+    await waitFor(() => expect(editor).toHaveFocus())
+    const placeCaret = (element: HTMLElement, offset: number) => {
+      const text = element.querySelector('p')!.firstChild!
+      window.getSelection()!.setBaseAndExtent(text, offset, text, offset)
+      fireEvent(document, new Event('selectionchange'))
+    }
+    act(() => placeCaret(editor, 5))
+    fireEvent.drop(editor, {
+      dataTransfer: { files: [file], types: ['Files'], getData: () => '' },
+    })
+    fireEvent.click(screen.getByTestId('sequence-return'))
+    expect(editor).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    const reopened = screen.getByTestId('sequence-content-1') as HTMLElement & { value: string }
+    await waitFor(() => expect(reopened).toHaveFocus())
+    act(() => placeCaret(reopened, 2))
+
+    await act(async () => complete(result))
+    expect(reopened.value).toBe('alpha ' + workspacePathReferenceText([entry]) + ' beta')
+    expect(window.getSelection()!.focusNode).toBe(reopened.querySelector('p')!.firstChild)
+    expect(window.getSelection()!.focusOffset).toBe(2)
+  })
 
   test('integrates work-item context and goal into the composer without a separate card', () => {
     const goal: RuntimeGoal = {
