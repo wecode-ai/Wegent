@@ -99,6 +99,7 @@ const measuredToolBatch = 2
 const concurrentClockTask = '05'
 const measuredReasoningTasks = new Set(['01', '02', '03'])
 const measuredReasoningPieces = 25
+const localProfileUserId = 0
 const limits = {
   idleCpuPercent: 3,
   singleTaskCpuPercent: 15,
@@ -629,7 +630,7 @@ export async function stopRendererThreadTiming(
   repositoryRoot = resolve(fileURLToPath(new URL('../..', import.meta.url))),
   applicationUrl,
   concurrentCpuSamples = null,
-  { componentRenderDiagnostics = null, allocations = null } = {}
+  { componentRenderDiagnostics = null, allocations = null, idleCaretComparison = null } = {}
 ) {
   const rendererOrigin = applicationUrl ? new URL(applicationUrl).origin : undefined
   const state = JSON.parse(await readFile(join(directory, `performance-${target}.json`), 'utf8'))
@@ -704,6 +705,7 @@ export async function stopRendererThreadTiming(
           ...timing,
           concurrentCpuSamples,
           idleCpuWindow: idleCpuWindow ?? null,
+          idleCaretComparison,
           componentRenderDiagnostics,
           allocations,
           functions: summarizeRendererFunctions(trace, rendererPids, profile, maps),
@@ -1010,7 +1012,7 @@ async function measureConcurrentTasks({
   startConcurrent,
   finishConcurrent,
   streamMilestones,
-  capturePendingExecutor,
+  capturePendingProcesses,
 }) {
   const origin = await control.command('getLocationOrigin', 'body')
   const rpc = (method, params, requestId) =>
@@ -1042,7 +1044,7 @@ async function measureConcurrentTasks({
       executionRequest: {
         task_id: taskId,
         subtask_id: taskId + '-first-turn',
-        user_id: 9001,
+        user_id: localProfileUserId,
         prompt,
         new_session: true,
         origin: {
@@ -1140,7 +1142,7 @@ async function measureConcurrentTasks({
     'All ten streams must still be running when the pending Issues measurement starts'
   )
   await mark('concurrent-pending-start')
-  const pendingExecutorSample = capturePendingExecutor?.()
+  const pendingProcessSamples = capturePendingProcesses?.()
   const pendingSamples = [await sampleCpu()]
   const refreshes = []
   const boundIssues = issues.slice(0, taskIds.length)
@@ -1179,7 +1181,7 @@ async function measureConcurrentTasks({
   pendingSamples.push(await sampleCpu())
   await mark('concurrent-pending-end')
   const pendingEndMetrics = await readRendererMetrics?.()
-  await pendingExecutorSample
+  await pendingProcessSamples
   return {
     boundRefresh: { databaseIssueCount, refreshes },
     concurrentCpuSamples: { foreground: foregroundSamples, pending: pendingSamples },
@@ -1190,10 +1192,6 @@ async function measureConcurrentTasks({
 }
 
 async function preparePendingIssues(control, rpc, timeoutMs) {
-  const profileResponse = await fetch(new URL('/api/users/me', control.url))
-  assert.ok(profileResponse.ok)
-  const { id: userId } = await profileResponse.json()
-  assert.ok(Number.isInteger(userId) && userId > 0)
   const project = await rpc('projects.create', { name: 'Renderer profile project' })
   const issues = []
   for (let offset = 0; offset < projectIssueCount; offset += 8) {
@@ -1205,7 +1203,7 @@ async function preparePendingIssues(control, rpc, timeoutMs) {
           project_id: project.id,
           todo: {
             title: `Renderer profile issue ${position + 1}`,
-            assignee_user_id: userId,
+            assignee_user_id: localProfileUserId,
             status: open ? 'inbox' : 'completed',
           },
         })
@@ -1279,6 +1277,14 @@ export function createDesktopScenario({
   const countReasoningDelta = () => reasoningDeltasSent++
   const measuredBatches = new Map()
   return {
+    // The model fixture serves local turns. Seeding it as a Backend starts cloud polling
+    // and reconnect timers even though this scenario provides no cloud service.
+    appEnvironment: {
+      WEWORK_E2E_CLOUD_BACKEND_URL: '',
+      VITE_WEWORK_E2E_CLOUD_BACKEND_URL: '',
+      WEWORK_E2E_CLOUD_TOKEN: '',
+      VITE_WEWORK_E2E_CLOUD_TOKEN: '',
+    },
     async prepareApp() {
       const runtimeWork = join(executorHome, 'runtime-work')
       await mkdir(runtimeWork, { recursive: true })
@@ -1471,6 +1477,12 @@ export function createDesktopScenario({
         .flatMap(workspace => workspace.tasks)
         .filter(task => task.taskId.startsWith('renderer-profile-saved-')).length
       assert.equal(savedTaskCount, persistedTaskCount, 'The profile must load the saved tasks')
+      const backend = await requestExecutor(control, 'executor.backend.status', {}, uiTimeoutMs)
+      assert.equal(
+        backend.configured,
+        false,
+        'The local performance fixture must not configure a Backend'
+      )
       if (onlyExecutor) {
         await control.command('fill', composer, { value: warmupPrompt })
         await control.command('clickWhenEnabled', pane + ' [data-testid="send-message-button"]', {
@@ -1591,6 +1603,7 @@ export function createDesktopScenario({
         threadTiming ? 'renderer-performance-timing.json' : 'renderer-performance.json'
       )
       let idleCpuWindow
+      let idleCaretComparison
       let concurrentCpuEvidence = null
       let componentRenderCaptureStarted = false
       const finishRecording = async () => {
@@ -1611,7 +1624,11 @@ export function createDesktopScenario({
               undefined,
               rendererTarget.url,
               concurrentCpuEvidence,
-              { componentRenderDiagnostics, allocations: allocationSampling?.result ?? null }
+              {
+                componentRenderDiagnostics,
+                allocations: allocationSampling?.result ?? null,
+                idleCaretComparison,
+              }
             )
           : await stopPerformanceRecording(client, resultDir, target, reportPath)
         if (threadTiming) {
@@ -1785,16 +1802,6 @@ export function createDesktopScenario({
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
         sampleCpu = () => cpuSnapshot(pids, executorPid)
-        if (capture && threadTiming) {
-          rendererNativeSample = sampleNativeProcess(
-            rendererTarget.pid,
-            25,
-            resultDir,
-            'renderer-single'
-          )
-          if (!(await rendererNativeSample.ready))
-            console.warn('[renderer-profile] Renderer native sample was not ready')
-        }
         await idleGcTrace?.start()
         let idleStart
         let idleStartMetrics
@@ -1816,8 +1823,88 @@ export function createDesktopScenario({
           await idleGcTrace?.stop()
           await idleGcTrace?.cleanup()
         }
+        // Inspect compositor activity after the CPU samples and phase trace have ended.
+        const idlePresentation = enforceBudgets
+          ? await evaluate(`(() => {
+            const animations = document.getAnimations().filter(
+              animation => animation.pending || animation.playState === 'running'
+            );
+            const focused = document.activeElement;
+            return {
+              atUnixMs: Date.now(),
+              focusTag: focused?.localName ?? null,
+              editableFocused: focused?.isContentEditable ?? false,
+              activeAnimationCount: animations.length,
+              animations: animations.slice(0, 32).map(animation => {
+                const effect = animation.effect;
+                const target = effect?.target;
+                const timing = effect?.getComputedTiming();
+                return {
+                  name: animation.animationName ?? animation.transitionProperty ?? null,
+                  tag: target?.localName ?? null,
+                  pseudoElement: effect?.pseudoElement ?? null,
+                  hasVisibleBox: target?.checkVisibility() ?? false,
+                  durationMs: typeof timing?.duration === 'number' ? timing.duration : null,
+                  infinite: timing?.iterations === Infinity,
+                };
+              }),
+            };
+          })()`).catch(error => ({ unavailable: true, error: error.name }))
+          : undefined
         const idleMaintenanceEnd = await readStartupMaintenance(control, readCatalogActivity)
+        if (threadTiming && !enforceBudgets) {
+          // This comparison runs in the post-failure capture with the composer still focused.
+          try {
+            const paused = await evaluate(`(async () => {
+            const key = Symbol.for('wework:profile-paused-carets');
+            const animations = document.getAnimations().filter(
+              animation =>
+                animation.animationName === 'local-skill-caret-blink' &&
+                animation.effect?.target?.classList.contains('composer-empty-caret') &&
+                animation.playState === 'running'
+            );
+            globalThis[key] = animations;
+            for (const animation of animations) animation.pause();
+            await Promise.all(animations.map(animation => animation.ready));
+            return animations.length;
+          })()`)
+            if (paused > 0) {
+              const start = await sampleCpu()
+              for (let index = 0; index < idleSamples; index++) {
+                await sampleHeap('idle-caret-paused')
+                await delay(sampleIntervalMs)
+              }
+              const end = await sampleCpu()
+              idleCaretComparison = {
+                paused,
+                baselineCpuPercent: cpuPercent(idleStart, idleEnd),
+                pausedCpuPercent: cpuPercent(start, end),
+                pausedWindow: { start, end },
+              }
+            }
+          } catch (error) {
+            idleCaretComparison = { unavailable: true, error: error.name }
+          } finally {
+            await evaluate(`(() => {
+              const key = Symbol.for('wework:profile-paused-carets');
+              for (const animation of globalThis[key] ?? []) animation.play();
+              delete globalThis[key];
+            })()`).catch(error => {
+              idleCaretComparison = { unavailable: true, restoreError: error.name }
+            })
+          }
+        }
         if (measureProcesses) await sampleProcesses('idle')
+        if (capture && threadTiming) {
+          rendererNativeSample = sampleNativeProcess(
+            rendererTarget.pid,
+            25,
+            resultDir,
+            'renderer-single'
+          )
+          if (!(await rendererNativeSample.ready))
+            console.warn('[renderer-profile] Renderer native sample was not ready')
+        }
         assert.ok(
           await evaluate("PerformanceObserver.supportedEntryTypes.includes('longtask')"),
           'The renderer does not support long-task timing'
@@ -1911,8 +1998,13 @@ export function createDesktopScenario({
         await sampleHeap('settled')
         if (measureProcesses) await sampleProcesses('settled')
         // Stack sampling runs only in the separate post-failure capture.
-        const capturePendingExecutor = threadTiming
-          ? () => sampleNativeProcess(executorPid, 18, resultDir, 'executor-pending').completed
+        const capturePendingProcesses = threadTiming
+          ? () =>
+              Promise.all([
+                sampleNativeProcess(executorPid, 18, resultDir, 'executor-pending').completed,
+                sampleNativeProcess(rendererTarget.pid, 18, resultDir, 'renderer-pending')
+                  .completed,
+              ])
           : undefined
         const {
           boundRefresh,
@@ -1942,7 +2034,7 @@ export function createDesktopScenario({
           startConcurrent,
           finishConcurrent,
           streamMilestones,
-          capturePendingExecutor,
+          capturePendingProcesses,
         })
         concurrentCpuEvidence = concurrentCpuSamples
         await sampleHeap('ten-tasks')
@@ -2014,6 +2106,7 @@ export function createDesktopScenario({
             start: { ...idleStart, ...idleStartMetrics },
             end: { ...idleEnd, ...idleEndMetrics },
             gcTrace: idleGcTrace?.result,
+            presentation: idlePresentation,
           },
           singleTaskWindow: {
             start: { ...start, ...singleTaskStartMetrics },
