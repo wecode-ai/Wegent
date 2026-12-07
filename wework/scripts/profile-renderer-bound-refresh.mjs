@@ -5,6 +5,7 @@ import { stat } from 'node:fs/promises'
 import { text } from 'node:stream/consumers'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { waitForValue } from '../e2e/desktop/modules/wait.mjs'
 
 // The incident database contained 2,633 Issue rows across projects. The measured
 // board stays the same size so listing it does not measure a larger RPC response.
@@ -46,8 +47,8 @@ export async function seedIssueHistory(rpc, executorHome) {
   }
 }
 
-export function summarizeTaskStoreSqlite(contents, requestIds) {
-  const profiles = new Map(
+function taskStoreSqliteProfiles(contents) {
+  return new Map(
     [
       ...contents.matchAll(
         /app IPC local Issue SQLite profile request_id=(\S+) method=\S+ sqlite_statements=(\d+) sqlite_vm_steps=(\d+)/g
@@ -57,6 +58,9 @@ export function summarizeTaskStoreSqlite(contents, requestIds) {
       { statements: Number(statements), vmSteps: Number(vmSteps) },
     ])
   )
+}
+
+function summarizeProfiles(profiles, requestIds) {
   const work = requestIds.map(requestId => {
     assert.ok(profiles.has(requestId), `Missing SQLite profile for ${requestId}`)
     return profiles.get(requestId)
@@ -66,6 +70,24 @@ export function summarizeTaskStoreSqlite(contents, requestIds) {
     maxPerRequest: Math.max(...work.map(request => request.statements)),
     vmSteps: work.reduce((sum, request) => sum + request.vmSteps, 0),
   }
+}
+
+async function readTaskStoreSqliteProfiles(path, start) {
+  return taskStoreSqliteProfiles(await text(createReadStream(path, { start })))
+}
+
+export async function waitForTaskStoreSqlite(path, start, requestIds, timeoutMs) {
+  // RPC responses can arrive before the Executor's asynchronous output reaches disk.
+  const { profiles } = await waitForValue(
+    async () => {
+      const profiles = await readTaskStoreSqliteProfiles(path, start)
+      return { profiles, missing: requestIds.filter(requestId => !profiles.has(requestId)) }
+    },
+    result => result.missing.length === 0,
+    'Missing SQLite profiles',
+    timeoutMs
+  )
+  return summarizeProfiles(profiles, requestIds)
 }
 
 export async function measureBoundRefresh(rpc, projectId, taskIds, issueIds, executorLog) {
@@ -78,8 +100,10 @@ export async function measureBoundRefresh(rpc, projectId, taskIds, issueIds, exe
     'Refresh did not return the running bound Issues'
   )
   const events = await text(createReadStream(executorLog, { start }))
-  const { total: taskStoreSqliteStatements, vmSteps: taskStoreSqliteVmSteps } =
-    summarizeTaskStoreSqlite(events, [requestId])
+  const { total: taskStoreSqliteStatements, vmSteps: taskStoreSqliteVmSteps } = summarizeProfiles(
+    taskStoreSqliteProfiles(events),
+    [requestId]
+  )
   assert.ok(taskStoreSqliteVmSteps > 0, 'Refresh must execute SQLite instructions')
   const batchPattern =
     /bound task status observation batch request_id=(\S+) sqlite_statements=(\d+) sqlite_vm_steps=(\d+) running_task_ids=(\S*)/g
