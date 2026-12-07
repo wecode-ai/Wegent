@@ -40,6 +40,115 @@ test('only opt-in DOM event timing retains standard event types and never event 
   expect(JSON.stringify(result)).not.toMatch(/private-canary|target|args|key"/)
 })
 
+test('preserves the idle window without exporting the gap before the task', () => {
+  const event = { pid: 10, tid: 2 }
+  const trace = {
+    traceEvents: [
+      { ...event, ph: 'I', name: 'wework-profile:idle-start', ts: 1 },
+      { ...event, ph: 'X', name: 'RunTask', ts: 2, dur: 3, tdur: 2 },
+      { ...event, ph: 'I', name: 'wework-profile:idle-end', ts: 8 },
+      { ...event, ph: 'X', name: 'RunTask', ts: 9, dur: 2 },
+      { ...event, ph: 'I', name: 'wework-profile:single-task-start', ts: 15 },
+      { ...event, ph: 'X', name: 'RunTask', ts: 16, dur: 2 },
+      { ...event, ph: 'I', name: 'wework-profile:single-task-end', ts: 25 },
+    ],
+  }
+  const result = formatRendererThreadTiming(trace, [10])
+  expect(result.idleWindowUs).toEqual({ start: 1, end: 8 })
+  expect(result.traceEvents.filter(({ ph }) => ph === 'X')).toEqual([
+    trace.traceEvents[1],
+    trace.traceEvents[5],
+  ])
+})
+
+test('exports only allowlisted renderer trace timing and preserves missing thread duration', () => {
+  const primary = { pid: 10, tid: 2 }
+  const worker = { pid: 10, tid: 3 }
+  const args = { request: { headers: { authorization: 'private' } } }
+  const trace = {
+    metadata: { args },
+    traceEvents: [
+      { ...primary, ph: 'M', name: 'thread_name', args: { ...args, name: 'CrRendererMain' } },
+      { ...worker, ph: 'M', name: 'thread_name', args: { name: 'V8Worker' } },
+      { ...primary, tid: 4, ph: 'M', name: 'thread_name', args: { name: 'private' } },
+      { ...primary, ph: 'I', name: 'wework-profile:idle-start', ts: 1, args },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 2, dur: 2, tdur: 1, args },
+      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 2, dur: 2, tdur: 1, args },
+      { ...worker, pid: 11, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 2, dur: 2 },
+      { ...primary, ph: 'I', name: 'wework-profile:idle-end', ts: 4, args },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 5, dur: 3, tdur: 2 },
+      { ...primary, ph: 'I', name: 'wework-profile:turn-started', ts: 10, args },
+      { ...primary, ph: 'I', name: 'wework-profile:single-task-start', ts: 15 },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 15, dur: 8, tdur: 6, tts: 2, args },
+      {
+        ...primary,
+        ph: 'X',
+        name: 'FunctionCall',
+        ts: 16,
+        dur: 2,
+        args: {
+          data: {
+            url: 'http://127.0.0.1:5000/wework/app/assets/main-abcdefgh.js',
+            lineNumber: 1,
+            columnNumber: 178,
+            ...args,
+          },
+        },
+      },
+      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 15, dur: 5, args },
+      { ...primary, ph: 'X', name: 'ResourceSendRequest', ts: 15, dur: 5, tdur: 5, args },
+      { ...primary, pid: 11, ph: 'X', name: 'RunTask', ts: 15, dur: 8, tdur: 8 },
+      { ...primary, ph: 'I', name: 'wework-profile:single-task-end', ts: 25 },
+      { ...primary, ph: 'I', name: 'wework-profile:turn-settled', ts: 30 },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 31, dur: 8, tdur: 7 },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-start', ts: 40, args },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 42, dur: 8, tdur: 7, args },
+      { ...primary, ph: 'X', name: 'ResourceSendRequest', ts: 42, dur: 2, args },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-end', ts: 55 },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 56, dur: 3, tdur: 2 },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-start', ts: 60 },
+      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 61, dur: 3, args },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-end', ts: 70 },
+    ],
+  }
+  expect(formatRendererThreadTiming(trace, [10], undefined, 'http://127.0.0.1:5000')).toEqual({
+    idleWindowUs: { start: 1, end: 4 },
+    singleTaskWindowUs: { start: 15, end: 25 },
+    concurrentConversationWindowUs: { start: 40, end: 55 },
+    concurrentPendingWindowUs: { start: 60, end: 70 },
+    traceEvents: [
+      { ...primary, ph: 'M', name: 'thread_name', ts: 0, args: { name: 'CrRendererMain' } },
+      { ...worker, ph: 'M', name: 'thread_name', ts: 0, args: { name: 'V8Worker' } },
+      { ...primary, ph: 'I', name: 'wework-profile:idle-start', ts: 1, s: 't' },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 2, dur: 2, tdur: 1 },
+      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 2, dur: 2, tdur: 1 },
+      { ...primary, ph: 'I', name: 'wework-profile:idle-end', ts: 4, s: 't' },
+      { ...primary, ph: 'I', name: 'wework-profile:turn-started', ts: 10, s: 't' },
+      { ...primary, ph: 'I', name: 'wework-profile:single-task-start', ts: 15, s: 't' },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 15, dur: 8, tdur: 6, tts: 2 },
+      {
+        ...primary,
+        ph: 'X',
+        name: 'FunctionCall',
+        ts: 16,
+        dur: 2,
+        bundle: 'main-abcdefgh.js',
+        line: 1,
+        column: 178,
+      },
+      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 15, dur: 5 },
+      { ...primary, ph: 'I', name: 'wework-profile:single-task-end', ts: 25, s: 't' },
+      { ...primary, ph: 'I', name: 'wework-profile:turn-settled', ts: 30, s: 't' },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-start', ts: 40, s: 't' },
+      { ...primary, ph: 'X', name: 'RunTask', ts: 42, dur: 8, tdur: 7 },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-conversation-end', ts: 55, s: 't' },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-start', ts: 60, s: 't' },
+      { ...worker, ph: 'X', name: 'V8.GC_MC_BACKGROUND_MARKING', ts: 61, dur: 3 },
+      { ...primary, ph: 'I', name: 'wework-profile:concurrent-pending-end', ts: 70, s: 't' },
+    ],
+  })
+})
+
 test('exports bounded allocation callsites and sizes without source URLs or object values', () => {
   const origin = 'http://127.0.0.1:5000'
   const frame = {
