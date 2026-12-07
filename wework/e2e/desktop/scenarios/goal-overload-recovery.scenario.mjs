@@ -242,6 +242,8 @@ export function createDesktopScenario(options) {
               goalPauseFailure = await readGoalPauseFailure(control, action, address).catch(
                 () => null
               )
+              // The cloud checkpoint invokes this scenario as a nested helper.
+              console.error('[desktop-e2e] Goal Pause state:', JSON.stringify(goalPauseFailure))
               throw error
             }
             releaseRecovered()
