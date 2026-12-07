@@ -33,7 +33,7 @@ use serde_json::{Map, Value, json};
 use crate::device_identity::{DeviceType, resolve_runtime_route_identity};
 use crate::device_online_state::read_online_state;
 use crate::{
-    RuntimeCallError, RuntimeRequestServices, call_runtime_method_envelope,
+    NormalizedAddress, RuntimeCallError, RuntimeRequestServices, call_runtime_method_envelope,
     runtime_instance_matches,
 };
 
@@ -300,6 +300,24 @@ pub(super) async fn call_with_device_read(
         resolve_route(app, user_id, source_route).await?;
     }
 
+    let targeted_cancel =
+        if route.device_type == DeviceType::App && method == "runtime.tasks.cancel" {
+            app_message_cancel(&payload, submitted_device_id)
+                .map_err(|message| CallFailure::Rpc(rpc_error("bad_request", message)))?
+        } else {
+            None
+        };
+    let payload = if let Some((address, message_id)) = &targeted_cancel {
+        super::runtime_work_transcript::touch_workspace_mapping(app.mysql, user_id, address)
+            .await
+            .map_err(|_| CallFailure::Internal)?;
+        let mut normalized = address.payload();
+        normalized.insert("clientUserMessageId".into(), json!(message_id));
+        Value::Object(normalized)
+    } else {
+        payload
+    };
+
     let payload = if method == RUNTIME_TASK_CREATE_METHOD {
         negotiate_runtime_task_create_payload(payload, route.online.get("runtime_features"))
             .map_err(|features| {
@@ -412,14 +430,77 @@ pub(super) async fn call_with_device_read(
     })?;
 
     let result = decode_response(ack).map_err(CallFailure::Rpc)?;
-    project_runtime_result(
+    let result = project_runtime_result(
         result,
         method,
         route.response_device_id(),
         &route.logical_device_id,
         accepts_null_result,
     )
-    .map_err(|error| CallFailure::Rpc(*error))
+    .map_err(|error| CallFailure::Rpc(*error))?;
+    Ok(match targeted_cancel {
+        Some((address, _)) => app_cancel_receipt(&result, &address),
+        None => result,
+    })
+}
+
+fn app_message_cancel(
+    payload: &Value,
+    device_id: &str,
+) -> Result<Option<(NormalizedAddress, String)>, &'static str> {
+    let Some(message_id) = payload
+        .get("clientUserMessageId")
+        .or_else(|| payload.get("client_user_message_id"))
+    else {
+        return Ok(None);
+    };
+    let message_id = message_id
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .ok_or("clientUserMessageId must be a non-empty string")?;
+    let task_id = ["taskId", "localTaskId", "local_task_id", "task_id"]
+        .into_iter()
+        .find_map(|key| payload.get(key).and_then(Value::as_str))
+        .filter(|id| !id.trim().is_empty())
+        .ok_or("taskId is required")?;
+    let address = NormalizedAddress::new(
+        device_id.to_owned(),
+        payload["workspacePath"].as_str(),
+        task_id,
+        payload.get("runtimeHandle"),
+    );
+    Ok(Some((address, message_id.to_owned())))
+}
+
+fn app_cancel_receipt(result: &Value, address: &NormalizedAddress) -> Value {
+    let failed = result["success"] == false;
+    // Executor permission and transport errors have no task receipt.
+    if failed && (result["accepted"].as_bool().is_none() || result["taskId"].as_str().is_none()) {
+        return result.clone();
+    }
+    let task_id = result["taskId"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&address.task_id);
+    let workspace_path = result["workspacePath"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .or(address.workspace_path.as_deref());
+    let error = if failed {
+        result["error"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .or(Some("Runtime cancel failed"))
+    } else {
+        result["error"].as_str()
+    };
+    json!({
+        "accepted": !failed && result.get("accepted").is_none_or(python_truthy),
+        "taskId": task_id,
+        "workspacePath": workspace_path,
+        "error": error,
+    })
 }
 
 /// Forward a scheduling hint received on an authenticated device session.

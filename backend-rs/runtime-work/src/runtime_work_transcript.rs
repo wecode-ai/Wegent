@@ -100,7 +100,7 @@ async fn get_runtime_transcript(
         None => {
             let address = normalized_address(request);
             ensure_owned_device(state, numeric_user_id, &address.device_id).await?;
-            touch_workspace_mapping(state, numeric_user_id, &address).await?;
+            touch_workspace_mapping(&state.devices.mysql, numeric_user_id, &address).await?;
             (numeric_user_id, address)
         }
     };
@@ -165,7 +165,7 @@ pub(crate) async fn ensure_owned_device(
 /// `_touch_workspace_mapping` -> `touch_device_workspace_kind`: update the
 /// `DeviceWorkspace` Kind's `lastSeenAt` when the mapping exists.
 pub(crate) async fn touch_workspace_mapping(
-    state: &RuntimeWorkState,
+    mysql: &brz_mysql::MysqlService,
     user_id: i64,
     address: &NormalizedAddress,
 ) -> Result<(), FastApiError> {
@@ -174,9 +174,7 @@ pub(crate) async fn touch_workspace_mapping(
     };
     let path_hash = hex_sha256(workspace_path.as_bytes());
     let kind_name = device_workspace_kind_name(&address.device_id, &path_hash);
-    let row: Option<(i64, Value)> = state
-        .devices
-        .mysql
+    let row: Option<(i64, Value)> = mysql
         .fetch_optional(
             "SELECT kinds.id AS kinds_id, kinds.json AS kinds_json \nFROM kinds \n\
              WHERE kinds.user_id = ? AND kinds.kind = 'DeviceWorkspace' \
@@ -211,9 +209,7 @@ pub(crate) async fn touch_workspace_mapping(
     );
     resource.insert("status".to_string(), Value::Object(status));
     let encoded = Value::Object(resource).to_string();
-    state
-        .devices
-        .mysql
+    mysql
         .execute(
             "UPDATE kinds SET kinds.json = ? WHERE kinds.id = ?",
             (encoded, kind_id),

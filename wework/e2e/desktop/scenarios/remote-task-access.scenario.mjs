@@ -27,6 +27,7 @@ import { createMobileRuntimeQuestions } from '../modules/mobile-runtime-question
 const TOGGLE = '[data-testid="remote-task-access-toggle"]'
 const LOCAL_PROMPT = 'WEWORK_LOCAL_TASK_REMOTE_ACCESS'
 const REMOTE_PROMPT = 'WEWORK_CONTINUE_ORIGINAL_LOCAL_TASK'
+const CANCELLED_PROMPT = 'WEWORK_CANCEL_QUEUED_REMOTE_MESSAGE'
 const CREATE_PROMPT = 'WEWORK_CREATE_FROM_PHONE_ON_LOCAL_COMPUTER'
 const PRIVATE_PROMPT = 'WEWORK_LOCAL_TASK_AFTER_REMOTE_ACCESS_REVOCATION'
 const COMPLETE = `${REMOTE_PROMPT}_COMPLETE`
@@ -74,6 +75,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       if (handleEmptyReplyPrediction(body, response)) return true
       if (await mobileQuestions.handleModel(body, response)) return true
       const input = inputUserMessageTexts(body).join('\n')
+      assert.ok(!input.includes(CANCELLED_PROMPT), 'The cancelled queue entry reached the model')
       const prompt = [CREATE_PROMPT, REMOTE_PROMPT, LOCAL_PROMPT, PRIVATE_PROMPT].find(value =>
         input.includes(value)
       )
@@ -244,7 +246,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       assert.equal(peerResult.ok, false, 'Task creation crossed installation-local consent')
       assert.equal(peerResult.error.code, 'remote_control_disabled')
       const evidence = []
-      const verifyLiveStreaming = async (prompt, id) => {
+      const verifyLiveStreaming = async (prompt, id, beforeFirstDelta) => {
         const received = () => events.filter(event => event.payload?.taskId === id)
         await until(
           received,
@@ -253,6 +255,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
           workbenchReadyTimeoutMs
         )
         evidence.push({ prompt, phase: 'waiting' })
+        await beforeFirstDelta?.()
         gates.get(prompt).first.resolve()
         await until(
           received,
@@ -325,7 +328,66 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         }),
       })
       assert.equal(response.ok, true, `Remote continuation failed: ${await response.text()}`)
-      await verifyLiveStreaming(REMOTE_PROMPT, address.taskId)
+      await verifyLiveStreaming(REMOTE_PROMPT, address.taskId, async () => {
+        const clientUserMessageId = randomUUID()
+        const queuedResponse = await fetch(`${cloud.backendUrl}/api/runtime-work/send`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${cloud.authToken}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            address,
+            message: CANCELLED_PROMPT,
+            clientUserMessageId,
+            queueIfBusy: true,
+            modelSelection: CLOUD_MODEL_SELECTION,
+          }),
+        })
+        assert.equal(
+          queuedResponse.ok,
+          true,
+          `Remote queue admission failed: ${queuedResponse.status}`
+        )
+        const queued = await queuedResponse.json()
+        assert.equal(queued.accepted, true)
+        assert.equal(queued.taskId, address.taskId)
+        assert.equal(queued.status, 'queued')
+        assert.ok(queued.queuePosition > 0)
+
+        const readTask = async () => {
+          const listing = await rpc('runtime.tasks.list')
+          assert.equal(listing.ok, true, JSON.stringify(listing.error))
+          const task = tasks(decode(listing.result)).find(item => taskId(item) === address.taskId)
+          assert.ok(task, 'The queued task must remain visible on its owning App')
+          return task
+        }
+        const cancelMessage = async messageId => {
+          const cancel = await rpc('runtime.tasks.cancel', {
+            ...address,
+            clientUserMessageId: messageId,
+          })
+          assert.equal(cancel.ok, true, JSON.stringify(cancel.error))
+          const receipt = decode(cancel.result)
+          assert.equal(receipt.accepted, true)
+          assert.equal(receipt.taskId, address.taskId)
+          assert.equal(receipt.workspacePath, address.workspacePath)
+          assert.equal(receipt.error, null)
+        }
+
+        // A task-wide cancel would remove the admitted entry even with an unrelated message ID.
+        await cancelMessage(randomUUID())
+        assert.equal((await readTask()).runtimeHandle?.queuePosition, queued.queuePosition)
+        await cancelMessage(clientUserMessageId)
+        assert.equal((await readTask()).runtimeHandle?.queuePosition ?? null, null)
+        evidence.push({
+          deviceId: route,
+          taskId: address.taskId,
+          clientUserMessageId,
+          queuePosition: queued.queuePosition,
+          phase: 'message-cancelled',
+        })
+      })
       await until(
         () => events,
         values =>
@@ -344,7 +406,9 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         JSON.stringify(evidence, null, 2)
       )
       const continued = await rpc('runtime.tasks.transcript', address)
-      assert.ok(JSON.stringify(decode(continued.result)).includes(COMPLETE))
+      const transcript = JSON.stringify(decode(continued.result))
+      assert.ok(transcript.includes(COMPLETE))
+      assert.ok(!transcript.includes(CANCELLED_PROMPT), 'The cancelled queue entry reached the transcript')
 
       await mobileQuestions.verify({
         cloud,
