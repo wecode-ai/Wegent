@@ -13,7 +13,7 @@ import {
   closeStandInSettingsAfterBinding,
   openStandInSettings,
 } from './stand-in-profile-navigation.mjs'
-import { bindStoppedStandIn, verifyStandInDeviceTurn } from './stand-in-instance-flows.mjs'
+import { bindStandInDevice, verifyStandInDeviceTurn } from './stand-in-instance-flows.mjs'
 import { findRuntimeWorkTask } from './runtime-task-evidence.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import { reloadMainWindow } from './workspace-flows.mjs'
@@ -257,7 +257,7 @@ export function createStandInCloudPeerClient({
           text: '已有对话和连接范围留在原设备',
           timeoutMs: CLOUD_ASSISTANT_READY_TIMEOUT_MS,
         })
-        await bindStoppedStandIn(control, userId, localDevice, uiTimeoutMs, cloud)
+        await bindStandInDevice(control, userId, localDevice, uiTimeoutMs, cloud)
         await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
         await control.command('waitFor', primaryConversation)
         await sendChat(control, primaryConversation, OFFLINE_SWITCH_PROMPT)

@@ -271,11 +271,6 @@ export function createAccountStandInInstanceSource({
       }
       diagnostic?.stage('selection', readRevision)
       readState.selectionStarted = true
-      const configuredDevice = configured ? deviceCatalog.find(configured) : null
-      const remoteAccessDisabled =
-        configuredDevice?.device_type === 'app' &&
-        configuredDevice.execution_target_id !== identity.deviceId &&
-        configuredDevice.runtime_features?.remoteTaskAccess?.enabled === false
       const scope = standInSelectionScope(
         userId,
         configured,
@@ -285,10 +280,7 @@ export function createAccountStandInInstanceSource({
       )
       const selectionChanged = pinnedSelection?.scope !== scope
       let targetDeviceId: string
-      if (configured && remoteAccessDisabled) {
-        targetDeviceId = configured
-        pinnedSelection = { userId, scope, deviceId: configured, configuredDevice: configured }
-      } else if (pinnedSelection?.userId === userId && pinnedSelection.scope === scope) {
+      if (pinnedSelection?.userId === userId && pinnedSelection.scope === scope) {
         targetDeviceId = pinnedSelection.deviceId
       } else {
         targetDeviceId = await resolveIndexedPrimaryStandInDevice({
@@ -331,23 +323,11 @@ export function createAccountStandInInstanceSource({
         publishReadFailure(target, pendingStop, accountError.cause)
         return
       }
-      const selectedDevice = deviceCatalog.find(targetDeviceId)
-      if (selectedDevice?.status === 'offline') {
+      if (deviceCatalog.find(targetDeviceId)?.status === 'offline') {
         publishReadFailure(
           target,
           pendingStop,
           Object.assign(new Error('Device offline'), { code: 'device_offline' })
-        )
-        return
-      }
-      if (remoteAccessDisabled) {
-        verifiedProfile = undefined
-        publishReadFailure(
-          target,
-          pendingStop,
-          Object.assign(new Error('Remote task access is disabled'), {
-            code: 'remote_control_disabled',
-          })
         )
         return
       }

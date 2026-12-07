@@ -19,50 +19,6 @@ import {
   makeBindingStore,
 } from './standInConnectionFixtures'
 
-it('keeps a configured desktop with remote access disabled selected without reading its profile', async () => {
-  const configured = makeAccount('peer-runtime')
-  const peer: DeviceInfo = {
-    ...cloudDevice('peer-app'),
-    device_type: 'app',
-    execution_target_id: 'peer-runtime',
-    runtime_features: { remoteTaskAccess: { version: 1, enabled: false } },
-  }
-  const personalGet = vi.fn()
-  const services = {
-    standInApi: { personalGet, binding: makeBindingStore() },
-    personalAssistantAccountApi: { get: async () => configured },
-    getLocalRuntimeSidebarIdentity: async () => ({ deviceId: 'local' }),
-  } as unknown as WorkbenchServices
-  const source = createStandInInstanceSource({
-    services,
-    api: services.standInApi,
-    userId: 1,
-    backendUrl: account.backendUrl,
-    accountMode: true,
-    accountNavigationOnly: true,
-  })
-  const unsubscribe = source.subscribe(
-    {
-      account: configured,
-      active: true,
-      connected: true,
-      devices: [peer, cloudDevice('cloud-1')],
-    },
-    () => {}
-  )
-  try {
-    await waitFor(() =>
-      expect(source.getSnapshot()).toMatchObject({
-        binding: { status: 'unavailable', target: { deviceId: 'peer-runtime' } },
-        error: { cause: { code: 'remote_control_disabled' } },
-      })
-    )
-    expect(personalGet).not.toHaveBeenCalled()
-  } finally {
-    unsubscribe()
-  }
-})
-
 it('does not adopt a stale first account read after a concurrent Stop intent arrives', async () => {
   const original = makeAccount('cloud-1')
   const intent = { deviceId: 'cloud-1', requestId: 'initial-peer-stop', expectedVersion: 1 }

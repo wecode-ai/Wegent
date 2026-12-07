@@ -95,9 +95,9 @@ export function ProcessExplorerView({
   const snapshot = state.data?.snapshot ?? null
   const error = state.error ?? null
   const load = source.reload
-  // A hidden window stops sampling; the first frame after it is shown is fresh.
+  // Request a complete snapshot when a hidden window becomes visible.
   useDocumentEvent('visibilitychange', () => {
-    if (!document.hidden) void load()
+    if (!document.hidden) void source.resume()
   })
   useWindowEvent('keydown', event => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'w') {
@@ -458,14 +458,17 @@ interface SnapshotFailure {
 let nextSnapshotSequence = 0
 
 function createProcessSnapshotSource(client: ProcessExplorerClient, refreshIntervalMs: number) {
-  return createAsyncResource<SnapshotRead>(
+  let completeOnResume = false
+  const resource = createAsyncResource<SnapshotRead>(
     'process-explorer-snapshot',
     async signal => {
       const sequence = ++nextSnapshotSequence
       const startedAt = Date.now()
       traceSnapshotLoad('requested', sequence, startedAt)
       try {
-        const snapshot = await client.snapshot({ waitForSystemProcesses: false })
+        const complete = completeOnResume
+        const snapshot = await client.snapshot({ waitForSystemProcesses: complete })
+        if (complete && !signal.aborted) completeOnResume = false
         if (signal.aborted)
           traceSnapshotLoad('received', sequence, startedAt, {
             accepted: false,
@@ -502,6 +505,13 @@ function createProcessSnapshotSource(client: ProcessExplorerClient, refreshInter
       },
     }
   )
+  return {
+    ...resource,
+    resume() {
+      completeOnResume = true
+      return resource.reload()
+    },
+  }
 }
 
 function traceSnapshotLoad(

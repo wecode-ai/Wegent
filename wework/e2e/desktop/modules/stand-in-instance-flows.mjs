@@ -37,6 +37,10 @@ export async function bindStoppedStandIn(control, userId, deviceId, timeoutMs, c
     value: deviceId,
     timeoutMs,
   })
+  await bindStandInDevice(control, userId, deviceId, timeoutMs, cloud)
+}
+
+export async function bindStandInDevice(control, userId, deviceId, timeoutMs, cloud) {
   await control.command(
     'clickWhenEnabled',
     testId(`stand-in-instance-bind-${userId}-${deviceId}`),
