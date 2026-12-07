@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { accountCommandResult } from './account-auth-command.mjs'
 import { createStandInDingTalkFixture } from './stand-in-dingtalk-fixture.mjs'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
+import { shellCommandPollResponse } from './shell-command-response.mjs'
 import {
   assistantMessage,
   createSse,
@@ -69,7 +71,8 @@ export function createWelcomeDailyCheck(options) {
       return call(body, email, 'read_source', { source: selected[0], query: { since } })
     if (!has(body, group))
       return call(body, group, 'read_source', { source: selected[1], query: { since } })
-    if (!has(body, calendar)) {
+    const calendarCommand = accountCommandResult(body.input, calendar)
+    if (!calendarCommand) {
       const script = `const cp=require('node:child_process'); console.log('CALENDAR_RESULT:' +
         cp.execFileSync(${JSON.stringify(dws)}, [
         'calendar','event','list','--calendar-id','primary','--start',${JSON.stringify(start)},
@@ -82,9 +85,12 @@ export function createWelcomeDailyCheck(options) {
         selectShellToolCommand(body, command, options.workspacePath)
       )
     }
+    if (calendarCommand.sessionId != null)
+      return shellCommandPollResponse(body, calendarCommand.pollId, calendarCommand.sessionId)
+
     const mail = output(body, email).items.find(item => item.subject === MAIL_SUBJECT)
     const message = output(body, group).items.find(item => item.text === GROUP_TEXT)
-    const calendarResult = readMcpToolOutput(body, calendar).match(/CALENDAR_RESULT:([^\r\n]+)/)
+    const calendarResult = calendarCommand.output.match(/CALENDAR_RESULT:([^\r\n]+)/)
     assert.ok(calendarResult)
     const event = JSON.parse(calendarResult[1]).result.find(item => item.summary === CALENDAR_EVENT)
     assert.ok(mail && message && event, 'Read live test records from all three sources')

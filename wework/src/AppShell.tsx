@@ -3,6 +3,7 @@ import { useSessionTelemetryConsent } from '@/telemetry/sessionConsent'
 import { NotificationTaskSourceProvider } from '@/features/notifications/NotificationTaskSource'
 import { RuntimeInteractionsProvider } from '@/features/notifications/RuntimeInteractionsProvider'
 import { RuntimeInteractionNotice } from '@/features/notifications/RuntimeInteractionNotice'
+import { BrowserAgentApprovalNotice } from '@/features/notifications/BrowserAgentApprovalNotice'
 import { PluginPythonRuntimeNotice } from '@/components/plugins/PluginPythonRuntimeNotice'
 import { INTERACTIONS_PATH } from '@/features/notifications/RuntimeInteractionsContext'
 import { COLLABORATION_EXP_PATH, isCollaborationExpPath } from '../dsh/ui-collaboration-exp/routing'
@@ -392,6 +393,7 @@ function AppShellContent() {
             </div>
             {!isPopoutWindow && <WeworkDevInstanceBadge />}
             {!isPopoutWindow && !isWorkspaceWindow && <RuntimeInteractionNotice />}
+            {isElectron && !isPopoutWindow && !isWorkspaceWindow && <BrowserAgentApprovalNotice />}
             {isElectron && !isPopoutWindow && !isWorkspaceWindow && <PluginPythonRuntimeNotice />}
           </div>
         </RuntimeInteractionsProvider>

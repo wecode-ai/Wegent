@@ -154,7 +154,7 @@ export function createWorkbenchSession(
   }
   const routeNavigation = createWorkbenchRouteNavigation(state, operations.stableOpenRuntimeTask)
   const harnessLauncher = createHarnessAppLaunchActor()
-  const diagnostics = createWorkbenchDebugPublisher(state.lifecycleStore.subscribe)
+  const diagnostics = createWorkbenchDebugPublisher()
   const coreDshModels = createCoreDshModelPublisher()
   const workbenchTelemetry = createWorkbenchTelemetry(state)
   const ownerObservations = createWorkbenchOwnerObservations(state, tabId)

@@ -4,8 +4,7 @@ const { mkdtemp, readFile, rm, rmdir } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 
-// Exercise the same bootstrap binary and protocol used before Electron is ready.
-module.exports = async function verifyWindowsMigrationLock(context) {
+async function verifyWindowsMigrationExecutorChecksum(context) {
   if (context.electronPlatformName !== 'win32') return
   const resources = join(context.appOutDir, 'resources')
   const executor = join(resources, 'bin', 'wegent-executor.exe')
@@ -16,6 +15,10 @@ module.exports = async function verifyWindowsMigrationLock(context) {
   if (digest !== manifest.components?.executor?.sha256) {
     throw new Error('Packaged Windows migration executor checksum mismatch')
   }
+}
+
+// Probe the shared staged executor once before the builders copy it into each package.
+async function verifyWindowsMigrationLock(executor) {
   const directory = await mkdtemp(join(tmpdir(), 'wework-packaged-migration-'))
   const lockFile = join(directory, 'startup.lock')
   try {
@@ -49,12 +52,14 @@ module.exports = async function verifyWindowsMigrationLock(context) {
         stderr: result.stderr?.trim().slice(0, 512),
       }
       throw new Error(
-        `Packaged Windows migration executor failed the startup lock check: ${JSON.stringify(details)}`
+        `Staged Windows migration executor failed the startup lock check: ${JSON.stringify(details)}`
       )
     }
-    console.log('Verified packaged Windows startup migration lock and executor checksum')
+    console.log('Verified staged Windows startup migration lock')
   } finally {
     await rm(lockFile, { force: true })
     await rmdir(directory)
   }
 }
+
+module.exports = { verifyWindowsMigrationExecutorChecksum, verifyWindowsMigrationLock }

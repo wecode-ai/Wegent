@@ -126,6 +126,28 @@ test('every registered checkpoint retains a real module and a CI execution owner
     if (catalog.DESKTOP_CHECKPOINT_GROUPS.has(id)) continue
     assert(ciCheckpoints.includes(catalog.DESKTOP_CHECKPOINT_CI_HOSTS.get(id) ?? id), id)
   }
+  const core = new Set([
+    ...catalog.ci.core_segments,
+    ...expandDesktopCheckpoints(catalog.ci.core_segments),
+  ])
+  const cloud = new Set([
+    ...catalog.ci.cloud_segments,
+    ...expandDesktopCheckpoints(catalog.ci.cloud_segments),
+  ])
+  const crossDevice = 'stand-in-role-delegation-cross-device'
+  for (const { id } of definitions.filter(entry => /^stand-in(?:-|$)/.test(entry.id))) {
+    const host = catalog.DESKTOP_CHECKPOINT_CI_HOSTS.get(id) ?? id
+    if (id === crossDevice) {
+      assert(core.has(host), id)
+      continue
+    }
+    assert(cloud.has(host), id)
+  }
+  for (const module of ['stand-in-reciprocal-delegation', 'stand-in-delegation-recovery']) {
+    const targets = catalog.PATH_TARGETS.get(`wework/e2e/desktop/modules/${module}.mjs`)
+    assert(targets?.includes(`core:${crossDevice}`), module)
+    assert(targets.includes('cloud:stand-in-cloud'), module)
+  }
   for (const [id, module] of Object.entries(catalog.CHECKPOINT_SCENARIO_MODULES)) {
     assert(existsSync(new URL(`../e2e/desktop/${module}`, import.meta.url)), `${id}: ${module}`)
   }
@@ -268,17 +290,6 @@ function classified(path, script = '.github/scripts/classify-wework-desktop-e2e.
   }
 }
 
-test('every stand-in checkpoint is covered by the Cloud CI lane alone', () => {
-  const { ci, DESKTOP_CHECKPOINT_CI_HOSTS } = loadDesktopCheckpointCatalog()
-  const core = new Set(expandDesktopCheckpoints(ci.core_segments))
-  const cloud = new Set(expandDesktopCheckpoints(ci.cloud_segments))
-  for (const { id } of definitions.filter(entry => /^stand-in(?:-|$)/.test(entry.id))) {
-    const host = DESKTOP_CHECKPOINT_CI_HOSTS.get(id) ?? id
-    assert.ok(cloud.has(host) || ci.cloud_segments.includes(host), id)
-    assert.ok(!core.has(host) && !ci.core_segments.includes(host), id)
-  }
-})
-
 test('a feature config selects its existing shard rather than all desktop suites', () => {
   const result = classified('wework/e2e/desktop/catalog/stand-in-email.json')
   assert.deepEqual(JSON.parse(result.wework_desktop_cloud_e2e_matrix), {
@@ -379,8 +390,8 @@ test('database counters exclude the sampler and enforce declared limits', () => 
       processId: 1,
       lost: 0,
       digests: [
-        { digest: 'a', statements: 0, rowsExamined: 0 },
-        { digest: 'a', statements: 2, rowsExamined: 10 },
+        { digest: 'a', statements: 0, rowsExamined: 0, firstTableFullScans: 0 },
+        { digest: 'a', statements: 2, rowsExamined: 10, firstTableFullScans: 1 },
       ],
     },
     redis: parseRedisUsage('run_id:abc\r\n# Commandstats\r\ncmdstat_info:calls=2,usec=0\r\n', 1),
@@ -389,9 +400,9 @@ test('database counters exclude the sampler and enforce declared limits', () => 
     mysql: {
       ...before.mysql,
       digests: [
-        { digest: 'a', statements: 0, rowsExamined: 0 },
-        { digest: 'a', statements: 3, rowsExamined: 14 },
-        { digest: 'b', statements: 2, rowsExamined: 7 },
+        { digest: 'a', statements: 0, rowsExamined: 0, firstTableFullScans: 0 },
+        { digest: 'a', statements: 3, rowsExamined: 14, firstTableFullScans: 2 },
+        { digest: 'b', statements: 2, rowsExamined: 7, firstTableFullScans: 0 },
       ],
     },
     redis: parseRedisUsage(
@@ -402,6 +413,13 @@ test('database counters exclude the sampler and enforce declared limits', () => 
   const actual = measureResourceUsage(before, after)
   assert.equal(actual.mysqlStatements, 3)
   assert.equal(actual.mysqlRowsExamined, 11)
+  assert.deepEqual(
+    actual.digests.map(({ digest, firstTableFullScans }) => [digest, firstTableFullScans]),
+    [
+      ['a', 1],
+      ['b', 0],
+    ]
+  )
   assert.equal(actual.redisCommands, 4)
   assert.deepEqual(actual.commands, { get: 4 })
   const budget = {

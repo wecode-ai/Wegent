@@ -1,4 +1,5 @@
 import { getErrorMessage } from '@/lib/error-message'
+import { formatOperationError } from '@/lib/operation-error'
 
 export type SmartAppTranslate = (key: string, fallback: string) => string
 
@@ -257,17 +258,5 @@ export function getSmartAppErrorMessage(
       return t(translation.key, translation.fallback)
     }
   }
-  const message = getErrorMessage(error, fallback)
-  const translated = translatedMessage(message, t)
-  if (translated) return translated
-  if (/[\u4e00-\u9fff]/.test(message)) return message
-  return /[\u4e00-\u9fff]/.test(fallback) ? fallback : message
-}
-
-export function localizeSmartAppIssue(
-  issue: string,
-  fallback: string,
-  t: SmartAppTranslate
-): string {
-  return getSmartAppErrorMessage(new Error(issue), fallback, t)
+  return translatedMessage(getErrorMessage(error, ''), t) ?? formatOperationError(error, fallback)
 }

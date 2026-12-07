@@ -23,6 +23,7 @@ pub const BUNDLED_PLUGIN_MARKETPLACE_SOURCE_ENV: &str = "WEGENT_BUNDLED_PLUGIN_M
 const CODEX_HOME_ENV: &str = "WEGENT_CODEX_HOME";
 const MARKETPLACE_ID: &str = "wework-personal";
 const CONTENT_HASH_FILE: &str = ".wework-content-sha256";
+pub const RUNTIME_SKILL_REVISION_FILE: &str = ".wework-runtime-skill-sha256";
 const LEGACY_RECOVERY_REGISTRY_FILE: &str = ".wework-personal-legacy-recovery-v1.json";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -187,6 +188,14 @@ fn initialize_bundled_plugin_marketplace_from_paths_with_recovery(
         // personal entries back into the staged marketplace.
         copy_directory_recursive(source, &staging)?;
         configure_image_mcp(source, &staging)?;
+        if let Some(entry) =
+            manifest_entries_by_name(&staging.join(".agents/plugins/marketplace.json"))?
+                .get("wework-runtime")
+        {
+            let root = local_plugin_source(&staging, entry)
+                .ok_or("Invalid bundled Wework runtime plugin source")?;
+            publish_runtime_skill_revision(&root)?;
+        }
         let content_hash = directory_content_hash(&staging)?;
         if destination.is_dir() {
             preserve_personal_plugins(destination, &staging, &codex_plugins)?;
@@ -779,6 +788,18 @@ fn activate_staged_marketplace(staging: &Path, destination: &Path) -> Result<(),
         );
     }
     Ok(())
+}
+
+/// Publish the host runtime revision with the staged plugin, before the cache is copied.
+pub fn publish_runtime_skill_revision(root: &Path) -> Result<(), String> {
+    let marker = root.join(RUNTIME_SKILL_REVISION_FILE);
+    match fs::remove_file(&marker) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    let revision = directory_content_hash(root)?;
+    fs::write(marker, format!("{revision}\n")).map_err(|error| error.to_string())
 }
 
 pub(crate) fn directory_content_hash(root: &Path) -> Result<String, String> {

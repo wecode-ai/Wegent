@@ -3,6 +3,7 @@ export const EMPTY_PANE_GUIDANCE_MESSAGES: GuidanceWorkbenchMessage[] = []
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 
 import type { RuntimeGoal, RuntimeTaskAddress } from '@/types/api'
+import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
 import { getDesktopE2EInjectedConfig } from '@/e2e/runtime-config'
 import type {
   RuntimePaneQueuedMessage,
@@ -23,6 +24,23 @@ export const runtimePaneGoalSeeds = new Map<string, PendingRuntimeGoalState>()
 export const DEFAULT_RUNTIME_TRANSCRIPT_PAGE_SIZE = 5
 
 export const MAX_CACHED_RUNTIME_PANE_GOALS = 3
+
+export function resolvePaneInputScopeKey(
+  currentRuntimeTask: RuntimeTaskAddress | null,
+  paneScopeKey?: string,
+  fallbackScopeKey?: string
+): string {
+  if (currentRuntimeTask) {
+    return getRuntimeTaskChatScopeKey(currentRuntimeTask)
+  }
+  if (paneScopeKey) {
+    return paneScopeKey
+  }
+  if (fallbackScopeKey && !fallbackScopeKey.startsWith('runtime:')) {
+    return fallbackScopeKey
+  }
+  return 'blank:0'
+}
 
 export function resolveRuntimeTranscriptPageSize(
   configuredPageSize = Number(

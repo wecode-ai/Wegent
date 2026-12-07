@@ -276,7 +276,7 @@ impl TaskRuntime {
     pub async fn list_tasks(&self, project_id: &str) -> Result<Vec<LoopItem>, TaskRuntimeError> {
         let project = self.local_store.get_project(project_id)?;
         match task_provider(&project)? {
-            TaskProviderKind::Local => self.local_store.list_tasks(project_id),
+            TaskProviderKind::Local => self.local_store.list_project_tasks(&project),
             provider @ (TaskProviderKind::Github | TaskProviderKind::Gitlab) => {
                 self.issue_provider().await?.list(&project, provider).await
             }

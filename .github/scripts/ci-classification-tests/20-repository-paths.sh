@@ -49,6 +49,7 @@ executor=false
 executor_manager=false
 shared=false
 knowledge_engine=false
+knowledge_doc_converter=false
 frontend=true
 wework=true
 wegent_cli=false
@@ -70,6 +71,7 @@ executor=false
 executor_manager=false
 shared=false
 knowledge_engine=false
+knowledge_doc_converter=false
 frontend=false
 wework=true
 wegent_cli=false
@@ -94,6 +96,7 @@ executor=false
 executor_manager=true
 shared=true
 knowledge_engine=true
+knowledge_doc_converter=false
 frontend=false
 wework=false
 wegent_cli=true
@@ -102,6 +105,11 @@ wework_e2e=false
 EOF
 )
 assert_case "shared dependencies" "$shared_expected" "shared/utils/example.py"
+
+converter_expected="${all_false/knowledge_doc_converter=false/knowledge_doc_converter=true}"
+converter_expected="${converter_expected/platform_e2e=false/platform_e2e=true}"
+assert_case "converter changes run converter tests and platform E2E" \
+  "$converter_expected" "knowledge_doc_converter/tasks/conversion_task.py"
 
 backend_rs_expected="${all_false/backend_rs=false/backend_rs=true}"
 backend_rs_expected="${backend_rs_expected/platform_e2e=false/platform_e2e=true}"

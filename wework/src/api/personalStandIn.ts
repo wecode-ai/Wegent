@@ -64,8 +64,12 @@ export interface StandInTaskPermissions {
   commandApproval?: RuntimeCommandApprovalMode
 }
 
+export interface StandInChannelTaskPolicy {
+  issue?: { crossDevice?: boolean }
+}
+
 export interface StandInIdentity extends Partial<
-  Pick<WorkspaceStandInSettings, 'model' | 'modelOptions' | 'workspace'>
+  Pick<WorkspaceStandInSettings, 'goalMode' | 'model' | 'modelOptions' | 'workspace'>
 > {
   enabled: boolean
   teamRef?: string | null
@@ -76,7 +80,7 @@ export interface StandInIdentity extends Partial<
   preferences: string
   dingTalkConnectionMode?: 'confirmed'
   taskPermissions?: StandInTaskPermissions
-  routineIssueDelegationRoles?: string[]
+  channelTaskPolicy?: StandInChannelTaskPolicy
   calendar?: { policy: StandInHandlingPolicy }
   connections?: StandInSourceConnection[]
   collaboration?: StandInRole['collaboration']
@@ -98,9 +102,11 @@ export interface StandInRole extends WorkspaceStandInSettings {
   id: string
   selfLearningEnabled?: boolean
   selfLearningModel?: Pick<WorkspaceStandInSettings, 'model' | 'modelOptions'>
+  reviewModel?: StandInIdentity['reviewModel']
+  preferences?: string
   name: string
   taskPermissions?: StandInTaskPermissions
-  routineIssueDelegationRoles?: string[]
+  channelTaskPolicy?: StandInChannelTaskPolicy
   migrationSource?: string
   previousExecutionDevices?: string[]
   calendar?: { policy: StandInHandlingPolicy }

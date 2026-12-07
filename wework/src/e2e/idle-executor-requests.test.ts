@@ -104,6 +104,58 @@ test('real traffic summary excludes pre-navigation requests and never retains se
   assert.throws(() => summarizeExecutorTraffic([]), /not reloaded/)
 })
 
+test('real traffic summary excludes outgoing-document requests emitted before reload commits', () => {
+  const events = [
+    {
+      method: 'Network.requestWillBeSent',
+      timestamp: 10,
+      params: {
+        requestId: 'nav',
+        frameId: 'main-frame',
+        loaderId: 'reloaded-loader',
+        type: 'Document',
+        request: { url: 'http://localhost/' },
+      },
+    },
+    {
+      method: 'Network.requestWillBeSent',
+      timestamp: 11,
+      params: {
+        requestId: 'stale-icon',
+        frameId: 'main-frame',
+        loaderId: 'previous-loader',
+        type: 'Image',
+        request: {
+          url: 'http://localhost/wework/executor/v1/plugin-image?path=old.svg',
+          method: 'GET',
+        },
+      },
+    },
+    {
+      method: 'Network.requestWillBeSent',
+      timestamp: 12,
+      params: {
+        requestId: 'fresh-icon',
+        frameId: 'main-frame',
+        loaderId: 'reloaded-loader',
+        type: 'Image',
+        request: {
+          url: 'http://localhost/wework/executor/v1/plugin-image?path=new.svg',
+          method: 'GET',
+        },
+      },
+    },
+    {
+      method: 'Network.responseReceived',
+      params: { requestId: 'fresh-icon', response: { status: 200 } },
+    },
+  ]
+
+  assert.deepEqual(summarizeExecutorTraffic(events), [
+    { resource: 'plugin-image', at: 12, status: 200, failed: false, repeated: false },
+  ])
+})
+
 test('idle contract retains pending discovery and identity fences in both native window states', () => {
   assertIdleExecutorTraffic(fixture(), windows)
   assertIdleExecutorTraffic([...fixture(), row('runtime.codex.models.list', 1200)], windows)

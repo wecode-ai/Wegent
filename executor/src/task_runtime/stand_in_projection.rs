@@ -6,9 +6,7 @@
 
 use serde_json::{json, Value};
 
-use super::personal_stand_in::matches_delegation_account;
-
-const TITLE_CHARS: usize = 80;
+use super::personal_stand_in::{matches_delegation_account, source_work_title};
 
 /// A work and its messages after removing records owned by another DingTalk account.
 pub(crate) struct VisibleWork {
@@ -47,7 +45,7 @@ pub(crate) fn project_visible_work(
     work["source"] = latest["source"].clone();
     work["messageCount"] = json!(messages.len());
     work["latestMessage"] = latest.clone();
-    work["title"] = json!(title_from_message(latest));
+    work["title"] = json!(source_work_title(&latest["source"]));
     work["status"] = json!(visible_status(&messages));
     if let Some(updated_at) = ["at", "receivedAt", "createdAt"]
         .iter()
@@ -200,19 +198,6 @@ fn source_visible_to_account(settings: &Value, role: &Value, source: &Value) -> 
     source.is_object() && matches_delegation_account(settings, role, source)
 }
 
-fn title_from_message(message: &Value) -> String {
-    let text = message["text"].as_str().unwrap_or_default().trim();
-    if !text.is_empty() {
-        return text.chars().take(TITLE_CHARS).collect();
-    }
-    message["source"]["name"]
-        .as_str()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(|name| name.chars().take(TITLE_CHARS).collect())
-        .unwrap_or_else(|| "Connected work".into())
-}
-
 fn visible_status(messages: &[Value]) -> &'static str {
     ["sending", "needs_grouping", "pending", "failed"]
         .into_iter()
@@ -290,7 +275,7 @@ mod tests {
             "text": "current mailbox content",
             "at": "2026-01-01T00:00:00Z",
             "dispatchStatus": "sent",
-            "source": {"providerId": "connection/email", "profile": "mailbox"}
+            "source": {"providerId": "connection/email", "profile": "mailbox", "name": "Mailbox"}
         })
     }
 
@@ -318,7 +303,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(visible.messages, vec![email_message()]);
-        assert_eq!(visible.work["title"], "current mailbox content");
+        assert_eq!(visible.work["title"], "Mailbox");
         assert_eq!(visible.work["latestMessage"], email_message());
         assert_eq!(visible.work["messageCount"], 1);
         assert_eq!(visible.work["status"], "sent");
@@ -373,7 +358,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(visible.work["source"], email_message()["source"]);
-        assert_eq!(visible.work["title"], "current mailbox content");
+        assert_eq!(visible.work["title"], "Mailbox");
         assert_eq!(visible.work["messageCount"], 1);
     }
 

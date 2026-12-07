@@ -86,12 +86,23 @@ export class RuntimeSupervisor extends EventEmitter<RuntimeSupervisorEvents> {
     return this.startPromise
   }
 
-  async stop(): Promise<void> {
+  async stop(gracefulExit?: { request: () => void; timeoutMs: number }): Promise<void> {
     this.stopping = true
     this.clearTimers()
     this.setState('stopping')
     const child = this.current()
-    if (child) await terminateProcessTree(child, this.options.stopTimeoutMs ?? 5_000)
+    try {
+      if (gracefulExit) {
+        if (!child) throw new Error(`${this.options.name} exited before shutdown was confirmed`)
+        await awaitGracefulExit(child, gracefulExit.request, gracefulExit.timeoutMs)
+      } else if (child) {
+        await terminateProcessTree(child, this.options.stopTimeoutMs ?? 5_000)
+      }
+    } catch (error) {
+      this.setState('failed')
+      await this.log?.flush().catch(() => {})
+      throw error
+    }
     this.child = null
     this.setState('stopped')
     await this.log?.flush()
@@ -284,6 +295,39 @@ function waitForSpawn(child: ChildProcessWithoutNullStreams): Promise<void> {
     child.once('spawn', onSpawn)
     child.once('error', onError)
   })
+}
+
+async function awaitGracefulExit(
+  child: ChildProcess,
+  requestExit: () => void,
+  timeoutMs: number
+): Promise<void> {
+  const controller = new AbortController()
+  const exited = once(child, 'exit', { signal: controller.signal })
+  let timer: NodeJS.Timeout | undefined
+  const result = Promise.race([
+    exited,
+    new Promise<null>(resolve => {
+      timer = setTimeout(() => resolve(null), timeoutMs)
+      timer.unref()
+    }),
+  ])
+  try {
+    requestExit()
+    const exit = await result
+    if (exit === null) {
+      signalProcessTree(child, 'SIGKILL')
+      throw new Error('Timed out waiting for the managed executor to shut down')
+    }
+    const [code, signal] = exit
+    if (code !== 0) {
+      throw new Error(`Managed executor shutdown failed (exit: ${code ?? signal})`)
+    }
+  } finally {
+    clearTimeout(timer)
+    controller.abort()
+    await result.catch(() => {})
+  }
 }
 
 export async function terminateProcessTree(child: ChildProcess, timeoutMs: number): Promise<void> {

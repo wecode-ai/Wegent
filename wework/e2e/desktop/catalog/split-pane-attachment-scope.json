@@ -1,0 +1,23 @@
+{
+  "resourceBudget": "local",
+  "order": 129500,
+  "scenario": "./scenarios/split-pane-attachment-scope.scenario.mjs",
+  "scenarioOnly": true,
+  "ci": {
+    "core": {
+      "order": 78500,
+      "shard": 4,
+      "position": 17500
+    }
+  },
+  "paths": [
+    "wework/src/components/layout/useWorkbenchPaneSession.*",
+    "wework/src/components/layout/workbenchPaneSession*.*",
+    "wework/src/components/layout/workbenchPaneSubmissionCommands.*",
+    "wework/src/components/layout/useDesktopPaneContext.*",
+    "wework/dsh/ui-core-apps/src/MobileWorkbenchLayout.*",
+    "wework/src/components/layout/workbenchPaneStack.*",
+    "wework/src/features/workbench/useBlankPaneModelSelection.*",
+    "wework/e2e/desktop/scenarios/split-pane-attachment-scope.scenario.mjs"
+  ]
+}

@@ -275,6 +275,10 @@ impl CodexGlobalProjectIndex {
             .position(|value| value == thread_id)
     }
 
+    pub fn has_manual_thread_orders(&self) -> bool {
+        !self.project_thread_orders.is_empty()
+    }
+
     pub fn has_manual_thread_order(&self, project_key: &str) -> bool {
         self.project_thread_orders.contains_key(project_key)
     }

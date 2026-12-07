@@ -18,6 +18,10 @@ const MARKER = 'WEWORK_GOAL_ADMISSION_RECOVERY'
 export function createGoalAdmissionRecovery({ workspacePath, uiTimeoutMs }) {
   let active = false
   let requests = 0
+  let compactReceipt
+  let rollbackReceipt
+  const requestLocal = (control, method, params) =>
+    requestExecutor(control, method, params, uiTimeoutMs)
   let release
   const held = new Promise(resolve => {
     release = resolve
@@ -29,7 +33,9 @@ export function createGoalAdmissionRecovery({ workspacePath, uiTimeoutMs }) {
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
-      const body = await readRequestBody(request)
+      return this.handleBody(await readRequestBody(request), response)
+    },
+    async handleBody(body, response) {
       if (handleEmptyReplyPrediction(body, response)) return true
       assert.ok(JSON.stringify(body).includes(MARKER), 'Recovery lost the original Goal history')
       const current = ++requests
@@ -50,17 +56,30 @@ export function createGoalAdmissionRecovery({ workspacePath, uiTimeoutMs }) {
       )
       return true
     },
-    async verify(control) {
+    cleanup() {
+      release()
+    },
+    diagnostics() {
+      return { requests, compactReceipt, rollbackReceipt }
+    },
+    async verify(
+      control,
+      {
+        request: rpc = requestLocal.bind(null, control),
+        requestRejected = rpc,
+        requestTaskReceipt = rpc,
+        userId = 9001,
+      } = {}
+    ) {
       active = true
-      const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
       const catalog = await rpc('runtime.runner.catalog', {})
       const model = catalog.models.find(model => model.runtime === 'codex' && model.is_default)
-      assert.ok(model, 'Goal recovery requires the configured local Codex model')
+      assert.ok(model, 'Goal recovery requires the configured Codex model')
       const taskId = `goal-admission-${randomUUID()}`
       const execution = {
         task_id: taskId,
         subtask_id: `${taskId}-initial`,
-        user_id: 9001,
+        user_id: userId,
         prompt: MARKER,
         new_session: true,
         bot: [{ shell_type: 'Codex', name: 'Goal admission recovery' }],
@@ -83,6 +102,20 @@ export function createGoalAdmissionRecovery({ workspacePath, uiTimeoutMs }) {
           uiTimeoutMs
         )
       try {
+        // This task has a workspace but no native session until its first turn.
+        compactReceipt = await requestTaskReceipt('runtime.tasks.compact', {
+          taskId,
+          workspacePath,
+        })
+        assert.deepEqual(compactReceipt, {
+          success: false,
+          accepted: false,
+          taskId,
+          workspacePath,
+          runtime: 'codex',
+          error: 'runtime task session is not ready',
+        })
+        assert.equal(requests, 0, 'Rejected compaction started model work')
         const created = await rpc('runtime.tasks.create', {
           taskId,
           title: MARKER,
@@ -131,7 +164,7 @@ export function createGoalAdmissionRecovery({ workspacePath, uiTimeoutMs }) {
           'Pending Goal work must protect idle restart'
         )
 
-        const sent = await rpc('runtime.tasks.send', {
+        const sent = await requestRejected('runtime.tasks.send', {
           address,
           message: MARKER,
           executionRequest: {
@@ -145,6 +178,16 @@ export function createGoalAdmissionRecovery({ workspacePath, uiTimeoutMs }) {
         assert.equal(sent.code, 'bad_request')
         assert.equal(sent.error, 'runtime task is already running')
         assert.equal(requests, 2, 'Duplicate recovery submitted another model turn')
+        rollbackReceipt = await requestTaskReceipt('runtime.tasks.rollback', { address })
+        assert.deepEqual(rollbackReceipt, {
+          success: false,
+          accepted: false,
+          taskId,
+          runtime: 'codex',
+          error: 'runtime task is already running',
+          code: 'bad_request',
+        })
+        assert.equal(requests, 2, 'Rejected edit started another model turn')
         const after = (await rpc('runtime.tasks.goal.get', { address })).goal
         for (const key of ['objective', 'createdAt', 'tokenBudget'])
           assert.equal(after[key], before[key], `Recovery replaced Goal ${key}`)

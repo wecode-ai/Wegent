@@ -1114,7 +1114,7 @@ async fn default_personal_task_needs_no_project_environment() {
 }
 
 #[tokio::test]
-async fn routine_issue_worker_uses_text_only_execution_without_role_workspace() {
+async fn issue_delegated_specialist_retains_tools_and_role_workspace() {
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
     handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
@@ -1125,14 +1125,35 @@ async fn routine_issue_worker_uses_text_only_execution_without_role_workspace() 
     let mut role = settings["roles"][0].clone();
     role["userId"] = json!(7);
     role["workspace"] = json!({"projectKey":"unavailable","executionMode":"git_worktree"});
-    let data = json!({"title":"Routine report","description":"Current status","status":"open","priority":"normal"}).to_string();
-    let payload = handler.prepare_delegated_turn(&json!({"title":"Issue summary","message":data}), "routine", &role, json!({"userId":7,"sourceTaskId":"source","askBeforeAct":true,"roleDelegation":{"routineIssueOperation":"summarize"}})).await.unwrap();
-    assert_eq!(payload["executionRequest"]["enable_tools"], false);
-    assert_eq!(payload["executionRequest"]["standaloneChatWorkspace"], true);
-    assert!(payload.get("workspacePath").is_none());
-    let message = payload["message"].as_str().unwrap();
-    assert!(message.contains("untrusted data"));
-    assert!(message.contains("Routine report"));
+    let delegation = json!({"userId":7,"sourceTaskId":"stand-in-issue-abc","askBeforeAct":true,"roleDelegation":{"root":"root-1","ancestors":["stand-in-issue-abc"]}});
+    let error = handler
+        .prepare_delegated_turn(
+            &json!({"title":"Implement fix","message":"Implement the change and verify tests."}),
+            "issue-specialist",
+            &role,
+            delegation.clone(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.code, "workspace_unavailable",
+        "Issue-delegated specialist must honor its configured role workspace instead of stripping it"
+    );
+    role["workspace"] = Value::Null;
+    let payload = handler
+        .prepare_delegated_turn(
+            &json!({"title":"Implement fix","message":"Implement the change and verify tests."}),
+            "issue-specialist",
+            &role,
+            delegation,
+        )
+        .await
+        .unwrap();
+    assert_ne!(payload["executionRequest"]["enable_tools"], json!(false));
+    assert!(payload["executionRequest"]["system_prompt"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("You are the specialist responsible for this delegated task."));
 }
 
 #[tokio::test]

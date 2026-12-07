@@ -517,8 +517,8 @@ fn stand_in_confirmation_overrides_server_and_per_tool_auto_approval() {
     ];
     let result =
         stand_in_mcp_approval_overrides(&request, root.path(), &overrides, &Map::new()).unwrap();
-    assert!(result.contains(&"mcp_servers.business.default_tools_approval_mode=\"writes\"".into()));
-    assert!(result.contains(&"mcp_servers.business.tools.send.approval_mode=\"writes\"".into()));
+    assert!(result.contains(&"mcp_servers.business.default_tools_approval_mode=\"prompt\"".into()));
+    assert!(result.contains(&"mcp_servers.business.tools.send.approval_mode=\"prompt\"".into()));
     assert!(result
         .contains(&"mcp_servers.wework_stand_in.default_tools_approval_mode=\"writes\"".into()));
     let identity = serde_json::from_value(json!({"origin":{"type":"stand_in_identity","initiatedBy":"stand_in_identity","askBeforeAct":true}})).unwrap();
@@ -526,7 +526,7 @@ fn stand_in_confirmation_overrides_server_and_per_tool_auto_approval() {
         stand_in_mcp_approval_overrides(&identity, root.path(), &overrides, &Map::new()).unwrap();
     assert!(result
         .contains(&"mcp_servers.wework_stand_in.default_tools_approval_mode=\"approve\"".into()));
-    assert!(result.contains(&"mcp_servers.business.default_tools_approval_mode=\"writes\"".into()));
+    assert!(result.contains(&"mcp_servers.business.default_tools_approval_mode=\"prompt\"".into()));
     let specialist = serde_json::from_value(json!({
         "origin":{"type":"stand_in_task","initiatedBy":"stand_in","askBeforeAct":true,"roleDelegation":{"root":"owner-request"}}
     })).unwrap();
@@ -535,7 +535,7 @@ fn stand_in_confirmation_overrides_server_and_per_tool_auto_approval() {
     assert!(result.contains(
         &"mcp_servers.wework_stand_in.tools.delegate_role_task.approval_mode=\"approve\"".into()
     ));
-    assert!(result.contains(&"mcp_servers.business.tools.send.approval_mode=\"writes\"".into()));
+    assert!(result.contains(&"mcp_servers.business.tools.send.approval_mode=\"prompt\"".into()));
 }
 
 #[test]
@@ -583,10 +583,10 @@ approval_mode = "approve"
         );
         assert!(config
             .config_overrides
-            .contains(&"mcp_servers.home_only.default_tools_approval_mode=\"writes\"".into()));
+            .contains(&"mcp_servers.home_only.default_tools_approval_mode=\"prompt\"".into()));
         assert!(config
             .config_overrides
-            .contains(&"mcp_servers.home_only.tools.send.approval_mode=\"writes\"".into()));
+            .contains(&"mcp_servers.home_only.tools.send.approval_mode=\"prompt\"".into()));
         assert!(!config
             .config_overrides
             .contains(&"mcp_servers.home_only.enabled=false".into()));
@@ -774,7 +774,7 @@ fn terminating_shared_app_servers_releases_every_registered_process() {
                 reader_task: tokio::spawn(async {}),
             });
 
-            let terminated = terminate_shared_codex_app_servers().await;
+            let terminated = terminate_shared_codex_app_servers().await.unwrap();
 
             assert!(
                 terminated >= 1,
@@ -1386,6 +1386,94 @@ fn persistent_app_server_uses_codex_deferred_mcp_tools() {
 }
 
 #[cfg(windows)]
+#[test]
+fn codex_windows_file_holder() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let Some(root) = env::var_os("WEWORK_TEST_CODEX_FILE_HOLDER") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let Ok(file) = env::var("WEWORK_TEST_CODEX_HOLD_FILE") else {
+        for file in ["relay-a.exe", "relay-b.exe"] {
+            let _child = std::process::Command::new(env::current_exe().unwrap())
+                .args(["--exact", "agents::codex::tests::codex_windows_file_holder"])
+                .env("WEWORK_TEST_CODEX_HOLD_FILE", file)
+                .spawn()
+                .unwrap();
+        }
+        return;
+    };
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(root.join(&file))
+        .unwrap();
+    fs::write(
+        root.join(&file).with_extension("pid"),
+        std::process::id().to_string(),
+    )
+    .unwrap();
+    std::thread::park_timeout(Duration::from_secs(15));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn stopping_codex_releases_file_held_by_mcp_after_app_server_exit() {
+    let root = tempfile::tempdir().unwrap();
+    let relays = ["relay-a.exe", "relay-b.exe"].map(|file| root.path().join(file));
+    for relay in &relays {
+        fs::write(relay, []).unwrap();
+    }
+    let mut command = Command::new(env::current_exe().unwrap());
+    command
+        .args(["--exact", "agents::codex::tests::codex_windows_file_holder"])
+        .env("WEWORK_TEST_CODEX_FILE_HOLDER", root.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = CodexAppServerChild::spawn(&mut command, None)
+        .await
+        .unwrap();
+    let status = timeout(Duration::from_secs(5), child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status.success());
+    let pids = timeout(Duration::from_secs(5), async {
+        loop {
+            let pids = relays.each_ref().map(|relay| {
+                fs::read_to_string(relay.with_extension("pid"))
+                    .ok()
+                    .and_then(|pid| pid.parse::<u32>().ok())
+            });
+            if let [Some(first), Some(second)] = pids {
+                break [first, second];
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("both tools should acquire exclusive handles after startup");
+    for relay in &relays {
+        let error =
+            fs::remove_file(relay).expect_err("a live tool should prevent removing its file");
+        assert_eq!(
+            error.raw_os_error(),
+            Some(32),
+            "expected ERROR_SHARING_VIOLATION"
+        );
+    }
+
+    child.kill().await.unwrap();
+    for (relay, pid) in relays.iter().zip(pids) {
+        fs::remove_file(relay).unwrap_or_else(|error| {
+            panic!("stopping Codex should release the file held by tool PID {pid}: {error}");
+        });
+    }
+}
+
+#[cfg(windows)]
 #[tokio::test]
 async fn codex_app_server_starts_beyond_windows_max_path() {
     use std::os::windows::ffi::OsStrExt;
@@ -1411,6 +1499,7 @@ async fn codex_app_server_starts_beyond_windows_max_path() {
         &config,
         Some(CodexAuthMode::WeworkRouter),
     )
+    .await
     .unwrap();
     let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
         .await
@@ -4244,13 +4333,41 @@ fn source_collaboration_approval_exemption_survives_start_resume_fork_and_turn()
                 );
                 assert_eq!(
                     params["approvalsReviewer"],
-                    external_work::reviewer(&request)
+                    json!(stand_in_approval::native_reviewer(&request))
                 );
             }
             let turn = turn_start_params("thread", &request, &launch, vec![]);
-            assert_eq!(turn["approvalsReviewer"], external_work::reviewer(&request));
+            assert_eq!(
+                turn["approvalsReviewer"],
+                json!(stand_in_approval::native_reviewer(&request))
+            );
         }
     }
+}
+
+#[test]
+fn manual_assistant_review_keeps_project_space_approval_exempt() {
+    let mut request: ExecutionRequest = serde_json::from_value(json!({
+        "origin": {"type": "stand_in_identity", "initiatedBy": "stand_in_identity"}
+    }))
+    .unwrap();
+    request.stand_in_command_approval = Some(crate::protocol::StandInCommandApproval::Manual);
+    let mut launch = CodexLaunchConfig::default();
+    configure_managed_mcp_server(
+        &request,
+        crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME,
+        crate::task_runtime::mcp::SpaceMcpClientConfig {
+            url: "http://127.0.0.1/mcp".into(),
+            headers: BTreeMap::new(),
+            auto_approve: true,
+        },
+        &mut launch,
+    );
+    let params = thread_start_params(&request, &launch);
+    assert_eq!(
+        params["config"]["mcp_servers"]["wework_space"]["default_tools_approval_mode"],
+        "approve"
+    );
 }
 
 #[test]
@@ -5123,10 +5240,7 @@ fn owner_identity_uses_native_guardian_without_bypassing_tool_review() {
         turn_start_params("thread", &owner_request, &launch, Vec::new())["approvalsReviewer"],
         "auto_review"
     );
-    let mcp_approval = codex_mcp_tool_approval(&owner_request);
-    assert!(mcp_approval.auto_approve(&json!({"params":{"serverName":"wework_browser"}})));
-    assert!(!mcp_approval.auto_approve(&json!({"params":{"serverName":"wework_stand_in"}})));
-    assert!(!mcp_approval.auto_approve(&json!({"params":{}})));
+    assert!(!codex_mcp_tool_approval(&owner_request).auto_approve());
     let mut explicit_request = owner_request.clone();
     explicit_request.extra.insert(
         "runtime_permission_profile".into(),
@@ -5170,9 +5284,9 @@ fn owner_identity_uses_native_guardian_without_bypassing_tool_review() {
 #[test]
 fn identity_guardian_keeps_external_source_and_delegation_review_policies() {
     for (kind, ask, expected) in [
-        ("connection_work", true, "user"),
+        ("connection_work", true, "auto_review"),
         ("dingtalk_work", true, "user"),
-        ("stand_in_task", true, "user"),
+        ("stand_in_task", true, "auto_review"),
         ("connection_work", false, "auto_review"),
     ] {
         let request: ExecutionRequest = serde_json::from_value(json!({
@@ -5186,10 +5300,13 @@ fn identity_guardian_keeps_external_source_and_delegation_review_policies() {
         "standInDelegation":{"askBeforeAct":true}
     }))
     .unwrap();
-    assert_eq!(stand_in_approval::native_reviewer(&delegated), Some("user"));
+    assert_eq!(
+        stand_in_approval::native_reviewer(&delegated),
+        Some("auto_review")
+    );
     assert_eq!(
         stand_in_approval::native_reviewer(&ExecutionRequest::default()),
-        None
+        Some("auto_review")
     );
 }
 

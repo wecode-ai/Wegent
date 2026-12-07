@@ -38,6 +38,25 @@ class Settings(BaseSettings):
         ),
     )
 
+    index_concurrency: int = Field(
+        default=2, gt=0, validation_alias="KNOWLEDGE_RUNTIME_INDEX_CONCURRENCY"
+    )
+    index_shutdown_seconds: int = Field(
+        default=45, gt=0, validation_alias="KNOWLEDGE_RUNTIME_INDEX_SHUTDOWN_SECONDS"
+    )
+    backend_internal_url: str = Field(
+        default="http://localhost:8000",
+        validation_alias=AliasChoices(
+            "KNOWLEDGE_RUNTIME_BACKEND_INTERNAL_URL", "BACKEND_INTERNAL_URL"
+        ),
+    )
+    backend_api_prefix: str = Field(
+        default="/api",
+        validation_alias=AliasChoices(
+            "KNOWLEDGE_RUNTIME_BACKEND_API_PREFIX", "API_PREFIX"
+        ),
+    )
+
     # Logging configuration
     log_file_enabled: bool = Field(
         default=True,

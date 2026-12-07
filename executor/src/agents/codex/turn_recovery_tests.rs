@@ -96,6 +96,7 @@ pub(super) fn shared_options(
     cancellation: Option<oneshot::Receiver<()>>,
 ) -> super::super::SharedTurnNotificationOptions {
     super::super::SharedTurnNotificationOptions {
+        scoped_input_admission: None,
         defer_interactive_forms: false,
         recover_usage_limits: false,
         runtime_notifications: None,
@@ -111,6 +112,7 @@ pub(super) fn shared_options(
         wait_for_goal_continuation: false,
         mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
         auto_approve_commands: false,
+        route_command_approvals: false,
         stand_in_single_approval: false,
     }
 }
@@ -270,6 +272,7 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
             20,
             tokio::time::Instant::now() + Duration::from_secs(20),
             super::super::SharedTurnNotificationOptions {
+                scoped_input_admission: None,
                 runtime_notifications: None,
                 expected_client_user_message_id: None,
                 cancellation: None,
@@ -288,6 +291,7 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
                 request_user_input_answers: None,
                 mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
                 auto_approve_commands: false,
+                route_command_approvals: false,
                 stand_in_single_approval: false,
                 defer_interactive_forms: false,
             },
@@ -400,6 +404,7 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
             20,
             tokio::time::Instant::now() + Duration::from_secs(20),
             super::super::SharedTurnNotificationOptions {
+                scoped_input_admission: None,
                 runtime_notifications: None,
                 expected_client_user_message_id: None,
                 cancellation: None,
@@ -414,6 +419,7 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
                 request_user_input_answers: None,
                 mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
                 auto_approve_commands: false,
+                route_command_approvals: false,
                 stand_in_single_approval: false,
                 defer_interactive_forms: false,
             },
@@ -494,6 +500,7 @@ printf '%s\n' '{{"id":2,"result":{{"goal":{paused}}}}}'
             20,
             tokio::time::Instant::now() + Duration::from_secs(20),
             super::super::SharedTurnNotificationOptions {
+                scoped_input_admission: None,
                 runtime_notifications: None,
                 expected_client_user_message_id: None,
                 cancellation: None,
@@ -508,6 +515,7 @@ printf '%s\n' '{{"id":2,"result":{{"goal":{paused}}}}}'
                 request_user_input_answers: None,
                 mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
                 auto_approve_commands: false,
+                route_command_approvals: false,
                 stand_in_single_approval: false,
                 defer_interactive_forms: false,
             },
@@ -595,7 +603,7 @@ async fn overload_recovery_serializes_user_mutations_between_goal_read_and_resum
         let recovery_client = client.clone();
         let recovery_goal = expected.clone();
         let recovery = tokio::spawn(async move {
-            resume_goal(&recovery_client, "root-thread", &recovery_goal).await
+            resume_goal(&recovery_client, "root-thread", &recovery_goal, None).await
         });
         let read: Value =
             serde_json::from_str(&requests.next_line().await.unwrap().unwrap()).unwrap();

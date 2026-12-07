@@ -9,6 +9,7 @@ export const executionEnvironmentMessages: Record<
   Readonly<Record<string, string>>
 > = {
   'zh-CN': {
+    'workbench.runner_selection_cancelled': '已取消执行配置选择',
     'todo.runner_issue_conflict':
       'Issue 的执行设备与本次分配不兼容。请在项目设置中检查智能体的运行设置和执行环境授权。',
     'todo.runner_diagnostic_group': '协作小组：{{name}}。',
@@ -158,6 +159,7 @@ export const executionEnvironmentMessages: Record<
     'todo.execution_environment_permission_denied': '没有操作权限，请联系分组或项目管理员。',
   },
   en: {
+    'workbench.runner_selection_cancelled': 'Execution configuration cancelled',
     'todo.runner_issue_conflict':
       'The Issue runner is incompatible with this assignment. Check the Agent runtime settings and execution environment authorization in Project settings.',
     'todo.runner_diagnostic_group': 'Group: {{name}}.',

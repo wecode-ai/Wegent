@@ -460,6 +460,100 @@ async fn retrying_the_same_owner_client_message_preserves_its_generation_and_rec
 }
 
 #[tokio::test]
+async fn submitted_interface_rpc_replays_the_owner_command_with_its_original_model() {
+    let (_root, handler, identity) = fixture();
+    handler
+        .startup_recovery_deferred
+        .store(true, Ordering::Release);
+    let task = &identity.task_id;
+    let mut request =
+        handler.local_task_link(task).unwrap().runtime_handle["executionRequest"].clone();
+    let config = json!({"wework_model_kind":"model-interface", "model_id":"local-model:test",
+        "model_provider":"test", "api_key":"original"});
+    request["model_config"] = config.clone();
+    let mut envelope = json!({
+        "method":"runtime.tasks.send",
+        "payload":{"taskId":task,"commandId":"remote-command-first","clientUserMessageId":"owner-input","message":"Continue this work",
+            "executionRequest":request,"queueIfBusy":true},
+        "modelBinding":{"kind":"submitted_interface","actorUserId":7,"deviceId":"mac",
+            "taskId":task,"commandId":"remote-command-first","generatedCommandId":true,"modelConfig":config},
+    });
+    let error = handler
+        .handle_runtime_rpc(envelope.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "permission_denied");
+    let error = handler
+        .handle_socket_runtime_rpc(
+            envelope.clone(),
+            "https://superseded.example".into(),
+            Arc::new(|| false),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "permission_denied");
+    let mut invalid = envelope.clone();
+    invalid["payload"]["userMessagePresentation"] = json!({"content":null});
+    invalid["payload"]["executionRequest"]["model_config"]["api_key"] = json!("unused");
+    invalid["modelBinding"]["modelConfig"]["api_key"] = json!("unused");
+    let error = handler
+        .handle_socket_runtime_rpc(invalid, String::new(), Arc::new(|| true))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("explicit message presentation"));
+    assert_eq!(
+        handler
+            .handle_socket_runtime_rpc(envelope.clone(), String::new(), Arc::new(|| true))
+            .await
+            .unwrap()["accepted"],
+        true
+    );
+    let owner = handler.current_stand_in_owner_request(task).unwrap();
+    envelope["payload"]["commandId"] = json!("remote-command-retry");
+    envelope["modelBinding"]["commandId"] = json!("remote-command-retry");
+    let replay = handler
+        .handle_socket_runtime_rpc(envelope.clone(), String::new(), Arc::new(|| true))
+        .await
+        .unwrap();
+    assert_eq!(replay["commandId"], owner["commandId"]);
+    assert!(replay["commandId"]
+        .as_str()
+        .unwrap()
+        .starts_with("stand-in-owner-input:"));
+    let mut refreshed_credentials = envelope.clone();
+    refreshed_credentials["payload"]["executionRequest"]["model_config"]["api_key"] =
+        json!("changed");
+    refreshed_credentials["modelBinding"]["modelConfig"]["api_key"] = json!("changed");
+    assert_eq!(
+        handler
+            .handle_socket_runtime_rpc(refreshed_credentials, String::new(), Arc::new(|| true))
+            .await
+            .unwrap(),
+        replay
+    );
+
+    let mut changed_model = envelope;
+    changed_model["payload"]["executionRequest"]["model_config"]["model_id"] =
+        json!("local-model:different");
+    changed_model["modelBinding"]["modelConfig"]["model_id"] = json!("local-model:different");
+    assert_eq!(
+        handler
+            .handle_socket_runtime_rpc(changed_model, String::new(), Arc::new(|| true))
+            .await
+            .unwrap_err()
+            .code,
+        "command_conflict"
+    );
+    assert_eq!(handler.current_stand_in_owner_request(task), Some(owner));
+    let scheduler = handler.turn_scheduler.lock().unwrap();
+    assert_eq!(scheduler.queued_turns.len(), 1);
+    assert_eq!(
+        scheduler.queued_turns[0].request.model_config["api_key"],
+        "original"
+    );
+}
+
+#[tokio::test]
 async fn accepted_proposal_uses_native_queue_and_keeps_owner_across_background_activity() {
     let (_root, handler, identity) = fixture();
     let owner = owner_input(&handler, &identity, "owner-1").await;

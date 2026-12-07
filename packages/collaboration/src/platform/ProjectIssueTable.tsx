@@ -321,11 +321,11 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
       setBatchFailures(failures)
       setSelectedIssueIds(new Set(failures.map(failure => failure.issueId)))
       if (failures.length === 0) setBatchStatus('')
-    } catch (error) {
+    } catch {
       setBatchFailures(
         selectedIssues.map(issue => ({
           issueId: issue.id,
-          message: error instanceof Error ? error.message : batchFailedLabel,
+          message: batchFailedLabel,
         }))
       )
     } finally {

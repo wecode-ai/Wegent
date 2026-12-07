@@ -1,5 +1,5 @@
 import {
-  assistantDefinitionName,
+  assistantDefinitionInput,
   type PersonalAssistantAccount,
   type PersonalAssistantStopIntent,
 } from '@/api/personalAssistantAccount'
@@ -254,11 +254,8 @@ export function createAccountStandInInstanceSource({
     if (!currentAccount || !publishNextAccount || !cloud) return
     if (configuredPrimaryStandInDevice(currentAccount) === deviceId) return
     const definitions = currentAccount.definitions.map(entry => ({
-      roleId: entry.roleId,
-      name: assistantDefinitionName(entry) ?? '',
-      prompt: entry.ghost.spec.systemPrompt,
-      executionDeviceId:
-        entry.roleId === '@primary' ? deviceId : entry.bot.spec?.execution_policy?.environment_id,
+      ...assistantDefinitionInput(entry),
+      ...(entry.roleId === '@primary' ? { executionDeviceId: deviceId } : {}),
     }))
     try {
       publishNextAccount(await cloud.updateDefinitions(currentAccount.revision, definitions))

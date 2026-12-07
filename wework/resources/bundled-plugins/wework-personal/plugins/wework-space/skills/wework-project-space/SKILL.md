@@ -1,6 +1,6 @@
 ---
 name: wework-project-space
-description: Discover, read or update Wework project spaces and Issues (事项, Issue, 看板事项), attachments, deliveries and members, with or without a bound project or Issue. Personal tasks (个人任务) and conversations (会话) use wework-runtime conversations instead.
+description: Manage Wework project spaces, Issues (事项), attachments, deliveries and members. Personal tasks and conversations use wework-runtime conversations.
 ---
 
 # Wework project space

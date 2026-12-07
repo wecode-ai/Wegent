@@ -13,18 +13,41 @@ use tokio::{
     time::{timeout, Instant},
 };
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn named_pipe_health_responds_while_plugin_recovery_is_pending() {
+#[test]
+fn named_pipe_health_responds_while_plugin_recovery_is_pending() {
+    let _environment = crate::test_env::lock();
+    let home = tempfile::tempdir().unwrap();
+    let executor_home = home.path().join("executor");
+    let _executor_home =
+        crate::test_env::ScalarEnv::set("WEGENT_EXECUTOR_HOME", executor_home.to_str().unwrap());
+    let codex_home = home.path().join("codex");
+    let _codex_home =
+        crate::test_env::ScalarEnv::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
+    let config = DeviceConfig {
+        executor_home,
+        local_workspace_root: home.path().join("workspace"),
+        ..DeviceConfig::default()
+    };
+    assert_eq!(
+        crate::task_runtime::LocalTaskStore::default_path(),
+        config.executor_home.join("data/tasks.sqlite"),
+        "The recovery test must keep scheduler state in its isolated executor home",
+    );
+    // Drop the runtime and its background schedulers before restoring the environment.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(verify_health_during_plugin_recovery(config));
+    drop(runtime);
+}
+
+async fn verify_health_during_plugin_recovery(config: DeviceConfig) {
     const STEP_TIMEOUT: Duration = Duration::from_secs(5);
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
     const OWNER_TOKEN: &str = "abcdef0123456789abcdef0123456789";
 
-    let home = tempfile::tempdir().unwrap();
-    let config = DeviceConfig {
-        executor_home: home.path().join("executor"),
-        local_workspace_root: home.path().join("workspace"),
-        ..DeviceConfig::default()
-    };
     let endpoint = format!(r"\\.\pipe\wegent-recovery-test-{}", uuid::Uuid::new_v4());
     let (recovery_started, started) = oneshot::channel();
     let (release_recovery, resume) = mpsc::channel();

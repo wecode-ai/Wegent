@@ -4,6 +4,7 @@ import { expect, test, vi } from 'vitest'
 
 import { verifyConcurrentMcpUserInput } from '../../e2e/desktop/modules/mcp-concurrent-input-flow.mjs'
 import { requestExecutor } from '../../e2e/desktop/modules/executor-rpc.mjs'
+import { localPermissionModeRuntime } from '../../e2e/desktop/modules/permission-mode-runtime.mjs'
 import { DEFAULT_MODEL_ID, selectE2EModel } from '../../e2e/desktop/modules/shared.mjs'
 
 vi.mock('../../e2e/desktop/modules/executor-rpc.mjs', () => ({ requestExecutor: vi.fn() }))
@@ -45,9 +46,11 @@ test('does not start concurrent MCP cases while the catalog restart is deferred'
     }
     return JSON.stringify({ restarted: true, requiresConfirmation: false })
   })
-  const verification = verifyConcurrentMcpUserInput({ command, setScenario: vi.fn() }).catch(
-    (cause: unknown) => cause
-  )
+  const control = { command, setScenario: vi.fn() }
+  const verification = verifyConcurrentMcpUserInput(
+    control,
+    localPermissionModeRuntime(control)
+  ).catch((cause: unknown) => cause)
   await Promise.race([enteredWait, verification])
   const prematureModelSelections = vi.mocked(selectE2EModel).mock.calls.length
   release()

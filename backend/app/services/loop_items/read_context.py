@@ -3,7 +3,10 @@
 
 """Request-scoped, set-based inputs for Issue response projection."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -21,6 +24,9 @@ from app.services.loop_items.access import (
     item_security,
     related_item_filter,
 )
+
+if TYPE_CHECKING:
+    from app.services.issue_assignments import AssignmentEvent
 
 
 @dataclass
@@ -50,6 +56,8 @@ class LoopItemReadContext:
         items: list[LoopItem],
         user_id: int,
         accesses: list[CloudProjectAccess],
+        *,
+        active_assignments: dict[str, list[AssignmentEvent]] | None = None,
     ) -> "LoopItemReadContext":
         access_by_project = {str(access.project.id): access for access in accesses}
         if any(
@@ -92,7 +100,11 @@ class LoopItemReadContext:
             ),
             messages=_messages(db, items),
             human_bindings=human_task_bindings(
-                db, items, user_id, projects=[access.project for access in accesses]
+                db,
+                items,
+                user_id,
+                projects=[access.project for access in accesses],
+                active_assignments=active_assignments,
             ),
             visible_ids=_visible_ids(db, items, user_id, access_by_project),
         )

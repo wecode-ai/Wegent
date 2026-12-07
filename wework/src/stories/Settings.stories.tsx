@@ -1,7 +1,10 @@
 import { SettingsShell } from '@/components/library'
 import { Button } from '@/components/ui/button'
 import { QuickPhrasesEditor } from '@wegent/collaboration/composer/QuickPhrasesEditor'
-import { defaultQuickPhrases } from '@wegent/chat-core/composer-quick-phrases'
+import {
+  defaultQuickPhrases,
+  type QuickPhraseEntry,
+} from '@wegent/chat-core/composer-quick-phrases'
 import { ProviderEditor } from '../../dsh/ui-core-settings/src/ProviderEditor'
 import { useState } from 'react'
 import type { Meta, StoryObj } from '@storybook/react-vite'
@@ -62,7 +65,7 @@ export const ResponsiveNavigation: Story = {
     const { t } = useTranslation('common')
     const [active, setActive] = useState('quick-phrases')
     const [selectedLanguage, setSelectedLanguage] = useState('en')
-    const [phrases, setPhrases] = useState(() => defaultQuickPhrases.map(phrase => ({ ...phrase })))
+    const [phrases, setPhrases] = useState<QuickPhraseEntry[]>(defaultQuickPhrases)
     const entries = ['quick-phrases', 'model-settings', 'context']
     const label = (id: string) => t('workbench.settings_nav_' + id.replaceAll('-', '_'))
     return (

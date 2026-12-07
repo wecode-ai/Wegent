@@ -1,3 +1,4 @@
+import { holdChatGptRequest } from './chatgpt-timeout.mjs'
 import { writeSseRegressionResponse } from './sse-regression-response.mjs'
 import { matchesRuntimeControlCommand } from '../../../scripts/desktop-control-queue.mjs'
 import {
@@ -718,6 +719,9 @@ class DesktopE2EServer {
     this.goalRestartResumeRelease = new Promise(resolvePromise => {
       this.releaseGoalRestartResume = resolvePromise
     })
+    this.cloudGoalRestartRelease = new Promise(resolvePromise => {
+      this.releaseCloudGoalRestart = resolvePromise
+    })
     this.goalRestartBlockerRelease = new Promise(resolvePromise => {
       this.releaseGoalRestartBlocker = resolvePromise
     })
@@ -1286,6 +1290,10 @@ class DesktopE2EServer {
     this.releaseGoalRestartResume()
   }
 
+  releaseCloudGoalRestartResponse() {
+    this.releaseCloudGoalRestart()
+  }
+
   releaseGoalRestartBlockerResponse() {
     this.releaseGoalRestartBlocker()
   }
@@ -1547,6 +1555,12 @@ class DesktopE2EServer {
       requestDiagnostic.durationMs =
         requestDiagnostic.finishedAtUnixMs - requestDiagnostic.startedAtUnixMs
     })
+    if (holdChatGptRequest(request, url)) {
+      response.once('close', () => {
+        requestDiagnostic.abortedAtUnixMs = Date.now()
+      })
+      return
+    }
     if (await this.handleControlRoute(request, response, url)) return
     let scenarioModelRequest
     try {
@@ -3505,7 +3519,7 @@ class DesktopE2EServer {
       if (this.cloudGoalRestartStage === 'continuation') {
         const updateGoal = selectTool(body, 'update_goal', { status: 'complete' })
         this.cloudGoalRestartStage = 'awaiting_update_output'
-        await this.goalRestartResumeRelease
+        await this.cloudGoalRestartRelease
         this.writeSse(response, [
           responseCreated(responseId),
           ...selectedToolCall('wework-e2e-cloud-goal-restart-complete', updateGoal),

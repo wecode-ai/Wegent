@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import {
   publishPersonalAssistantAccount,
@@ -719,6 +719,53 @@ describe('StandInPopover integration', () => {
       'true'
     )
   })
+})
+
+it('opens a settings link once across an Executor remount and accepts a new link', async () => {
+  const local = 'local-dev'
+  const cloud = 'cloud-dev'
+  const { props } = standInOverviewFixture()
+  props.services.standInApi!.personalGet = vi.fn(async (_userId: number, deviceId: string) => ({
+    userId: 7,
+    executionDeviceId: deviceId,
+    version: 1,
+    roles: [{ ...newStandInRole(deviceId, 'reviewer'), name: 'Reviewer' }],
+  }))
+  const devices = [makeDevice(local, 'local'), makeDevice(cloud, 'cloud')]
+
+  function Workspace({ deviceId, request }: { deviceId: string; request: string }) {
+    const [openedRequest, setOpenedRequest] = useState<string>()
+    const pendingRequest = request === openedRequest ? undefined : request
+    return (
+      <StandInOverviewPage
+        key={deviceId}
+        {...props}
+        devices={devices}
+        initialDeviceId={deviceId}
+        primaryDeviceId={local}
+        initialSelectedRoleId="reviewer"
+        initialProfileId={pendingRequest ? 'reviewer' : undefined}
+        settingsRequestKey={pendingRequest}
+        onSettingsRequestOpened={setOpenedRequest}
+      />
+    )
+  }
+
+  const store = new RuntimeTaskLifecycleStore()
+  const view = (deviceId: string, request: string) => (
+    <CloudConnectionContext.Provider value={connectedCloud}>
+      <RuntimeTaskLifecycleProvider store={store}>
+        <Workspace deviceId={deviceId} request={request} />
+      </RuntimeTaskLifecycleProvider>
+    </CloudConnectionContext.Provider>
+  )
+  const { rerender } = render(view(local, 'original-link'))
+  expect(await screen.findByTestId('stand-in-profile-panel')).toBeVisible()
+  // Account publication changes the device before the initiating instance can close its drawer.
+  rerender(view(cloud, 'original-link'))
+  expect(screen.queryByTestId('stand-in-profile-panel')).not.toBeInTheDocument()
+  rerender(view(cloud, 'new-link'))
+  expect(await screen.findByTestId('stand-in-profile-panel')).toBeVisible()
 })
 
 describe('StandInOverviewPage create entry onboarding bypass', () => {

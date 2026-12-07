@@ -3,10 +3,35 @@
 @import './content-themes.css';
 @import './wework-theme.css';
 @import './dsh-voice-input.css';
+@import '../components/common/SteppedDotSpinner.css';
 
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@property --right-panel-w {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --right-panel-p {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+.right-panel-var-transition {
+  transition:
+    --right-panel-w 400ms cubic-bezier(0.18, 0.95, 0.4, 1),
+    --right-panel-p 400ms cubic-bezier(0.18, 0.95, 0.4, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .right-panel-var-transition {
+    transition: none;
+  }
+}
 
 @layer base {
   /* A transparent native auto outline can mask a focused field's border.
@@ -83,9 +108,7 @@ body[data-wework-debug-panel-expanded] .electron-titlebar-drag-region {
 
 /* Chromium can omit promoted sidebar overlays from the active dialog's backdrop filter. */
 [data-workspace-tab-content]:not([inert])
-  [data-testid='desktop-workbench-surface']:not([aria-hidden='true']):has(
-    [data-collaboration-issue-create-dialog]
-  )
+  [data-collaboration-workbench][data-collaboration-issue-create-open]:not([aria-hidden='true'])
   :is([data-testid='desktop-sidebar'], [data-testid='collaboration-platform-sidebar'])
   svg {
   filter: blur(2px);
@@ -485,28 +508,6 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   height: 54px;
 }
 
-.sidebar-connection-event-status[data-state='waiting'] circle:first-of-type {
-  opacity: 0.45;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .sidebar-connection-event-status[data-state='waiting'] circle:first-of-type {
-    animation: sidebar-event-listening 3.6s ease-in-out infinite;
-  }
-}
-
-@keyframes sidebar-event-listening {
-  0%,
-  50%,
-  100% {
-    opacity: 0.45;
-  }
-
-  25% {
-    opacity: 0.85;
-  }
-}
-
 @keyframes runtime-task-title-sheen {
   0% {
     opacity: 0;
@@ -546,6 +547,21 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   position: absolute;
   width: 54%;
   z-index: 1;
+}
+
+.runtime-task-row:is(
+  :hover,
+  :focus-visible,
+  :has(:focus-visible, [data-sidebar-title-actions]:focus-within)
+) {
+  & .runtime-task-row-metadata {
+    visibility: hidden;
+  }
+
+  & [data-sidebar-title-actions] {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .sidebar-task-title-viewport {

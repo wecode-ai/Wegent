@@ -8,7 +8,13 @@ import React, { useState, useCallback, useMemo, useEffect } from 'react'
 import { X, ChevronDown, Paperclip, FileText, RefreshCw, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { useToast } from '@/hooks/use-toast'
 import { generateChatPdf, type ExportMessage, type ExportAttachment } from '@/utils/pdf'
 import { loadUnicodeFont } from '@/utils/pdf/font'
@@ -47,6 +53,7 @@ interface ExportSelectModalProps {
   onClose: () => void
   /** All messages available for export */
   messages: SelectableMessage[]
+  hasOlderHistory?: boolean
   /** Task ID for DOCX export */
   taskId: number
   /** Task name for the export filename */
@@ -66,6 +73,7 @@ export default function ExportSelectModal({
   open,
   onClose,
   messages,
+  hasOlderHistory,
   taskId,
   taskName,
   exportFormat,
@@ -354,6 +362,9 @@ export default function ExportSelectModal({
             <FileText className="w-5 h-5" />
             {t('chat:export.export')} {formatLabel}
           </DialogTitle>
+          {hasOlderHistory && (
+            <DialogDescription>{t('chat:export.partial_history')}</DialogDescription>
+          )}
         </DialogHeader>
 
         {/* Selection toolbar */}

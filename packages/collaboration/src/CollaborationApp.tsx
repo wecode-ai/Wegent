@@ -333,8 +333,7 @@ export function CollaborationApp({
                 { throwOnError: true }
               ),
             error =>
-              runnerEnvironmentError(error, translate) ??
-              (error instanceof Error ? error.message : messages.saveFailed)
+              runnerEnvironmentError(error, translate) ?? messages.saveFailed
           )
         }
         statusName={status =>

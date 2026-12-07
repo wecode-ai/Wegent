@@ -14,7 +14,7 @@ impl RuntimeWorkRpcHandler {
         };
         let origin = &link.runtime_handle["origin"];
         if !owned_role_task(&link, user, &self.device_id)
-            || !(supports_role_delegation(origin) || supports_routine_issue_delegation(origin))
+            || !(supports_role_delegation(origin) || supports_issue_role_delegation(origin))
         {
             return Err(denied());
         }

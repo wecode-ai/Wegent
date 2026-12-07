@@ -232,7 +232,10 @@ pub async fn handle(
 
     // ``device.execute_command`` uses ``success`` for the command exit status,
     // so a non-zero exit remains a valid pass-through result.
-    if method != EXECUTE_COMMAND_METHOD && result.get("success") == Some(&Value::Bool(false)) {
+    if method != EXECUTE_COMMAND_METHOD
+        && result.get("success") == Some(&Value::Bool(false))
+        && !is_cancelled_send_receipt(&method, &result)
+    {
         let error = runtime_rpc_failure(&result, &method);
         return Ok(ipc_rpc_error(&request_id, &error));
     }
@@ -412,6 +415,15 @@ fn ipc_rpc_error(request_id: &str, error: &RuntimeRpcError) -> Value {
     )
 }
 
+fn is_cancelled_send_receipt(method: &str, result: &Value) -> bool {
+    // A send cancelled before dispatch still has a task-scoped command outcome.
+    method == "runtime.tasks.send"
+        && result["success"] == false
+        && result["accepted"] == false
+        && result["code"] == "cancelled"
+        && result["taskId"].as_str().is_some_and(|id| !id.is_empty())
+}
+
 /// `runtime_rpc_failure`: translate an executor failure envelope without
 /// erasing its code.
 fn runtime_rpc_failure(result: &Value, method: &str) -> RuntimeRpcError {
@@ -419,11 +431,28 @@ fn runtime_rpc_failure(result: &Value, method: &str) -> RuntimeRpcError {
     if let Some(error) = error.and_then(Value::as_str).map(str::trim)
         && !error.is_empty()
     {
+        let code = non_blank(result.get("code")).unwrap_or_else(|| "runtime_rpc_failed".into());
+        // Keep the error ACK while preserving explicit task-scoped business rejections.
+        let details = if result["accepted"] == false
+            && result["taskId"].as_str().is_some_and(|id| !id.is_empty())
+        {
+            match method {
+                "runtime.tasks.guidance" if code == "no_active_turn" => {
+                    Some(json!({ "guidanceReceipt": result }))
+                }
+                "runtime.tasks.rollback" | "runtime.tasks.compact" => {
+                    Some(json!({ "taskReceipt": result }))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         return RuntimeRpcError {
-            code: non_blank(result.get("code")).unwrap_or_else(|| "runtime_rpc_failed".into()),
+            code,
             message: error.to_string(),
             retryable: Some(false),
-            details: None,
+            details,
         };
     }
     if let Some(error) = error.and_then(Value::as_object)
@@ -934,6 +963,81 @@ mod tests {
             error.message,
             "Runtime RPC 'runtime.tasks.list' returned an invalid failure response"
         );
+    }
+
+    #[test]
+    fn late_guidance_failure_ack_includes_the_executor_receipt() {
+        let receipt = json!({
+            "success": false,
+            "accepted": false,
+            "code": "no_active_turn",
+            "error": "no active turn to guide",
+            "taskId": "task-1",
+            "runtime": "codex",
+        });
+        let error = runtime_rpc_failure(&receipt, "runtime.tasks.guidance");
+        assert_eq!(
+            ipc_rpc_error("request-1", &error),
+            json!({
+                "id": "request-1",
+                "ok": false,
+                "error": {
+                    "code": "no_active_turn",
+                    "message": "no active turn to guide",
+                    "retryable": false,
+                    "details": { "guidanceReceipt": receipt },
+                },
+            })
+        );
+        assert!(
+            runtime_rpc_failure(&receipt, "runtime.tasks.send")
+                .details
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn task_mutation_failure_ack_keeps_coded_and_uncoded_receipts() {
+        for (method, code, message) in [
+            (
+                "runtime.tasks.rollback",
+                Some("bad_request"),
+                "runtime task is already running",
+            ),
+            (
+                "runtime.tasks.compact",
+                None,
+                "runtime task session is not ready",
+            ),
+        ] {
+            let mut receipt = json!({
+                "success": false,
+                "accepted": false,
+                "taskId": "task-1",
+                "runtime": "codex",
+                "error": message,
+            });
+            if let Some(code) = code {
+                receipt["code"] = json!(code);
+            }
+            let error = runtime_rpc_failure(&receipt, method);
+            assert_eq!(
+                ipc_rpc_error("request-1", &error),
+                json!({
+                    "id": "request-1",
+                    "ok": false,
+                    "error": {
+                        "code": code.unwrap_or("runtime_rpc_failed"),
+                        "message": message,
+                        "retryable": false,
+                        "details": { "taskReceipt": receipt },
+                    },
+                })
+            );
+
+            receipt["accepted"] = json!(true);
+            assert!(runtime_rpc_failure(&receipt, method).details.is_none());
+        }
     }
 
     #[test]

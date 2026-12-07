@@ -196,7 +196,9 @@ export function createDesktopScenario(options) {
         text: workspacePath.replaceAll('\\', '/'),
         timeoutMs: options.uiTimeoutMs,
       })
-      await control.command('click', `[data-item-path="${RECOVERY_FILE_NAME}"]`)
+      await control.command('clickWhenEnabled', `[data-item-path="${RECOVERY_FILE_NAME}"]`, {
+        timeoutMs: options.uiTimeoutMs,
+      })
       await control.command('waitFor', '[data-testid="workspace-file-editor-content"]', {
         text: RECOVERY_FILE_CONTENT,
         timeoutMs: options.uiTimeoutMs,

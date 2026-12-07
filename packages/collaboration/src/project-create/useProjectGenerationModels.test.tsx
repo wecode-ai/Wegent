@@ -7,6 +7,8 @@ import type { ProjectCreateGenerationModel, ProjectCreateGenerationModelCatalog 
 
 let root: Root
 let container: HTMLDivElement
+const modelLoadFailure = 'Reload the model catalog to try again.'
+
 const result = createRef<ReturnType<typeof useProjectGenerationModels>>()
 const first: ProjectCreateGenerationModel = {
   modelName: 'first',
@@ -43,7 +45,7 @@ function Harness({
   loader(): Promise<ProjectCreateGenerationModelCatalog>
   formatError?(cause: unknown): string
 }) {
-  const state = useProjectGenerationModels(active, loader, formatError, 'Failed')
+  const state = useProjectGenerationModels(active, loader, formatError, modelLoadFailure)
   useImperativeHandle(result, () => state, [state])
   return <input defaultValue="Project draft" aria-label="Project name" />
 }
@@ -59,7 +61,7 @@ it('loads only on activation and recovers from a failed request without remounti
   expect(loader).not.toHaveBeenCalled()
   await act(async () => root.render(<Harness active loader={loader} />))
   expect(loader).toHaveBeenCalledWith()
-  expect(result.current!.error).toBe('Model service unavailable')
+  expect(result.current!.error).toBe(modelLoadFailure)
   expect(result.current!.loading).toBe(false)
   await act(async () => {
     await result.current!.reload()
@@ -131,7 +133,7 @@ it('retains the selected model and its options when refresh fails or succeeds', 
   await act(async () => {
     await result.current!.reload()
   })
-  expect(result.current!.error).toBe('Offline')
+  expect(result.current!.error).toBe(modelLoadFailure)
   expect(result.current!.models).toEqual(catalog.models)
   expect(result.current!.key).toBe(generationModelKey(second))
   expect(result.current!.options).toEqual({ reasoning: 'low' })
@@ -200,7 +202,7 @@ it('updates error formatting without restarting model discovery', async () => {
   expect(result.current!.error).toBe('Models unavailable')
   await act(async () => root.render(<Harness active loader={loader} formatError={secondError} />))
   expect(result.current!.error).toBe('模型暂不可用')
-  expect(secondError).toHaveBeenCalledWith(cause)
+  expect(secondError).toHaveBeenCalledWith(cause, modelLoadFailure)
   expect(loader).toHaveBeenCalledOnce()
 })
 

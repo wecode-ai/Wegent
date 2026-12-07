@@ -77,6 +77,8 @@ function createMultiDeviceHarness(initialAccount = makeAccount('mac')) {
         name: string
         prompt: string
         executionDeviceId?: string
+        taskPermissions?: PersonalAssistantAccount['definitions'][number]['taskPermissions']
+        settings?: PersonalAssistantAccount['definitions'][number]['settings']
       }>
     ) => {
       account = {
@@ -97,6 +99,8 @@ function createMultiDeviceHarness(initialAccount = makeAccount('mac')) {
             spec: { execution_policy: { mode: 'fixed', environment_id: item.executionDeviceId } },
           },
           ghost: { spec: { systemPrompt: item.prompt } },
+          ...(item.taskPermissions !== undefined ? { taskPermissions: item.taskPermissions } : {}),
+          ...(item.settings !== undefined ? { settings: item.settings } : {}),
         })),
       }
       return account
@@ -627,7 +631,6 @@ describe('resolveStandInProposal cross-device transfers', () => {
       enabled: true,
       selfLearningEnabled: true,
       migrationSource: 'orig-source',
-      routineIssueDelegationRoles: ['review'],
       model: { runtime: 'codex' as const, provider: 'openai', model_id: 'gpt-5' },
       workspace: { projectKey: 'cloud-1-notes', executionMode: 'current_workspace' as const },
       connections: [],
@@ -722,7 +725,6 @@ describe('resolveStandInProposal cross-device transfers', () => {
     expect(moved?.connections).toEqual([expect.objectContaining({ id: 'group-new' })])
     expect(moved?.model).toBeUndefined()
     expect(moved?.workspace).toBeUndefined()
-    expect(moved?.routineIssueDelegationRoles).toBeUndefined()
   })
 
   it('rejects same-field nested collaboration conflicts when moving a remote role', async () => {

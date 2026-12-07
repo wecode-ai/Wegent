@@ -38,13 +38,7 @@ interface ActiveTransferRecovery {
   primaryBound: boolean
 }
 
-const DEVICE_BOUND_ROLE_FIELDS = [
-  'model',
-  'modelOptions',
-  'workspace',
-  'taskPermissions',
-  'routineIssueDelegationRoles',
-] as const
+const DEVICE_BOUND_ROLE_FIELDS = ['model', 'modelOptions', 'workspace', 'taskPermissions'] as const
 
 const REMOTE_PRESERVED_ROLE_FIELDS = new Set<string>([
   'id',
@@ -121,7 +115,6 @@ function stripDeviceSpecificFields(role: StandInRole): StandInRole {
   delete next.modelOptions
   delete next.workspace
   delete next.taskPermissions
-  delete next.routineIssueDelegationRoles
   return next
 }
 

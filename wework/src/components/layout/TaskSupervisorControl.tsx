@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -136,7 +137,7 @@ export function TaskSupervisorStatusButton({
     try {
       await onRunNow()
     } catch (error) {
-      setRunError(error instanceof Error ? error.message : t('workbench.supervisor_run_now_failed'))
+      setRunError(formatOperationError(error, t('workbench.supervisor_run_now_failed')))
     } finally {
       setRunningNow(false)
     }

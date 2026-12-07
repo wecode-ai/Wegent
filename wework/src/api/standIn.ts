@@ -674,6 +674,13 @@ export interface StandInExecutorApi {
       roleId: string
       copyTeam?: boolean
       copyTeamPrompt?: boolean
+      permissionEdit?: {
+        revision: string | undefined
+        before?: StandInTaskPermissions
+        only?: boolean
+      }
+      settingsChanged?: boolean
+      executionDeviceOnly?: boolean
     },
     portableTeam?: PersonalStandInSettings['portableTeam']
   ): Promise<PersonalStandInSettings>

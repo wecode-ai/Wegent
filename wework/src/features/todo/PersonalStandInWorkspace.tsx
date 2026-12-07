@@ -340,32 +340,32 @@ function AccountStandInWorkspace({
   const settingsRequest = entry.kind === 'identity' ? entry.settingsRequest : undefined
   const scheduled = 'scheduled' in entry && entry.scheduled
   const creating = entry.kind === 'home' && Boolean(entry.create)
-  const routeLocation = useMemo(
-    () =>
-      !entryError && !entryLoading
+  const routeLocation = useMemo(() => {
+    if (entryError || entryLoading) return undefined
+    const key = JSON.stringify([contentRoute, entryRequestKey, accountScope])
+    return {
+      key,
+      location: verifiedRole
         ? {
-            key: JSON.stringify([contentRoute, entryRequestKey, accountScope]),
-            location: verifiedRole
-              ? {
-                  deviceId: verifiedRole.deviceId,
-                  roleId: verifiedRole.profileId,
-                  settings: Boolean(settingsRequest),
-                }
-              : undefined,
+            deviceId: verifiedRole.deviceId,
+            roleId: verifiedRole.profileId,
+            settingsRequestKey: settingsRequest ? key : undefined,
           }
         : undefined,
-    [
-      entryError,
-      entryLoading,
-      contentRoute,
-      entryRequestKey,
-      accountScope,
-      verifiedRole,
-      settingsRequest,
-    ]
-  )
+    }
+  }, [
+    entryError,
+    entryLoading,
+    contentRoute,
+    entryRequestKey,
+    accountScope,
+    verifiedRole,
+    settingsRequest,
+  ])
   const [dashboardOpen, setDashboardOpen] = useState(false)
   const [pendingStarter, setPendingStarter] = useState<StandInStarterRequest>()
+  // The workspace survives account updates that remount the overview on a new Executor.
+  const [openedSettingsRequest, setOpenedSettingsRequest] = useState<string>()
   const starterHome = !embedded && !scheduled && !creating && entry.kind === 'home'
   const showAssistantExperience =
     experienceEnabled &&
@@ -425,6 +425,10 @@ function AccountStandInWorkspace({
     selectedDefinition ||
     isKnownAssistantDevice(requestedRoleLocation.deviceId)
       ? requestedRoleLocation
+      : undefined
+  const pendingSettingsRequest =
+    roleLocation?.settingsRequestKey !== openedSettingsRequest
+      ? roleLocation?.settingsRequestKey
       : undefined
   const selectedDevice = independentRole
     ? independentRole.deviceId
@@ -916,7 +920,7 @@ function AccountStandInWorkspace({
                 : undefined
             }
             onSelectAssistantDevice={independentRole ? undefined : bindDevice}
-            initialProfileId={roleLocation?.settings ? roleLocation.roleId : undefined}
+            initialProfileId={pendingSettingsRequest ? roleLocation?.roleId : undefined}
             initialSelectedRoleId={roleLocation?.roleId}
             starterHome={starterHome}
             pendingStarter={pendingStarter}
@@ -930,7 +934,8 @@ function AccountStandInWorkspace({
             localDeviceId={localDeviceId}
             entryRequestKey={entryRequestKey}
             entryRoute={contentRoute}
-            settingsRequestKey={roleLocation?.settings ? settingsRequest : undefined}
+            settingsRequestKey={pendingSettingsRequest}
+            onSettingsRequestOpened={setOpenedSettingsRequest}
             initialWorkView={scheduled ? 'scheduled' : creating ? 'create' : 'work'}
             onSelectLocation={
               independentRole

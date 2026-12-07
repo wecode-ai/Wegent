@@ -32,8 +32,18 @@ pub struct PluginConfiguration {
     pub title: Option<String>,
     pub description: Option<String>,
     pub command: Vec<String>,
+    #[serde(default)]
+    pub mode: PluginConfigurationMode,
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginConfigurationMode {
+    #[default]
+    Command,
+    Interactive,
 }
 
 const fn default_timeout() -> u64 {
@@ -100,8 +110,17 @@ mod tests {
             "command":["scripts/settings.sh","start"]});
         let configuration = PluginConfiguration::parse(descriptor.clone()).unwrap();
         assert_eq!(configuration.timeout_seconds, 300);
+        assert_eq!(configuration.mode, PluginConfigurationMode::Command);
         assert_eq!(configuration.command, ["scripts/settings.sh", "start"]);
         assert!(PluginConfiguration::parse(json!({"command":["open"],"timeoutSeconds":1})).is_ok());
+        assert_eq!(
+            PluginConfiguration::parse(
+                json!({"command":["open"],"mode":"interactive","timeoutSeconds":30})
+            )
+            .unwrap()
+            .mode,
+            PluginConfigurationMode::Interactive
+        );
         assert_eq!(
             configuration_metadata(Some(&descriptor)),
             Some(json!({
@@ -118,6 +137,7 @@ mod tests {
             json!({"command":["open", null]}),
             json!({"command":["open"], "timeoutSeconds":0}),
             json!({"command":["open"], "timeoutSeconds":601}),
+            json!({"command":["open"], "mode":"background"}),
             json!({"command":["open"], "apiKey":"not-allowed"}),
         ] {
             assert!(PluginConfiguration::parse(descriptor).is_err());

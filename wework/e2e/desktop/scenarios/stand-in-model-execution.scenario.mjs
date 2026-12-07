@@ -140,7 +140,7 @@ export function executionModelEvents(body, context) {
   }
   if (requestContainsToolOutput(body, callId)) {
     const result = JSON.parse(readMcpToolOutput(body, callId))
-    assert.equal(result.success, true, 'The real primary stand-in must create its work')
+    assert.equal(result.accepted, true, 'The real primary stand-in must create its work')
     completed.set(name, result.taskId)
     return { name, events: [assistantMessage(`工作已创建：${name}`)], retryEvidence }
   }

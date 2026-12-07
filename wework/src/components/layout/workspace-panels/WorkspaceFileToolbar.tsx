@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { ActionMenu, type ActionMenuItem, type MenuPosition } from '@/components/common/ActionMenu'
 import { useLocalWorkspaceOpeners } from '@/hooks/useLocalWorkspaceOpeners'
@@ -212,7 +213,7 @@ export function WorkspaceFileToolbar({
     try {
       await action()
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : String(error))
+      setActionError(formatOperationError(error, t('operation_errors.workspace_file_action')))
     }
   }
   const open = async (filePath: string, opener?: LocalWorkspaceOpenerId) => {

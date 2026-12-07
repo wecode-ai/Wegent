@@ -3,6 +3,10 @@ import {
   openStandInActivity,
 } from '../modules/stand-in-profile-navigation.mjs'
 import assert from 'node:assert/strict'
+import {
+  fixtureAssistantRequest,
+  updateFixturePrimary,
+} from '../modules/stand-in-onboarding-fixture.mjs'
 import { access, readFile, writeFile } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
@@ -39,7 +43,6 @@ const BACKGROUND_PERMISSION_PROBE = 'BACKGROUND_PERMISSION_PROBE'
 const BACKGROUND_PERMISSION_DONE = 'BACKGROUND_PERMISSION_DONE'
 const BACKGROUND_CONTINUE_CALL = 'background-continue-owner-task'
 const FULL_ACCESS = { permissionMode: 'full-access' }
-const AUTOMATIC_FULL_ACCESS = { ...FULL_ACCESS, commandApproval: 'automatic' }
 const ISSUE_OWNER_HELD = 'Hold this Issue turn until I interrupt it.'
 const ISSUE_OWNER_PROBES = ['direct', 'interrupt', 'fresh-session'].map(kind => ({
   kind,
@@ -49,7 +52,7 @@ const ISSUE_OWNER_PROBES = ['direct', 'interrupt', 'fresh-session'].map(kind => 
   file: `issue-owner-permission-${kind}.tmp`,
 }))
 
-function assertNativeThreadPermission(log, threadId, profile) {
+function assertNativeThreadPermission(log, threadId, profile, networkAccess) {
   const applied = log
     .split('\n')
     .filter(
@@ -60,9 +63,11 @@ function assertNativeThreadPermission(log, threadId, profile) {
     applied.some(
       line =>
         line.includes(String.raw`\"id\":\"${profile}\"`) &&
-        line.includes(String.raw`reviewer="\"user\""`)
+        (networkAccess === undefined ||
+          line.includes(String.raw`\"networkAccess\":${networkAccess}`)) &&
+        line.includes(String.raw`reviewer="\"auto_review\""`)
     ),
-    `Native Codex thread ${threadId} must apply ${profile} with the human reviewer. Observed: ${applied.join('\n') || 'no application'}`
+    `Native Codex thread ${threadId} must apply ${profile} with AI review and expected network access (${networkAccess ?? 'any'}). Observed: ${applied.join('\n') || 'no application'}`
   )
 }
 
@@ -107,6 +112,9 @@ export function createDesktopScenario({
   let backgroundContinueAccepted = false
   let intake
   let heldIssueResponse
+  let cloud
+  let assistantOwnerToken
+  const startedOwnerProbes = new Set()
   const rpc = (control, method, params) => requestExecutor(control, method, params, uiTimeoutMs)
   const meetingStory = createMeetingUserStory({
     rpc,
@@ -115,13 +123,26 @@ export function createDesktopScenario({
     modelResponseTimeoutMs,
     captureScreenshot,
   })
-  async function waitFor(read, ready, timeoutMs, description = 'Expected silent processing state') {
+  async function waitFor(
+    read,
+    ready,
+    timeoutMs,
+    description = 'Expected silent processing state',
+    readTimeoutDiagnostics
+  ) {
     const deadline = Date.now() + timeoutMs
     let latest
     while (Date.now() < deadline) {
       latest = await read()
       if (ready(latest)) return latest
       await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    if (latest == null && readTimeoutDiagnostics) {
+      try {
+        latest = await readTimeoutDiagnostics()
+      } catch (error) {
+        latest = { diagnosticsError: String(error) }
+      }
     }
     assert.fail(`${description}: ${JSON.stringify(latest)}`)
   }
@@ -159,6 +180,10 @@ export function createDesktopScenario({
     }
   }
   return {
+    setCloudEnvironment(environment, token) {
+      cloud = environment
+      assistantOwnerToken = token
+    },
     async handleHttp(req, response, url) {
       if (await meetingStory.handleHttp(req, response, url)) return true
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
@@ -240,7 +265,11 @@ export function createDesktopScenario({
         const callId = followup ? 'primary-continue-task' : 'primary-create-task'
         if (requestContainsToolOutput(body, callId)) {
           const result = JSON.parse(readMcpToolOutput(body, callId))
-          assert.equal(result.success, true, 'Task orchestration must actually succeed')
+          assert.equal(
+            followup ? result.success : result.accepted,
+            true,
+            'Task orchestration must actually succeed'
+          )
           if (!followup) createdTaskId = result.taskId
           events = [
             assistantMessage(followup ? '已在原任务追加进度追问。' : '已创建独立处理任务。'),
@@ -285,6 +314,7 @@ export function createDesktopScenario({
         })
         return true
       } else if (issueProbe) {
+        startedOwnerProbes.add(issueProbe.kind)
         if (requestContainsToolOutput(body, issueProbe.command)) {
           events = [assistantMessage(issueProbe.done)]
         } else {
@@ -307,6 +337,11 @@ export function createDesktopScenario({
     },
     async verify(control) {
       const initial = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
+      const initialAccountPermission = cloud
+        ? ((await fixtureAssistantRequest(cloud, assistantOwnerToken, { roleId: '@primary' }))
+            .taskPermissions ?? { permissionMode: 'read-only' })
+        : undefined
+      let restorePrimaryGrant = false
       const project = await rpc(control, 'projects.create', {
         name: `Silent intake ${process.pid}`,
       })
@@ -360,6 +395,10 @@ export function createDesktopScenario({
             ],
           },
         })
+        if (cloud) {
+          await updateFixturePrimary(cloud, assistantOwnerToken, { taskPermissions: FULL_ACCESS })
+          restorePrimaryGrant = true
+        }
         await ensureExperimentalFeaturesEnabled(control)
         await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
         await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
@@ -374,7 +413,7 @@ export function createDesktopScenario({
         await control.command('clickWhenEnabled', '[data-testid="permission-mode-full-access"]')
         await control.command(
           'waitFor',
-          '[data-testid="command-approval-confirm-option-automatic"][aria-checked="true"]'
+          '[data-testid="stand-in-manual-tool-review"][aria-checked="false"]'
         )
         await control.command('clickWhenEnabled', '[data-testid="full-access-confirm-submit"]')
         await control.command('clickWhenEnabled', '[data-testid="stand-in-save"]')
@@ -512,10 +551,10 @@ export function createDesktopScenario({
         await captureScreenshot(control, 'silent-03-concrete-work-created.png')
         const threadId = first.task.runtimeHandle.threadId
         assert.ok(threadId)
-        assert.deepEqual(first.task.runtimeHandle.taskPermissions, AUTOMATIC_FULL_ACCESS)
+        assert.deepEqual(first.task.runtimeHandle.taskPermissions, FULL_ACCESS)
         const issueLog = join(resultDir, 'executor.log')
         const assignmentLog = await readFile(issueLog, 'utf8')
-        assertNativeThreadPermission(assignmentLog, threadId, 'wework-source-read-offline')
+        assertNativeThreadPermission(assignmentLog, threadId, ':danger-full-access')
         const [direct, interrupt, freshSession] = ISSUE_OWNER_PROBES
         const sendOwnerTurn = (method, message, turn, options = {}) =>
           rpc(control, method, {
@@ -537,12 +576,15 @@ export function createDesktopScenario({
           const logOffset = (await readFile(issueLog, 'utf8')).length
           const sent = await sendOwnerTurn(method, probe.input, probe.kind, options)
           assert.equal(sent.success, true, `${probe.kind} owner send must succeed`)
+          const readTranscript = () =>
+            rpc(control, 'runtime.tasks.transcript', { taskId, limit: 20 })
           await waitFor(
-            () => rpc(control, 'runtime.tasks.transcript', { taskId, limit: 20 }),
+            () => (startedOwnerProbes.has(probe.kind) ? readTranscript() : null),
             transcript =>
-              transcript.messages?.some(message => message.content?.includes(probe.done)),
+              transcript?.messages?.some(message => message.content?.includes(probe.done)),
             modelResponseTimeoutMs,
-            `The ${probe.kind} owner turn must finish its command without approval`
+            `The ${probe.kind} owner turn must finish its command without approval`,
+            readTranscript
           )
           const settled = await waitFor(
             () => rpc(control, 'runtime.tasks.get', { taskId }),
@@ -645,7 +687,7 @@ export function createDesktopScenario({
         assertNativeThreadPermission(
           (await readFile(issueLog, 'utf8')).slice(beforeBackground),
           threadId,
-          'wework-source-read-offline'
+          ':danger-full-access'
         )
         await captureScreenshot(control, 'silent-04-original-session-continued.png')
         const continued = await waitFor(
@@ -795,6 +837,12 @@ export function createDesktopScenario({
             },
           },
         })
+        if (restorePrimaryGrant) {
+          await updateFixturePrimary(cloud, assistantOwnerToken, {
+            taskPermissions: initialAccountPermission,
+          })
+          restorePrimaryGrant = false
+        }
         await control.command('fill', input, { value: 'PRIMARY_ORCHESTRATE_TASK_CONTINUE' })
         await control.command('press', input, { key: 'Enter' })
         await control.command(
@@ -821,6 +869,11 @@ export function createDesktopScenario({
         await captureScreenshot(control, 'silent-07-primary-continues-ordinary-task.png')
         await meetingStory.verify(control, model)
       } finally {
+        if (restorePrimaryGrant) {
+          await updateFixturePrimary(cloud, assistantOwnerToken, {
+            taskPermissions: initialAccountPermission,
+          })
+        }
         const current = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
         await rpc(control, 'runtime.stand_in.personal.save', {
           userId: USER,

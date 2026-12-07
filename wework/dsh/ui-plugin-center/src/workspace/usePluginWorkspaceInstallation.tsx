@@ -37,7 +37,7 @@ import {
   marketplacePluginLockLabel,
   resolveMarketplacePluginLock,
 } from '@/components/plugins/marketplacePluginLock'
-import { requiresPluginInstallWarning } from '@/components/plugins/pluginDistribution'
+import { requiresPluginInstallWarning } from '@/components/plugins/pluginSourcePresentation'
 import {
   currentDeviceInstallation,
   findInstalledPluginForMarketplaceItem,
