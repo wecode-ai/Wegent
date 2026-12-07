@@ -23,6 +23,7 @@ test('restores the stopped assistant only after explicitly confirming its execut
       deviceId="local"
       localDeviceId="local"
       availableDevices={[]}
+      availableDeviceIds={new Set(['local'])}
       busy={false}
       onBind={onBind}
     />
@@ -38,6 +39,29 @@ test('restores the stopped assistant only after explicitly confirming its execut
   fireEvent.click(screen.getByTestId('stand-in-instance-resume'))
   fireEvent.click(screen.getByTestId('stand-in-instance-bind-7-local'))
   await waitFor(() => expect(onBind).toHaveBeenCalledExactlyOnceWith('local'))
+})
+
+test('keeps the unavailable original device selected without allowing it to start', () => {
+  const onBind = vi.fn(async () => {})
+  render(
+    <StandInStoppedRecovery
+      userId={7}
+      deviceId="remote"
+      originalDeviceName="Original computer"
+      localDeviceId="local"
+      availableDevices={[]}
+      availableDeviceIds={new Set(['local'])}
+      busy={false}
+      onBind={onBind}
+    />
+  )
+
+  fireEvent.click(screen.getByTestId('stand-in-instance-resume'))
+  expect(screen.getByTestId('stand-in-instance-recovery-device')).toHaveTextContent(
+    'Original computer'
+  )
+  expect(screen.getByTestId('stand-in-instance-bind-7-remote')).toBeDisabled()
+  expect(onBind).not.toHaveBeenCalled()
 })
 
 vi.mock('./useStandInModels', () => ({

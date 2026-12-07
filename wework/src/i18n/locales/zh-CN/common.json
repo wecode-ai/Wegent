@@ -7175,6 +7175,7 @@
       "bind_help": "选择要启用或切换到的默认助理执行设备。",
       "resume": "恢复助理",
       "confirm_resume": "确认恢复",
+      "recovery_device_unavailable": "{{name}}（原设备不可用）",
       "resume_device": "恢复此设备上的助理",
       "stop_before_rebind": "请先停止当前设备上的助理，再执行此操作。",
       "owner_unavailable": "当前账号与目标助理的用户 ID 不一致。请登录对应账号后继续使用。"

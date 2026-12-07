@@ -236,10 +236,13 @@ function AccountStandInWorkspace({
         : services,
     [services, readAccount, publishAccount, backendUrl, isKnownAssistantDevice, deviceId]
   )
-  const configuredDeviceOffline = findWorkbenchDevice(devices, deviceId)?.status === 'offline'
+  const executionDevice = useMemo(() => findWorkbenchDevice(devices, deviceId), [devices, deviceId])
+  const configuredDeviceOffline = executionDevice?.status === 'offline'
   const assistantServices = cloudAssistantServices
   const [experienceRevision, setExperienceRevision] = useState(0)
-  const overview = useRef<Pick<StandInSettingsHandle, 'requestLeave'>>(null)
+  const overview = useRef<Pick<StandInSettingsHandle, 'requestLeave'> & { closeSettings(): void }>(
+    null
+  )
   const connected = Boolean(cloud?.isConnected)
   const availableDevices = useMemo(
     () => (connected ? availableStandInDevices(devices) : []),
@@ -260,7 +263,7 @@ function AccountStandInWorkspace({
     instance.stoppedProfile?.lifecycle?.status === 'stopped' &&
     instance.stoppedProfile.userId === ownerId &&
     instance.stoppedProfile.executionDeviceId === deviceId &&
-    !instance.error
+    (!instance.error || instance.errorOperation === 'save_settings_failed')
   const verifyIndependentDevice = useStableEvent(async (roleDeviceId: string, roleId: string) => {
     const cloudApi = services.personalAssistantAccountApi
     const executor = services.standInApi
@@ -634,8 +637,10 @@ function AccountStandInWorkspace({
       key={accountScope}
       userId={userId}
       deviceId={target.deviceId}
+      originalDeviceName={executionDevice?.name ?? target.deviceId}
       localDeviceId={localDeviceId}
       availableDevices={availableDevices}
+      availableDeviceIds={authorizedDeviceIds}
       busy={busy}
       onBind={async device => {
         await bindDevice(device)
@@ -1015,6 +1020,7 @@ function AccountStandInWorkspace({
           const request = confirmStop
           setConfirmStop(null)
           if (!request) return
+          overview.current?.closeSettings()
           void instance.stop(request.target, request.version)
         }}
       />

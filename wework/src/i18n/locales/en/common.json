@@ -7194,6 +7194,7 @@
       "bind_help": "Choose an execution device to resume or switch the default assistant.",
       "resume": "Resume assistant",
       "confirm_resume": "Confirm and resume",
+      "recovery_device_unavailable": "{{name}} (original device unavailable)",
       "resume_device": "Resume assistant on this device",
       "stop_before_rebind": "Stop the stand-in on this device before continuing.",
       "owner_unavailable": "The current account has a different user ID from the requested assistant. Sign in to that account to continue."

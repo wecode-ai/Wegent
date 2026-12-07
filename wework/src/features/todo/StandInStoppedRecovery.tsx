@@ -7,27 +7,32 @@ import { StandInDeviceSelect } from './StandInDeviceSelect'
 export function StandInStoppedRecovery({
   userId,
   deviceId,
+  originalDeviceName = deviceId,
   localDeviceId,
   availableDevices,
+  availableDeviceIds,
   busy,
   onBind,
   children,
 }: {
   userId: number
   deviceId: string
+  originalDeviceName?: string
   localDeviceId: string
   availableDevices: DeviceInfo[]
+  availableDeviceIds: ReadonlySet<string>
   busy: boolean
   onBind(deviceId: string): Promise<void>
   children?: ReactNode
 }) {
   const { t } = useTranslation('common')
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>()
-  const canBind = (id: string) =>
-    Boolean(
-      id && (id === localDeviceId || availableDevices.some(device => device.device_id === id))
-    )
-  const recoveryDeviceId = selectedDeviceId && canBind(selectedDeviceId) ? selectedDeviceId : ''
+  const unavailableDevice = availableDeviceIds.has(deviceId)
+    ? undefined
+    : {
+        id: deviceId,
+        label: t('standIn.instance.recovery_device_unavailable', { name: originalDeviceName }),
+      }
   return (
     <div
       className="shrink-0 border-t border-border px-5 py-3"
@@ -44,7 +49,7 @@ export function StandInStoppedRecovery({
               size="sm"
               className="min-h-11 md:min-h-8"
               data-testid="stand-in-instance-resume"
-              disabled={busy || (!localDeviceId && !availableDevices.length)}
+              disabled={busy || !availableDeviceIds.size}
               onClick={() => setSelectedDeviceId(deviceId)}
             >
               {t('standIn.instance.resume')}
@@ -54,9 +59,10 @@ export function StandInStoppedRecovery({
         {selectedDeviceId !== undefined && (
           <div className="flex flex-wrap items-center gap-2">
             <StandInDeviceSelect
-              value={recoveryDeviceId}
+              value={selectedDeviceId}
               currentDeviceId={localDeviceId}
               devices={availableDevices}
+              unavailableDevice={unavailableDevice}
               disabled={busy}
               onChange={setSelectedDeviceId}
               testId="stand-in-instance-recovery-device"
@@ -76,11 +82,11 @@ export function StandInStoppedRecovery({
               type="button"
               size="sm"
               className="min-h-11 md:min-h-8"
-              data-testid={`stand-in-instance-bind-${userId}-${recoveryDeviceId || 'none'}`}
-              disabled={busy || !recoveryDeviceId}
+              data-testid={`stand-in-instance-bind-${userId}-${selectedDeviceId}`}
+              disabled={busy || !availableDeviceIds.has(selectedDeviceId)}
               onClick={() => {
-                if (!recoveryDeviceId) return
-                void onBind(recoveryDeviceId).then(
+                if (!availableDeviceIds.has(selectedDeviceId)) return
+                void onBind(selectedDeviceId).then(
                   () => setSelectedDeviceId(undefined),
                   () => {}
                 )

@@ -116,7 +116,7 @@ export function StandInOverviewPage({
   settingsRequestKey?: string
   onSettingsRequestOpened?(key: string): void
   active?: boolean
-  ref?: Ref<Pick<StandInSettingsHandle, 'requestLeave'>>
+  ref?: Ref<Pick<StandInSettingsHandle, 'requestLeave'> & { closeSettings(): void }>
   onSelectLocation?(deviceId: string, roleId?: string, openSettings?: boolean): void
   initialSelectedRoleId?: string
   headerActions?: ReactNode
@@ -210,6 +210,7 @@ export function StandInOverviewPage({
   const panelRef = useRef<StandInSettingsHandle>(null)
   useImperativeHandle(ref, () => ({
     requestLeave: action => (panelRef.current ? panelRef.current.requestLeave(action) : action()),
+    closeSettings: () => setProfile(null),
   }))
   const deviceId = state.loadedDeviceId ?? props.initialDeviceId ?? saved?.executionDeviceId
   const api = props.services.standInApi
@@ -418,7 +419,7 @@ export function StandInOverviewPage({
     conversationScope,
     active,
   ])
-  const delegationPanelOpen = delegationPanelScope === detailsScope
+  const delegationPanelOpen = !deviceStopped && delegationPanelScope === detailsScope
   const detailsAnchor = detailsTarget?.scope === detailsScope ? detailsTarget.anchor : null
   const rolesById = new Map(state.draft?.roles.map(role => [role.id, role]))
   if (primaryDeviceId) {
@@ -1295,8 +1296,7 @@ export function StandInOverviewPage({
               <p className="text-sm text-text-secondary">{t('standIn.workspace.status_clear')}</p>
             )}
         </StandInReviewDialog>
-        {!deviceStopped &&
-          profile &&
+        {profile &&
           (profile !== 'primary' || state.draft || cloudProfileOnly) &&
           createPortal(
             <div
