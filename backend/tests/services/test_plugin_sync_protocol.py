@@ -15,6 +15,7 @@ from sqlalchemy.orm import sessionmaker
 from app.models.kind import Kind
 from app.models.plugin_marketplace import PluginDeviceInstallation
 from app.models.user import User
+from app.schemas.device import DeviceType
 from app.services.device import plugin_sync_protocol as protocol
 from app.services.device.capability_sync_service import DeviceCapabilitySyncService
 from app.services.device.plugin_sync_protocol import (
@@ -451,6 +452,7 @@ def _wire_ack(payload):
 def _wire_route(*, versioned):
     return SimpleNamespace(
         runtime_device_id="runtime-device",
+        device_type=DeviceType.LOCAL,
         socket_id="socket-device",
         online_info={
             "runtime_features": (
