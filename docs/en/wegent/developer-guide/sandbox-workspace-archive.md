@@ -31,7 +31,7 @@ Archive flow:
 Restore flow:
 
 1. A later conversation needs a Sandbox, so Executor Manager creates one.
-2. Once the Sandbox is running and its workspace is initialized, Executor Manager calls the Backend internal API `POST /api/internal/workspace-archives/{task_id}/restore-sandbox`. If skill synchronization failed, restore still runs and the create request returns the skill error.
+2. Once the container is running and its workspace is initialized, Executor Manager calls the Backend internal API `POST /api/internal/workspace-archives/{task_id}/restore-sandbox`. Executor Manager still attempts restoration if skill synchronization failed.
 3. Backend checks that `Task.status.archive` exists, has not expired, and the object still exists.
 4. Backend generates a presigned download URL and calls Executor Manager `/executor/restore`.
 5. Executor Manager forwards `runtime_type=sandbox` to the new Sandbox envd `/api/restore`.
@@ -76,9 +76,10 @@ Early executor archives did not use the `home/` and `workspace/` roots: workspac
 Sandbox archive and restore are best effort:
 
 - Archive fails before deletion: log a warning and continue deleting the Sandbox to avoid idle resource buildup.
-- Restore fails after creation: log a warning and keep the new Sandbox available for the conversation.
+- Archive restoration is the only failure: log a warning and keep the new Sandbox available for the conversation.
+- Skill synchronization and archive restoration both fail: the create result is `failed`. A later create attempt retries restoration, and cleanup preserves the prior archive.
 - Sandbox has no `task_id`: skip archive and restore.
-- Archive is expired or missing from storage: Backend reports restore failure, and Executor Manager does not block Sandbox creation.
+- Archive is expired or missing from storage: Backend reports a restoration failure.
 
 ## Admin Cleanup API
 
@@ -108,7 +109,7 @@ If the Sandbox is deleted between validation and execution start, `execute` clea
 
 ## Concurrent Recreation Handling
 
-Executor Manager serializes Sandbox recreation per `task_id`. The first request starts the container and completes archive restore before releasing the lock. Concurrent requests then re-check state inside the lock and reuse the already `running` Sandbox. This prevents two containers from being created for one Task and avoids routing execution to a failed or not-yet-restored instance.
+Executor Manager serializes Sandbox recreation per `task_id`. The first request starts the container, attempts restoration, and records the create result while holding the lock. Concurrent requests recheck state inside the lock and reuse a healthy `running` Sandbox.
 
 ## Local Verification
 
