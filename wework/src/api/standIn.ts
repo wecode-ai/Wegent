@@ -733,6 +733,7 @@ export interface StandInExecutorApi {
       }
       settingsChanged?: boolean
       executionDeviceOnly?: boolean
+      cloudOnly?: boolean
     },
     portableTeam?: PersonalStandInSettings['portableTeam']
   ): Promise<PersonalStandInSettings>

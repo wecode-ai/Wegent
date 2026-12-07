@@ -31,7 +31,21 @@ const WRITER_STAMPED_IDENTITY_FIELDS = new Set<string>([
   'issueTriggerBoundaries',
   'issueCommentBoundaries',
   'participatingIssuesEnabledAfter',
+  'independentIssuesEnabledAfter',
+  'enabledAfter',
+  'projectBoundaries',
 ])
+
+const READ_PROJECTION_PROFILE_FIELDS = [
+  'version',
+  'cloudDefinitionRevision',
+  'selectionErrors',
+  'bindableTeams',
+  'teamCopyVersion',
+  'teamImportVersion',
+  'portableTeam',
+  'autoSelect',
+] as const
 
 const OWNER_SYSTEM_FIELDS = new Set<string>([
   'id',
@@ -130,8 +144,7 @@ export function stripWriterProfile(
   options?: { ignoreTaskPermissions?: boolean }
 ): Record<string, unknown> {
   const next: Record<string, unknown> = { ...(settings as unknown as Record<string, unknown>) }
-  delete next.version
-  delete next.cloudDefinitionRevision
+  for (const key of READ_PROJECTION_PROFILE_FIELDS) delete next[key]
   if (settings.primary !== undefined) {
     next.primary = stripWriterIdentity(settings.primary, options)
   } else {
@@ -286,7 +299,7 @@ export function hasPortableSettingsChange(
   if (!previous || !next) return false
   return (
     previous.enabled !== next.enabled ||
-    previous.preferences !== next.preferences ||
+    (previous.preferences ?? '') !== (next.preferences ?? '') ||
     previous.goalMode !== next.goalMode ||
     !dequal(previous.channelTaskPolicy, next.channelTaskPolicy) ||
     !dequal(previous.collaboration?.policy, next.collaboration?.policy) ||
@@ -369,11 +382,7 @@ export function canResumeStandInProposal(
     ) {
       return true
     }
-    if (
-      inFlight.targetDeviceId === deviceId &&
-      currentVersion >= inFlight.targetVersion &&
-      currentVersion <= inFlight.targetVersion + 2
-    ) {
+    if (inFlight.targetDeviceId === deviceId && currentVersion >= inFlight.targetVersion) {
       return true
     }
   } else if (
@@ -393,4 +402,133 @@ export function connectionsMatchWithoutWriterMetadata(
   b: StandInSourceConnection[] | undefined
 ): boolean {
   return dequal(normalizeComparable('connections', a), normalizeComparable('connections', b))
+}
+
+export function mergeCloudPortableFields<T extends StandInIdentity | StandInRole>(
+  live: T,
+  wanted: T,
+  prev: T | undefined
+): { merged: T; needsSync: boolean; portableChanged: boolean } {
+  const merged = structuredClone(live)
+  let needsSync = false
+  let portableChanged = false
+  const reconcileField = <K extends 'enabled' | 'preferences' | 'goalMode' | 'channelTaskPolicy'>(
+    key: K
+  ) => {
+    const normalize = (value: T[K] | undefined) => (key === 'preferences' ? (value ?? '') : value)
+    const prevVal = normalize(prev?.[key])
+    const wantedVal = normalize(wanted[key])
+    const liveVal = normalize(live[key])
+    if (dequal(wantedVal, prevVal)) return
+    if (dequal(liveVal, wantedVal)) return
+    if (!dequal(liveVal, prevVal)) throw versionConflictError()
+    ;(merged as unknown as Record<string, unknown>)[key] = structuredClone(wanted[key])
+    needsSync = true
+    portableChanged = true
+  }
+  reconcileField('enabled')
+  reconcileField('preferences')
+  reconcileField('goalMode')
+  reconcileField('channelTaskPolicy')
+
+  const prevCollabPolicy = prev?.collaboration?.policy
+  const wantedCollabPolicy = wanted.collaboration?.policy
+  const liveCollabPolicy = live.collaboration?.policy
+  if (!dequal(wantedCollabPolicy, prevCollabPolicy)) {
+    if (!dequal(liveCollabPolicy, wantedCollabPolicy)) {
+      if (!dequal(liveCollabPolicy, prevCollabPolicy)) throw versionConflictError()
+      merged.collaboration = merged.collaboration
+        ? {
+            ...merged.collaboration,
+            policy: structuredClone(wantedCollabPolicy),
+          }
+        : wanted.collaboration
+          ? structuredClone(wanted.collaboration)
+          : undefined
+      needsSync = true
+      portableChanged = true
+    }
+  }
+
+  const prevCalendarPolicy = prev?.calendar?.policy
+  const wantedCalendarPolicy = wanted.calendar?.policy
+  const liveCalendarPolicy = live.calendar?.policy
+  if (!dequal(wantedCalendarPolicy, prevCalendarPolicy)) {
+    if (!dequal(liveCalendarPolicy, wantedCalendarPolicy)) {
+      if (!dequal(liveCalendarPolicy, prevCalendarPolicy)) throw versionConflictError()
+      merged.calendar = wantedCalendarPolicy
+        ? { policy: structuredClone(wantedCalendarPolicy) }
+        : undefined
+      needsSync = true
+      portableChanged = true
+    }
+  }
+
+  return { merged, needsSync, portableChanged }
+}
+
+export function planRoleCloudMerge(
+  liveRole: StandInRole,
+  wantedRole: StandInRole,
+  prevRole: StandInRole,
+  devices?: readonly DeviceInfo[]
+): {
+  merged: StandInRole
+  needsSync: boolean
+  nonDeviceCloudChanged: boolean
+  portableChanged: boolean
+} {
+  const {
+    merged,
+    needsSync: portableNeedsSync,
+    portableChanged,
+  } = mergeCloudPortableFields(liveRole, wantedRole, prevRole)
+  let needsSync = portableNeedsSync
+  let nonDeviceCloudChanged = false
+
+  if (wantedRole.name !== prevRole.name) {
+    if (liveRole.name !== wantedRole.name) {
+      if (liveRole.name !== prevRole.name) throw versionConflictError()
+      merged.name = wantedRole.name
+      needsSync = true
+      nonDeviceCloudChanged = true
+    }
+  }
+  if (wantedRole.prompt !== prevRole.prompt) {
+    if (liveRole.prompt !== wantedRole.prompt) {
+      if (liveRole.prompt !== prevRole.prompt) throw versionConflictError()
+      merged.prompt = wantedRole.prompt
+      needsSync = true
+      nonDeviceCloudChanged = true
+    }
+  }
+  if (!sameDevice(wantedRole.executionDeviceId, prevRole.executionDeviceId, devices)) {
+    if (!sameDevice(liveRole.executionDeviceId, wantedRole.executionDeviceId, devices)) {
+      if (!sameDevice(liveRole.executionDeviceId, prevRole.executionDeviceId, devices)) {
+        throw versionConflictError()
+      }
+      merged.executionDeviceId = wantedRole.executionDeviceId
+      needsSync = true
+    }
+  }
+  return { merged, needsSync, nonDeviceCloudChanged, portableChanged }
+}
+
+export function cloudRoleFieldsMatch(
+  a: StandInRole,
+  b: StandInRole,
+  devices?: readonly DeviceInfo[]
+): boolean {
+  return (
+    a.name === b.name &&
+    a.prompt === b.prompt &&
+    sameDevice(a.executionDeviceId, b.executionDeviceId, devices) &&
+    a.enabled === b.enabled &&
+    (a.preferences ?? '') === (b.preferences ?? '') &&
+    a.goalMode === b.goalMode &&
+    dequal(a.channelTaskPolicy, b.channelTaskPolicy) &&
+    dequal(a.collaboration?.policy, b.collaboration?.policy) &&
+    dequal(a.calendar?.policy, b.calendar?.policy) &&
+    dequal(a.taskPermissions, b.taskPermissions)
+  )
 }

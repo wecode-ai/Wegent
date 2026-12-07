@@ -677,7 +677,18 @@ export function personalAssistantDeviceSettings(
       ) {
         const { cloudDefinitionRevision, ...deviceSettings } = settings
         const account = readAccount()
-        if (!account || (transferRoleId && !definitionChange)) {
+        if (!account) {
+          if (definitionChange?.cloudOnly) return settings
+          return executor.personalSave(
+            userId,
+            deviceSettings,
+            deviceId,
+            transferRoleId,
+            definitionChange,
+            portableTeam
+          )
+        }
+        if (transferRoleId && !definitionChange) {
           return executor.personalSave(
             userId,
             deviceSettings,
@@ -696,6 +707,34 @@ export function personalAssistantDeviceSettings(
             {
               code: 'cloud_definition_version_conflict',
             }
+          )
+        }
+        if (definitionChange?.cloudOnly) {
+          const nextDefinitions = updateDefinitionInputs(account, settings, definitionChange)
+          if (definitionChange.kind === 'create') {
+            if (
+              account.retiredRoleIds.includes(definitionChange.roleId) ||
+              (account.definitions.some(role => role.roleId === definitionChange.roleId) &&
+                !matchesDefinitions(account, nextDefinitions))
+            ) {
+              throw Object.assign(
+                new PersonalAssistantSavePreflightError('Cloud assistant definition changed'),
+                { code: 'version_conflict' }
+              )
+            }
+          }
+          return syncDefinitions(
+            account,
+            deviceSettings,
+            nextDefinitions,
+            definitionChange.kind === 'delete' ? definitionChange.roleId : undefined,
+            !definitionChange.executionDeviceOnly && definitionChange.kind === 'create'
+              ? definitionChange.roleId
+              : undefined,
+            !definitionChange.executionDeviceOnly &&
+              (definitionChange.settingsChanged || definitionChange.kind === 'create')
+              ? definitionChange.roleId
+              : undefined
           )
         }
         let promotedRoleId: string | undefined

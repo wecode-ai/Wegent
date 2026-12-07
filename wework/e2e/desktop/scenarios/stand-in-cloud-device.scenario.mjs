@@ -6,6 +6,7 @@ import { verifyCloudRoleArchive } from '../modules/stand-in-cloud-archive.mjs'
 import { createNativeChatStory } from './stand-in-native-chat.scenario.mjs'
 import { createRecallStory } from './stand-in-context.scenario.mjs'
 import { readProfile, readConversationIssueState } from '../modules/stand-in-cloud-storage.mjs'
+import { verifyProposalDeviceSwitchRecovery } from '../modules/stand-in-proposal-device-recovery.mjs'
 import { verifyCloudTeamConversation } from '../modules/cloud-team-conversation.mjs'
 import { createCloudDingTalkStory } from '../modules/stand-in-cloud-dingtalk-story.mjs'
 import assert from 'node:assert/strict'
@@ -69,6 +70,9 @@ const CHAT_MOVE_NAME = 'Chat device switch assistant'
 const CHAT_MOVE_PROMPT = 'CHAT_MOVE_ROLE_TO_CLOUD_DEVICE'
 const CHAT_MOVE_FOLLOWUP = 'CHAT_MOVE_ROLE_CLOUD_FOLLOWUP'
 const CHAT_MOVE_FOLLOWUP_COMPLETE = 'CHAT_MOVE_ROLE_CLOUD_FOLLOWUP_COMPLETE'
+const CHAT_RECOVER_NAME = 'Chat compensation retry assistant'
+const CHAT_RECOVER_PROMPT = 'CHAT_RECOVER_COMPENSATED_ROLE_TO_CLOUD_DEVICE'
+const CHAT_PARTIAL_DISMISS_PROMPT = 'CHAT_PARTIAL_COMMIT_EXPLICIT_DISMISS'
 const PROMPT = 'CLOUD_STAND_IN_DEVICE_EXECUTION'
 const COMPLETE = 'CLOUD_STAND_IN_DEVICE_EXECUTION_COMPLETE'
 const REOPEN_PROMPT = 'CLOUD_STAND_IN_VERIFY_REOPENED_RELAY'
@@ -110,6 +114,7 @@ export function createDesktopScenario({
   const coldStartModel = createCloudColdStartModelHandler()
   const heldTurns = new Map()
   let chatMoveRoleId = ''
+  let chatRecoverRoleId = ''
   let chatMoveDevices = null
   const peerClient = createStandInCloudPeerClient({
     resultDir,
@@ -497,6 +502,8 @@ export function createDesktopScenario({
       const holdPrompt = HELD_PROMPTS.find(prompt => input.includes(prompt))
       const chatMoveFollowup = input.includes(CHAT_MOVE_FOLLOWUP)
       const chatMove = !chatMoveFollowup && input.includes(CHAT_MOVE_PROMPT)
+      const chatRecover = input.includes(CHAT_RECOVER_PROMPT)
+      const chatPartialDismiss = input.includes(CHAT_PARTIAL_DISMISS_PROMPT)
       if (
         !reopened &&
         !peerFallback &&
@@ -504,6 +511,8 @@ export function createDesktopScenario({
         !offlineSwitch &&
         !chatMove &&
         !chatMoveFollowup &&
+        !chatRecover &&
+        !chatPartialDismiss &&
         !input.includes(PROMPT) &&
         !input.includes(LOCAL_PROMPT) &&
         !holdPrompt
@@ -539,14 +548,16 @@ export function createDesktopScenario({
           const nextSettings = {
             ...profile,
             roles: profile.roles.map(row =>
-              row.id === chatMoveRoleId ? { ...row, executionDeviceId: CLOUD_DEVICE_ID } : row
+              row.id === chatMoveRoleId
+                ? { ...row, enabled: true, executionDeviceId: CLOUD_DEVICE_ID }
+                : row
             ),
           }
           events = mcpToolRequestEvents(body, {
             toolName: 'propose_profile',
             directToolName: 'mcp__wework_stand_in__propose_profile',
             argumentsValue: {
-              summary: '切换助理到云设备',
+              summary: '切换助理到云设备并启用',
               settings: nextSettings,
             },
             searchCallId: 'chat-move-propose-search',
@@ -554,6 +565,75 @@ export function createDesktopScenario({
           }).events
         } else {
           events = [assistantMessage('已提交切换云设备草稿，请确认。')]
+        }
+        res.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
+        return true
+      }
+      if (chatRecover) {
+        const getProfileCallId = 'chat-recover-get-profile'
+        const proposeCallId = 'chat-recover-propose-profile'
+        let events
+        if (!requestContainsToolOutput(body, getProfileCallId)) {
+          events = mcpToolRequestEvents(body, {
+            toolName: 'get_profile',
+            directToolName: 'mcp__wework_stand_in__get_profile',
+            argumentsValue: {},
+            searchCallId: 'chat-recover-get-profile-search',
+            toolCallId: getProfileCallId,
+          }).events
+        } else if (!requestContainsToolOutput(body, proposeCallId)) {
+          const profile = JSON.parse(readMcpToolOutput(body, getProfileCallId))
+          const nextSettings = {
+            ...profile,
+            roles: profile.roles.map(row =>
+              row.id === chatRecoverRoleId
+                ? { ...row, enabled: true, executionDeviceId: CLOUD_DEVICE_ID }
+                : row
+            ),
+          }
+          events = mcpToolRequestEvents(body, {
+            toolName: 'propose_profile',
+            directToolName: 'mcp__wework_stand_in__propose_profile',
+            argumentsValue: {
+              summary: '补偿重试迁移助理到云设备',
+              settings: nextSettings,
+            },
+            searchCallId: 'chat-recover-propose-search',
+            toolCallId: proposeCallId,
+          }).events
+        } else {
+          events = [assistantMessage('已提交补偿重试草稿，请确认。')]
+        }
+        res.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
+        return true
+      }
+      if (chatPartialDismiss) {
+        const getProfileCallId = 'chat-partial-get-profile'
+        const proposeCallId = 'chat-partial-propose-profile'
+        let events
+        if (!requestContainsToolOutput(body, getProfileCallId)) {
+          events = mcpToolRequestEvents(body, {
+            toolName: 'get_profile',
+            directToolName: 'mcp__wework_stand_in__get_profile',
+            argumentsValue: {},
+            searchCallId: 'chat-partial-get-profile-search',
+            toolCallId: getProfileCallId,
+          }).events
+        } else if (!requestContainsToolOutput(body, proposeCallId)) {
+          const profile = JSON.parse(readMcpToolOutput(body, getProfileCallId))
+          events = mcpToolRequestEvents(body, {
+            toolName: 'propose_profile',
+            directToolName: 'mcp__wework_stand_in__propose_profile',
+            argumentsValue: {
+              summary: '切换默认助理到云设备',
+              settings: profile,
+              primaryExecutionDeviceId: CLOUD_DEVICE_ID,
+            },
+            searchCallId: 'chat-partial-propose-search',
+            toolCallId: proposeCallId,
+          }).events
+        } else {
+          events = [assistantMessage('已提交主设备切换草稿，请确认。')]
         }
         res.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
         return true
@@ -700,88 +780,42 @@ export function createDesktopScenario({
         'Execution selection updates the cloud primary device directly without stopping'
       )
 
-      // Conversational execution device switch: list_devices -> propose_profile -> confirm ->
-      // migrate to cloud Executor, sync cloud account definition, update details popover, and
-      // execute the next turn on the cloud Executor.
-      await createRole(control, CHAT_MOVE_NAME, localDevice)
-      const localBeforeChatMove = await rpc(control, 'runtime.stand_in.personal.get', {
+      // Conversational execution device switch with real durable recovery:
+      // 1) Source-commit interrupted + target bumped -> reload -> resume -> cloud follow-up
+      // 2) Real Rust writer compensation (version + role.version bump) -> UI retry succeeds
+      // 3) Partial commit rejects plain dismiss and completes via explicit keep-changes dismiss
+      await verifyProposalDeviceSwitchRecovery({
+        control,
+        rpc,
+        remoteRpc,
+        readCloudAssistant,
+        readPrimaryDevice,
+        createRole,
+        chat,
+        sendChat,
+        captureScreenshot,
+        remoteHome,
         userId: USER,
-      })
-      const chatMoveRole = localBeforeChatMove.roles.find(row => row.name === CHAT_MOVE_NAME)
-      assert.ok(chatMoveRole, 'Role for conversational device switch must exist on local Executor')
-      chatMoveRoleId = chatMoveRole.id
-      const chatMoveConversation = await chat(control, chatMoveRole.id, CHAT_MOVE_PROMPT)
-      await control.command(
-        'waitFor',
-        `${chatMoveConversation} [data-testid="stand-in-proposal"]`,
-        {
-          text: '执行设备：',
-          timeoutMs: modelResponseTimeoutMs,
-        }
-      )
-      const cloudDeviceEntry = chatMoveDevices?.items?.find(
-        item => item.deviceId === CLOUD_DEVICE_ID && item.status === 'online'
-      )
-      assert.ok(cloudDeviceEntry, 'list_devices MCP tool must expose the online cloud Executor')
-      await captureScreenshot(control, 'personal-assistant-chat-device-switch-proposal.png')
-      await control.command(
-        'clickWhenEnabled',
-        `${chatMoveConversation} [data-testid="stand-in-proposal-accept"]`
-      )
-      await until(
-        async () => {
-          const account = (await readCloudAssistant()).assistant
-          return account?.definitions?.find(entry => entry.roleId === chatMoveRole.id)?.bot?.spec
-            ?.execution_policy?.environment_id
+        localDevice,
+        cloudDeviceId: CLOUD_DEVICE_ID,
+        uiTimeoutMs,
+        workbenchReadyTimeoutMs,
+        modelResponseTimeoutMs,
+        chatMoveName: CHAT_MOVE_NAME,
+        chatMovePrompt: CHAT_MOVE_PROMPT,
+        chatMoveFollowup: CHAT_MOVE_FOLLOWUP,
+        chatMoveFollowupComplete: CHAT_MOVE_FOLLOWUP_COMPLETE,
+        chatRecoverName: CHAT_RECOVER_NAME,
+        chatRecoverPrompt: CHAT_RECOVER_PROMPT,
+        chatPartialDismissPrompt: CHAT_PARTIAL_DISMISS_PROMPT,
+        setChatMoveRoleId: id => {
+          chatMoveRoleId = id
         },
-        deviceId => deviceId === CLOUD_DEVICE_ID,
-        'Accepting the conversational device switch must update the cloud assistant definition',
-        uiTimeoutMs
-      )
-      await until(
-        () => readProfile(remoteHome, USER)?.roles?.find(row => row.id === chatMoveRole.id),
-        moved => Boolean(moved && moved.executionDeviceId === CLOUD_DEVICE_ID),
-        'Accepting the conversational device switch must persist the role on the cloud Executor',
-        uiTimeoutMs
-      )
-      const settledProposal = await until(
-        () =>
-          rpc(control, 'runtime.stand_in.proposal.get', {
-            userId: USER,
-            roleId: chatMoveRole.id,
-          }),
-        value => value === null,
-        'The source proposal must be settled after device transfer',
-        uiTimeoutMs
-      )
-      assert.equal(settledProposal, null)
-      await openStandInDetails(control)
-      await control.command('waitFor', testId('stand-in-details-popover'), {
-        text: cloudDeviceEntry.name,
-        timeoutMs: uiTimeoutMs,
+        setChatRecoverRoleId: id => {
+          chatRecoverRoleId = id
+        },
+        getChatMoveDevices: () => chatMoveDevices,
       })
-      await captureScreenshot(control, 'personal-assistant-chat-device-switch-applied.png')
-      await control.command('press', 'body', { key: 'Escape' })
-      await control.command('waitFor', testId('stand-in-details-popover'), {
-        visible: false,
-        timeoutMs: uiTimeoutMs,
-      })
-      await sendChat(control, testId('stand-in-conversation'), CHAT_MOVE_FOLLOWUP)
-      await control.command('waitFor', testId('stand-in-conversation'), {
-        text: CHAT_MOVE_FOLLOWUP_COMPLETE,
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      const movedTaskId = `stand-in-chat-${USER}-role-${chatMoveRole.id}`
-      const movedRemoteTurn = await until(
-        () => remoteRpc('runtime.tasks.get', { taskId: movedTaskId }),
-        result =>
-          result.success === true && result.task?.status === 'done' && result.task.running !== true,
-        'Follow-up conversation after conversational device switch must execute on the cloud Executor',
-        modelResponseTimeoutMs
-      )
-      assert.ok(movedRemoteTurn.task.threadId)
-      await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
-      await control.command('waitFor', testId('stand-in-conversation'))
 
       await openExecutionSettings()
       await control.command('clickWhenEnabled', executionDevice)
