@@ -755,36 +755,142 @@ async fn explicit_unsubscribe_keeps_thread_admission_locked_until_the_native_res
     );
 }
 
-#[test]
-fn terminating_shared_app_servers_releases_every_registered_process() {
-    let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let mut child = spawn_idle_app_server_child();
-            let stdin = child.stdin.take().expect("the child should expose stdin");
-            let state = shared_codex_app_server_state("codex-app-server-termination-test");
-            state.lock().await.process = Some(CodexAppServerProcess {
-                child,
-                stdin: Arc::new(Mutex::new(stdin)),
-                pending: Arc::new(Mutex::new(HashMap::new())),
-                notifications: CodexNotificationHub::new(),
-                reader_task: tokio::spawn(async {}),
-            });
+#[tokio::test]
+async fn terminating_shared_app_servers_releases_every_registered_process() {
+    let _environment = environment::LaunchEnvironment::new();
+    let _activation = crate::services::capability_activation::activate().await;
+    let registry = CodexAppServerStates::default();
+    let root = tempfile::tempdir().unwrap();
+    let node = std::process::Command::new("node")
+        .args(["-p", "process.execPath"])
+        .output()
+        .unwrap();
+    assert!(node.status.success());
+    let binary = String::from_utf8(node.stdout).unwrap().trim().to_owned();
+    let home = root.path().join("existing");
+    let state = registry.state(&binary, Some(home.clone()));
+    let owner = CodexAppServerClient {
+        binary: binary.clone(),
+        home: Some(home.clone()),
+        state: Arc::clone(&state),
+    };
+    let private = {
+        let state = state.lock().await;
+        private_codex_turn_client(
+            &owner,
+            &state,
+            &ExecutionRequest::default(),
+            Default::default(),
+        )
+    };
+    let mut private_child = spawn_idle_app_server_child();
+    let private_stdin = private_child.stdin.take().unwrap();
+    private.state.lock().await.process = Some(CodexAppServerProcess {
+        child: private_child,
+        stdin: Arc::new(Mutex::new(private_stdin)),
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        notifications: CodexNotificationHub::new(),
+        reader_task: tokio::spawn(async {}),
+    });
+    let mut child = spawn_idle_app_server_child();
+    let stdin = child.stdin.take().expect("the child should expose stdin");
+    let mut startup_owner = state.lock().await;
+    startup_owner.process = Some(CodexAppServerProcess {
+        child,
+        stdin: Arc::new(Mutex::new(stdin)),
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        notifications: CodexNotificationHub::new(),
+        reader_task: tokio::spawn(async {}),
+    });
+    let shutdown = registry.terminate(std::time::Instant::now() + Duration::from_secs(5));
+    tokio::pin!(shutdown);
+    assert!(futures_util::poll!(&mut shutdown).is_pending());
+    assert_shutdown_prevents_native_start(
+        &registry,
+        &binary,
+        root.path().join("during-shutdown"),
+        false,
+    )
+    .await;
+    drop(startup_owner);
 
-            let terminated = terminate_shared_codex_app_servers().await.unwrap();
+    let terminated = timeout(Duration::from_secs(2), shutdown)
+        .await
+        .expect("Shutdown must finish after the startup owner releases admission")
+        .unwrap();
 
-            assert!(
-                terminated >= 1,
-                "the registered app-server process was not terminated"
-            );
-            assert!(
-                state.lock().await.process.is_none(),
-                "the terminated app-server process stayed registered"
-            );
-        });
+    assert_eq!(
+        terminated, 2,
+        "both shared and private app-servers must complete native termination"
+    );
+    assert!(state.lock().await.process.is_none());
+    assert!(private.state.lock().await.process.is_none());
+    assert!(registry.terminate(std::time::Instant::now()).await.is_ok());
+    for (home, private) in [
+        (home.clone(), false),
+        (root.path().join("after-shutdown"), false),
+        (home, true),
+    ] {
+        assert_shutdown_prevents_native_start(&registry, &binary, home, private).await;
+    }
+}
+
+async fn assert_shutdown_prevents_native_start(
+    registry: &CodexAppServerStates,
+    binary: &str,
+    home: PathBuf,
+    private: bool,
+) {
+    fs::create_dir_all(&home).unwrap();
+    let marker = home.join("native-started");
+    fs::write(
+        home.join("app-server"),
+        format!(
+            "require('node:fs').writeFileSync({}, 'started')\n",
+            json!(marker)
+        ),
+    )
+    .unwrap();
+    let client = CodexAppServerClient {
+        binary: binary.to_owned(),
+        state: registry.state(binary, Some(home.clone())),
+        home: Some(home),
+    };
+    client.state.lock().await.private_turn = Some(("shutdown".into(), "admission".into()));
+    let client = if private {
+        let state = client.state.lock().await;
+        private_codex_turn_client(
+            &client,
+            &state,
+            &ExecutionRequest::default(),
+            Default::default(),
+        )
+    } else {
+        client
+    };
+    let launch = CodexLaunchConfig::default();
+    let outcomes = timeout(Duration::from_secs(2), async {
+        vec![
+            client.ensure_process_with_startup().await.map(|_| ()),
+            client
+                .ensure_process_for_launch_config(&launch)
+                .await
+                .map(|_| ()),
+            client
+                .prepare_request_with_process(true, Some(&launch), "model/list", &Value::Null)
+                .await
+                .map(|_| ()),
+        ]
+    })
+    .await
+    .expect("All startup entry points must promptly reject executor shutdown");
+    assert_eq!(
+        outcomes,
+        vec![Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.into()); 3],
+        "shutdown admitted a native process: marker={}",
+        marker.exists()
+    );
+    assert!(!marker.exists(), "shutdown started a native process");
 }
 
 #[tokio::test]
@@ -1421,20 +1527,101 @@ fn codex_windows_file_holder() {
 #[tokio::test]
 async fn stopping_codex_releases_file_held_by_mcp_after_app_server_exit() {
     let root = tempfile::tempdir().unwrap();
-    let relays = ["relay-a.exe", "relay-b.exe"].map(|file| root.path().join(file));
+    let (mut child, relays, pids) =
+        windows_file_holding_descendants(root.path(), None, false).await;
+
+    child.kill().await.unwrap();
+    for (relay, pid) in relays.iter().zip(pids) {
+        fs::remove_file(relay).unwrap_or_else(|error| {
+            panic!("stopping Codex should release the file held by tool PID {pid}: {error}");
+        });
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn stopping_a_dropped_codex_retains_auth_until_its_native_descendants_exit() {
+    use fs2::FileExt;
+
+    child::assert_live_child_requires_exit_confirmation().await;
+    let root = tempfile::tempdir().unwrap();
+    let ownership = root.path().join("ownership.lock");
+    let lease = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&ownership)
+        .unwrap();
+    lease.try_lock_exclusive().unwrap();
+    let (mut child, relays, pids) = windows_file_holding_descendants(
+        root.path(),
+        Some(crate::file_lease::FileLease(lease)),
+        false,
+    )
+    .await;
+    let probe = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(ownership)
+        .unwrap();
+    assert!(probe.try_lock_exclusive().is_err());
+    let pending = Arc::new(exit_confirmation::PendingProcessExits::default());
+    child.track_exit(&pending);
+    let initial_failure = pending.error("initial native exit is not confirmed");
+    let (before_confirmation, release_reaper) = child.pause_reaper_before_confirmation();
+
+    drop(child);
+
+    before_confirmation
+        .recv_timeout(Duration::from_secs(2))
+        .expect("The dropped Windows child must reach its native-exit confirmation gate");
+    assert!(
+        probe.try_lock_exclusive().is_err(),
+        "Home ownership was released before the Windows reaper confirmed native exit"
+    );
+    assert!(!initial_failure.is_confirmed());
+    release_reaper.send(()).unwrap();
+
+    timeout(Duration::from_secs(5), async {
+        while !initial_failure.is_confirmed() || probe.try_lock_exclusive().is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Home ownership must become available after the complete Windows Job exits");
+    assert!(initial_failure.is_confirmed());
+    for (relay, pid) in relays.iter().zip(pids) {
+        fs::remove_file(relay).unwrap_or_else(|error| {
+            panic!("Home ownership was released while tool PID {pid} still held its file: {error}");
+        });
+    }
+    assert_failed_reap_releases_job_but_quarantines_resources().await;
+}
+
+#[cfg(windows)]
+async fn windows_file_holding_descendants(
+    root: &Path,
+    lease: Option<crate::file_lease::FileLease>,
+    failed_reap: bool,
+) -> (CodexAppServerChild, [PathBuf; 2], [u32; 2]) {
+    let relays = ["relay-a.exe", "relay-b.exe"].map(|file| root.join(file));
     for relay in &relays {
         fs::write(relay, []).unwrap();
     }
     let mut command = Command::new(env::current_exe().unwrap());
     command
         .args(["--exact", "agents::codex::tests::codex_windows_file_holder"])
-        .env("WEWORK_TEST_CODEX_FILE_HOLDER", root.path())
+        .env("WEWORK_TEST_CODEX_FILE_HOLDER", root)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut child = CodexAppServerChild::spawn(&mut command, None)
-        .await
-        .unwrap();
+    let mut child = if failed_reap {
+        CodexAppServerChild::spawn_for_failed_reap_test(&mut command, lease).await
+    } else {
+        CodexAppServerChild::spawn(&mut command, lease).await
+    }
+    .unwrap();
     let status = timeout(Duration::from_secs(5), child.wait())
         .await
         .unwrap()
@@ -1465,12 +1652,82 @@ async fn stopping_codex_releases_file_held_by_mcp_after_app_server_exit() {
         );
     }
 
-    child.kill().await.unwrap();
+    (child, relays, pids)
+}
+
+#[cfg(windows)]
+async fn assert_failed_reap_releases_job_but_quarantines_resources() {
+    use fs2::FileExt;
+
+    let _environment = environment::LaunchEnvironment::new();
+    let root = tempfile::tempdir().unwrap();
+    let ownership = root.path().join("ownership.lock");
+    let lease = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&ownership)
+        .unwrap();
+    lease.try_lock_exclusive().unwrap();
+    let probe = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&ownership)
+        .unwrap();
+    let (mut child, relays, pids) = windows_file_holding_descendants(
+        root.path(),
+        Some(crate::file_lease::FileLease(lease)),
+        true,
+    )
+    .await;
+    let exporter = root.path().join("catalog.cmd");
+    fs::write(
+        &exporter,
+        format!(
+            "@echo off\r\necho {}\r\n",
+            crate::test_env::CODEX_BUNDLED_CATALOG
+        ),
+    )
+    .unwrap();
+    let catalog = timeout(
+        Duration::from_secs(2),
+        codex_model_catalog::prepare_process_catalog(exporter.to_str().unwrap(), root.path()),
+    )
+    .await
+    .expect("The failure fixture must prepare its real process catalog")
+    .unwrap()
+    .unwrap();
+    let catalog_path = catalog.path().to_owned();
+    child.hold_catalog(Some(catalog));
+
+    child.retain_failed_reap_for_test();
+
+    assert!(
+        probe.try_lock_exclusive().is_err(),
+        "Failed cleanup released Home ownership"
+    );
+    assert!(
+        catalog_path.exists(),
+        "Failed cleanup deleted the native process catalog"
+    );
     for (relay, pid) in relays.iter().zip(pids) {
-        fs::remove_file(relay).unwrap_or_else(|error| {
-            panic!("stopping Codex should release the file held by tool PID {pid}: {error}");
-        });
+        timeout(Duration::from_secs(5), async {
+            while fs::remove_file(relay).is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("Closing the failed Job did not release tool PID {pid}"));
     }
+    assert!(
+        probe.try_lock_exclusive().is_err(),
+        "A missing exit proof must keep Home ownership quarantined"
+    );
+    assert!(
+        catalog_path.exists(),
+        "A missing exit proof must keep the catalog quarantined"
+    );
 }
 
 #[cfg(windows)]
