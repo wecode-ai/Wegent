@@ -228,11 +228,9 @@ export function createDesktopScenario({
   return {
     async prepareApp({ appEnvironment, control }) {
       assert.ok(appEnvironment.HOME, 'The desktop runner must provide an isolated HOME')
-      // Node uses USERPROFILE for homedir on Windows; keep both paths inside the runner's home.
-      appEnvironment.USERPROFILE = appEnvironment.HOME
-      delete appEnvironment.WEWORK_SEARCH_CONFIG
       searchApi = createSearchApiFixture(control.url)
       configFile = join(appEnvironment.HOME, '.config', 'wework-web-search', 'config.json')
+      appEnvironment.WEWORK_SEARCH_CONFIG = configFile
       missingCredential = join(dirname(configFile), 'missing-credential')
       await mkdir(dirname(dirname(configFile)), { recursive: true, mode: 0o700 })
       await mkdir(dirname(configFile), { mode: 0o700 })

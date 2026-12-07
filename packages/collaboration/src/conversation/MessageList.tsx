@@ -467,7 +467,8 @@ export const MessageList = memo(function MessageList({
       scrollElementRef,
       (element, materialized) => viewportPort.chunkLayout(scope, element, materialized),
       layout.typography.rootFontSize,
-      onNativeScrollRange
+      onNativeScrollRange,
+      viewportPort.canReadViewport
     )
     return { conversationKey, scope }
   }, [
