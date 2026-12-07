@@ -129,6 +129,7 @@ function applyPortableSettings<T extends StandInIdentity | StandInRole>(
     preferences: settings.preferences ?? (primary ? '' : undefined),
     goalMode: settings.goalMode,
     selfLearningEnabled: settings.selfLearningEnabled,
+    channelTaskPolicy: settings.channelTaskPolicy,
     model: settings.model,
     modelOptions: settings.modelOptions,
     reviewModel: settings.reviewModel,

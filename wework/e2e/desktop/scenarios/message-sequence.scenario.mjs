@@ -295,6 +295,7 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
     assert.equal(complete.stopReason, null)
     assert.deepEqual(complete.steps, [])
     assert.equal(lastSentBeforeGoal, false)
+    await verifyListPrefillsSequence(control)
     const newTaskId = await verifyNewConversationWithQuickPhrase({
       control,
       openConversation,
@@ -322,6 +323,36 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
       )
     )
   }
+}
+
+async function verifyListPrefillsSequence(control) {
+  const listTag = CLOUD_ONLY ? 'ul' : 'ol'
+  const draft = CLOUD_ONLY
+    ? '- **Review** the input\n  - Record the result\n- Summarize the findings'
+    : '3. **Review** the input\n   - Record the result\n4. Summarize the findings'
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '' })
+  await control.command('pasteText', ACTIVE_COMPOSER_SELECTOR, { value: draft })
+  await control.command('waitFor', `${ACTIVE_COMPOSER_SELECTOR} > ${listTag} > li:nth-child(2)`, {
+    text: 'Summarize the findings',
+  })
+  await control.command(
+    'clickWhenEnabled',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="composer-message-sequence"]`
+  )
+  assert.equal(
+    await control.command('getValueWhenReady', '[data-testid="sequence-content-1"]'),
+    '**Review** the input\n\n- Record the result'
+  )
+  assert.equal(
+    await control.command('getValueWhenReady', '[data-testid="sequence-content-2"]'),
+    'Summarize the findings'
+  )
+  assert.equal(await control.command('getElementCount', '[data-testid^="sequence-content-"]'), '2')
+  await control.command('clickWhenEnabled', '[data-testid="sequence-return"]')
+  await control.command('waitFor', `${ACTIVE_COMPOSER_SELECTOR} > ${listTag} > li:nth-child(2)`, {
+    text: 'Summarize the findings',
+  })
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: UNSENT_DRAFT })
 }
 
 async function verifyNewConversationWithQuickPhrase({

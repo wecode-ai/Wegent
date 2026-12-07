@@ -1,3 +1,4 @@
+import zhCommon from '@/i18n/locales/zh-CN/common.json'
 import {
   applyRuntimeConversationAction,
   cacheRuntimeConversationQueuedMessages,
@@ -1639,7 +1640,10 @@ describe('blank pane scope isolation', () => {
     expect(pane.result.current.messages).toEqual([])
     expect(mocks.setError).toHaveBeenCalledWith(
       getRuntimeTaskChatScopeKey(launched),
-      expect.stringContaining('Primary model preparation failed')
+      [
+        zhCommon.workbench.parallel_primary_failed,
+        zhCommon.workbench.project_chat_send_failed,
+      ].join('\n')
     )
   })
 })

@@ -2,7 +2,7 @@
 use super::*;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use wegent_protocol::StandInTaskPermissions;
+use wegent_protocol::{StandInChannelTaskPolicy, StandInTaskPermissions};
 
 #[path = "personal_stand_in_connections.rs"]
 mod connections;
@@ -25,8 +25,8 @@ pub use connections::{
     training_memory_scope, training_source_granted,
 };
 pub use teams::{
-    stand_in_team, supports_issue_role_delegation, supports_role_delegation, team_scope_id,
-    StandInTeam,
+    stand_in_team, supports_issue_role_delegation, supports_role_delegation,
+    supports_task_derivation, team_scope_id, StandInTeam,
 };
 
 pub const DINGTALK_PROVIDER: &str = "@wegent/dsh-connection-dingtalk/dingtalk";
@@ -521,6 +521,11 @@ fn validate_task_permissions(identity: &Value) -> Result<(), TaskRuntimeError> {
     if let Some(permissions) = identity.get("taskPermissions") {
         StandInTaskPermissions::deserialize(permissions)
             .map_err(|_| TaskRuntimeError::Invalid("invalid Stand-in task permissions".into()))?;
+    }
+    if let Some(policy) = identity.get("channelTaskPolicy") {
+        StandInChannelTaskPolicy::deserialize(policy).map_err(|_| {
+            TaskRuntimeError::Invalid("invalid Stand-in channel task policy".into())
+        })?;
     }
     Ok(())
 }

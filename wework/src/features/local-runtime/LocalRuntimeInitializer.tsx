@@ -1,3 +1,5 @@
+import { formatOperationError } from '@/lib/operation-error'
+import { getErrorMessage } from '@/lib/error-message'
 import type { LocalExecutorCloudInput } from '@/features/cloud-connection/localExecutorCloudService'
 import {
   createLocalRuntimeStartupSource,
@@ -39,6 +41,7 @@ interface LocalRuntimeInitializerProps {
 }
 
 interface LocalRuntimeErrorText {
+  unavailable: string
   notRunning: string
   notReady: string
 }
@@ -62,14 +65,10 @@ function localRuntimeError(
   status: LocalExecutorStatus,
   errorText: LocalRuntimeErrorText
 ): string | null {
-  if (status.error) return status.error
+  if (status.error) return errorText.unavailable
   if (!status.running) return errorText.notRunning
   if (status.ready === false) return errorText.notReady
   return null
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error ? error.message : String(error || fallback)
 }
 
 function sanitizeLocalRuntimeDebugText(text: string): string {
@@ -81,6 +80,7 @@ async function resolveLocalRuntimeState(
   errorText: LocalRuntimeErrorText
 ): Promise<LocalRuntimeState> {
   const startedAt = performance.now()
+  let summary = fallbackError
   console.info('[startup][renderer]', {
     step: 'local-executor-initialize',
     status: 'started',
@@ -89,7 +89,8 @@ async function resolveLocalRuntimeState(
     const status = await ensureLocalExecutorAvailable()
     const statusError = localRuntimeError(status, errorText)
     if (statusError) {
-      throw new Error(statusError)
+      summary = statusError
+      throw new Error(status.error || statusError)
     }
     console.info('[startup][renderer]', {
       step: 'local-executor-initialize',
@@ -106,7 +107,7 @@ async function resolveLocalRuntimeState(
     })
     return {
       phase: 'failed',
-      error: errorMessage(error, fallbackError),
+      error: formatOperationError(error, summary),
       cause: error,
     }
   }
@@ -226,10 +227,11 @@ export function LocalRuntimeInitializer({
   const [copyDebugState, setCopyDebugState] = useState<CopyDebugState>('idle')
   const runtimeErrorText = useMemo(
     () => ({
+      unavailable: fallbackError,
       notRunning: t('error_not_running'),
       notReady: t('error_not_ready'),
     }),
-    [t]
+    [fallbackError, t]
   )
   const [startup] = useState(() =>
     createLocalRuntimeStartupSource(enabled, LOCAL_RUNTIME_SLOW_STARTUP_MS)
@@ -243,7 +245,7 @@ export function LocalRuntimeInitializer({
       await ensureLocalExecutorStarted()
       return null
     } catch (cause) {
-      return { phase: 'failed', error: errorMessage(cause, fallbackError), cause }
+      return { phase: 'failed', error: formatOperationError(cause, fallbackError), cause }
     }
   }, [fallbackError])
   const subscribeStartup = useCallback(
@@ -268,7 +270,7 @@ export function LocalRuntimeInitializer({
     try {
       log = await readLocalExecutorLog()
     } catch (error) {
-      logError = errorMessage(error, t('debug_log_read_failed'))
+      logError = getErrorMessage(error, t('debug_log_read_failed'))
     }
 
     const debugInfo = formatLocalRuntimeDebugInfo({
@@ -278,7 +280,7 @@ export function LocalRuntimeInitializer({
       startupReady,
       ensureCallState:
         state.phase === 'starting' ? 'pending' : state.phase === 'failed' ? 'failed' : 'resolved',
-      error: state.error,
+      error: state.phase === 'failed' ? getErrorMessage(state.cause, state.error) : state.error,
       log,
       logError,
     })
@@ -289,7 +291,7 @@ export function LocalRuntimeInitializer({
     } catch {
       setCopyDebugState('failed')
     }
-  }, [startupReady, state.error, state.phase, t])
+  }, [startupReady, state, t])
 
   const canMountChildren = state.phase !== 'starting' || startupAttempt > 0
 

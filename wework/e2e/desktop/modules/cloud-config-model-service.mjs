@@ -220,7 +220,8 @@ export function createCloudConfigModelService({ readUsage } = {}) {
             serialized.includes(value.marker)
         )
       assert.ok(plan, 'A foreground model request did not belong to the recovery fixture')
-      const round = plan.respond ? { events: plan.respond(body) } : plan.rounds[plan.count]
+      const planned = plan.respond ? plan.respond(body) : plan.rounds[plan.count]
+      const round = Array.isArray(planned) ? { events: planned } : planned
       plan.count += 1
       assert.ok(round, `Unexpected model continuation for ${plan.marker}: ${plan.count}`)
       plan.calls.push({ body, at: Date.now() })

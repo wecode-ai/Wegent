@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { reduceWorkbenchMessages } from '@wegent/chat-core'
 import { syncRuntimeGoal } from '@/features/workbench/runtimeTaskLifecycle/goalSynchronization'
 import { includeDraftAttachmentGroup } from '@wegent/collaboration/composer'
@@ -336,7 +337,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
             currentAttachments.forEach(attachment =>
               addExistingAttachmentForScope(inputScopeKey, attachment)
             )
-            setError(response.error || i18n.t('workbench.goal_set_failed'))
+            setError(formatOperationError(response, i18n.t('workbench.goal_set_failed')))
             return false
           }
           syncRuntimeGoal(lifecycleStore, currentRuntimeTask, response.goal)
@@ -746,8 +747,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
           if (!reportedError) reportScopeError(errorScopeKey, error)
           throw error
         }
-        primaryError =
-          error instanceof Error ? error.message : i18n.t('workbench.project_chat_send_failed')
+        primaryError = formatOperationError(error, i18n.t('workbench.project_chat_send_failed'))
       } finally {
         // Rejected launches can leave a failed optimistic row without creating an executor task.
         if (!sent && primaryAddress) options.onRuntimeTaskCreationAbandoned?.(primaryAddress)

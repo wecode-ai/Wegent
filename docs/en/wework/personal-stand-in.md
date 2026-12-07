@@ -265,11 +265,19 @@ If the current model is unavailable, select **Reload models** in the chat. When 
 
 ## Assistant task permissions
 
-Open **My assistants → select an assistant → Assistant details → Manage assistant → Execution environment**. Under **Default task permissions**, choose **Read-only**, **Workspace**, or **Full access**, then save. Assistants created through **Add assistant** default to Full access with manual confirmation for risky commands. The Full access confirmation preselects **Run risky commands automatically**. You can choose manual confirmation or AI review before saving.
+Open **My assistants → select an assistant → Assistant details → Manage assistant → Execution environment**. Under **Default task permissions**, choose **Read-only**, **Workspace**, or **Full access**, then save. Turn on **Review tool calls manually** on the same page to review Shell commands and MCP calls that need approval yourself. AI reviews them by default, and routine built-in tools run directly within their grants. Issue, connector, and device access remain scoped to their existing grants.
+
+When an email or DingTalk connection requires confirmation before sending, the conversation for that source still asks you to confirm the send. Ordinary assistant conversations use the reviewer selected in the assistant settings.
 
 When an assistant creates a Codex task for work you initiate, the task starts with the assigned assistant’s saved mode. Open the full task conversation to change its mode in the composer. The change takes effect starting with the next turn you submit. Resolve approvals for the current turn in their original cards. Existing delegations without a selection default to read-only. In an assistant’s Issue conversation, new turns you send use its configured default task permissions unless you set permissions for that conversation. Project assignments, automatic mentions, background follow-ups, and work triggered by connections or calendars use their own execution policies.
 
 Assistant definitions for signed-in accounts are saved in the cloud. Switching execution devices keeps the assistant definition, default task permissions, and command review settings. Conversation history stays on the original device, so you may be unable to resume an old conversation on the new device.
+
+<a id="stand-in-issue-cross-device"></a>
+
+### Restrict cross-device execution from Issues
+
+Open **My assistants → select an assistant → Assistant details → Manage assistant → Execution environment**. **Allow cross-device execution from Issues** is on by default. It lets the assistant run tasks from an Issue conversation on other devices the account can use. To keep the assistant's Issue tasks on its current execution device, turn off the switch and save. With the switch off, Issue conversations cannot start or continue tasks on another device. Device authorization and native approvals still apply.
 
 <a id="stand-in-source-session-policy"></a>
 

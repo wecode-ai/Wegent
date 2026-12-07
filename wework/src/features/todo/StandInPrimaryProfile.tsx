@@ -605,7 +605,12 @@ function StandInPrimaryProfileEditor({
           />
           <StandInTaskPermissionSettings
             value={draft.taskPermissions}
-            disabled={blocked}
+            channelPolicy={draft.channelTaskPolicy}
+            permissionsDisabled={blocked}
+            channelPolicyDisabled={blocked}
+            onChannelPolicyChange={channelTaskPolicy =>
+              setDraft(current => ({ ...current, channelTaskPolicy }))
+            }
             onChange={taskPermissions => {
               setPermissionEdit(
                 current =>

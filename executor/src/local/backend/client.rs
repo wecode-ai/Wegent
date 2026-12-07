@@ -140,17 +140,14 @@ where
     }
 
     pub async fn send_heartbeat(&self, timeout: Duration) -> Result<bool, String> {
-        let response = self
-            .transport
-            .call(HEARTBEAT_EVENT, self.heartbeat_payload(), timeout)
-            .await?;
+        let response = tokio::time::timeout(
+            timeout,
+            self.transport
+                .call(HEARTBEAT_EVENT, self.heartbeat_payload(), timeout),
+        )
+        .await
+        .map_err(|_| "device:heartbeat timed out".to_owned())??;
         Ok(ack_success(&response))
-    }
-
-    pub async fn emit_liveness_heartbeat(&self) -> Result<(), String> {
-        self.transport
-            .emit(HEARTBEAT_EVENT, self.heartbeat_payload())
-            .await
     }
 
     pub async fn pull_runtime_work(

@@ -34,20 +34,17 @@ export async function apply(ctx) {
   const client = ExecutorRuntimeClient.fromEnvironment()
   await client.start()
   const token = randomBytes(32).toString('hex')
-  const dependencies = new ConnectionDependencies(
-    async (method, params) => {
-      if (method !== 'plugin/installed')
-        return client.request('runtime.codex.app_server.request', { method, params })
-      // Executor filters these sources against the last host registration.
-      const pendingPublication = params.localOnly && publication.ensureCurrent()
-      if (pendingPublication) await pendingPublication
-      return client.request('runtime.connections.dependencies.inventory', {
-        localOnly: params.localOnly,
-        sources: params.sources,
-      })
-    },
-    satisfies
-  )
+  const dependencies = new ConnectionDependencies(async (method, params) => {
+    if (method !== 'plugin/installed')
+      return client.request('runtime.codex.app_server.request', { method, params })
+    // Executor filters these sources against the last host registration.
+    const pendingPublication = params.localOnly && publication.ensureCurrent()
+    if (pendingPublication) await pendingPublication
+    return client.request('runtime.connections.dependencies.inventory', {
+      localOnly: params.localOnly,
+      sources: params.sources,
+    })
+  }, satisfies)
   const runtime = createConnectionRuntime({
     dependencies,
     request: (method, params, options) =>
@@ -445,8 +442,12 @@ export async function apply(ctx) {
                   body.input.catalog
                 )
           }
-          if (body.method === 'initializeObservation')
-            return initializeObservation(registry, body.providerId, body.input)
+          if (body.method === 'initializeObservation') {
+            // Dependency inventory uses the last registration received by the Executor.
+            if (registry.entries.get(body.providerId)?.provider.uses.length)
+              await publishHost(false, signal)
+            return initializeObservation(registry, body.providerId, body.input, { signal })
+          }
           if (body.method === 'collectCloudObservation') {
             if (
               !Number.isSafeInteger(body.input?.expectedOwnerId) ||

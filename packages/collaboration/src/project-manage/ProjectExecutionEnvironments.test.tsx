@@ -588,10 +588,7 @@ describe('ProjectExecutionEnvironments', () => {
     const shown = container?.querySelector(`[data-testid="${prefix}-environment-error"]`)
     expect(api.projects.initializeExecutionEnvironment).toHaveBeenCalledOnce()
     expect(element('-21').textContent).toContain('项目准备失败')
-    expect(shown?.textContent).toBe(
-      'Failed to prepare execution repositories: fatal: could not read ' +
-        "Username for 'https://git.example.com': terminal prompts disabled"
-    )
+    expect(shown?.textContent).toBe('无法准备执行环境，请检查设备连接、仓库访问权限和初始化配置后重试。')
     expect(shown?.getAttribute('title')).toBe(rawError)
     expect(container?.querySelector(`[data-testid="${prefix}s-error"]`)).toBeNull()
   })

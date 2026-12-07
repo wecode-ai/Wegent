@@ -19,6 +19,7 @@ pub(crate) async fn verify_concurrent_initialization(
         "selfLearningEnabled": true,
         "collaborationPolicy": {"automatic":true,"askBeforeAct":true,"sessionStrategy":"reuse"},
         "calendarPolicy": {"automatic":true,"askBeforeAct":false},
+        "channelTaskPolicy": {"issue":{"crossDevice":false}},
         "model": {
             "runtime":"claude_code","provider":"cloud","model_id":"sonnet","source":"cloud",
             "cloud_model":{"name":"sonnet","type":"user","namespace":"default","resource_user_id":user}
@@ -545,6 +546,9 @@ fn portable_settings_reject_device_state_and_provider_credentials() {
         json!({"connections":[{"profile":"local"}]}),
         json!({"model":{"runtime":"codex","provider":"custom","model_id":"test","apiKey":"invalid"}}),
         json!({"calendarPolicy":{"automatic":true,"askBeforeAct":true,"boundary":"cursor"}}),
+        json!({"channelTaskPolicy":{"issue":{"crossDevice":"false"}}}),
+        json!({"channelTaskPolicy":{"issue":{"deviceId":"another-device"}}}),
+        json!({"channelTaskPolicy":{"direct":{"crossDevice":false}}}),
     ] {
         assert!(serde_json::from_value::<DefinitionSettings>(value).is_err());
     }
