@@ -72,16 +72,23 @@ def test_deletion_scope_paginates_a_single_confirmation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     cache = {}
+    write_sizes = []
     monkeypatch.setattr(project_deletion_snapshot, "PAGE_SIZE", 2)
+    monkeypatch.setattr(project_deletion_snapshot, "PAGES_PER_WRITE", 2)
+
+    def store_pages(pages: dict, *, expire: int) -> bool:
+        assert expire > 0
+        write_sizes.append(len(pages))
+        cache.update(pages)
+        return True
+
     monkeypatch.setattr(
-        project_deletion_snapshot.cache_manager,
-        "set_from_sync",
-        lambda key, value, *, expire: cache.setdefault(key, value),
+        project_deletion_snapshot.cache_manager, "set_many_sync", store_pages
     )
     monkeypatch.setattr(
         project_deletion_snapshot.cache_manager, "get_sync_or_raise", cache.get
     )
-    existing = {_task(test_db, project).id for _ in range(5)}
+    existing = {_task(test_db, project).id for _ in range(7)}
     unassigned = _task(test_db, project, project_id=None)
     url = f"/api/projects/{project.id}/tasks"
 
@@ -89,6 +96,7 @@ def test_deletion_scope_paginates_a_single_confirmation(
         first = client.get(url, params={"deletion_scope": "ids"}).json()
     assert first["count"] == len(existing)
     assert len(first["task_ids"]) == 2
+    assert write_sizes == [2, 1]
     assert sum("FROM tasks" in sql for sql in statements) == 1
 
     unassigned.project_id = project.id

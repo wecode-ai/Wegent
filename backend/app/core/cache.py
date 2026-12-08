@@ -264,6 +264,15 @@ class RedisCache:
             logger.error("Error setting cache key %s (sync): %s", key, e)
             return False
 
+    def set_many_sync(self, values: dict[str, Any], *, expire: int) -> bool:
+        """Write an expiring batch in one network round trip."""
+        if not values:
+            return True
+        with self._get_sync_client().pipeline(transaction=False) as pipeline:
+            for key, value in values.items():
+                pipeline.set(key, orjson.dumps(value), ex=expire)
+            return all(pipeline.execute())
+
     def get_user_repositories_sync(
         self, user_id: int, git_domain: str
     ) -> Optional[list]:

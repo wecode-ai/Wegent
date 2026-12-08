@@ -267,9 +267,15 @@ test.describe('Task member access through Rust routes', () => {
       const moved = await createTaskInProject('Task moved out of project')
       expect((await ownerApi.post(`/api/tasks/${archived}/archive`)).status).toBe(200)
       expect((await memberApi.get(scopePath)).status).toBe(404)
-      const scope = await ownerApi.get<{ task_ids: string[] }>(scopePath)
+      const scope = await ownerApi.get<{
+        task_ids: string[]
+        count: number
+        next_cursor: string | null
+      }>(scopePath)
       expect(scope.status).toBe(200)
       expect(scope.data?.task_ids.slice().sort()).toEqual([archived, moved].sort())
+      expect(scope.data?.count).toBe(2)
+      expect(scope.data?.next_cursor).toBeNull()
 
       expect((await ownerApi.delete(`${projectPath}/tasks/${moved}`)).status).toBe(200)
       const added = await createTaskInProject('Task added after confirmation')
@@ -282,7 +288,11 @@ test.describe('Task member access through Rust routes', () => {
       })
       expect((await ownerApi.get(`/api/tasks/${moved}`)).status).toBe(200)
       expect((await ownerApi.delete(`${projectPath}?require_empty=true`)).status).toBe(409)
-      expect((await ownerApi.get(scopePath)).data).toEqual({ task_ids: [added] })
+      expect((await ownerApi.get(scopePath)).data).toEqual({
+        task_ids: [added],
+        count: 1,
+        next_cursor: null,
+      })
 
       expect((await deleteBatch([added])).status).toBe(200)
       expect((await ownerApi.delete(`${projectPath}?require_empty=true`)).status).toBe(204)

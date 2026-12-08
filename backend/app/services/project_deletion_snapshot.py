@@ -18,6 +18,7 @@ from app.schemas.project import ProjectTaskDeletionScope
 from app.stores.tasks import task_store
 
 PAGE_SIZE = 50
+PAGES_PER_WRITE = 16
 SNAPSHOT_TTL = 3600
 
 
@@ -57,20 +58,32 @@ def _capture_snapshot(prefix: str, ids: Iterator[int]) -> ProjectTaskDeletionSco
     page = first
     cursor = None
     page_index = 1
+    pending: dict[str, dict] = {}
     while following_ids := [str(task_id) for task_id in islice(ids, PAGE_SIZE)]:
         page.next_cursor = f"{snapshot}:{page_index}"
         if cursor is not None:
-            _store_page(prefix + cursor, page)
+            pending[prefix + cursor] = page.model_dump()
+            if len(pending) == PAGES_PER_WRITE:
+                _store_pages(pending)
+                pending.clear()
         cursor = page.next_cursor
         page = ProjectTaskDeletionScope(task_ids=following_ids)
         count += len(following_ids)
         page_index += 1
     if cursor is not None:
-        _store_page(prefix + cursor, page)
+        pending[prefix + cursor] = page.model_dump()
+    if pending:
+        _store_pages(pending)
     first.count = count
     return first
 
 
-def _store_page(key: str, page: ProjectTaskDeletionScope) -> None:
-    if not cache_manager.set_from_sync(key, page.model_dump(), expire=SNAPSHOT_TTL):
+def _store_pages(pages: dict[str, dict]) -> None:
+    try:
+        stored = cache_manager.set_many_sync(pages, expire=SNAPSHOT_TTL)
+    except RedisError as error:
+        raise HTTPException(
+            503, "Task deletion scope temporarily unavailable"
+        ) from error
+    if not stored:
         raise HTTPException(503, "Task deletion scope temporarily unavailable")
