@@ -15,10 +15,15 @@ impl CodexAppServerClient {
         Box::pin(async move {
             let timeout_seconds = codex_rpc_timeout_seconds();
             with_thread_resume_barrier(method, &params, timeout_seconds, || async {
+                let preparing = (cfg!(windows) && method == "turn/start").then(Instant::now);
                 let (request_id, handle, response_rx) = self
                     .prepare_request_with_process(true, launch_config, method, &params)
                     .await?;
-                Self::send_request_and_wait(
+                let slow_preparation = preparing
+                    .map(|started| started.elapsed())
+                    .filter(|elapsed| *elapsed >= Duration::from_secs(1))
+                    .map(|elapsed| (elapsed, handle.notifications.process_generation));
+                let result = Self::send_request_and_wait(
                     method,
                     params.clone(),
                     timeout_seconds,
@@ -27,7 +32,18 @@ impl CodexAppServerClient {
                     response_rx,
                     admission,
                 )
-                .await
+                .await;
+                if let Some((elapsed, generation)) = slow_preparation {
+                    log_executor_event(
+                        "codex slow turn start process preparation",
+                        &[
+                            ("rpc_request_id", request_id.to_string()),
+                            ("process_generation", generation.to_string()),
+                            ("elapsed_ms", elapsed.as_millis().to_string()),
+                        ],
+                    );
+                }
+                result
             })
             .await
         })

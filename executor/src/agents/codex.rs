@@ -739,17 +739,38 @@ impl CodexAppServerClient {
             "id": request_id,
             "params": params,
         });
+        let writing = (cfg!(windows) && method == "turn/start").then(Instant::now);
         if let Err(error) = handle.write_admitted_message(message, admission).await {
             handle.remove_pending(request_id).await;
             return Err(error);
         }
 
-        with_rpc_timeout(method, timeout_seconds, async {
+        let waiting = writing.map(|started| (started.elapsed(), Instant::now()));
+        let result = with_rpc_timeout(method, timeout_seconds, async {
             response_rx
                 .await
                 .map_err(|_| "codex app-server response channel closed".to_owned())?
         })
-        .await
+        .await;
+        if let Some((write_elapsed, reply_started)) = waiting {
+            let reply_elapsed = reply_started.elapsed();
+            if write_elapsed + reply_elapsed >= Duration::from_secs(1) {
+                log_executor_event(
+                    "codex slow turn start transport",
+                    &[
+                        ("rpc_request_id", request_id.to_string()),
+                        (
+                            "process_generation",
+                            handle.notifications.process_generation.to_string(),
+                        ),
+                        ("admitted_write_ms", write_elapsed.as_millis().to_string()),
+                        ("reply_wait_ms", reply_elapsed.as_millis().to_string()),
+                        ("succeeded", result.is_ok().to_string()),
+                    ],
+                );
+            }
+        }
+        result
     }
 
     pub async fn ensure_started(&self) -> Result<Option<Duration>, String> {
