@@ -84,9 +84,7 @@ type Grant = Awaited<ReturnType<typeof createGroupBotCapability>>
 
 export function groupBotProbe(shell: string, grant: Grant, other: Grant): ToolScenarioStep[] {
   const claude = shell === 'ClaudeCode'
-  const roots = claude
-    ? '"${SKILLS_DIR:-${CLAUDE_CONFIG_DIR:-.claude}/skills}"'
-    : '"${CODEX_HOME:-.codex}/skills" .codex/skills'
+  const roots = '"${SKILLS_DIR:-${CLAUDE_CONFIG_DIR:-.claude}/skills}"'
   const cmd = [
     `for root in ${roots}; do`,
     `  test ! -e "$root/${other.name}/SKILL.md" || exit 1`,
@@ -99,7 +97,9 @@ export function groupBotProbe(shell: string, grant: Grant, other: Grant): ToolSc
       toolCalls: [
         {
           toolName: claude ? 'Bash' : 'exec_command',
-          arguments: claude ? { command: cmd } : { cmd },
+          arguments: claude
+            ? { command: cmd }
+            : { cmd: `$scenario.read_configured_skill:${grant.name}:${other.name}` },
         },
       ],
     },
