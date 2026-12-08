@@ -137,7 +137,8 @@ def test_remote_process_command_repairs_missing_connection_runtime_or_dws(
     assert second_run.returncode == 0, second_run.stderr
     assert not install_marker.exists()
 
-    # A supported standalone fallback reaches a stable startup state even offline.
+    # A standalone fallback stays operational offline on both Linux and non-Linux hosts,
+    # while on Linux it automatically upgrades once a full runtime bundle becomes available.
     standalone_home = tmp_path / "standalone-home"
     (standalone_home / "bin").mkdir(parents=True)
     standalone_executor = standalone_home / "bin" / "wegent-executor"
@@ -146,9 +147,13 @@ def test_remote_process_command_repairs_missing_connection_runtime_or_dws(
     (standalone_home / "bin" / ".install-mode").write_text(
         "standalone\n", encoding="utf-8"
     )
+    uname_stub = stub_bin / "uname"
+    uname_stub.write_text("#!/usr/bin/env bash\necho Darwin\n", encoding="utf-8")
+    uname_stub.chmod(uname_stub.stat().st_mode | stat.S_IXUSR)
     curl_stub.write_text("#!/usr/bin/env bash\nexit 7\n", encoding="utf-8")
+    curl_stub.chmod(curl_stub.stat().st_mode | stat.S_IXUSR)
 
-    standalone_run = subprocess.run(
+    darwin_standalone_run = subprocess.run(
         ["bash", "-c", command],
         env={
             "PATH": f"{stub_bin}:{os.environ['PATH']}",
@@ -159,7 +164,76 @@ def test_remote_process_command_repairs_missing_connection_runtime_or_dws(
         text=True,
         check=False,
     )
-    assert standalone_run.returncode == 0, standalone_run.stderr
+    assert darwin_standalone_run.returncode == 0, darwin_standalone_run.stderr
+
+    # On Linux, an offline standalone host warns and continues launching the existing binary.
+    uname_stub.write_text("#!/usr/bin/env bash\necho Linux\n", encoding="utf-8")
+    linux_offline_run = subprocess.run(
+        ["bash", "-c", command],
+        env={
+            "PATH": f"{stub_bin}:{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+            "WEGENT_EXECUTOR_HOME": str(standalone_home),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert linux_offline_run.returncode == 0, linux_offline_run.stderr
+    assert "continuing with existing binary" in linux_offline_run.stderr
+    assert (standalone_home / "bin" / ".install-mode").read_text(
+        encoding="utf-8"
+    ).strip() == "standalone"
+
+    # Once a Linux runtime bundle is published, startup upgrades the old standalone install
+    # to runtime-archive with connection-runtime and dws, and future warm starts skip reinstall.
+    upgrade_marker = tmp_path / "standalone-upgraded"
+    curl_stub.write_text(
+        "#!/usr/bin/env bash\n"
+        f"printf '%s\\n' 'touch {upgrade_marker}; "
+        'mkdir -p "$WEGENT_EXECUTOR_HOME/bin/connection-runtime"; '
+        'echo "{"schemaVersion":1}" > "$WEGENT_EXECUTOR_HOME/bin/connection-runtime/connection-runtime.json"; '
+        'printf "#!/usr/bin/env bash\\nexit 0\\n" > "$WEGENT_EXECUTOR_HOME/bin/dws"; '
+        'chmod +x "$WEGENT_EXECUTOR_HOME/bin/dws"; '
+        'printf "runtime-archive\\n" > "$WEGENT_EXECUTOR_HOME/bin/.install-mode"\'\n',
+        encoding="utf-8",
+    )
+    curl_stub.chmod(curl_stub.stat().st_mode | stat.S_IXUSR)
+    linux_upgrade_run = subprocess.run(
+        ["bash", "-c", command],
+        env={
+            "PATH": f"{stub_bin}:{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+            "WEGENT_EXECUTOR_HOME": str(standalone_home),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert linux_upgrade_run.returncode == 0, linux_upgrade_run.stderr
+    assert upgrade_marker.exists()
+    assert (standalone_home / "bin" / "dws").exists()
+    assert (
+        standalone_home / "bin" / "connection-runtime" / "connection-runtime.json"
+    ).exists()
+    assert (standalone_home / "bin" / ".install-mode").read_text(
+        encoding="utf-8"
+    ).strip() == "runtime-archive"
+
+    upgrade_marker.unlink()
+    linux_warm_run = subprocess.run(
+        ["bash", "-c", command],
+        env={
+            "PATH": f"{stub_bin}:{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+            "WEGENT_EXECUTOR_HOME": str(standalone_home),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert linux_warm_run.returncode == 0, linux_warm_run.stderr
+    assert not upgrade_marker.exists()
 
     # An interrupted installation (.install-mode=installing) must trigger repair
     # even if wegent-executor, dws, and connection-runtime all appear present.

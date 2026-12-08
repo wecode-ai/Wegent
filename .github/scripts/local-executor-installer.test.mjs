@@ -233,9 +233,12 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
     "fetch_url",
     "fetch_optional_asset",
     "verify_archive_checksum",
-    "install_owner_pid",
+    "resolve_install_owner_pid",
+    "write_install_lock_metadata",
+    "try_reclaim_stale_install_lock",
     "acquire_install_lock",
     "release_install_lock",
+    "restore_install_entry",
     "install_runtime_archive",
     "install_standalone_binary",
     "download_binary",
@@ -698,6 +701,8 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
       ).status,
       0,
     );
+    // SIGTERM arriving AFTER a live rename completes (before any post-mv flag could update)
+    // must still roll back every component cleanly and release the lock.
     const termInterrupted = spawnSync(
       "bash",
       [
@@ -711,10 +716,10 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
         print_warning() { :; }
         print_error() { printf '%s\\n' "$*" >&2; }
         mv() {
+          command mv "$@"
           if [[ "$1" == "$INSTALL_DIR/.dws.new."* && "$2" == "$INSTALL_DIR/dws" ]]; then
             kill -TERM $$
           fi
-          command mv "$@"
         }
         ${installFunctions}
         install_runtime_archive "$TEST_ARCHIVE"
@@ -732,13 +737,15 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
       readFileSync(join(termDir, "connection-runtime", "connection-runtime.json"), "utf8"),
       '{"schemaVersion":1}\n',
     );
+    assert.equal(readFileSync(join(termDir, "release.json"), "utf8"), '{"version":"2.0.39"}\n');
     assert.equal(readFileSync(join(termDir, ".install-mode"), "utf8").trim(), "runtime-archive");
     assert.equal(existsSync(join(termDir, ".install.lock")), false);
 
-    // Concurrent installers on the same INSTALL_DIR must serialize and never leave mixed components.
-    const concurrentDir = join(workDir, "concurrent-bin");
-    mkdirSync(concurrentDir, { recursive: true });
-    const concurrentResult = spawnSync(
+    // SIGTERM arriving AFTER standalone binary rename completes must also restore prior runtime companions.
+    const standaloneTermCopy = join(workDir, "standalone-term-bin");
+    writeFileSync(standaloneTermCopy, "#!/bin/sh\necho standalone-term\n");
+    chmodSync(standaloneTermCopy, 0o755);
+    const standaloneTermInterrupted = spawnSync(
       "bash",
       [
         "-c",
@@ -750,11 +757,102 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
         print_success() { :; }
         print_warning() { :; }
         print_error() { printf '%s\\n' "$*" >&2; }
+        mv() {
+          command mv "$@"
+          if [[ "$1" == "$INSTALL_DIR/.wegent-executor.new."* && "$2" == "$INSTALL_DIR/wegent-executor" ]]; then
+            kill -TERM $$
+          fi
+        }
         ${installFunctions}
-        (install_runtime_archive "$TEST_ARCHIVE_A") &
+        install_standalone_binary "$TEST_STANDALONE"
+      `,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, TEST_INSTALL_DIR: termDir, TEST_STANDALONE: standaloneTermCopy },
+      },
+    );
+    assert.notEqual(standaloneTermInterrupted.status, 0);
+    assert.match(readFileSync(join(termDir, "wegent-executor"), "utf8"), /2\.0\.39/);
+    assert.match(readFileSync(join(termDir, "dws"), "utf8"), /1\.0\.58/);
+    assert.equal(
+      readFileSync(join(termDir, "connection-runtime", "connection-runtime.json"), "utf8"),
+      '{"schemaVersion":1}\n',
+    );
+    assert.equal(readFileSync(join(termDir, "release.json"), "utf8"), '{"version":"2.0.39"}\n');
+    assert.equal(readFileSync(join(termDir, ".install-mode"), "utf8").trim(), "runtime-archive");
+    assert.equal(existsSync(join(termDir, ".install.lock")), false);
+
+    // Deterministic live-lock concurrency: holder records its live subshell PID, blocks a contender
+    // and times out a third installer while paused, then strictly serializes A before B on release.
+    const concurrentDir = join(workDir, "concurrent-bin");
+    const syncDir = join(workDir, "concurrent-sync");
+    mkdirSync(concurrentDir, { recursive: true });
+    mkdirSync(syncDir, { recursive: true });
+    const concurrentResult = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+        set -euo pipefail
+        BINARY_NAME=wegent-executor
+        INSTALL_DIR="$TEST_INSTALL_DIR"
+        SYNC_DIR="$TEST_SYNC_DIR"
+        EVENTS_LOG="$SYNC_DIR/events.log"
+        print_info() { :; }
+        print_success() { :; }
+        print_warning() { :; }
+        print_error() { printf '%s\\n' "$*" >&2; }
+        ${installFunctions}
+        tar() {
+          local label="B"
+          if [[ "$2" == "$TEST_ARCHIVE_A" ]]; then
+            label="A"
+          fi
+          printf '%s_enter\\n' "$label" >> "$EVENTS_LOG"
+          if [[ "$label" == "A" ]]; then
+            : > "$SYNC_DIR/a_holding"
+            while [[ ! -f "$SYNC_DIR/release_a" ]]; do
+              sleep 0.05
+            done
+          fi
+          command tar "$@"
+        }
+        (
+          install_runtime_archive "$TEST_ARCHIVE_A"
+          printf 'A_exit\\n' >> "$EVENTS_LOG"
+        ) &
         pid_a=$!
-        (install_runtime_archive "$TEST_ARCHIVE_B") &
+        while [[ ! -f "$SYNC_DIR/a_holding" ]]; do
+          sleep 0.05
+        done
+        recorded_pid="$(tr -d '[:space:]' < "$INSTALL_DIR/.install.lock/pid")"
+        if [[ "$recorded_pid" != "$pid_a" ]] || ! kill -0 "$recorded_pid" 2>/dev/null; then
+          echo "Lock did not record live subshell PID: expected=$pid_a got=$recorded_pid" >&2
+          : > "$SYNC_DIR/release_a"
+          wait "$pid_a" || true
+          exit 1
+        fi
+        (
+          install_runtime_archive "$TEST_ARCHIVE_B"
+          printf 'B_exit\\n' >> "$EVENTS_LOG"
+        ) &
         pid_b=$!
+        # A third installer with a 1s timeout must fail while A holds the live lock,
+        # proving neither B nor C can falsely reclaim A's lock.
+        if (WEGENT_INSTALL_LOCK_TIMEOUT_SECONDS=1 install_runtime_archive "$TEST_ARCHIVE_B") 2>"$SYNC_DIR/c.err"; then
+          echo "Third installer bypassed live lock" >&2
+          : > "$SYNC_DIR/release_a"
+          wait "$pid_a" "$pid_b" || true
+          exit 1
+        fi
+        if grep -q '^B_enter$' "$EVENTS_LOG"; then
+          echo "Contender B entered critical section while A held live lock" >&2
+          : > "$SYNC_DIR/release_a"
+          wait "$pid_a" "$pid_b" || true
+          exit 1
+        fi
+        : > "$SYNC_DIR/release_a"
         wait "$pid_a"
         wait "$pid_b"
       `,
@@ -764,35 +862,33 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
         env: {
           ...process.env,
           TEST_INSTALL_DIR: concurrentDir,
+          TEST_SYNC_DIR: syncDir,
           TEST_ARCHIVE_A: archivePath,
           TEST_ARCHIVE_B: rollbackArchive,
         },
       },
     );
     assert.equal(concurrentResult.status, 0, concurrentResult.stderr);
-    const finalBin = readFileSync(join(concurrentDir, "wegent-executor"), "utf8");
-    const finalDws = readFileSync(join(concurrentDir, "dws"), "utf8");
-    const finalRuntime = readFileSync(
-      join(concurrentDir, "connection-runtime", "connection-runtime.json"),
-      "utf8",
+    assert.match(readFileSync(join(syncDir, "c.err"), "utf8"), /installation is already in progress/);
+    assert.deepEqual(
+      readFileSync(join(syncDir, "events.log"), "utf8").trim().split("\n"),
+      ["A_enter", "A_exit", "B_enter", "B_exit"],
     );
-    const isConsistentA =
-      finalBin.includes("2.0.39") &&
-      finalDws.includes("1.0.58") &&
-      finalRuntime === '{"schemaVersion":1}\n';
-    const isConsistentB =
-      finalBin.includes("2.0.40") &&
-      finalDws.includes("1.0.59") &&
-      finalRuntime === '{"schemaVersion":2}\n';
+    assert.match(readFileSync(join(concurrentDir, "wegent-executor"), "utf8"), /2\.0\.40/);
+    assert.match(readFileSync(join(concurrentDir, "dws"), "utf8"), /1\.0\.59/);
     assert.equal(
-      isConsistentA || isConsistentB,
-      true,
-      `Concurrent installers left mixed components: bin=${finalBin} dws=${finalDws} runtime=${finalRuntime}`,
+      readFileSync(join(concurrentDir, "connection-runtime", "connection-runtime.json"), "utf8"),
+      '{"schemaVersion":2}\n',
     );
     assert.equal(existsSync(join(concurrentDir, ".install.lock")), false);
 
-    // An active lock held by another live process must block concurrent mutation until timeout.
-    const lockContention = spawnSync(
+    // Deterministic stale-lock reclaim race: two contenders racing on a dead-PID lock must
+    // serialize cleanly so the loser cannot delete the winner's newly-created live lock.
+    const reclaimRaceDir = join(workDir, "reclaim-race-bin");
+    const reclaimSyncDir = join(workDir, "reclaim-race-sync");
+    mkdirSync(reclaimRaceDir, { recursive: true });
+    mkdirSync(reclaimSyncDir, { recursive: true });
+    const staleReclaimRace = spawnSync(
       "bash",
       [
         "-c",
@@ -800,43 +896,8 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
         set -euo pipefail
         BINARY_NAME=wegent-executor
         INSTALL_DIR="$TEST_INSTALL_DIR"
-        WEGENT_INSTALL_LOCK_TIMEOUT_SECONDS=1
-        print_info() { :; }
-        print_success() { :; }
-        print_warning() { :; }
-        print_error() { printf '%s\\n' "$*" >&2; }
-        ${installFunctions}
-        sleep 5 &
-        holder_pid=$!
-        trap 'kill "$holder_pid" 2>/dev/null || true' EXIT
-        mkdir -p "$INSTALL_DIR/.install.lock"
-        printf '%s\\n' "$holder_pid" > "$INSTALL_DIR/.install.lock/pid"
-        printf '%s\\n' "external-holder" > "$INSTALL_DIR/.install.lock/owner"
-        install_runtime_archive "$TEST_ARCHIVE_B"
-      `,
-      ],
-      {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          TEST_INSTALL_DIR: concurrentDir,
-          TEST_ARCHIVE_B: rollbackArchive,
-        },
-      },
-    );
-    assert.notEqual(lockContention.status, 0);
-    assert.match(lockContention.stderr, /installation is already in progress/);
-    assert.equal(existsSync(join(concurrentDir, ".install.lock")), true);
-
-    // A stale lock whose recorded PID is dead must be reclaimed atomically.
-    const staleReclaim = spawnSync(
-      "bash",
-      [
-        "-c",
-        `
-        set -euo pipefail
-        BINARY_NAME=wegent-executor
-        INSTALL_DIR="$TEST_INSTALL_DIR"
+        SYNC_DIR="$TEST_SYNC_DIR"
+        EVENTS_LOG="$SYNC_DIR/reclaim.log"
         print_info() { :; }
         print_success() { :; }
         print_warning() { :; }
@@ -845,22 +906,173 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
         true &
         dead_pid=$!
         wait "$dead_pid"
+        mkdir -p "$INSTALL_DIR/.install.lock"
         printf '%s\\n' "$dead_pid" > "$INSTALL_DIR/.install.lock/pid"
-        install_runtime_archive "$TEST_ARCHIVE_A"
+        printf '%s\\n' "dead-owner" > "$INSTALL_DIR/.install.lock/owner"
+        tar() {
+          printf 'enter\\n' >> "$EVENTS_LOG"
+          if mkdir "$SYNC_DIR/first_winner" 2>/dev/null; then
+            : > "$SYNC_DIR/winner_holding"
+            while [[ ! -f "$SYNC_DIR/release_winner" ]]; do
+              sleep 0.05
+            done
+          fi
+          command tar "$@"
+        }
+        (
+          install_runtime_archive "$TEST_ARCHIVE_A"
+          printf 'exit\\n' >> "$EVENTS_LOG"
+        ) &
+        pid_1=$!
+        (
+          install_runtime_archive "$TEST_ARCHIVE_B"
+          printf 'exit\\n' >> "$EVENTS_LOG"
+        ) &
+        pid_2=$!
+        while [[ ! -f "$SYNC_DIR/winner_holding" ]]; do
+          sleep 0.05
+        done
+        # Give the loser several polling cycles while the winner holds its newly-reclaimed lock.
+        sleep 0.7
+        enter_count="$(grep -c '^enter$' "$EVENTS_LOG")"
+        if [[ "$enter_count" -ne 1 ]]; then
+          echo "Stale-lock reclaim race allowed concurrent entry: enter_count=$enter_count" >&2
+          : > "$SYNC_DIR/release_winner"
+          wait "$pid_1" "$pid_2" || true
+          exit 1
+        fi
+        : > "$SYNC_DIR/release_winner"
+        wait "$pid_1"
+        wait "$pid_2"
       `,
       ],
       {
         encoding: "utf8",
         env: {
           ...process.env,
-          TEST_INSTALL_DIR: concurrentDir,
+          TEST_INSTALL_DIR: reclaimRaceDir,
+          TEST_SYNC_DIR: reclaimSyncDir,
           TEST_ARCHIVE_A: archivePath,
+          TEST_ARCHIVE_B: rollbackArchive,
         },
       },
     );
-    assert.equal(staleReclaim.status, 0, staleReclaim.stderr);
-    assert.match(readFileSync(join(concurrentDir, "wegent-executor"), "utf8"), /2\.0\.39/);
-    assert.equal(existsSync(join(concurrentDir, ".install.lock")), false);
+    assert.equal(staleReclaimRace.status, 0, staleReclaimRace.stderr);
+    assert.deepEqual(
+      readFileSync(join(reclaimSyncDir, "reclaim.log"), "utf8").trim().split("\n"),
+      ["enter", "exit", "enter", "exit"],
+    );
+    assert.equal(existsSync(join(reclaimRaceDir, ".install.lock")), false);
+    assert.equal(existsSync(join(reclaimRaceDir, ".install.lock.reclaim")), false);
+
+    // End-to-end upgrade from an older Linux ARM64 standalone fallback (.install-mode=standalone)
+    // to a newly published full runtime bundle (.install-mode=runtime-archive + dws + connection-runtime).
+    const arm64UpgradeDir = join(workDir, "arm64-upgrade-bin");
+    mkdirSync(arm64UpgradeDir, { recursive: true });
+    const oldArm64Binary = join(workDir, "wegent-executor-linux-arm64-old");
+    writeFileSync(oldArm64Binary, "#!/bin/sh\necho 2.0.38-arm64-standalone\n");
+    chmodSync(oldArm64Binary, 0o755);
+    const arm64Fallback = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+        set -euo pipefail
+        BINARY_NAME=wegent-executor
+        INSTALL_DIR="$TEST_INSTALL_DIR"
+        INSTALL_ASSET_KIND="runtime-archive-or-binary"
+        DOWNLOAD_URL="https://example.invalid/wegent-executor-runtime-linux-arm64.tar.gz"
+        CHECKSUM_URL="https://example.invalid/wegent-executor-runtime-linux-arm64.tar.gz.sha256"
+        FALLBACK_DOWNLOAD_URL="file://$TEST_OLD_BINARY"
+        print_info() { :; }
+        print_success() { :; }
+        print_warning() { printf '%s\\n' "$*" >&2; }
+        print_error() { printf '%s\\n' "$*" >&2; }
+        curl() {
+          local out="" url="" write_code=false
+          while [[ $# -gt 0 ]]; do
+            case "$1" in
+              -o) out="$2"; shift 2 ;;
+              -w) write_code=true; shift 2 ;;
+              -*) shift ;;
+              *) url="$1"; shift ;;
+            esac
+          done
+          if [[ "$url" == https://example.invalid/* ]]; then
+            if [[ "$write_code" == true ]]; then printf '404'; fi
+            return 0
+          fi
+          cp "\${url#file://}" "$out"
+          if [[ "$write_code" == true ]]; then printf '200'; fi
+        }
+        ${installFunctions}
+        download_binary
+      `,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, TEST_INSTALL_DIR: arm64UpgradeDir, TEST_OLD_BINARY: oldArm64Binary },
+      },
+    );
+    assert.equal(arm64Fallback.status, 0, arm64Fallback.stderr);
+    assert.equal(readFileSync(join(arm64UpgradeDir, ".install-mode"), "utf8").trim(), "standalone");
+    assert.equal(existsSync(join(arm64UpgradeDir, "dws")), false);
+    assert.equal(existsSync(join(arm64UpgradeDir, "connection-runtime")), false);
+
+    // Now publish the full runtime bundle for Linux ARM64 and upgrade the exact same directory.
+    const arm64Upgrade = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+        set -euo pipefail
+        BINARY_NAME=wegent-executor
+        INSTALL_DIR="$TEST_INSTALL_DIR"
+        INSTALL_ASSET_KIND="runtime-archive"
+        DOWNLOAD_URL="file://$TEST_ARCHIVE"
+        CHECKSUM_URL="file://$TEST_CHECKSUM"
+        FALLBACK_DOWNLOAD_URL=""
+        print_info() { :; }
+        print_success() { :; }
+        print_warning() { printf '%s\\n' "$*" >&2; }
+        print_error() { printf '%s\\n' "$*" >&2; }
+        curl() {
+          local out="" url=""
+          while [[ $# -gt 0 ]]; do
+            case "$1" in
+              -o) out="$2"; shift 2 ;;
+              -*) shift ;;
+              *) url="$1"; shift ;;
+            esac
+          done
+          cp "\${url#file://}" "$out"
+        }
+        ${installFunctions}
+        download_binary
+        verify_installation
+      `,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          TEST_INSTALL_DIR: arm64UpgradeDir,
+          TEST_ARCHIVE: archivePath,
+          TEST_CHECKSUM: checksumPath,
+        },
+      },
+    );
+    assert.equal(arm64Upgrade.status, 0, arm64Upgrade.stderr);
+    assert.match(readFileSync(join(arm64UpgradeDir, "wegent-executor"), "utf8"), /2\.0\.39/);
+    assert.match(readFileSync(join(arm64UpgradeDir, "dws"), "utf8"), /1\.0\.58/);
+    assert.equal(
+      readFileSync(join(arm64UpgradeDir, "connection-runtime", "connection-runtime.json"), "utf8"),
+      '{"schemaVersion":1}\n',
+    );
+    assert.equal(
+      readFileSync(join(arm64UpgradeDir, ".install-mode"), "utf8").trim(),
+      "runtime-archive",
+    );
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
