@@ -3905,7 +3905,12 @@ class LoopItemService:
         attention = order != "recent"
         before = decode_my_work_cursor(cursor, user_id, attention, order)
         rank, priority, activity = (
-            attention_order(user_id, assigned_only, order)
+            attention_order(
+                user_id,
+                assigned_only,
+                order,
+                dialect=db.get_bind(mapper=LoopItem).dialect.name,
+            )
             if attention
             else (
                 cast(literal(0), Integer),
