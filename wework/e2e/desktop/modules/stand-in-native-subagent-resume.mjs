@@ -18,13 +18,16 @@ export function createNativeSubagentResumeStory() {
 
   return {
     handle(body, headers, response, reply) {
-      if (!run || !JSON.stringify(body.input).includes(run.marker)) return false
+      if (!run) return false
       if (isCollaborationSubagentRequest(headers)) {
+        if (!JSON.stringify(body.input).includes(run.marker)) return false
         run.child = () => reply(response, [assistantMessage(run.marker)])
         run.childResponse = response
         return true
       }
-
+      const input = (body.input ?? []).filter(item => item.role === 'user').map(modelMessageText)
+      const current = input.findLast(message => /late-native-(manual|assignment)-\d+/.test(message))
+      if (!current?.includes(run.marker)) return false
       if (!run.spawned) {
         run.spawned = true
         reply(
@@ -41,10 +44,7 @@ export function createNativeSubagentResumeStory() {
         return true
       }
 
-      const input = (body.input ?? []).filter(item => item.role === 'user').map(modelMessageText)
-      const continuation = input.findLast(message =>
-        message.includes('from the original request has completed')
-      )
+      const continuation = current.includes('from the original request has completed') && current
       if (!continuation) {
         reply(response, [assistantMessage(EARLY)])
         return true

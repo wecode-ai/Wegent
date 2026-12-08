@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     env, fs,
     future::Future,
     path::{Path, PathBuf},
@@ -757,6 +757,7 @@ struct RuntimeThreadEventRoute {
     nested: bool,
     generation: u64,
     stand_in_final_turn: Option<String>,
+    stand_in_child_events: BTreeMap<(u64, String), stand_in_subagents::ChildEvent>,
 }
 
 #[derive(Default)]
@@ -978,6 +979,7 @@ impl RuntimeThreadEventRoute {
             nested: false,
             generation,
             stand_in_final_turn: None,
+            stand_in_child_events: BTreeMap::new(),
         }
     }
 }

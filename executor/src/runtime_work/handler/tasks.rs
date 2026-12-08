@@ -1353,6 +1353,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         task: &str,
         completion: &super::stand_in_subagents::NativeSubagentCompletion,
+        evidence: &str,
     ) -> Result<(), AppIpcError> {
         let gate = self.task_send_gate(task);
         let _guard = gate.lock().await;
@@ -1369,26 +1370,6 @@ impl RuntimeWorkRpcHandler {
         {
             return Ok(());
         }
-        // Admission can unload the parent thread when its MCP context changes.
-        // Preserve the final answer independently of Codex's in-memory mailbox.
-        let child = self
-            .call_codex_thread_method(
-                "thread/turns/list",
-                json!({
-                    "threadId": completion.child_thread,
-                    "limit": 1,
-                    "sortDirection": "desc",
-                    "itemsView": "summary",
-                }),
-            )
-            .await
-            .map_err(|error| AppIpcError::new("native_subagent_history_unavailable", error))?;
-        let evidence = completion.completed_evidence(&child).ok_or_else(|| {
-            AppIpcError::new(
-                "native_subagent_result_missing",
-                "The completed subagent has no final answer",
-            )
-        })?;
         let Some(payload) = self
             .local_task_link(task)
             .and_then(|link| completion.activity(&link, &self.device_id, evidence))
