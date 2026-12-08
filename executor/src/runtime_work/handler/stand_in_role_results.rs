@@ -833,7 +833,8 @@ fn remote_result_message(
     result: &Value,
     receipt: &str,
 ) -> Value {
-    let mut request = parent.runtime_handle["executionRequest"].clone();
+    let mut request =
+        super::stand_in_task_results::parent_result_execution_request(Some(parent), user);
     request["standInRoleResultRoot"] = intent["roleDelegation"]["root"].clone();
     request["standInRoleResultTaskId"] = result["taskId"].clone();
     let title = intent["title"].as_str().unwrap_or_default();

@@ -3,6 +3,30 @@ use super::*;
 
 const GATEWAY_PATH: &str = "/api/runtime-work/llm-responses-proxy";
 
+/// Cloud gateway traffic connects directly to the authenticated backend; clear
+/// transient proxy settings before persisting or installing a bearer token.
+pub(super) fn clear_cloud_gateway_proxy(model_config: &mut Value) {
+    let Some(object) = model_config.as_object_mut() else {
+        return;
+    };
+    for key in ["proxy", "proxy_url", "proxyUrl"] {
+        object.remove(key);
+    }
+    for runtime_key in ["runtime_config", "runtimeConfig"] {
+        if let Some(codex) = object
+            .get_mut(runtime_key)
+            .and_then(|runtime| runtime.get_mut("codex"))
+            .and_then(Value::as_object_mut)
+        {
+            for key in ["use_proxy", "proxy_configured"] {
+                if codex.contains_key(key) {
+                    codex.insert(key.to_owned(), Value::Bool(false));
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn restore_stand_in_gateway_credential(
     request: &mut ExecutionRequest,
     connection: &ConnectionConfig,
@@ -12,16 +36,9 @@ pub(super) fn restore_stand_in_gateway_credential(
         || config.get("api_key").is_some()
         || request.project_group_execution()
         || connection.auth_token.trim().is_empty()
-        || [
-            "responses_url",
-            "responsesUrl",
-            "request_url",
-            "requestUrl",
-            "proxy",
-            "proxy_url",
-        ]
-        .iter()
-        .any(|key| !config[*key].is_null())
+        || ["responses_url", "responsesUrl", "request_url", "requestUrl"]
+            .iter()
+            .any(|key| !config[*key].is_null())
     {
         return;
     }
@@ -102,6 +119,7 @@ pub(super) fn restore_stand_in_gateway_credential(
             return;
         }
     }
+    clear_cloud_gateway_proxy(&mut request.model_config);
     request.model_config["default_headers"] = headers;
     request.model_config["api_key"] = json!(connection.auth_token);
 }
@@ -490,7 +508,8 @@ mod tests {
                 "wework_model_kind":"cloud", "model_id":"model-a",
                 "base_url":format!("https://connected.example{GATEWAY_PATH}"),
                 "api_key":"previous-session", "default_headers":{"Authorization":"private"},
-                "runtime_config":{"codex":{"configured":true}}
+                "proxy":{"url":"http://127.0.0.1:7890"}, "proxy_url":"http://127.0.0.1:7890",
+                "runtime_config":{"codex":{"configured":true,"use_proxy":true,"proxy_configured":true}}
             }),
             extra: Map::from_iter([
                 (
@@ -513,6 +532,37 @@ mod tests {
         request = execution_request(&profile).unwrap();
         assert!(request.model_config["api_key"].is_null());
         assert!(request.model_config["default_headers"].is_null());
+        assert!(request.model_config.get("proxy").is_none());
+        assert!(request.model_config.get("proxy_url").is_none());
+        assert_eq!(
+            request.model_config["runtime_config"]["codex"]["use_proxy"],
+            false
+        );
+        assert_eq!(
+            request.model_config["runtime_config"]["codex"]["proxy_configured"],
+            false
+        );
+
+        // Non-cloud profiles preserve their transport proxy across persistence.
+        let non_cloud = ExecutionRequest {
+            model_config: json!({
+                "wework_model_kind":"codex-official", "model_id":"gpt-5",
+                "proxy":{"url":"http://127.0.0.1:7890"},
+                "runtime_config":{"codex":{"configured":true,"use_proxy":true,"proxy_configured":true}}
+            }),
+            ..Default::default()
+        };
+        let mut non_cloud_profile = json!({});
+        store_runtime_execution_request(&mut non_cloud_profile, &non_cloud);
+        let non_cloud = execution_request(&non_cloud_profile).unwrap();
+        assert_eq!(
+            non_cloud.model_config["proxy"]["url"],
+            "http://127.0.0.1:7890"
+        );
+        assert_eq!(
+            non_cloud.model_config["runtime_config"]["codex"]["use_proxy"],
+            true
+        );
 
         let mut wrong_owner = request.clone();
         wrong_owner.extra.insert("user_id".into(), json!(11));
@@ -527,6 +577,26 @@ mod tests {
         redirected.model_config["requestUrl"] = json!("https://other.example/responses");
         restore_stand_in_gateway_credential(&mut redirected, &connection);
         assert!(redirected.model_config["api_key"].is_null());
+
+        // Legacy saved cloud profiles with transient proxy settings strip the proxy before
+        // installing the bearer token so the gateway credential is never routed through it.
+        let mut legacy_with_proxy = request.clone();
+        legacy_with_proxy.model_config["proxy"] = json!({"url":"http://127.0.0.1:7890"});
+        legacy_with_proxy.model_config["proxy_url"] = json!("http://127.0.0.1:7890");
+        legacy_with_proxy.model_config["runtime_config"]["codex"]["use_proxy"] = json!(true);
+        legacy_with_proxy.model_config["runtime_config"]["codex"]["proxy_configured"] = json!(true);
+        restore_stand_in_gateway_credential(&mut legacy_with_proxy, &connection);
+        assert_eq!(legacy_with_proxy.model_config["api_key"], "active-session");
+        assert!(legacy_with_proxy.model_config.get("proxy").is_none());
+        assert!(legacy_with_proxy.model_config.get("proxy_url").is_none());
+        assert_eq!(
+            legacy_with_proxy.model_config["runtime_config"]["codex"]["use_proxy"],
+            false
+        );
+        assert_eq!(
+            legacy_with_proxy.model_config["runtime_config"]["codex"]["proxy_configured"],
+            false
+        );
 
         let mut issue_request = request.clone();
         issue_request.extra.insert(
