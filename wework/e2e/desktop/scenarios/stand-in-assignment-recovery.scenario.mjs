@@ -102,9 +102,9 @@ export function createDesktopScenario({
       await control.command('reloadMainWindow', 'body')
       await control.awaitReadyAfter(readyCount)
       await until(
-        async () => JSON.parse(await control.command('getLocalExecutorLog', 'body')),
-        value => value.backendUrl === next.backendUrl,
-        'The device did not apply the real backend address'
+        () => rpc('executor.backend.status', {}),
+        value => value.connected === true && value.backend_url === next.backendUrl,
+        'The device did not register at the changed backend address'
       )
     }
     const taskId = binding.task_id
