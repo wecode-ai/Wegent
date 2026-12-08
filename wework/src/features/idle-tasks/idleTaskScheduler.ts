@@ -47,6 +47,9 @@ export class IdleTaskScheduler {
   private lastUserActivityAt: number
   private lastPressure: IdleSystemPressure | null = null
   private lastProbeError: string | null = null
+  private lastIdleRequestedAt: number | null = null
+  private lastIdleCallback: { at: number; timeRemainingMs: number } | null = null
+  private activeTaskId: string | null = null
 
   constructor(host: IdleTaskSchedulerHost) {
     this.host = host
@@ -92,6 +95,11 @@ export class IdleTaskScheduler {
       started: this.started,
       running: this.running,
       pendingTaskIds: this.pendingTaskIds(),
+      activeTaskId: this.activeTaskId,
+      idleCallbackPending: this.idleHandle !== null,
+      retryTimerPending: this.timerHandle !== null,
+      lastIdleRequestedAt: this.lastIdleRequestedAt,
+      lastIdleCallback: this.lastIdleCallback,
       userIdleMs: this.host.now() - this.lastUserActivityAt,
       lastPressure: this.lastPressure,
       lastProbeError: this.lastProbeError,
@@ -119,6 +127,7 @@ export class IdleTaskScheduler {
       }, delayMs)
       return
     }
+    this.lastIdleRequestedAt = this.host.now()
     this.idleHandle = this.host.requestIdle(deadline => {
       this.idleHandle = null
       void this.tryRunNext(deadline)
@@ -127,8 +136,11 @@ export class IdleTaskScheduler {
 
   private async tryRunNext(deadline: IdleDeadlineLike): Promise<void> {
     if (!this.started || this.running || this.tasks.size === 0) return
-    const userIdleMs = this.host.now() - this.lastUserActivityAt
-    if (userIdleMs < MIN_USER_IDLE_MS || deadline.timeRemaining() < MIN_RENDERER_IDLE_BUDGET_MS) {
+    const now = this.host.now()
+    const timeRemainingMs = deadline.timeRemaining()
+    this.lastIdleCallback = { at: now, timeRemainingMs }
+    const userIdleMs = now - this.lastUserActivityAt
+    if (userIdleMs < MIN_USER_IDLE_MS || timeRemainingMs < MIN_RENDERER_IDLE_BUDGET_MS) {
       this.scheduleDrain(Math.max(FALLBACK_IDLE_DELAY_MS, MIN_USER_IDLE_MS - userIdleMs))
       return
     }
@@ -161,12 +173,14 @@ export class IdleTaskScheduler {
       if (!next) return
       const [id, task] = next
       this.tasks.delete(id)
+      this.activeTaskId = id
       try {
         await task.run()
       } catch (error) {
         console.error(`[IdleTasks] ${id} failed`, error)
       }
     } finally {
+      this.activeTaskId = null
       this.running = false
       this.scheduleDrain(retryDelay)
     }
