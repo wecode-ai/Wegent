@@ -21,11 +21,30 @@ it('keeps concurrent download progress and failures with their source across ima
   const { rerender } = render(<CloudFilePreviewDialog {...a} />)
   const download = () => screen.getByTestId('cloud-file-preview-download') as HTMLButtonElement
 
+  expect(download()).toHaveAccessibleName('下载')
+  expect(download()).not.toHaveAttribute('aria-busy')
+  expect(screen.queryByTestId('cloud-file-preview-download-spinner')).toBeNull()
+  expect(screen.getByRole('status')).toHaveTextContent('')
+
   fireEvent.click(download())
+  expect(download().disabled).toBe(true)
+  expect(download()).toHaveAttribute('aria-busy', 'true')
+  expect(download()).toHaveAccessibleName('下载中…')
+  expect(screen.getByTestId('cloud-file-preview-download-spinner')).toBeInTheDocument()
+  expect(screen.getByRole('status')).toHaveTextContent('下载中…')
+
   rerender(<CloudFilePreviewDialog {...b} />)
+  expect(download().disabled).toBe(false)
+  expect(download()).toHaveAccessibleName('下载')
+  expect(screen.queryByTestId('cloud-file-preview-download-spinner')).toBeNull()
+  expect(screen.getByRole('status')).toHaveTextContent('')
+
   fireEvent.click(download())
   rerender(<CloudFilePreviewDialog {...a} />)
   expect(download().disabled).toBe(true)
+  expect(download()).toHaveAttribute('aria-busy', 'true')
+  expect(download()).toHaveAccessibleName('下载中…')
+  expect(screen.getByTestId('cloud-file-preview-download-spinner')).toBeInTheDocument()
   fireEvent.click(download())
   expect(a.onDownload).toHaveBeenCalledOnce()
 
@@ -33,8 +52,13 @@ it('keeps concurrent download progress and failures with their source across ima
   expect(screen.queryByRole('alert')).toBeNull()
   await act(async () => first.resolve())
   expect(download().disabled).toBe(false)
+  expect(download()).not.toHaveAttribute('aria-busy')
+  expect(download()).toHaveAccessibleName('下载')
+  expect(screen.queryByTestId('cloud-file-preview-download-spinner')).toBeNull()
+  expect(screen.getByRole('status')).toHaveTextContent('')
   rerender(<CloudFilePreviewDialog {...b} />)
   expect(download().disabled).toBe(false)
+  expect(download()).toHaveAccessibleName('下载')
   expect(screen.getByRole('alert').textContent).toBe('Download B failed')
 })
 

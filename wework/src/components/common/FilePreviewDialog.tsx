@@ -1,3 +1,4 @@
+import { CompositedSpinner } from '@/components/common/CompositedSpinner'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -56,7 +57,9 @@ export function FilePreviewDialog({
   const downloadState = downloads.get(downloadKey)
   const downloading = downloadState === 'pending'
   const downloadError = downloadState instanceof Error ? downloadState.message : undefined
-  const downloadLabel = t('todo.download_file')
+  const downloadLabel = downloading
+    ? t('todo.file_downloading', '下载中…')
+    : t('todo.download_file', '下载')
   const closeLabel = t('common.close')
 
   async function runDownload() {
@@ -111,7 +114,7 @@ export function FilePreviewDialog({
               </span>
             ) : null}
           </div>
-          <Tooltip label={downloadLabel} disabled={downloading}>
+          <Tooltip label={downloadLabel}>
             <span className="inline-flex">
               <Button
                 variant="ghost"
@@ -119,14 +122,25 @@ export function FilePreviewDialog({
                 type="button"
                 data-testid={testIds.download}
                 disabled={downloading}
+                aria-busy={downloading || undefined}
                 aria-label={downloadLabel}
-                className="flex h-11 w-11 items-center justify-center rounded-lg text-text-secondary hover:bg-muted disabled:opacity-50 md:h-8 md:w-8"
+                className="flex h-11 w-11 items-center justify-center rounded-lg text-text-secondary hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40 md:h-8 md:w-8"
                 onClick={download}
               >
-                <Download className="h-4 w-4" aria-hidden="true" />
+                {downloading ? (
+                  <CompositedSpinner
+                    className="h-3 w-3"
+                    data-testid={`${testIds.download}-spinner`}
+                  />
+                ) : (
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                )}
               </Button>
             </span>
           </Tooltip>
+          <span role="status" aria-live="polite" className="sr-only">
+            {downloading ? downloadLabel : ''}
+          </span>
           <Tooltip label={closeLabel}>
             <Button
               variant="ghost"

@@ -1,4 +1,5 @@
 import { ImageNavigationButtons } from '@/components/chat/image-preview/ImageNavigationButtons'
+import { CompositedSpinner } from '@/components/common/CompositedSpinner'
 import {
   FilePreviewDialog,
   type FilePreviewDialogTestIds,
@@ -123,10 +124,15 @@ export function CloudFilePreviewDialog({
               type="button"
               data-testid="cloud-file-preview-unsupported-download"
               disabled={downloading}
+              aria-busy={downloading || undefined}
+              aria-label={downloading ? t('todo.file_downloading', '下载中…') : undefined}
               onClick={download}
-              className="h-11 rounded-lg bg-text-primary px-3 text-sm text-background disabled:opacity-50 md:h-8"
+              className="inline-grid h-11 place-items-center rounded-lg bg-text-primary px-3 text-sm text-background disabled:cursor-not-allowed disabled:opacity-40 md:h-8"
             >
-              {t('todo.download_file', '下载')}
+              <span className={downloading ? 'invisible [grid-area:1/1]' : '[grid-area:1/1]'}>
+                {t('todo.download_file', '下载')}
+              </span>
+              {downloading ? <CompositedSpinner className="h-3 w-3 [grid-area:1/1]" /> : null}
             </ControlButton>
           </div>
         )
