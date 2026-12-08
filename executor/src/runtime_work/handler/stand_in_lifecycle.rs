@@ -11,6 +11,7 @@ pub(super) fn fixture_execution_placement_relay(
     user: i64,
     device: &'static str,
     roles: &'static [&'static str],
+    recorded: bool,
 ) -> Arc<wegent_execution_contracts::ipc::DeviceRoleRelay> {
     let relay: Arc<wegent_execution_contracts::ipc::DeviceRoleRelay> =
         Arc::new(move |request, _| {
@@ -18,9 +19,9 @@ pub(super) fn fixture_execution_placement_relay(
             assert_eq!(request["device_id"], device);
             assert_eq!(request["params"]["userId"], user);
             assert!(roles.contains(&request["params"]["roleId"].as_str().unwrap()));
-            Box::pin(
-                async move { Ok(json!({"id":request["id"],"ok":true,"result":{"recorded":true}})) },
-            )
+            Box::pin(async move {
+                Ok(json!({"id":request["id"],"ok":true,"result":{"recorded":recorded}}))
+            })
         });
     *handler.device_role_relay.lock().unwrap() =
         Some(crate::runtime_work::reader::DeviceRoleConnection {

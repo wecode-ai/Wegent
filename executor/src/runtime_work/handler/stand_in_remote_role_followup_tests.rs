@@ -54,6 +54,7 @@ async fn remote_role_followup_recovers_only_after_the_parent_accepts_the_result(
         7,
         "mac",
         &["coordinator"],
+        true,
     );
     *handler.backend_connection.lock().unwrap() = Some(connection);
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();

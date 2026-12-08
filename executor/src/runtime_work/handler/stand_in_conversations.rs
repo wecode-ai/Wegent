@@ -1091,6 +1091,7 @@ mod model_selection_tests {
             7,
             "device-1",
             &["solo", "pipeline"],
+            true,
         );
         handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
             backend_url,
