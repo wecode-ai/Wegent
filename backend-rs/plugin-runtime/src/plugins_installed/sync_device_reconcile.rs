@@ -183,12 +183,12 @@ pub(super) async fn reconcile_device_plugins(
                 "Update the desktop runtime to reconcile plugins",
             ));
         }
-        let latest = record_reconciliation_result(
+        let (latest, result) = record_reconciliation_result(
             state,
             user_id,
             &snapshot.binding,
-            &snapshot.payload,
-            &result,
+            snapshot.payload,
+            result,
         )
         .await?;
         if let Some(latest) = latest {
@@ -225,12 +225,17 @@ pub(crate) async fn load_plugins_payload(
     versioned: bool,
 ) -> Result<BoundPluginSnapshot, FastApiError> {
     if versioned {
-        load_versioned_plugins_payload(state, user_id, binding)
-            .await
-            .map_err(|error| {
-                log_build_error(user_id, &error);
-                FastApiError::unhandled()
-            })
+        let state = state.clone();
+        let binding = binding.clone();
+        write_coordination::complete_plugin_write(async move {
+            Ok(load_versioned_plugins_payload(&state, user_id, &binding).await)
+        })
+        .await
+        .unwrap_or_else(|error| Err(BuildError::from(error)))
+        .map_err(|error| {
+            log_build_error(user_id, &error);
+            FastApiError::unhandled()
+        })
     } else {
         desired_plugins(state, user_id, binding)
             .await
@@ -250,12 +255,18 @@ async fn record_reconciliation_result(
     state: &PluginState,
     user_id: i64,
     binding: &DeviceBinding,
-    payload: &Value,
-    result: &SyncResult,
-) -> Result<Option<Value>, FastApiError> {
+    payload: Value,
+    result: SyncResult,
+) -> Result<(Option<Value>, SyncResult), FastApiError> {
     let deadline = tokio::time::Instant::now() + WRITE_BUDGET;
-    retry_plugin_receipt(deadline, || {
-        persist_reconciliation_result(state, user_id, binding, payload, result)
+    let state = state.clone();
+    let binding = binding.clone();
+    write_coordination::complete_plugin_write(async move {
+        let latest = retry_plugin_receipt(deadline, || {
+            persist_reconciliation_result(&state, user_id, &binding, &payload, &result)
+        })
+        .await?;
+        Ok((latest, result))
     })
     .await
     .map_err(|error| {
@@ -349,8 +360,13 @@ async fn desired_plugins(
     binding: &DeviceBinding,
 ) -> Result<Value, FastApiError> {
     let deadline = tokio::time::Instant::now() + WRITE_BUDGET;
-    retry_plugin_receipt(deadline, || {
-        refresh_catalog_snapshot(state, user_id, binding)
+    let state = state.clone();
+    let binding = binding.clone();
+    write_coordination::complete_plugin_write(async move {
+        retry_plugin_receipt(deadline, || {
+            refresh_catalog_snapshot(&state, user_id, &binding)
+        })
+        .await
     })
     .await
     .map_err(|error| {
