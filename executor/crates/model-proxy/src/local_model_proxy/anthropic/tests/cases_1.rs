@@ -88,6 +88,16 @@ fn maps_glm_reasoning_efforts() {
 }
 
 #[test]
+fn gates_adaptive_thinking_to_glm_5_3_and_newer() {
+    for model in ["weibo-glm-5.3", "thudm-glm-5.4", "glm-5.10", "glm-6"] {
+        assert!(supports_glm_adaptive_thinking(model), "{model}");
+    }
+    for model in ["weibo-glm-5.2", "glm-4.5", "kimi-for-coding"] {
+        assert!(!supports_glm_adaptive_thinking(model), "{model}");
+    }
+}
+
+#[test]
 fn does_not_enable_adaptive_thinking_for_glm_5_2() {
     let input = json!({
         "model": "weibo-glm-5.2",

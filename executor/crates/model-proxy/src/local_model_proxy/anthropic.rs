@@ -120,9 +120,22 @@ fn apply_anthropic_reasoning(chat_body: &Value, result: &mut Map<String, Value>)
 
 fn supports_glm_adaptive_thinking(model: &str) -> bool {
     let model = model.to_ascii_lowercase();
-    ["glm-5.3", "glm-5.4", "glm-6"]
-        .iter()
-        .any(|version| model.contains(version))
+    let Some(version_start) = model.find("glm-").map(|index| index + "glm-".len()) else {
+        return false;
+    };
+    let version = &model[version_start..];
+    let version_end = version
+        .find(|character: char| !character.is_ascii_digit() && character != '.')
+        .unwrap_or(version.len());
+    let mut parts = version[..version_end].split('.');
+    let Some(major) = parts.next().and_then(|part| part.parse::<u32>().ok()) else {
+        return false;
+    };
+    let minor = parts
+        .next()
+        .and_then(|part| part.parse::<u32>().ok())
+        .unwrap_or(0);
+    major > 5 || (major == 5 && minor >= 3)
 }
 
 fn glm_reasoning_effort(effort: &str) -> &'static str {
