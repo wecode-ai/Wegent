@@ -502,14 +502,14 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         await control.command('getElementMetrics', `${CONTENT} .task-detail-workspace-description`)
       )
       const [children] = JSON.parse(
-        await control.command('getElementMetrics', scoped('issue-hierarchy-summary'))
+        await control.command('getElementMetrics', scoped('cloud-todo-toggle-children'))
       )
       assert.ok(
         properties && description && children,
         'Expected properties, body and child section'
       )
-      assert.ok(properties.bottom <= description.top + 1, 'Properties must precede the body')
-      assert.ok(description.bottom <= children.top + 1, 'Child Issues must follow the body')
+      assert.ok(properties.bottom <= children.top + 1, 'Properties must precede child Issues')
+      assert.ok(children.bottom <= description.top + 1, 'Child Issues must precede the body')
       await captureScreenshot(control, 'milestones-06-local-issue-assignment.png', 'body')
       await control.command('click', scoped('cloud-todo-detail-close'))
       await openMilestones(control)

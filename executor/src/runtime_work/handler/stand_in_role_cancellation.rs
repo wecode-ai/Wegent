@@ -1,7 +1,7 @@
 use super::stand_in::settings_error;
 use super::stand_in_role_delegation::{
-    connect_role_relay, denied, owned_role_task, remote_role_intent_matches_link,
-    reservation_error, role_attempt, validate_remote_intent,
+    denied, owned_role_task, remote_role_intent_matches_link, reservation_error, role_attempt,
+    role_issue_budget, validate_remote_intent,
 };
 use super::stand_in_tasks::required;
 use super::*;
@@ -164,7 +164,9 @@ impl RuntimeWorkRpcHandler {
         }
         let source = intent["sourceRoute"].as_str().ok_or_else(denied)?;
         let connection = self.require_runtime_connection()?;
-        let relay = connect_role_relay(&connection).await?;
+        let relay = self
+            .open_role_relay(&connection, role_issue_budget(None))
+            .await?;
         let verification = relay
             .verify_role_task(
                 source,

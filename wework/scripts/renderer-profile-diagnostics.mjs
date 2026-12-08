@@ -58,6 +58,11 @@ const nativeCpuFrameCategories = new Map([
 const rendererAssetPath = /^\/wework\/app\/assets\/([A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.js)$/
 
 const maximumPhaseEvents = 20_000
+export const rendererPhaseWindows = {
+  idle: 'idleWindowUs',
+  'single-task': 'singleTaskWindowUs',
+  'concurrent-pending': 'concurrentPendingWindowUs',
+}
 const phaseMarkerName =
   /^wework-profile:(?:(?:idle|single-task|concurrent-conversation|concurrent-pending)-(?:start|end)|turn-(?:started|settled))$/
 export const rendererTaskEventNames = new Set([
@@ -160,7 +165,7 @@ export function summarizeRendererPhaseTrace(formatted, phase) {
       }),
     }
   })
-  const window = phase === 'idle' ? formatted.idleWindowUs : formatted.singleTaskWindowUs
+  const window = formatted[rendererPhaseWindows[phase]]
   const retained = timingEvents.slice(-maximumPhaseEvents)
   return {
     ...formatted,
