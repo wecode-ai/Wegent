@@ -19,13 +19,18 @@ import { localRuntimeAttachments } from '@/lib/runtime-attachments'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import { createStandInOpenedReceipt } from '@/telemetry/standInOpenedReceipt'
-import type { RuntimeTaskAddress } from '@/types/api'
+import {
+  CLOUD_MODEL_NAMESPACE_OPTION,
+  CLOUD_MODEL_RESOURCE_USER_ID_OPTION,
+} from '@/features/workbench/runtimeModelSelection'
+import { modelSelectionFromRuntimeHandle } from '@/features/workbench/runtimeContextUsage'
+import type { ModelOptions, ModelSelectionConfig, RuntimeTaskAddress } from '@/types/api'
 import {
   createAsyncResource,
   getIdleResourceSnapshot,
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
-import type { WorkspaceStandInSettings } from '@wegent/collaboration'
+import type { RunnerModelIdentity, WorkspaceStandInSettings } from '@wegent/collaboration'
 import { composerIconActionDensity } from '@wegent/collaboration/controls/recipes'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { LayoutGrid } from 'lucide-react'
@@ -45,7 +50,7 @@ import {
 } from './standInDelegatedBranches'
 import { StandInDelegatedWork } from './StandInDelegatedWork'
 import { StandInSidebarTaskList, type StandInSidebarTasks } from './StandInSidebarTaskList'
-import { useStandInConversationModel } from './useStandInConversationModel'
+import { standInModelOptions, useStandInConversationModel } from './useStandInConversationModel'
 
 export function StandInConversation({
   api,
@@ -116,27 +121,8 @@ export function StandInConversation({
   const workbench = useContext(WorkbenchContext)
   const lifecycleStore = useRuntimeTaskLifecycleStore()
   const { items: taskReminderItems } = useWorkbenchTaskReminders()
-  const showModelSelector = scope === 'collaboration'
-  const hasComposerModel = showModelSelector || Boolean(settings?.model)
-  const modelControls = useStandInConversationModel(
-    services ?? workbench?.services,
-    {
-      ...settings,
-      executionDeviceId: deviceId,
-      enabled: true,
-      prompt: '',
-      version: 0,
-    },
-    active && !readOnly && hasComposerModel
-  )
-  const conversationModelControls =
-    !showModelSelector && modelControls.unavailable
-      ? {
-          ...modelControls,
-          unavailableReason: undefined,
-          error: t('standIn.errors.conversation_profile_model_unavailable'),
-        }
-      : modelControls
+  const isSharedConversation = Boolean(scope?.startsWith('shared:'))
+  const showModelSelector = scope === 'collaboration' || isSharedConversation
   const devices = workbench?.state.devices
   const aliases = useMemo(() => getUnambiguousWorkbenchDeviceAliases(devices ?? []), [devices])
   const chatStream = (services ?? workbench?.services)?.chatStream
@@ -187,6 +173,42 @@ export function StandInConversation({
     snapshot.status !== 'ready' && !persistedTaskExists && snapshot.data?.address
       ? null
       : snapshot.data?.address
+  const persistedModelSelection =
+    pipelineTask?.task.modelSelection ??
+    snapshot.data?.modelSelection ??
+    modelSelectionFromRuntimeHandle(address?.runtimeHandle)
+  const modelSettings = isSharedConversation
+    ? sharedConversationModelSettings(settings, persistedModelSelection)
+    : settings
+  const hasComposerModel = showModelSelector || Boolean(modelSettings?.model)
+  const modelControls = useStandInConversationModel(
+    services ?? workbench?.services,
+    {
+      ...modelSettings,
+      executionDeviceId: deviceId,
+      enabled: true,
+      prompt: '',
+      version: 0,
+    },
+    active && !readOnly && hasComposerModel
+  )
+  const conversationModelControls =
+    !showModelSelector && modelControls.unavailable
+      ? {
+          ...modelControls,
+          unavailableReason: undefined,
+          error: t('standIn.errors.conversation_profile_model_unavailable'),
+        }
+      : showModelSelector &&
+          modelControls.unavailable &&
+          !modelControls.loading &&
+          !modelControls.unavailableReason &&
+          !modelControls.error
+        ? {
+            ...modelControls,
+            error: t('standIn.errors.model_unavailable'),
+          }
+        : modelControls
   const roleBranches = useMemo(
     () =>
       createAsyncResource(
@@ -220,6 +242,9 @@ export function StandInConversation({
       resource.update(previous => ({
         taskId: value?.taskId ?? previous?.taskId ?? identityTaskId,
         address: value,
+        modelSelection: value
+          ? (modelSelectionFromRuntimeHandle(value.runtimeHandle) ?? previous?.modelSelection)
+          : null,
       }))
       if (!value && previousAddress) void resource.reload()
     },
@@ -479,20 +504,84 @@ export function StandInConversation({
   )
 }
 
+function conversationModelIdentity(
+  selection?: ModelSelectionConfig | null
+): RunnerModelIdentity | null {
+  if (!selection?.modelName) return null
+  const options = selection.options ?? {}
+  if (
+    selection.modelType === 'public' ||
+    selection.modelType === 'user' ||
+    selection.modelType === 'group'
+  ) {
+    const namespace = options[CLOUD_MODEL_NAMESPACE_OPTION]
+    const rawOwner = options[CLOUD_MODEL_RESOURCE_USER_ID_OPTION]
+    const owner = rawOwner !== undefined && rawOwner !== '' ? Number(rawOwner) : NaN
+    if (!namespace || !Number.isInteger(owner) || owner < 0) return null
+    return {
+      runtime: 'codex',
+      source: 'cloud',
+      provider: 'cloud_gateway',
+      model_id: selection.modelName,
+      cloud_model: {
+        name: selection.modelName,
+        type: selection.modelType,
+        namespace,
+        resource_user_id: owner,
+      },
+    }
+  }
+  if (selection.modelType === 'runtime') {
+    const provider = options.codexProviderId ?? options.runnerModelProvider
+    if (!provider) return null
+    return {
+      runtime: 'codex',
+      provider,
+      model_id: selection.modelName,
+    }
+  }
+  return null
+}
+
+function sharedConversationModelSettings(
+  settings: Pick<WorkspaceStandInSettings, 'model' | 'modelOptions'> | undefined,
+  selection?: ModelSelectionConfig | null
+): Pick<WorkspaceStandInSettings, 'model' | 'modelOptions'> | undefined {
+  const model = conversationModelIdentity(selection)
+  if (!model) return settings
+  const options = standInModelOptions(selection?.options ?? {})
+  const modelOptions: ModelOptions = {}
+  if (options.reasoning) modelOptions.reasoning = options.reasoning
+  if (options.speed) modelOptions.speed = options.speed
+  return { model, modelOptions }
+}
+
 /** API reconnects retain this conversation's accepted address while checking its metadata again. */
 function createConversationSource(
   api: StandInExecutorApi,
   deviceId: string,
   taskId: string,
-  initialData?: { taskId: string; address: RuntimeTaskAddress | null }
+  initialData?: {
+    taskId: string
+    address: RuntimeTaskAddress | null
+    modelSelection?: ModelSelectionConfig | null
+  }
 ) {
-  const resource = createAsyncResource<{ taskId: string; address: RuntimeTaskAddress | null }>(
+  const resource = createAsyncResource<{
+    taskId: string
+    address: RuntimeTaskAddress | null
+    modelSelection?: ModelSelectionConfig | null
+  }>(
     JSON.stringify(['stand-in-conversation', deviceId, taskId]),
     async () => {
       const result = await api.readTask(deviceId, taskId, { resolveIdentityConversation: true })
       const resolvedTaskId = result.task?.taskId ?? result.conversationTaskId ?? taskId
       return {
         taskId: resolvedTaskId,
+        modelSelection: result.task
+          ? (result.task.modelSelection ??
+            modelSelectionFromRuntimeHandle(result.task.runtimeHandle))
+          : null,
         address: result.task
           ? {
               deviceId: result.deviceId ?? deviceId,

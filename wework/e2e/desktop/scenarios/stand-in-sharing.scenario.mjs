@@ -188,16 +188,17 @@ export function createDesktopScenario({
       const initial = await read()
       const catalog = await rpc('runtime.runner.catalog', {})
       const model = catalog.models.find(model => model.runtime === 'codex' && model.is_default)
-      assert.ok(model, 'Direct usage requires a configured recipient model')
+      assert.ok(model, 'Direct usage requires an available Codex model in the recipient catalog')
+      const primaryWithoutModel = {
+        ...initial.primary,
+        enabled: true,
+        prompt: '',
+        preferences: PRIVATE_PREFERENCES,
+      }
+      delete primaryWithoutModel.model
       await save({
         ...initial,
-        primary: {
-          ...initial.primary,
-          enabled: true,
-          prompt: '',
-          preferences: PRIVATE_PREFERENCES,
-          model: { runtime: model.runtime, provider: model.provider, model_id: model.model_id },
-        },
+        primary: primaryWithoutModel,
       })
       await ensureExperimentalFeaturesEnabled(control)
       await control.command('navigate', 'body', { value: '/stand-in' })
@@ -207,6 +208,18 @@ export function createDesktopScenario({
       await captureScreenshot(control, '01-direct-or-copy.png', DIALOG)
       await click(`stand-in-share-use-${WEEKLY}`)
       await wait('stand-in-role-help', { text: weekly.definition.name })
+      await control.command('waitFor', `${CHAT} ${testId('model-selector-button')}`, {
+        enabled: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await click('stand-in-back-to-assistants')
+      await openShares()
+      await click(`stand-in-share-use-${WEEKLY}`)
+      await wait('stand-in-role-help', { text: weekly.definition.name })
+      await control.command('waitFor', `${CHAT} ${testId('model-selector-button')}`, {
+        enabled: true,
+        timeoutMs: uiTimeoutMs,
+      })
       await send(DIRECT_MESSAGE, DIRECT_REPLY)
       assert.ok(!(await read()).roles.some(role => role.name === data.definition.name))
       await captureScreenshot(control, '02-direct-conversation.png', testId('stand-in-overview'))

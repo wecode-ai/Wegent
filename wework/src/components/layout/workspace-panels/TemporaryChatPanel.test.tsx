@@ -9,6 +9,8 @@ import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { StrictMode, type ComponentProps } from 'react'
 import { useStandInConversationModel } from '@/features/todo/useStandInConversationModel'
+import { StandInConversation } from '@/features/todo/StandInConversation'
+import type { StandInExecutorApi } from '@/api/standIn'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { WorkspaceStandInSettings } from '@wegent/collaboration'
 import { I18nextProvider } from 'react-i18next'
@@ -677,6 +679,9 @@ vi.mock('@/features/workbench/runtimeTaskLifecycle', async () => {
       getTask: () => snapshot,
       getTaskRevision: () => revision,
       syncTranscript: mocks.syncTranscript,
+      sendRequested: vi.fn(),
+      sendAccepted: vi.fn(),
+      sendRejected: vi.fn(),
       subscribeTask(_address: RuntimeTaskAddress, listener: () => void) {
         return this.subscribe(listener)
       },
@@ -4166,5 +4171,250 @@ describe('TemporaryChatPanel', () => {
       expect(screen.getByRole('alert')).toHaveTextContent(zhCommon.operation_errors.stop_reply)
     )
     expect(screen.getByTestId('request-user-input-option-__codex_approval-0')).toBeEnabled()
+  })
+
+  it('does not block a non-selector stand-in panel when workbench model selection is unready', () => {
+    mocks.globalModelReady = false
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={null}
+        initialAddress={null}
+        instanceId="stand-in-no-selector-unready-workbench"
+        showModelSelector={false}
+        createTask={mocks.createTask}
+      />
+    )
+
+    expect(screen.getByTestId('mock-send')).toBeEnabled()
+  })
+
+  it('enables sending and restores the selected model on reopen for directly used shared teams without a saved primary model', async () => {
+    const user = userEvent.setup()
+    mocks.realComposer = true
+    mocks.useActualModelExecutionFields = true
+    mocks.globalModelReady = false
+
+    const huoshan: UnifiedModel = {
+      name: 'Huoshan',
+      displayName: 'Huoshan',
+      modelId: 'huoshan-upstream',
+      type: 'public',
+      provider: 'openai',
+      namespace: 'default',
+      resourceUserId: 0,
+      config: { protocol: 'openai-responses' },
+    }
+    const createdAddress: RuntimeTaskAddress = {
+      deviceId: address.deviceId,
+      taskId: 'stand-in-chat-42-shared-17-team-weekly',
+      runtime: 'codex',
+      threadId: 'shared-thread-1',
+      workspacePath: '/tmp/shared-workspace',
+      runtimeHandle: {
+        threadId: 'shared-thread-1',
+        modelSelection: {
+          modelName: huoshan.name,
+          modelType: 'public',
+          options: {
+            weworkCloudModelNamespace: 'default',
+            weworkCloudModelResourceUserId: '0',
+          },
+        },
+      },
+    }
+    let persistedTask: {
+      taskId: string
+      runtime: string
+      threadId: string
+      workspacePath: string
+      runtimeHandle: Record<string, unknown>
+      modelSelection: ModelSelectionConfig
+    } | null = null
+    const readTask = vi.fn(async () => ({
+      success: true,
+      deviceId: address.deviceId,
+      task: persistedTask,
+    }))
+    const conversation = vi.fn(async () => {
+      persistedTask = {
+        taskId: createdAddress.taskId,
+        runtime: 'codex',
+        threadId: createdAddress.threadId!,
+        workspacePath: createdAddress.workspacePath!,
+        runtimeHandle: createdAddress.runtimeHandle!,
+        modelSelection: createdAddress.runtimeHandle!.modelSelection as ModelSelectionConfig,
+      }
+      return createdAddress
+    })
+    const standInApi = {
+      readTask,
+      conversation,
+      catalog: vi.fn(async () => ({ models: [] })),
+      remoteRoleBranches: vi.fn(async () => ({ items: [] })),
+      cancelRoleWork: vi.fn(),
+      retryRoleWork: vi.fn(),
+    } as unknown as StandInExecutorApi
+    const services = {
+      standInApi,
+      modelApi: { listModels: vi.fn(async () => ({ data: [huoshan] })) },
+    } as unknown as WorkbenchServices
+    const i18n = createInstance()
+    await i18n.init({
+      lng: 'en',
+      resources: { en: { common: enCommon } },
+      defaultNS: 'common',
+      interpolation: { escapeValue: false },
+    })
+
+    const renderShared = (settings?: Pick<WorkspaceStandInSettings, 'model' | 'modelOptions'>) =>
+      render(
+        <I18nextProvider i18n={i18n}>
+          <WorkbenchContext.Provider
+            value={
+              {
+                services,
+                state: {
+                  devices: [],
+                  user: { id: 42, preferences: { follow_up_behavior: 'guide' } },
+                },
+              } as unknown as WorkbenchContextValue
+            }
+          >
+            <StandInConversation
+              api={standInApi}
+              services={services}
+              userId={42}
+              deviceId={address.deviceId}
+              scope="shared:17:team:weekly"
+              settings={settings}
+            />
+          </WorkbenchContext.Provider>
+        </I18nextProvider>
+      )
+
+    const firstMount = renderShared(undefined)
+    await waitFor(() => expect(screen.getByTestId('model-selector-button')).toBeEnabled())
+    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('Huoshan')
+
+    const editor = screen.getByTestId('chat-message-input')
+    setComposerValue(editor, '请汇总本周进展')
+    await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
+
+    await user.click(screen.getByTestId('send-message-button'))
+    await waitFor(() => expect(conversation).toHaveBeenCalledOnce())
+    expect(conversation).toHaveBeenCalledWith(
+      42,
+      address.deviceId,
+      '请汇总本周进展',
+      undefined,
+      expect.objectContaining({
+        conversationScope: 'shared:17:team:weekly',
+        modelId: 'Huoshan',
+        modelType: 'public',
+        modelOptions: expect.objectContaining({
+          weworkCloudModelNamespace: 'default',
+          weworkCloudModelResourceUserId: '0',
+        }),
+      })
+    )
+
+    firstMount.unmount()
+
+    // Reopening the shared conversation restores its saved model even if primary's model is unavailable.
+    renderShared({
+      model: { runtime: 'codex', provider: 'openai', model_id: 'removed-primary-model' },
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('model-selector-button')).toHaveTextContent('Huoshan')
+    )
+    setComposerValue(screen.getByTestId('chat-message-input'), '继续补充结论')
+    await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
+    expect(screen.queryByText(enCommon.standIn.errors.model_unavailable)).not.toBeInTheDocument()
+  })
+
+  it('prompts and recovers in place when a directly used shared team has no available model yet', async () => {
+    const user = userEvent.setup()
+    mocks.realComposer = true
+    mocks.useActualModelExecutionFields = true
+    mocks.globalModelReady = false
+
+    const huoshan: UnifiedModel = {
+      name: 'Huoshan',
+      displayName: 'Huoshan',
+      modelId: 'huoshan-upstream',
+      type: 'public',
+      provider: 'openai',
+      namespace: 'default',
+      resourceUserId: 0,
+      config: { protocol: 'openai-responses' },
+    }
+    let availableCloudModels: UnifiedModel[] = []
+    const standInApi = {
+      readTask: vi.fn(async () => ({
+        success: true,
+        deviceId: address.deviceId,
+        task: null,
+      })),
+      conversation: vi.fn(),
+      catalog: vi.fn(async () => ({ models: [] })),
+      remoteRoleBranches: vi.fn(async () => ({ items: [] })),
+      cancelRoleWork: vi.fn(),
+      retryRoleWork: vi.fn(),
+    } as unknown as StandInExecutorApi
+    const services = {
+      standInApi,
+      modelApi: {
+        listModels: vi.fn(async () => ({ data: availableCloudModels })),
+      },
+    } as unknown as WorkbenchServices
+    const i18n = createInstance()
+    await i18n.init({
+      lng: 'en',
+      resources: { en: { common: enCommon } },
+      defaultNS: 'common',
+      interpolation: { escapeValue: false },
+    })
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <WorkbenchContext.Provider
+          value={
+            {
+              services,
+              state: {
+                devices: [],
+                user: { id: 42, preferences: { follow_up_behavior: 'guide' } },
+              },
+            } as unknown as WorkbenchContextValue
+          }
+        >
+          <StandInConversation
+            api={standInApi}
+            services={services}
+            userId={42}
+            deviceId={address.deviceId}
+            scope="shared:17:team:weekly"
+            settings={undefined}
+          />
+        </WorkbenchContext.Provider>
+      </I18nextProvider>
+    )
+
+    const editor = await screen.findByTestId('chat-message-input')
+    setComposerValue(editor, '保留这段草稿')
+    await waitFor(() =>
+      expect(screen.getByText(enCommon.standIn.errors.model_unavailable)).toBeInTheDocument()
+    )
+    expect(screen.getByTestId('send-message-button')).toBeDisabled()
+    expect(screen.getByTestId('model-selector-button')).toBeEnabled()
+
+    availableCloudModels = [huoshan]
+    await user.click(screen.getByTestId('model-selector-button'))
+    await user.click(await screen.findByTestId('model-option-Huoshan'))
+
+    await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
+    expect(screen.getByTestId('chat-message-input')).toHaveTextContent('保留这段草稿')
+    expect(screen.queryByText(enCommon.standIn.errors.model_unavailable)).not.toBeInTheDocument()
   })
 })

@@ -321,7 +321,9 @@ export function TemporaryChatPanel({
       Boolean(modelControls.unavailable) ||
       needsSessionConfirmation ||
       (activeProviderPending && !explicitNewSession)
-    : Boolean(address && !taskModelSelection?.selectionResolved)
+    : showModelSelector
+      ? Boolean(address && !taskModelSelection?.selectionResolved)
+      : false
   const modelError = modelControls?.unavailableReason
     ? t(`standIn.errors.${modelControls.unavailableReason}`)
     : (modelControls?.error ??
@@ -409,7 +411,11 @@ export function TemporaryChatPanel({
               if (open && activeProviderPending) refreshActiveProvider()
             },
           }
-        : {}),
+        : !showModelSelector
+          ? {
+              isModelSelectionReady: true,
+            }
+          : {}),
       hasConversationContext: Boolean(address),
       attachments: attachmentSelection.attachments,
       uploadingFiles: attachmentSelection.uploadingFiles,
@@ -432,6 +438,7 @@ export function TemporaryChatPanel({
       instanceId,
       trialGuide,
       modelControls,
+      showModelSelector,
       taskModelIdentityPending,
       activeThreadId,
       activeModel,
