@@ -48,6 +48,22 @@ fn personal_codex_home_follows_the_bound_thread_across_grant_updates() {
     });
     let before = handler.local_task_link(TASK).unwrap();
     assert!(personal_codex_home_changed(&scoped_request, &before));
+    let mut edit = SpawnTurnRequest::new(TASK.into(), "codex".into(), scoped_request.clone());
+    edit.request.new_session = false;
+    edit.resume_thread_id = before.thread_id.clone();
+    assert!(edit.send_payload.is_none());
+    let mut recovery = edit.clone();
+    recovery.request.extra.insert(
+        command_journal::INTERRUPTED_TURN.into(),
+        json!("previous-turn"),
+    );
+    assert_eq!(
+        recovery.rebind_identity_thread(&before).unwrap_err().code,
+        "codex_home_changed"
+    );
+    edit.rebind_identity_thread(&before).unwrap();
+    assert!(edit.request.new_session);
+    assert!(edit.resume_thread_id.is_none());
 
     assert!(handler.register_thread_event_route(
         "scoped-thread",
@@ -58,6 +74,15 @@ fn personal_codex_home_follows_the_bound_thread_across_grant_updates() {
     let after = handler.local_task_link(TASK).unwrap();
     assert!(!personal_codex_home_changed(&scoped_request, &after));
     assert!(sessions::is_closed_thread(&after, "device-thread"));
+    let historical = sessions::history_link(&after, "device-thread");
+    assert_eq!(
+        historical.runtime_handle[sessions::PERSONAL_CODEX_DEVICE_HOME],
+        true
+    );
+    assert!(!handler
+        .codex_client_for_bound_thread(&historical)
+        .unwrap()
+        .has_dedicated_home());
 }
 
 #[tokio::test]

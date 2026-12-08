@@ -7,6 +7,7 @@ use super::response::RuntimeTaskLink;
 pub(crate) const PENDING_ISSUE_START: &str = "pendingIssueStartCommand";
 pub(crate) const SESSIONS_KEY: &str = "conversationSessions";
 pub(crate) const PERSONAL_CODEX_DEVICE_HOME: &str = "personalCodexDeviceHome";
+pub(crate) const CLOSED_CODEX_DEVICE_HOMES: &str = "closedCodexDeviceHomes";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -73,6 +74,9 @@ pub(crate) fn bind_thread(link: &mut RuntimeTaskLink, thread: &str, now: i64) ->
                 started_at,
                 closed_at: now,
             });
+            if let Some(device_home) = link.runtime_handle[PERSONAL_CODEX_DEVICE_HOME].as_bool() {
+                link.runtime_handle[CLOSED_CODEX_DEVICE_HOMES][previous] = json!(device_home);
+            }
             link.runtime_handle[SESSIONS_KEY] = json!(sessions);
             if let Some(handle) = link.runtime_handle.as_object_mut() {
                 handle.remove("threadPath");
@@ -123,6 +127,9 @@ pub(crate) fn history_link(link: &RuntimeTaskLink, thread: &str) -> RuntimeTaskL
         ] {
             handle.remove(key);
         }
+    }
+    if let Some(device_home) = link.runtime_handle[CLOSED_CODEX_DEVICE_HOMES][thread].as_bool() {
+        historical.runtime_handle[PERSONAL_CODEX_DEVICE_HOME] = json!(device_home);
     }
     historical
 }

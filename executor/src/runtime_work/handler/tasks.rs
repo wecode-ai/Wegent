@@ -2586,8 +2586,7 @@ impl RuntimeWorkRpcHandler {
         let uses_ephemeral_codex_thread =
             retain_codex_thread_persistence(&mut request, Some(&existing_link));
         let thread_client = self
-            .codex_app_server
-            .for_request(&runtime_event_request_from_link(&existing_link))
+            .codex_client_for_bound_thread(&existing_link)
             .map_err(|error| AppIpcError::new("codex_error", error))?;
         let paginated_history = if uses_ephemeral_codex_thread {
             false
@@ -3530,14 +3529,30 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
+    pub(super) fn codex_client_for_bound_thread(
+        &self,
+        link: &RuntimeTaskLink,
+    ) -> Result<CodexAppServerClient, String> {
+        use crate::runtime_work::conversation_sessions::PERSONAL_CODEX_DEVICE_HOME;
+
+        let device_home = link.runtime_handle[PERSONAL_CODEX_DEVICE_HOME].as_bool();
+        if device_home == Some(true) {
+            return Ok(self.codex_app_server.clone());
+        }
+        let mut request = runtime_event_request_from_link(link);
+        if device_home == Some(false) && personal_codex_device_home(&request) == Some(true) {
+            request.bot[0]["native_capability_scope"] = json!("bot");
+            request.bot[0]["capability_mode"] = json!("manual");
+        }
+        self.codex_app_server.for_request(&request)
+    }
+
     pub(super) async fn resume_codex_thread_for_action(
         &self,
         link: &RuntimeTaskLink,
         thread_id: &str,
     ) -> Result<String, String> {
-        let client = self
-            .codex_app_server
-            .for_request(&runtime_event_request_from_link(link))?;
+        let client = self.codex_client_for_bound_thread(link)?;
         self.resume_codex_thread_with_client(&client, link, thread_id)
             .await
     }

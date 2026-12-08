@@ -524,6 +524,23 @@ export function personalNativeMatrix({
           'Expected the new dedicated rollout'
         )
         run.threadAfterGrant = bot.threadId
+        const transcript = await rpc('runtime.tasks.transcript', {
+          taskId,
+          includeFullContent: true,
+        })
+        assert.ok(
+          transcript.messages.some(
+            message =>
+              message.sessionThreadId === task.threadId &&
+              JSON.stringify(message).includes(run.result)
+          ),
+          'The archived device thread must retain its readable transcript after the Home changes'
+        )
+        const search = await rpc('runtime.tasks.transcript.search', {
+          taskId,
+          query: run.result,
+        })
+        assert.ok(search.matches.length > 0, 'The archived device thread must remain searchable')
       }
       evidence.push(run)
       await writeFile(

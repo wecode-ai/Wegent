@@ -94,6 +94,32 @@ fn record_preparation_failure(
 }
 
 impl SpawnTurnRequest {
+    pub(super) fn rebind_identity_thread(
+        &mut self,
+        link: &RuntimeTaskLink,
+    ) -> Result<(), AppIpcError> {
+        if personal_codex_home_changed(&self.request, link) {
+            if self
+                .request
+                .extra
+                .contains_key(command_journal::INTERRUPTED_TURN)
+                || self.request.extra.contains_key(quota_recovery::MARKER)
+                || self.request.extra.get(RESUME_GOAL_ONLY_MARKER) == Some(&Value::Bool(true))
+            {
+                return Err(AppIpcError::new(
+                    "codex_home_changed",
+                    "Capabilities changed while the Codex turn was interrupted. Send a new message to continue.",
+                ));
+            }
+            self.request.new_session = true;
+            self.direct_thread_id = None;
+            self.resume_thread_id = None;
+        } else if self.send_payload.is_some() {
+            self.resume_thread_id.clone_from(&link.thread_id);
+        }
+        Ok(())
+    }
+
     pub(super) fn prepare_native_continuation(&mut self, thread_id: String) {
         self.request.prompt = json!("");
         for key in [
@@ -2790,21 +2816,20 @@ impl RuntimeWorkRpcHandler {
                 return None;
             }
         }
-        if let Some(payload) = turn.send_payload.as_ref() {
-            if !turn.request.new_session {
-                if let Some(link) = self
-                    .local_task_link(&turn.local_task_id)
-                    .filter(super::super::conversation_sessions::is_identity_conversation)
-                {
-                    if personal_codex_home_changed(&turn.request, &link) {
-                        turn.request.new_session = true;
-                        turn.direct_thread_id = None;
-                        turn.resume_thread_id = None;
-                    } else {
-                        turn.resume_thread_id = link.thread_id;
-                    }
+        if !turn.request.new_session {
+            let task = turn.local_task_id.clone();
+            let rebind = self.store.read_task(&task, |link| {
+                if super::super::conversation_sessions::is_identity_conversation(link) {
+                    turn.rebind_identity_thread(link)?;
                 }
+                Ok(())
+            });
+            if let Some(Err(error)) = rebind {
+                self.fail_session_shell_preparation(turn, error);
+                return None;
             }
+        }
+        if let Some(payload) = turn.send_payload.as_ref() {
             let thread_id = turn
                 .resume_thread_id
                 .as_deref()
