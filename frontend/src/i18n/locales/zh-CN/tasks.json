@@ -329,6 +329,8 @@
       "start": "开始",
       "end": "结束",
       "duration": "耗时",
+      "model": "模型",
+      "attempt": "调用序号",
       "first_token": "首 token",
       "output": "输出阶段",
       "running": "进行中",

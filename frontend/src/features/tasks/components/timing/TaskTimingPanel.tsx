@@ -676,6 +676,7 @@ function TimingGapTooltip({
 function TimingSpanTooltip({ span, bounds }: { span: TimingSpan; bounds: TimelineBounds }) {
   const { t } = useTranslation('tasks')
   const interval = spanInterval(span, bounds)
+  const modelMetrics = modelCallMetrics(span)
   return (
     <div className="space-y-1.5">
       <div className="min-w-0">
@@ -693,15 +694,19 @@ function TimingSpanTooltip({ span, bounds }: { span: TimingSpan; bounds: Timelin
         value={isOpenSpan(span) ? t('timing.spans.running') : formatDuration(spanDuration(span))}
       />
       <TimingTooltipRow label={t('timing.spans.subtask')} value={span.subtask_id ?? '--'} />
-      {modelCallMetrics(span) ? (
+      {modelMetrics ? (
         <>
+          <TimingTooltipRow label={t('timing.spans.model')} value={span.actor_id} />
+          {modelMetrics.attempt === undefined ? null : (
+            <TimingTooltipRow label={t('timing.spans.attempt')} value={modelMetrics.attempt} />
+          )}
           <TimingTooltipRow
             label={t('timing.spans.first_token')}
-            value={formatDuration(modelCallMetrics(span)?.firstTokenMs ?? 0)}
+            value={formatDuration(modelMetrics.firstTokenMs ?? 0)}
           />
           <TimingTooltipRow
             label={t('timing.spans.output')}
-            value={formatDuration(modelCallMetrics(span)?.outputMs ?? 0)}
+            value={formatDuration(modelMetrics.outputMs ?? 0)}
           />
         </>
       ) : null}

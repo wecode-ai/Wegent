@@ -333,6 +333,8 @@
       "start": "Start",
       "end": "End",
       "duration": "Duration",
+      "model": "Model",
+      "attempt": "Attempt",
       "first_token": "First token",
       "output": "Output phase",
       "running": "Running",

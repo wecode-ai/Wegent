@@ -154,7 +154,7 @@ const modelCallTimingResponse: TaskTimingResponse = {
       start_at_ms: 6_000,
       end_at_ms: 16_000,
       duration_ms: 10_000,
-      metadata: { timeToFirstTokenMs: 2_000 },
+      metadata: { attempt: 1, timeToFirstTokenMs: 2_000 },
     },
   ],
 }
@@ -521,7 +521,9 @@ describe('TaskTimingPanel', () => {
     })
 
     const report = writeText.mock.calls[0][0] as string
-    expect(report).toContain('Model call: model-x · first token=2s · output=8s')
+    expect(report).toContain(
+      'Model call: model-x · first token=2s · output=8s · model=provider/model-x · attempt=1'
+    )
   })
 
   it('uses the observed interval duration when persisted duration disagrees', async () => {

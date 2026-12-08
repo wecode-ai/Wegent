@@ -308,14 +308,17 @@ export function spanTooltip(
 export function modelCallMetrics(span: TimingSpan): {
   firstTokenMs?: number | null
   outputMs?: number | null
+  attempt?: number
 } | null {
   if (span.actor_type !== 'model') return null
   const firstTokenMs = numberMetadata(span, 'timeToFirstTokenMs')
   if (firstTokenMs === undefined) return null
+  const attempt = numberMetadata(span, 'attempt')
   const outputMs = span.duration_ms == null ? undefined : span.duration_ms - firstTokenMs
   return {
     firstTokenMs,
     outputMs: outputMs == null || outputMs < 0 ? 0 : outputMs,
+    attempt,
   }
 }
 
@@ -395,7 +398,7 @@ export function buildMarkdownReport(
     const timing = metrics
       ? ` · first token=${formatDuration(metrics.firstTokenMs ?? 0)} · output=${formatDuration(
           metrics.outputMs ?? 0
-        )}`
+        )} · model=${escapeMarkdownTableCell(span.actor_id)}${metrics.attempt === undefined ? '' : ` · attempt=${metrics.attempt}`}`
       : ''
     lines.push(
       `| ${span.subtask_id} | ${span.kind} | ${label}${timing} | ${formatDuration(
