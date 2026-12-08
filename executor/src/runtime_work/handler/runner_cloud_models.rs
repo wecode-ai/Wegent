@@ -51,9 +51,7 @@ pub(super) fn restore_stand_in_gateway_credential(
     let rebind_gateway = config["base_url"] != gateway;
     if rebind_gateway {
         use super::turns::ControlAccountScope;
-        let origin_scope = origin["backendUrl"]
-            .as_str()
-            .and_then(|backend| ControlAccountScope::new(owner, backend));
+        let origin_scope = ControlAccountScope::new(owner);
         if !issue_origin
             || !super::stand_in_task_results::is_stand_in_result_command(
                 request
@@ -552,8 +550,14 @@ mod tests {
             "runtime_command_id".into(),
             json!("stand-in-role-result:receipt"),
         );
+        // The recorded entry point only proves the Issue came from a backend, so
+        // the same account through another entry point still restores its gateway.
+        let mut other_entry = result.clone();
+        other_entry.extra.get_mut("origin").unwrap()["backendUrl"] = json!("https://other.example");
+        restore_stand_in_gateway_credential(&mut other_entry, &connection);
+        assert_eq!(other_entry.model_config["api_key"], "active-session");
         let mut foreign = result.clone();
-        foreign.extra.get_mut("origin").unwrap()["backendUrl"] = json!("https://other.example");
+        foreign.extra.get_mut("origin").unwrap()["userId"] = json!(8);
         restore_stand_in_gateway_credential(&mut foreign, &connection);
         assert!(foreign.model_config["api_key"].is_null());
         let mut direct = result.clone();

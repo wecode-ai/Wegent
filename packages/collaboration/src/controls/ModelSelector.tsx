@@ -340,13 +340,18 @@ export function ModelSelector({
     )
     return customModels.length > 0 ? [{ ...group, models: customModels }] : []
   })
+  const hasSelectedModel = Boolean(selectedModel)
   const useModelPowerSlider =
-    modelSelectionMode === 'default' && powerSettings.length >= 2
+    hasSelectedModel &&
+    modelSelectionMode === 'default' &&
+    powerSettings.length >= 2
   const advancedReasoningAvailable =
     useModelPowerSlider ||
-    (modelSelectionMode === 'model' &&
+    (hasSelectedModel &&
+      modelSelectionMode === 'model' &&
       (reasoningControl?.options.length ?? 0) >= 2)
   const showExplicitEffortSelection =
+    hasSelectedModel &&
     modelSelectionMode === 'model' &&
     (reasoningControl?.options.length ?? 0) >= 2
   const parallelCount = parallelSelection?.selectedKeys.size ?? 0
@@ -900,7 +905,9 @@ export function ModelSelector({
                           value={
                             modelSelectionMode === 'model' && selectedModel
                               ? 'model:' + modelSelectionKey(selectedModel)
-                              : 'preset:' + activePowerPreset?.key
+                              : defaultModelSelected && activePowerPreset
+                                ? 'preset:' + activePowerPreset.key
+                                : null
                           }
                           onValueChange={(choice, details) => {
                             if (choice?.startsWith('model:')) {
