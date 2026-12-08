@@ -28,6 +28,7 @@ import { useProjectContext } from '../contexts/projectContext'
 import { ProjectWithTasks } from '@/types/api'
 
 const DELETE_BATCH_SIZE = 10
+const DELETE_BATCH_INTERVAL_MS = 50
 
 interface ProjectDeleteDialogProps {
   open: boolean
@@ -55,6 +56,7 @@ function ProjectDeleteConfirmation({
   const { deleteProject, reloadProjectTasks } = useProjectContext()
   const [requestScope] = useState(() => apiClient.getCacheScope())
   const mounted = useRef(false)
+  const nextBatchAt = useRef(0)
   const [deleteTasks, setDeleteTasks] = useState(false)
   const [taskCount, setTaskCount] = useState<number | null>(null)
   const [previewError, setPreviewError] = useState(false)
@@ -121,11 +123,17 @@ function ProjectDeleteConfirmation({
       let removed = deletedCount
       pages: while (true) {
         for (let start = 0; start < targetIds.length; start += DELETE_BATCH_SIZE) {
+          const waitMs = Math.ceil(nextBatchAt.current - performance.now())
+          if (waitMs > 0) {
+            await new Promise<void>(resolve => setTimeout(resolve, waitMs))
+            if (!isCurrent()) return
+          }
           try {
-            const result = await taskApis.bulkDeleteProjectTasks(
-              project.id,
-              targetIds.slice(start, start + DELETE_BATCH_SIZE)
-            )
+            const result = await taskApis
+              .bulkDeleteProjectTasks(project.id, targetIds.slice(start, start + DELETE_BATCH_SIZE))
+              .finally(() => {
+                nextBatchAt.current = performance.now() + DELETE_BATCH_INTERVAL_MS
+              })
             if (!isCurrent()) return
             removed += result.deleted_task_ids.length
             setDeletedCount(removed)

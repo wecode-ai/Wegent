@@ -494,6 +494,64 @@ describe('project sidebar behavior', () => {
     }
   })
 
+  test('spaces deletion requests across pages and finishes immediately after the last batch', async () => {
+    jest.useFakeTimers()
+    const taskIds = Array.from({ length: 51 }, (_, index) => String(index + 1))
+    jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: taskIds.length })
+    const scope = jest
+      .spyOn(projectApis, 'getTaskDeletionScope')
+      .mockResolvedValueOnce({ task_ids: taskIds.slice(0, 50), count: 51, next_cursor: 'page-two' })
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve =>
+            setTimeout(
+              () => resolve({ task_ids: taskIds.slice(50), count: null, next_cursor: null }),
+              20
+            )
+          )
+      )
+    const bulkDelete = jest
+      .spyOn(taskApis, 'bulkDeleteProjectTasks')
+      .mockImplementationOnce(
+        (_projectId, ids) =>
+          new Promise(resolve =>
+            setTimeout(() => resolve({ deleted_task_ids: ids, failed_task_ids: [] }), 100)
+          )
+      )
+      .mockImplementation(async (_projectId, ids) => ({
+        deleted_task_ids: ids,
+        failed_task_ids: [],
+      }))
+    const advance = async (ms: number) => {
+      await act(async () => jest.advanceTimersByTimeAsync(ms))
+    }
+    try {
+      render(<ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />)
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('project-delete-include-tasks'))
+      })
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('project-delete-confirm'))
+      })
+      expect(bulkDelete).toHaveBeenCalledTimes(1)
+      await advance(100)
+
+      for (let batch = 1; batch <= 5; batch++) {
+        await advance(49)
+        expect(bulkDelete).toHaveBeenCalledTimes(batch)
+        expect(deleteProjectMock).not.toHaveBeenCalled()
+        if (batch === 5) expect(scope).toHaveBeenLastCalledWith(pathlessProject.id, 'page-two')
+        await advance(1)
+        expect(bulkDelete).toHaveBeenCalledTimes(batch + 1)
+      }
+      expect(bulkDelete).toHaveBeenLastCalledWith(pathlessProject.id, taskIds.slice(50))
+      expect(deleteProjectMock).toHaveBeenCalledWith(pathlessProject.id, true)
+    } finally {
+      jest.useRealTimers()
+      jest.restoreAllMocks()
+    }
+  })
+
   test('retries the task count without changing the delete option', async () => {
     jest
       .spyOn(projectApis, 'getTaskDeletionCount')
