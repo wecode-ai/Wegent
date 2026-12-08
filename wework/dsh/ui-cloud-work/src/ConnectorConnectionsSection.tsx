@@ -22,7 +22,7 @@ function ConnectorConnectionsSession({ apiBaseUrl, token }: ConnectorConnections
     (listener: () => void) => source.subscribe(listener, t),
     [source, t]
   )
-  const { apps, loading, error, pendingSlug } = useSyncExternalStore(
+  const { apps, loading, error, pending } = useSyncExternalStore(
     subscribe,
     source.getSnapshot,
     source.getSnapshot
@@ -51,7 +51,7 @@ function ConnectorConnectionsSession({ apiBaseUrl, token }: ConnectorConnections
             size="sm"
             data-testid="connector-connections-retry"
             onClick={() => void source.retry()}
-            disabled={pendingSlug !== null}
+            disabled={pending !== null}
           >
             {t('workbench.retry')}
           </Button>
@@ -69,14 +69,15 @@ function ConnectorConnectionsSession({ apiBaseUrl, token }: ConnectorConnections
         <div className="divide-y divide-border/60">
           {apps.map(app => {
             const expired = app.connection.status === 'expired'
-            const busy = pendingSlug === app.slug
+            const busy = pending?.slug === app.slug
+            const authorizing = busy && pending.action === 'authorize'
             return (
               <div
                 key={app.slug}
-                className="flex items-center justify-between gap-4 py-3"
+                className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3"
                 data-testid={`connector-connection-${app.slug}`}
               >
-                <div className="min-w-0">
+                <div className="min-w-0 grow basis-40">
                   <p className="truncate text-sm font-medium text-text-primary">
                     {app.runtime_name ?? app.name}
                   </p>
@@ -89,14 +90,19 @@ function ConnectorConnectionsSession({ apiBaseUrl, token }: ConnectorConnections
                           : 'workbench.connector_connection_not_authorized'
                     )}
                   </p>
+                  {authorizing ? (
+                    <p className="mt-1 break-words text-xs text-text-secondary" role="status">
+                      {t('workbench.plugins_finish_connecting_in_browser', { name: app.name })}
+                    </p>
+                  ) : null}
                 </div>
-                <div className="flex shrink-0 gap-2">
+                <div className="flex max-w-full flex-wrap gap-2">
                   {expired ? (
                     <Button
                       variant="outline"
                       size="sm"
                       data-testid={`connector-refresh-${app.slug}`}
-                      disabled={pendingSlug !== null}
+                      disabled={pending !== null}
                       aria-busy={busy}
                       onClick={() => void updateConnection(app, 'refresh')}
                     >
@@ -107,11 +113,21 @@ function ConnectorConnectionsSession({ apiBaseUrl, token }: ConnectorConnections
                     <Button
                       size="sm"
                       data-testid={`connector-authorize-${app.slug}`}
-                      disabled={pendingSlug !== null}
+                      disabled={pending !== null}
                       aria-busy={busy}
                       onClick={() => void updateConnection(app, 'authorize')}
                     >
-                      {busy ? t('common.loading') : t('workbench.plugins_connector_auth_action')}
+                      {t('workbench.plugins_connector_auth_action')}
+                    </Button>
+                  ) : null}
+                  {authorizing ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      data-testid={`connector-cancel-authorization-${app.slug}`}
+                      onClick={source.cancelAuthorization}
+                    >
+                      {t('workbench.cancel')}
                     </Button>
                   ) : null}
                 </div>

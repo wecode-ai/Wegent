@@ -768,7 +768,7 @@ describe('AssistantHome', () => {
     expect(createIssue).not.toHaveBeenCalled()
   })
 
-  it('routes a selected specialist to its exact device and restores independent role drafts', async () => {
+  it('routes an active specialist while the primary is stopped and restores independent role drafts', async () => {
     const { api, createIssue } = setupWorkbench()
     const scopedSettings = {
       ...settings,
@@ -776,7 +776,14 @@ describe('AssistantHome', () => {
     }
     const onCreated = vi.fn()
     api.conversation.mockResolvedValue({ deviceId: 'specialist-device', taskId: 'reviewer-task' })
-    render(<AssistantComposer active settings={scopedSettings} onCreated={onCreated} />)
+    render(
+      <AssistantComposer
+        active
+        settings={scopedSettings}
+        stoppedRoleIds={['@primary']}
+        onCreated={onCreated}
+      />
+    )
     const changeRole = (name: string) => {
       fireEvent.click(screen.getByTestId('collaboration-exp-assistant-role-select'))
       fireEvent.click(screen.getByRole('option', { name }))
@@ -784,6 +791,8 @@ describe('AssistantHome', () => {
     fireEvent.change(screen.getByTestId('collaboration-exp-assistant-input'), {
       target: { value: 'Primary private draft' },
     })
+    expect(screen.getByTestId('collaboration-exp-assistant-send')).toBeDisabled()
+    expect(api.conversation).not.toHaveBeenCalled()
     changeRole('Reviewer')
     expect(screen.getByTestId('collaboration-exp-assistant-input')).toHaveValue('')
     fireEvent.change(screen.getByTestId('collaboration-exp-assistant-input'), {

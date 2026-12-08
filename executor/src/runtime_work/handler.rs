@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     env, fs,
     future::Future,
     path::{Path, PathBuf},
@@ -223,6 +223,7 @@ mod stand_in_schedules;
 mod stand_in_share_sync;
 mod stand_in_shared_conversation;
 mod stand_in_source_tasks;
+mod stand_in_subagents;
 mod stand_in_task_permissions;
 mod stand_in_task_results;
 mod stand_in_tasks;
@@ -601,6 +602,7 @@ pub struct RuntimeWorkRpcHandler {
         Arc<Mutex<HashMap<String, Weak<Mutex<goal_status::GoalStatusRevision>>>>>,
     cancelled_pending_sends: Arc<Mutex<HashMap<String, HashSet<String>>>>,
     stand_in_lifecycle_gate: Arc<Mutex<()>>,
+    assistant_execution_placements: Arc<Mutex<stand_in_lifecycle::ExecutionPlacements>>,
     remote_role_result_hints:
         Arc<Mutex<std::collections::VecDeque<stand_in_role_results::RemoteRoleResultHint>>>,
     remote_role_result_wakeup: Arc<tokio::sync::Notify>,
@@ -755,6 +757,8 @@ struct RuntimeThreadEventRoute {
     active: bool,
     nested: bool,
     generation: u64,
+    stand_in_final_turn: Option<String>,
+    stand_in_child_events: BTreeMap<(u64, String), stand_in_subagents::ChildEvent>,
 }
 
 #[derive(Default)]
@@ -975,6 +979,8 @@ impl RuntimeThreadEventRoute {
             active,
             nested: false,
             generation,
+            stand_in_final_turn: None,
+            stand_in_child_events: BTreeMap::new(),
         }
     }
 }
@@ -1207,6 +1213,7 @@ impl RuntimeWorkRpcHandler {
             goal_status_revisions: Arc::new(Mutex::new(HashMap::new())),
             cancelled_pending_sends: Arc::new(Mutex::new(HashMap::new())),
             stand_in_lifecycle_gate: Arc::new(Mutex::new(())),
+            assistant_execution_placements: Arc::default(),
             remote_role_result_hints: Arc::default(),
             remote_role_result_wakeup: Arc::default(),
             device_role_relay: Arc::default(),

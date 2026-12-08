@@ -5,7 +5,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>$title · Wegent</title>
+    <title>$title · $product</title>
     <style>
       :root {
         color-scheme: light dark;
@@ -124,15 +124,37 @@
     <main class="$outcome" data-testid="connector-oauth-result-$outcome">
       <div class="status-icon" aria-hidden="true">$symbol</div>
       <h1>$title</h1>
-      <p>$instruction</p>
+      <p id="close-instruction" data-close-countdown="$close_countdown">$instruction</p>
       <button id="close-window" data-testid="connector-oauth-close-window" type="button" hidden>
         $close_label
       </button>
     </main>
     <script>
-      const closeButton = document.getElementById('close-window')
-      closeButton.addEventListener('click', () => window.close())
-      closeButton.hidden = false
+      const closeInstruction = document.getElementById('close-instruction')
+      const countdown = closeInstruction.dataset.closeCountdown
+      if (countdown) {
+        const manualInstruction = closeInstruction.textContent
+        const closeAt = performance.now() + 3000
+        closeInstruction.setAttribute('role', 'status')
+        const showCountdown = (seconds) => {
+          closeInstruction.textContent = countdown.replace('{seconds}', String(seconds))
+        }
+        showCountdown(3)
+        const timer = window.setInterval(() => {
+          const seconds = Math.ceil((closeAt - performance.now()) / 1000)
+          if (seconds > 0) {
+            showCountdown(seconds)
+            return
+          }
+          window.clearInterval(timer)
+          window.close()
+          if (!window.closed) closeInstruction.textContent = manualInstruction
+        }, 1000)
+      } else {
+        const closeButton = document.getElementById('close-window')
+        closeButton.addEventListener('click', () => window.close())
+        closeButton.hidden = false
+      }
     </script>
   </body>
 </html>
