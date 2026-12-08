@@ -58,7 +58,8 @@ export async function startConnectorOAuthProvider() {
     accessTokens: new Set(),
     refreshTokens: new Set(),
     toolCalls: [],
-    cookieProbes: [],
+    requireConsent: false,
+    pendingConsent: null,
   }
 
   const server = createServer(async (request, response) => {
@@ -67,17 +68,24 @@ export async function startConnectorOAuthProvider() {
     const path = url.pathname
     const method = (request.method ?? 'GET').toUpperCase()
 
-    if (path === '/cookie-probe') {
-      state.cookieProbes.push({
-        attempt: url.searchParams.get('attempt'),
-        cookie: request.headers.cookie ?? null,
-      })
-      const body = '<!doctype html><title>Consent isolation probe</title>'
+    if (path === '/browser-session') {
       response.writeHead(200, {
         'content-type': 'text/html',
         'set-cookie': 'consent-probe=synthetic; Path=/; SameSite=Lax',
       })
-      response.end(body)
+      response.end('<!doctype html><title>Provider session</title>')
+      return
+    }
+
+    if (path === '/consent' && method === 'POST') {
+      const { pendingConsent } = state
+      const form = new URLSearchParams(await readBody(request))
+      if (!pendingConsent || form.get('request') !== pendingConsent.id) {
+        sendJson(response, 400, { error: 'invalid_consent' })
+        return
+      }
+      state.pendingConsent = null
+      sendEmpty(response, 303, { location: pendingConsent.callback })
       return
     }
 
@@ -201,6 +209,23 @@ export async function startConnectorOAuthProvider() {
       const location = new URL(redirectUri)
       location.searchParams.set('code', code)
       location.searchParams.set('state', url.searchParams.get('state') ?? '')
+      if (state.requireConsent) {
+        const cookie = request.headers.cookie?.split(/;\s*/).includes('consent-probe=synthetic')
+        if (!cookie) {
+          sendJson(response, 401, { error: 'provider_session_missing' })
+          return
+        }
+        state.requireConsent = false
+        const id = randomBytes(12).toString('hex')
+        state.pendingConsent = { id, url: url.href, callback: location.toString() }
+        response.writeHead(200, { 'content-type': 'text/html' })
+        response.end(
+          '<!doctype html><title>Connector consent</title><form action="/consent" method="post">' +
+            `<input type="hidden" name="request" value="${id}">` +
+            '<button id="approve" type="submit">Allow connector</button></form>'
+        )
+        return
+      }
       sendEmpty(response, 302, { location: location.toString() })
       return
     }
@@ -268,8 +293,11 @@ export async function startConnectorOAuthProvider() {
     get authorizeRequests() {
       return state.authorizeRequests
     },
-    get cookieProbes() {
-      return state.cookieProbes
+    get consentUrl() {
+      return state.pendingConsent?.url
+    },
+    requireNextConsent() {
+      state.requireConsent = true
     },
     get tokenRequests() {
       return state.tokenRequests
