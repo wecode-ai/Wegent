@@ -6,6 +6,10 @@
 
 import asyncio
 import logging
+from collections.abc import Awaitable
+from contextlib import suppress
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 import httpx
@@ -24,6 +28,9 @@ from app.services.web_scraper.quality import MarkdownQualityEvaluator
 from app.services.web_scraper.security import (
     WebScraperSecurityError,
     WebScraperUrlGuard,
+    admit_fetch_domain,
+    browser_domain_admission,
+    install_page_domain_admission,
     redact_url_for_logging,
 )
 from shared.telemetry.decorators import trace_async
@@ -49,6 +56,87 @@ REACHABLE_EXTRACTION_FAILURES = {
     ScrapeStatus.EMPTY,
     ScrapeStatus.LOW_QUALITY,
 }
+
+
+@dataclass
+class _CrawlDocumentResponses:
+    merge_iframes: Callable[[Any], Awaitable[Any]] | None
+    page: Any = None
+    statuses: dict[Any, int] = field(default_factory=dict)
+    failed_responses: dict[Any, int] = field(default_factory=dict)
+    iframes_changed_during_merge: bool = False
+    extracted_url: str | None = None
+    extracted_status: int | None = None
+
+    def record(self, response):
+        from playwright.async_api import Error as PlaywrightError
+
+        request = response.request
+        if request.resource_type != "document" or not request.is_navigation_request():
+            return
+        status = response.status
+        if status in REDIRECT_STATUS_CODES and response.headers.get("location"):
+            return
+        try:
+            frame = request.frame
+        except PlaywrightError:
+            return
+        self.statuses[frame] = status
+        if not 200 <= status < 300:
+            self.failed_responses[frame] = self.failed_responses.get(frame, 0) + 1
+
+    def status_for(self, frame) -> int | None:
+        # A newly created iframe can receive its response before committing its URL.
+        # A paused frame target keeps the URL empty until the response commits.
+        if frame.url in ("", "about:blank") or frame.url.startswith(
+            ("http://", "https://")
+        ):
+            return self.statuses.get(frame)
+        return None
+
+
+_document_responses: ContextVar[_CrawlDocumentResponses | None] = ContextVar(
+    "crawl4ai_document_responses", default=None
+)
+
+
+async def prepare_crawl4ai_page(page, **kwargs):
+    if responses := _document_responses.get():
+        responses.page = page
+        page.on("response", responses.record)
+    return await install_page_domain_admission(page, **kwargs)
+
+
+async def merge_crawl4ai_refresh_iframes(page, **kwargs):
+    responses = _document_responses.get()
+    if responses is None or responses.merge_iframes is None:
+        return page
+
+    failed_responses = responses.failed_responses.copy()
+    removed_frames = set()
+    for iframe in await page.query_selector_all("iframe"):
+        frame = await iframe.content_frame()
+        if frame is None:
+            continue
+        status = responses.status_for(frame)
+        if status is not None and not 200 <= status < 300:
+            await iframe.evaluate("element => element.remove()")
+            removed_frames.add(frame)
+
+    await responses.merge_iframes(page)
+    # Only frames removed before the native merge are known to be absent from its HTML.
+    responses.iframes_changed_during_merge = any(
+        frame not in removed_frames and count != failed_responses.get(frame, 0)
+        for frame, count in responses.failed_responses.items()
+    )
+    return page
+
+
+async def capture_crawl4ai_extracted_document(page, **kwargs):
+    if responses := _document_responses.get():
+        responses.extracted_url = page.url
+        responses.extracted_status = responses.status_for(page.main_frame)
+    return page
 
 
 class Crawl4AIScrapeStrategy:
@@ -179,8 +267,54 @@ class Crawl4AIScrapeStrategy:
             await self._validate_redirect_chain(url, proxy_plan, guard, use_proxy)
             crawler = await self._crawler_provider()
             run_config = self._build_run_config(policy, profile, proxy_config)
-            result = await crawler.arun(url=url, config=run_config)
-            return self._to_internal_result(url, result, guard)
+            responses = None
+            if policy.allow_short_content:
+                merge_iframes = (
+                    crawler.crawler_strategy.process_iframes
+                    if policy.process_iframes
+                    else None
+                )
+                responses = _CrawlDocumentResponses(merge_iframes)
+            token = _document_responses.set(responses)
+            try:
+                async with browser_domain_admission():
+                    result = await crawler.arun(url=url, config=run_config)
+            finally:
+                _document_responses.reset(token)
+                if responses is not None and responses.page is not None:
+                    with suppress(Exception):
+                        responses.page.remove_listener("response", responses.record)
+
+            internal = self._to_internal_result(
+                url,
+                result,
+                guard,
+                final_url=responses.extracted_url if responses else None,
+            )
+            if responses is not None and responses.extracted_status is not None:
+                internal.status_code = responses.extracted_status
+            status_code = internal.status_code
+            if (
+                policy.allow_short_content
+                and status_code is not None
+                and not 200 <= status_code < 300
+            ):
+                return InternalScrapeResult(
+                    url=url,
+                    final_url=internal.final_url,
+                    status_code=status_code,
+                    success=False,
+                    error_message=f"HTTP {status_code} while fetching the web document",
+                )
+            if responses is not None and responses.iframes_changed_during_merge:
+                return InternalScrapeResult(
+                    url=url,
+                    final_url=internal.final_url,
+                    status_code=status_code,
+                    success=False,
+                    error_message="A frame response failed during HTML extraction",
+                )
+            return internal
         except WebScraperSecurityError as exc:
             return InternalScrapeResult(
                 url=url,
@@ -214,6 +348,7 @@ class Crawl4AIScrapeStrategy:
         ) as client:
             current_url = url
             for _ in range(CRAWL4AI_MAX_REDIRECTS + 1):
+                await admit_fetch_domain(current_url)
                 async with client.stream(
                     "GET",
                     current_url,
@@ -252,7 +387,8 @@ class Crawl4AIScrapeStrategy:
             "wait_for": policy.wait_for,
             "delay_before_return_html": policy.delay_before_return_html,
             "page_timeout": policy.page_timeout_ms,
-            "process_iframes": policy.process_iframes,
+            "process_iframes": policy.process_iframes
+            and not policy.allow_short_content,
             "cache_mode": CacheMode.BYPASS,
             "remove_overlay_elements": False,
             "locale": profile.locale,
@@ -271,10 +407,15 @@ class Crawl4AIScrapeStrategy:
         original_url: str,
         result: Any,
         guard: WebScraperUrlGuard,
+        *,
+        final_url: str | None = None,
     ) -> InternalScrapeResult:
         metadata = result.metadata or {}
         headers = getattr(result, "response_headers", None) or {}
-        final_url = str(result.url) if getattr(result, "url", None) else original_url
+        if final_url is None:
+            final_url = (
+                str(result.url) if getattr(result, "url", None) else original_url
+            )
         guard.validate_final_url(original_url, final_url)
 
         return InternalScrapeResult(

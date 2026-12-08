@@ -216,6 +216,7 @@ def index_document_task(
     trigger_summary: bool = True,
     caller_user_id: int | None = None,
     trigger: str = "upload",
+    publication_generation: int | None = None,
 ):
     """Start one document attempt and submit it without waiting for indexing."""
     from app.services.knowledge.index_lease import (
@@ -237,6 +238,16 @@ def index_document_task(
 
     if document_id is None:
         raise ValueError("Indexing requires a knowledge document ID")
+    if (
+        publication_generation is not None
+        and publication_generation != index_generation
+    ):
+        return {
+            "status": "skipped",
+            "reason": "stale_generation",
+            "document_id": document_id,
+            "index_generation": index_generation,
+        }
     task_id = getattr(self.request, "id", "unknown")
     retry_count = getattr(self.request, "retries", 0)
     retry_headers = self.request.headers or {}
@@ -298,6 +309,11 @@ def index_document_task(
                     document_id,
                     index_generation,
                     submission_id=lease_token,
+                    **(
+                        {"publication_attachment_id": attachment_id}
+                        if publication_generation is not None
+                        else {}
+                    ),
                 )
             if not start_decision.should_execute:
                 release_index_lease(document_id, index_generation, lease_token)
@@ -332,6 +348,14 @@ def index_document_task(
                 trigger_summary=trigger_summary,
                 generation=index_generation,
                 trigger=trigger,
+                **(
+                    {
+                        "publication_generation": publication_generation,
+                        "submission_id": lease_token,
+                    }
+                    if publication_generation is not None
+                    else {}
+                ),
             )
             if result.get("status") == "skipped":
                 release_index_lease(document_id, index_generation, lease_token)
@@ -553,7 +577,7 @@ def update_kb_summary_task(
 
 
 @celery_app.task(name="app.tasks.knowledge_tasks.scan_stale_index_tasks")
-def scan_stale_index_tasks():
+def scan_stale_index_tasks(*, leased_only: bool = False):
     """Scan in-flight indexing states and mark stale ones as FAILED.
 
     This is the safety net for scenarios where converter/indexing workers
@@ -579,33 +603,35 @@ def scan_stale_index_tasks():
     )
 
     with SessionLocal() as db:
-        active_docs = (
-            db.query(
-                KnowledgeDocument.id,
-                KnowledgeDocument.index_generation,
-                KnowledgeDocument.index_status,
-                KnowledgeDocument.updated_at,
-                case(
-                    (
-                        KnowledgeDocument.index_status == DocumentIndexStatus.INDEXING,
-                        KnowledgeDocument.source_config[
-                            INDEX_SUBMISSION_KEY
-                        ].as_string(),
-                    )
-                ),
-            )
-            .filter(
-                KnowledgeDocument.index_status.in_(
-                    [
-                        DocumentIndexStatus.QUEUED,
-                        DocumentIndexStatus.PENDING_CONVERSION,
-                        DocumentIndexStatus.CONVERTING,
-                        DocumentIndexStatus.INDEXING,
-                    ]
-                ),
-            )
-            .all()
+        query = db.query(
+            KnowledgeDocument.id,
+            KnowledgeDocument.index_generation,
+            KnowledgeDocument.index_status,
+            KnowledgeDocument.updated_at,
+            case(
+                (
+                    KnowledgeDocument.index_status == DocumentIndexStatus.INDEXING,
+                    KnowledgeDocument.source_config[INDEX_SUBMISSION_KEY].as_string(),
+                )
+            ),
+        ).filter(
+            KnowledgeDocument.index_status.in_(
+                [
+                    DocumentIndexStatus.QUEUED,
+                    DocumentIndexStatus.PENDING_CONVERSION,
+                    DocumentIndexStatus.CONVERTING,
+                    DocumentIndexStatus.INDEXING,
+                ]
+            ),
         )
+        if leased_only:
+            query = query.filter(
+                KnowledgeDocument.index_status == DocumentIndexStatus.INDEXING,
+                KnowledgeDocument.source_config[INDEX_SUBMISSION_KEY]
+                .as_string()
+                .is_not(None),
+            )
+        active_docs = query.all()
 
     indexing_attempts = [
         (doc_id, generation, submission_id)
@@ -664,7 +690,15 @@ def scan_stale_index_tasks():
     tracer_name="knowledge.tasks",
 )
 def cleanup_knowledge_attachment_orphans_task() -> dict[str, object]:
-    """Reap aged attachments explicitly owned by external Wiki sync."""
+    """Reap aged attachments and exact retired web index versions."""
+    from app.tasks.web_auto_update_tasks import cleanup_retired_versions_task
+
+    try:
+        cleanup_retired_versions_task.apply_async(queue="wegent_online", expires=3600)
+    except Exception:
+        logger.warning(
+            "Web version cleanup dispatch failed; retry on next scan", exc_info=True
+        )
     from app.services.knowledge.attachment_cleanup import (
         cleanup_orphaned_knowledge_attachments,
     )

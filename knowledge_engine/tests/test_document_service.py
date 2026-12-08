@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import replace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -12,7 +13,10 @@ from knowledge_engine.splitter.config import normalize_splitter_config
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("embedding_fails", [False, True])
-async def test_index_replacement_embeds_before_deleting_old_index(embedding_fails):
+@pytest.mark.parametrize("generation", [None, 5])
+async def test_index_replacement_embeds_before_deleting_old_index(
+    embedding_fails, generation
+):
     from knowledge_engine.services.document_service import DocumentService
     from knowledge_engine.storage.base import BaseStorageBackend
     from knowledge_engine.storage.index_writes import (
@@ -50,10 +54,13 @@ async def test_index_replacement_embeds_before_deleting_old_index(embedding_fail
         check_running=lambda: None,
     )
     service = DocumentService(storage_backend=storage)
+    metadata = build_document_chunk_metadata(
+        knowledge_id="1", document_id=2, source_file="notes.md"
+    )
+    if generation is not None:
+        metadata = replace(metadata, doc_ref=f"2@{generation}")
     operation = service.index_with_metadata(
-        metadata=build_document_chunk_metadata(
-            knowledge_id="1", document_id=2, source_file="notes.md"
-        ),
+        metadata=metadata,
         binary_data=b"# Release notes\n\nKeep every supported document indexed.",
         file_extension=".md",
         embed_model=embed_model,
@@ -66,7 +73,13 @@ async def test_index_replacement_embeds_before_deleting_old_index(embedding_fail
         assert events == ["embed"]
     else:
         await operation
-        assert events == ["embed", "mark", "delete", "check", "write"]
+        expected = ["embed", "mark"]
+        if generation is None:
+            expected.append("delete")
+            storage.prepare_document_publication.assert_not_called()
+        else:
+            storage.prepare_document_publication.assert_called_once()
+        assert events == [*expected, "check", "write"]
 
 
 @pytest.mark.asyncio

@@ -77,6 +77,11 @@
     "document": "Document Knowledge"
   },
   "document": {
+    "webAutoUpdate": {
+      "label": "Automatically update web pages",
+      "description": "Check imported pages daily and sync changes.",
+      "retry": "Could not load or save. Retry"
+    },
     "dingtalkAutoSync": {
       "label": "Automatically update DingTalk documents",
       "description": "Check imported DingTalk documents daily and sync changes to the knowledge base."

@@ -37,7 +37,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager, contextmanager
 from threading import Event, Thread
-from typing import AsyncGenerator, Generator, Optional
+from typing import AsyncGenerator, Generator, Optional, Protocol
 
 import redis
 from redis.asyncio import Redis as AsyncRedis
@@ -53,6 +53,20 @@ LOCK_KEY_PREFIX = "wegent:lock:"
 
 class DistributedLockUnavailableError(RuntimeError):
     """Redis is unavailable for an operation requiring mutual exclusion."""
+
+
+class OwnedLease(Protocol):
+    def owned(self) -> bool: ...
+
+
+def check_lease_ownership(lease: OwnedLease) -> bool:
+    """Distinguish a lost lease from an unavailable ownership check."""
+    try:
+        return lease.owned()
+    except redis.exceptions.RedisError as exc:
+        raise DistributedLockUnavailableError(
+            "Unable to confirm lease ownership"
+        ) from exc
 
 
 class DistributedLock:
@@ -116,6 +130,58 @@ class DistributedLock:
             blocking_timeout=blocking_timeout,
             thread_local=False,
         )
+
+    @contextmanager
+    def owned_watchdog_context(
+        self,
+        lock_name: str,
+        *,
+        expire_seconds: int = 120,
+        extend_interval_seconds: int = 30,
+    ) -> Generator[Lock | None, None, None]:
+        """Renew an owner-token lease and fail closed when Redis is unavailable.
+
+        Callers must also check ``lease.owned()`` before committing a fenced
+        write. Release and renewal can never affect a replacement owner's lock.
+        """
+        if extend_interval_seconds < 0:
+            raise ValueError("Lease renewal interval must be nonnegative")
+        lease = self.owned_lock(
+            f"{LOCK_KEY_PREFIX}{lock_name}", expire_seconds=expire_seconds
+        )
+        if not lease.acquire(blocking=False):
+            yield None
+            return
+        stopped = Event()
+
+        def renew() -> None:
+            while not stopped.wait(extend_interval_seconds):
+                try:
+                    lease.extend(expire_seconds, replace_ttl=True)
+                except redis.exceptions.RedisError:
+                    logger.warning("Lost owned lease %s", lock_name, exc_info=True)
+                    return
+
+        watchdog = None
+        if 0 < extend_interval_seconds < expire_seconds:
+            watchdog = Thread(target=renew, daemon=True)
+            watchdog.start()
+        try:
+            yield lease
+        finally:
+            if watchdog is not None:
+                stopped.set()
+                watchdog.join(timeout=1)
+            try:
+                lease.release()
+            except redis.exceptions.LockNotOwnedError:
+                logger.warning("Lease %s expired before release", lock_name)
+            except redis.exceptions.RedisError:
+                logger.warning(
+                    "Unable to release lease %s; allowing it to expire",
+                    lock_name,
+                    exc_info=True,
+                )
 
     def acquire(self, lock_name: str, expire_seconds: int = 60) -> bool:
         """
