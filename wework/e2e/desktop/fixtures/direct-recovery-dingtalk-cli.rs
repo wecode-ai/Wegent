@@ -5,7 +5,7 @@ use std::{
     path::Path,
     process::{self, Command},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
@@ -15,6 +15,35 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146097 + doe - 719468
+}
+
+fn format_utc_rfc3339(epoch_ms: i64) -> String {
+    let total_secs = epoch_ms.div_euclid(1000);
+    let millis = epoch_ms.rem_euclid(1000);
+    let days = total_secs.div_euclid(86_400);
+    let secs_of_day = total_secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+}
+
+fn now_utc_rfc3339() -> String {
+    let epoch_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock after epoch")
+        .as_millis() as i64;
+    format_utc_rfc3339(epoch_ms)
 }
 
 fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
@@ -60,6 +89,12 @@ fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
     Some(utc_sec * 1000 + millis - offset_ms)
 }
 
+fn empty_scoped_inquiry(conversation_id: &str) -> String {
+    format!(
+        "{{\"result\":{{\"complete\":true,\"conversationMessagesList\":[],\"hasMore\":false,\"pagesFetched\":1}},\"scope\":{{\"filterApplied\":true,\"filterMode\":\"client\",\"requestedConversationIds\":[\"{conversation_id}\"],\"resultsWithinScope\":true,\"sourceComplete\":true,\"targetsValidated\":true}}}}"
+    )
+}
+
 fn handle_delayed_index_search(root: &Path, start: &str, end: &str) -> bool {
     let spec_path = root.join("delayed-index-spec.txt");
     let Ok(spec) = fs::read_to_string(&spec_path) else {
@@ -84,27 +119,33 @@ fn handle_delayed_index_search(root: &Path, start: &str, end: &str) -> bool {
             }
         }
     }
+    let time_path = root.join("delayed-index-message-time.txt");
+    let Ok(create_time) = fs::read_to_string(&time_path).map(|s| s.trim().to_owned()) else {
+        println!("{}", empty_scoped_inquiry(conversation_id));
+        return true;
+    };
+    if create_time.is_empty() {
+        println!("{}", empty_scoped_inquiry(conversation_id));
+        return true;
+    }
+    let Some(create_ms) = parse_rfc3339_ms(&create_time) else {
+        println!("{}", empty_scoped_inquiry(conversation_id));
+        return true;
+    };
+    let Some(end_ms) = parse_rfc3339_ms(end) else {
+        println!("{}", empty_scoped_inquiry(conversation_id));
+        return true;
+    };
+    if end_ms <= create_ms {
+        println!("{}", empty_scoped_inquiry(conversation_id));
+        return true;
+    }
     let log_path = root.join("delayed-index-calls.log");
     let previous_calls = fs::read_to_string(&log_path)
         .map(|text| text.lines().count())
         .unwrap_or(0);
     let call_number = previous_calls + 1;
-    let time_path = root.join("delayed-index-message-time.txt");
-    let create_time = match fs::read_to_string(&time_path) {
-        Ok(existing) if !existing.trim().is_empty() => existing.trim().to_owned(),
-        _ => {
-            fs::write(&time_path, start).expect("persist delayed-index createTime");
-            start.to_owned()
-        }
-    };
-    let in_window = match (
-        parse_rfc3339_ms(start),
-        parse_rfc3339_ms(&create_time),
-        parse_rfc3339_ms(end),
-    ) {
-        (Some(s), Some(t), Some(e)) => s <= t && t <= e,
-        _ => false,
-    };
+    let in_window = parse_rfc3339_ms(start).is_some_and(|s| s <= create_ms && create_ms <= end_ms);
     let visible = call_number > visible_after_calls && in_window;
     let mut log = fs::OpenOptions::new()
         .create(true)
@@ -119,12 +160,10 @@ fn handle_delayed_index_search(root: &Path, start: &str, end: &str) -> bool {
     .expect("write delayed-index search call");
     if visible {
         println!(
-            "{{\"success\":true,\"result\":{{\"hasMore\":false,\"nextCursor\":\"0\",\"conversationMessagesList\":[{{\"openConversationId\":\"{conversation_id}\",\"singleChat\":true,\"messages\":[{{\"openMessageId\":\"{message_id}\",\"senderOpenDingTalkId\":\"{sender_id}\",\"sendType\":\"user\",\"content\":\"Delayed direct confirmation\",\"createTime\":\"{create_time}\"}}]}}]}}}}"
+            "{{\"result\":{{\"complete\":true,\"conversationMessagesList\":[{{\"openConversationId\":\"{conversation_id}\",\"singleChat\":true,\"title\":\"Delayed Index Peer\",\"messages\":[{{\"openMessageId\":\"{message_id}\",\"openConversationId\":\"{conversation_id}\",\"conversationTitle\":\"Delayed Index Peer\",\"sender\":\"Delayed Index Peer\",\"senderOpenDingTalkId\":\"{sender_id}\",\"sendType\":\"user\",\"singleChat\":true,\"content\":\"Delayed direct confirmation\",\"createTime\":\"{create_time}\"}}]}}],\"hasMore\":false,\"pagesFetched\":1}},\"scope\":{{\"filterApplied\":true,\"filterMode\":\"client\",\"requestedConversationIds\":[\"{conversation_id}\"],\"resultsWithinScope\":true,\"sourceComplete\":true,\"targetsValidated\":true}}}}"
         );
     } else {
-        println!(
-            r#"{{"success":true,"result":{{"hasMore":false,"nextCursor":"0","conversationMessagesList":[]}}}}"#
-        );
+        println!("{}", empty_scoped_inquiry(conversation_id));
     }
     true
 }
@@ -140,19 +179,68 @@ fn main() {
             .find(|pair| pair[0] == flag)
             .map(|pair| pair[1])
     };
+    let is_active = fs::read_to_string(root.join("active")).unwrap_or_default() == "enabled";
     if words.starts_with(&["chat", "+messages-list-direct"])
         && root.join("direct-transport-offline").exists()
     {
         println!(r#"{{"success":false,"code":"request_failed"}}"#);
         process::exit(1);
     }
-    if words.starts_with(&["chat", "message", "search-advanced"])
-        && argument("--sender-ids") == Some("delayed-index-peer")
-    {
-        if let (Some(start), Some(end)) = (argument("--start"), argument("--end")) {
-            if handle_delayed_index_search(&root, start, end) {
+    if is_active && root.join("delayed-index-spec.txt").exists() {
+        match words.as_slice() {
+            ["profile", "list", ..] => {
+                println!(
+                    r#"{{"currentProfile":"connection-test-account","profiles":[{{"profile":"connection-test-account","userName":"Fixture","userId":"fixture-user"}},{{"profile":"fixture-org:fixture-user","userName":"Fixture","userId":"fixture-user","corpId":"fixture-org","corpName":"Fixture Organization","isCurrent":false,"isOrgCurrent":true,"status":"active"}}]}}"#
+                );
                 return;
             }
+            ["auth", "status", ..]
+                if argument("--profile") == Some("fixture-org:fixture-user") =>
+            {
+                println!(
+                    r#"{{"success":true,"authenticated":true,"token_valid":true,"user_id":"fixture-user","corp_id":"fixture-org"}}"#
+                );
+                return;
+            }
+            ["contact", "user", "search", ..]
+                if argument("--query") == Some("Delayed Index Peer") =>
+            {
+                println!(
+                    r#"{{"result":[{{"userId":"delayed-index-peer","openDingTalkId":"delayed-index-peer","name":"Delayed Index Peer"}}]}}"#
+                );
+                return;
+            }
+            ["chat", "conversation-info", ..]
+                if argument("--open-dingtalk-id") == Some("delayed-index-peer") =>
+            {
+                println!(
+                    r#"{{"success":true,"result":{{"conversationInfo":{{"openConversationId":"delayed-index-direct","singleChat":true,"title":"Delayed Index Peer"}}}}}}"#
+                );
+                return;
+            }
+            ["chat", "message", "send", ..]
+                if argument("--open-dingtalk-id") == Some("delayed-index-peer") =>
+            {
+                let time_path = root.join("delayed-index-message-time.txt");
+                if !time_path.exists() {
+                    fs::write(&time_path, now_utc_rfc3339())
+                        .expect("persist delayed-index inquiry send time");
+                }
+                println!(
+                    r#"{{"success":true,"result":{{"sendStatus":"SUCCESS","openMessageId":"DIRECT_DELAYED_INDEX_QUESTION","openConversationId":"delayed-index-direct"}}}}"#
+                );
+                return;
+            }
+            ["chat", "message", "search-advanced", ..]
+                if argument("--sender-ids") == Some("delayed-index-peer") =>
+            {
+                if let (Some(start), Some(end)) = (argument("--start"), argument("--end")) {
+                    if handle_delayed_index_search(&root, start, end) {
+                        return;
+                    }
+                }
+            }
+            _ => {}
         }
     }
     if argument("--conversation-ids") == Some("group-catch-up") {
@@ -180,9 +268,7 @@ fn main() {
         ["chat", "+messages-list-direct", ..] => Some("native.json"),
         _ => None,
     };
-    if let Some(file) =
-        file.filter(|_| fs::read_to_string(root.join("active")).unwrap_or_default() == "enabled")
-    {
+    if let Some(file) = file.filter(|_| is_active) {
         println!(
             "{}",
             fs::read_to_string(root.join(file)).expect("protocol response")

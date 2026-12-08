@@ -1428,8 +1428,8 @@ test('hot pagination preserves window bounds and caps checkpoint seen entries by
   assert.equal(page2.events.length, MAX_SEEN_IDS + 5)
   assert.equal(Object.keys(page2.nextCheckpoint.seen).length, MAX_SEEN_IDS)
   assert.ok(Buffer.byteLength(JSON.stringify(page2.nextCheckpoint.seen), 'utf8') <= MAX_SEEN_BYTES)
-  // Capping seen preserves the full paginated lookback window so late-indexed messages are not skipped.
-  assert.equal(page2.nextCheckpoint.overlapAfter, '2026-12-07T07:09:00.000Z')
+  // Capping seen and paginating both preserve the full 5-minute lookback window so late-indexed messages are not skipped.
+  assert.equal(page2.nextCheckpoint.overlapAfter, '2026-12-07T07:05:00.000Z')
 
   // Broad wildcard direct scope uses a narrower 60s overlap and honors MAX_SEEN_BYTES for long IDs.
   const longMessages = Array.from({ length: 80 }, (_, index) => ({
@@ -1540,8 +1540,8 @@ test('multi-page drain across 30s preserves seen and seen-cap overflow still cat
   t.mock.timers.tick(15_000)
   state.scopedSearch = wrap([p3Msg], false, '0')
   const b3 = await provider.collect(ctx, { source: broadSource, checkpoint: b2.nextCheckpoint })
-  // Must remain hot (< 60s activeOverlapMs) and keep both overlapAfter and seen.
-  assert.equal(b3.nextCheckpoint.overlapAfter, '2026-12-07T07:04:30.000Z')
+  // Must remain hot (< 60s activeOverlapMs) and keep the full 60s overlapAfter and seen.
+  assert.equal(b3.nextCheckpoint.overlapAfter, '2026-12-07T07:04:00.000Z')
   assert.deepEqual(Object.keys(b3.nextCheckpoint.seen).sort(), ['broad-1', 'broad-2', 'broad-3'])
   // Next poll 15s later re-receives broad-1..3 and deduplicates all of them.
   t.mock.timers.tick(15_000)
@@ -1549,7 +1549,7 @@ test('multi-page drain across 30s preserves seen and seen-cap overflow still cat
   const b4 = await provider.collect(ctx, { source: broadSource, checkpoint: b3.nextCheckpoint })
   assert.equal(
     calls.filter(call => call.tool === 'searchMessages').at(-1).arguments.start,
-    '2026-12-07T07:04:30.000Z'
+    '2026-12-07T07:04:00.000Z'
   )
   assert.deepEqual(b4.events, [])
 
@@ -1592,7 +1592,7 @@ test('multi-page drain across 30s preserves seen and seen-cap overflow still cat
 
   assert.equal(Object.keys(burstCheckpoint.seen).length, MAX_SEEN_IDS)
   assert.ok(Buffer.byteLength(JSON.stringify(burstCheckpoint.seen), 'utf8') <= MAX_SEEN_BYTES)
-  assert.equal(burstCheckpoint.overlapAfter, '2026-12-07T07:09:00.000Z')
+  assert.equal(burstCheckpoint.overlapAfter, '2026-12-07T07:05:00.000Z')
   assert.ok(Date.parse(burstCheckpoint.overlapAfter) <= Date.parse(sharedTimestamp))
 
   // Next poll: a late-indexed message sharing the exact same timestamp arrives and must be collected.
@@ -1611,10 +1611,105 @@ test('multi-page drain across 30s preserves seen and seen-cap overflow still cat
   })
   assert.equal(
     calls.filter(call => call.tool === 'searchMessages').at(-1).arguments.start,
-    '2026-12-07T07:09:00.000Z'
+    '2026-12-07T07:05:00.000Z'
   )
   assert.deepEqual(
     followUp.events.map(event => event.id),
     ['same-ts-late-301']
   )
+
+  // Case 3: Exact direct inquiry pagination must keep its full 5-minute lookback window so a reply
+  // sent 90 seconds before window end that enters the search index after pagination is still caught.
+  const inquiryUntilMs = Date.parse('2026-12-07T07:20:00.000Z')
+  t.mock.timers.setTime(inquiryUntilMs)
+  const { accountId } = activeAccountIdentity({ currentProfile: profile, profiles: accounts })
+  const inquirySource = {
+    profile,
+    accountId,
+    kind: 'direct',
+    id: 'peer',
+    inquiryScope: true,
+    enabledAfter: '2026-12-07T07:00:00.000Z',
+  }
+  const scopedWrap = (messages, hasMore, nextCursor) => ({
+    result: {
+      complete: !hasMore,
+      conversationMessagesList: messages.length
+        ? [{ openConversationId: 'direct', singleChat: true, messages }]
+        : [],
+      hasMore,
+      ...(hasMore ? { nextCursor } : {}),
+      pagesFetched: 1,
+    },
+    scope: {
+      filterApplied: true,
+      requestedConversationIds: ['direct'],
+      resultsWithinScope: true,
+      sourceComplete: !hasMore,
+      targetsValidated: true,
+    },
+  })
+  const page1Reply = {
+    openMessageId: 'inq-page-1',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'page 1 message',
+    createTime: '2026-12-07T07:19:50.000Z',
+  }
+  const page2Reply = {
+    openMessageId: 'inq-page-2',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'page 2 message',
+    createTime: '2026-12-07T07:19:40.000Z',
+  }
+  const delayed90sReply = {
+    openMessageId: 'inq-delayed-90s',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'sent 90s before window end, indexed after pagination',
+    createTime: '2026-12-07T07:18:30.000Z',
+  }
+
+  state.scopedSearch = scopedWrap([page1Reply], true, 'inq-cursor-2')
+  const iq1 = await provider.collect(ctx, {
+    source: inquirySource,
+    checkpoint: {
+      after: '2026-12-07T07:19:45.000Z',
+      overlapAfter: '2026-12-07T07:14:45.000Z',
+      cursor: '0',
+    },
+  })
+  t.mock.timers.tick(2_000)
+  state.scopedSearch = scopedWrap([page2Reply], false, '0')
+  const iq2 = await provider.collect(ctx, {
+    source: inquirySource,
+    checkpoint: iq1.nextCheckpoint,
+  })
+  assert.equal(iq2.nextCheckpoint.after, '2026-12-07T07:20:00.000Z')
+  assert.equal(iq2.nextCheckpoint.overlapAfter, '2026-12-07T07:15:00.000Z')
+  assert.ok(Date.parse(iq2.nextCheckpoint.overlapAfter) <= Date.parse(delayed90sReply.createTime))
+
+  t.mock.timers.tick(15_000)
+  state.scopedSearch = scopedWrap([page1Reply, page2Reply, delayed90sReply], false, '0')
+  const iq3 = await provider.collect(ctx, {
+    source: inquirySource,
+    checkpoint: iq2.nextCheckpoint,
+  })
+  assert.equal(
+    calls.filter(call => call.tool === 'searchMessages').at(-1).arguments.start,
+    '2026-12-07T07:15:00.000Z'
+  )
+  assert.deepEqual(
+    iq3.events.map(event => event.id),
+    ['inq-delayed-90s']
+  )
+
+  // Follow-up overlap poll re-fetches all 3 messages and emits zero duplicates.
+  t.mock.timers.tick(15_000)
+  const iq4 = await provider.collect(ctx, {
+    source: inquirySource,
+    checkpoint: iq3.nextCheckpoint,
+  })
+  assert.deepEqual(iq4.events, [])
 })

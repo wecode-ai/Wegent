@@ -1,7 +1,6 @@
 export const GROUP_CATCH_UP_WINDOW_MINUTES = 15
 export const EXACT_SOURCE_OVERLAP_MS = 5 * 60_000
 export const BROAD_SOURCE_OVERLAP_MS = 60_000
-export const PAGINATED_OVERLAP_MS = 30_000
 export const SEEN_CLOCK_SKEW_MS = 60_000
 export const MAX_SEEN_IDS = 300
 export const MAX_SEEN_BYTES = 24 * 1024
@@ -28,16 +27,10 @@ function isBroadSource(source) {
   return source.scope === 'all' || source.collectionKey === 'all-messages'
 }
 
-function overlapDuration(source, windowMinutes, paginated = false) {
+function overlapDuration(source, windowMinutes) {
   let overlapMs = isBroadSource(source) ? BROAD_SOURCE_OVERLAP_MS : EXACT_SOURCE_OVERLAP_MS
   if (source.collectionKey === 'all-messages' && windowMinutes !== undefined) {
     overlapMs = Math.min(overlapMs, Math.floor((windowMinutes * 60_000) / 2))
-  }
-  if (paginated) {
-    overlapMs = Math.min(
-      overlapMs,
-      isBroadSource(source) ? PAGINATED_OVERLAP_MS : BROAD_SOURCE_OVERLAP_MS
-    )
   }
   return overlapMs
 }
@@ -78,7 +71,6 @@ export function resolveCollectionWindow(source, checkpoint, now, required) {
     windowMinutes,
     floorMs,
     catchingUp: boundedGroup && untilMs < now,
-    paginated: checkpoint?.until !== undefined && (checkpoint?.cursor ?? '0') !== '0',
     seen: readSeenIds(checkpoint?.seen),
     hadSeen: checkpoint?.seen !== undefined,
   }
@@ -115,18 +107,8 @@ function pruneSeen(seen, minTimestampMs) {
 }
 
 export function buildNextCheckpoint(windowState, { events, hasMore, nextCursor }, now) {
-  const {
-    source,
-    start,
-    until,
-    untilMs,
-    windowMinutes,
-    floorMs,
-    catchingUp,
-    paginated,
-    seen,
-    hadSeen,
-  } = windowState
+  const { source, start, until, untilMs, windowMinutes, floorMs, catchingUp, seen, hadSeen } =
+    windowState
 
   for (const event of events) {
     const parsedAt = parseTimestamp(event.at)
@@ -135,11 +117,10 @@ export function buildNextCheckpoint(windowState, { events, hasMore, nextCursor }
     seen.set(event.id, previous === undefined ? atMs : Math.max(previous, atMs))
   }
 
-  // Evaluate hotness with the same un-shrunk threshold used by resolveCollectionWindow so a
-  // multi-page drain cannot drop seen/overlapAfter and trigger an un-deduplicated rescan next poll.
-  const hotThresholdMs = overlapDuration(source, windowMinutes, false)
-  const nextOverlapMs = overlapDuration(source, windowMinutes, hasMore || paginated)
-  const isHot = now - untilMs < hotThresholdMs
+  // Keep the full pre-pagination overlap duration so replies sent earlier in the lookback
+  // window (e.g. 90s before window end) are not permanently skipped after a paginated poll.
+  const overlapMs = overlapDuration(source, windowMinutes)
+  const isHot = now - untilMs < overlapMs
 
   if (hasMore) {
     const nextCheckpoint = { after: start, until, cursor: nextCursor }
@@ -157,7 +138,7 @@ export function buildNextCheckpoint(windowState, { events, hasMore, nextCursor }
 
   // Preserve the full overlap window even when seen is capped so late-indexed messages sharing
   // a pruned timestamp are still queried; downstream stores deduplicate persisted message IDs.
-  const overlapAfterMs = Math.max(floorMs, untilMs - nextOverlapMs)
+  const overlapAfterMs = Math.max(floorMs, untilMs - overlapMs)
   const entries = pruneSeen(seen, overlapAfterMs - SEEN_CLOCK_SKEW_MS)
   if (overlapAfterMs < untilMs) {
     nextCheckpoint.overlapAfter = new Date(overlapAfterMs).toISOString()
