@@ -490,15 +490,23 @@ pub(crate) async fn verify_concurrent_initialization(
     let started_role = replace_definitions(mysql, user, finish_start)
         .await?
         .unwrap();
-    assert!(
-        started_role["assistant"]["definitions"][1]
-            .get("stopDeviceIds")
-            .is_none()
+    assert_eq!(
+        started_role["assistant"]["definitions"][1]["stopDeviceIds"],
+        json!(["device-2"])
     );
     assert!(
         started_role["assistant"]["definitions"][1]
             .get("stopped")
             .is_none()
+    );
+    let mut return_to_old_device = lifecycle_change(&started_role);
+    return_to_old_device.desired.definitions[1].execution_device_id = Some("device-2".into());
+    let returned = replace_definitions(mysql, user, return_to_old_device)
+        .await?
+        .unwrap();
+    assert_eq!(
+        returned["assistant"]["definitions"][1]["startPending"],
+        true
     );
     verify_legacy_stop_intent_migrates_account(mysql, user + 2).await?;
     Ok(())

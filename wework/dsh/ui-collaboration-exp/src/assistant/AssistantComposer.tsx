@@ -19,6 +19,7 @@ import { recordAcceptedAssistantConversation } from './acceptedAssistantConversa
 
 export interface AssistantComposerProps {
   active: boolean
+  stoppedRoleIds?: readonly string[]
   settings: PersonalStandInSettings
   onCreated(address: RuntimeTaskAddress, title: string): void
 }
@@ -55,6 +56,7 @@ function AssistantComposerSession({
   onCreated,
   accountKey,
   roleId,
+  stoppedRoleIds,
   onRoleChange,
 }: AssistantComposerProps & {
   accountKey: string
@@ -62,6 +64,7 @@ function AssistantComposerSession({
   onRoleChange(id: string): void
 }) {
   const { t } = useTranslation('collaborationExp')
+  const { t: common } = useTranslation('common')
   const { services, state, projectChat, refreshWorkLists } = useWorkbench()
   const role = settings.roles.find(item => item.id === roleId)
   const deviceId = role?.executionDeviceId || settings.executionDeviceId
@@ -105,7 +108,8 @@ function AssistantComposerSession({
     },
     active
   )
-  const unavailable = controls.loading || controls.unavailable || !services.standInApi
+  const stopped = stoppedRoleIds?.includes(role?.id ?? '@primary')
+  const unavailable = stopped || controls.loading || controls.unavailable || !services.standInApi
 
   const submit = async (content = value) => {
     if (
@@ -167,7 +171,10 @@ function AssistantComposerSession({
         unavailable || !attachments.isAttachmentReadyToSend || attachments.errors.size > 0
       }
       error={
-        error ?? (draft.persistenceError ? t('assistant.draftPersistenceFailed') : controls.error)
+        stopped
+          ? common('standIn.errors.stand_in_role_stopped')
+          : (error ??
+            (draft.persistenceError ? t('assistant.draftPersistenceFailed') : controls.error))
       }
       placeholder={t('assistant.placeholder')}
       inputTestId="collaboration-exp-assistant-input"

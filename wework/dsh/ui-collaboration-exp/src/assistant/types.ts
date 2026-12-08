@@ -7,7 +7,7 @@ import type {
 export interface AssistantHomeProps {
   composerOverride?: import('react').ReactNode
   active: boolean
-  primaryStopped?: boolean
+  stoppedRoleIds?: readonly string[]
   panel?: AssistantHomePanel
   onPanelChange?(panel: AssistantHomePanel): void
   projects?: readonly ExperienceProjectData[]

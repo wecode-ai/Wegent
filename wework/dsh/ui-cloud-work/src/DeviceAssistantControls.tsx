@@ -101,12 +101,27 @@ function AccountDeviceAssistantControls({
   // The current installation may use a private device ID absent from the cloud catalog.
   const deviceName = (id: string) =>
     names.get(id) ?? (id === localDeviceId ? t('standIn.account_local_profile') : id)
-  if (!binding) return null
-  const canStop = target && ['active', 'stopping', 'unavailable'].includes(binding.status)
-  const available = availableStandInDevices(devices)
-  const availableIds = new Set(
-    [localDeviceId, ...available.map(row => row.device_id)].filter(Boolean)
+  const available = useMemo(() => availableStandInDevices(devices), [devices])
+  const availableIds = useMemo(
+    () => new Set([localDeviceId, ...available.map(row => row.device_id)].filter(Boolean)),
+    [available, localDeviceId]
   )
+  if (!binding) {
+    return instance.error ? (
+      <SettingsGroup>
+        <SettingsRow label={t('standIn.instance.device_controls')} description={instance.error}>
+          <Button
+            variant="outline"
+            data-testid="stand-in-device-binding-retry"
+            onClick={() => void instance.reload()}
+          >
+            {t('standIn.reload')}
+          </Button>
+        </SettingsRow>
+      </SettingsGroup>
+    ) : null
+  }
+  const canStop = target && ['active', 'stopping', 'unavailable'].includes(binding.status)
   const choices = [...availableIds].filter(
     id => binding.status !== 'stopping' || id !== target?.deviceId
   )

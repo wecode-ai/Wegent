@@ -678,9 +678,9 @@ function AccountStandInWorkspace({
             devices={devices}
             onSelectDevice={bindDevice}
             stoppedContent={recoveryContent}
-            primaryStopped={account?.definitions.some(
-              row => row.roleId === '@primary' && (row.stopped || row.startPending)
-            )}
+            stoppedRoleIds={account?.definitions
+              .filter(row => row.stopped || row.startPending)
+              .map(row => row.roleId)}
             onOpenWelcome={starterHome ? () => setDashboardOpen(false) : undefined}
             onClose={onClose}
           />

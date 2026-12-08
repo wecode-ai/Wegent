@@ -4,7 +4,6 @@ import {
   type PersonalAssistantAccount,
   type PersonalAssistantDefinition,
 } from '@/api/personalAssistantAccount'
-import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { Button } from '@/components/ui/button'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -60,26 +59,38 @@ async function changeLifecycle(props: Props, stopping: boolean) {
     publishAccount(next)
   }
 
-  // Older work stays on its original executor when an assistant changes devices.
   const resolver = createWorkbenchDeviceResolver(props.devices)
-  const configured =
-    current.bot.spec?.execution_policy?.environment_id ?? primaryDeviceId ?? localDeviceId
-  const deviceIds = [
-    ...new Set(
-      [configured, ...(current.executionDeviceHistory ?? []), ...(current.stopDeviceIds ?? [])]
-        .filter(Boolean)
-        .map(id =>
-          isLocalWorkbenchDeviceAlias(id) && localDeviceId
-            ? localDeviceId
-            : (resolver.resolve(id)?.device_id ?? id)
-        )
-    ),
-  ]
+  const canonicalDevice = (id: string) =>
+    isLocalWorkbenchDeviceAlias(id) && localDeviceId
+      ? localDeviceId
+      : (resolver.resolve(id)?.device_id ?? id)
+  const accountPrimaryDevice = account.definitions.find(row => row.roleId === '@primary')?.bot.spec
+    ?.execution_policy?.environment_id
+  const configured = canonicalDevice(
+    current.bot.spec?.execution_policy?.environment_id ??
+      accountPrimaryDevice ??
+      primaryDeviceId ??
+      localDeviceId
+  )
+  // Stops also cancel older work left on previously assigned executors.
+  // Starting requires acknowledgement only from the assigned executor.
+  const recorded = (current.stopDeviceIds ?? []).map(canonicalDevice)
+  const deviceIds = stopping
+    ? [
+        ...new Set(
+          [
+            configured,
+            ...(current.executionDeviceHistory ?? []).map(canonicalDevice),
+            ...recorded,
+          ].filter(Boolean)
+        ),
+      ]
+    : [configured].filter(Boolean)
   if (!deviceIds.length) throw new Error('Assistant executor is unavailable')
   if (stopping && !current.stopPending) {
     await save({ stopped: true, stopPending: true, stopDeviceIds: deviceIds })
   } else if (!stopping && !current.startPending) {
-    await save({ stopped: false, startPending: true, stopDeviceIds: deviceIds })
+    await save({ stopped: false, startPending: true })
   }
   const revision = account.revision
   let pending = false
@@ -113,7 +124,11 @@ async function changeLifecycle(props: Props, stopping: boolean) {
     throw Object.assign(new Error('Assistant executor did not confirm'), {
       code: stopping ? 'stand_in_role_stop_pending' : 'stand_in_role_start_pending',
     })
-  await save(stopping ? { stopPending: false } : { startPending: false })
+  await save(
+    stopping
+      ? { stopPending: false }
+      : { startPending: false, stopDeviceIds: recorded.filter(id => id !== configured) }
+  )
 }
 
 export function StandInRoleLifecycle(props: Props) {
@@ -151,35 +166,48 @@ export function StandInRoleLifecycle(props: Props) {
   const name = assistantDefinitionName(definition) || t('standIn.personal.default_role')
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={pending}
-        data-testid={`stand-in-role-${action}`}
-        onClick={() => {
-          if (stopping && !definition.stopPending) setConfirm(true)
-          else void apply()
-        }}
-      >
-        {t(`standIn.roleLifecycle.${action}`)}
-      </Button>
+      {confirm ? (
+        <>
+          <p className="basis-full text-sm">{t('standIn.roleLifecycle.confirm', { name })}</p>
+          <p className="basis-full text-xs text-text-secondary">
+            {t('standIn.roleLifecycle.description')}
+          </p>
+          <Button
+            size="sm"
+            variant="outline"
+            data-testid="stand-in-role-stop-cancel"
+            onClick={() => setConfirm(false)}
+          >
+            {t('standIn.cancel')}
+          </Button>
+          <Button
+            size="sm"
+            variant="destructive"
+            data-testid="stand-in-role-stop-confirm"
+            onClick={() => void apply()}
+          >
+            {t('standIn.roleLifecycle.stop')}
+          </Button>
+        </>
+      ) : (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={pending}
+          data-testid={`stand-in-role-${action}`}
+          onClick={() => {
+            if (stopping && !definition.stopPending) setConfirm(true)
+            else void apply()
+          }}
+        >
+          {t(`standIn.roleLifecycle.${action}`)}
+        </Button>
+      )}
       {error && (
         <p role="alert" className="text-xs text-error">
           {error}
         </p>
       )}
-      <ConfirmDialog
-        open={confirm}
-        title={t('standIn.roleLifecycle.confirm', { name })}
-        description={t('standIn.roleLifecycle.description')}
-        cancelLabel={t('standIn.cancel')}
-        confirmLabel={t('standIn.roleLifecycle.stop')}
-        confirmTestId="stand-in-role-stop-confirm"
-        cancelTestId="stand-in-role-stop-cancel"
-        destructive
-        onClose={() => setConfirm(false)}
-        onConfirm={() => void apply()}
-      />
     </div>
   )
 }

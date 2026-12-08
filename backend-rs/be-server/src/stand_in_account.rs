@@ -350,9 +350,6 @@ fn definition_lifecycle(desired: &Definition, previous: &Value) -> Value {
         && desired
             .start_pending
             .unwrap_or(previous["startPending"] == true);
-    if !stopped && !starting {
-        return Value::Null;
-    }
     let mut lifecycle = json!({});
     if stopped {
         lifecycle["stopped"] = json!(true);
@@ -362,13 +359,20 @@ fn definition_lifecycle(desired: &Definition, previous: &Value) -> Value {
         {
             lifecycle["stopPending"] = json!(true);
         }
-    } else {
+    } else if starting {
         lifecycle["startPending"] = json!(true);
     }
-    if let Some(devices) = desired.stop_device_ids.as_ref() {
-        lifecycle["stopDeviceIds"] = json!(devices);
-    } else if let Some(devices) = previous.get("stopDeviceIds") {
-        lifecycle["stopDeviceIds"] = devices.clone();
+    let devices = desired
+        .stop_device_ids
+        .as_ref()
+        .map(|devices| json!(devices))
+        .or_else(|| previous.get("stopDeviceIds").cloned());
+    if let Some(devices) = devices.filter(|devices| {
+        devices
+            .as_array()
+            .is_some_and(|devices| !devices.is_empty())
+    }) {
+        lifecycle["stopDeviceIds"] = devices;
     }
     lifecycle
 }
@@ -909,6 +913,11 @@ async fn replace_definitions(
                     let next = bot["spec"]["execution_policy"]["environment_id"].as_str()
                         .or(next_primary.as_deref());
                     if next != Some(device) {
+                        if identity["stopped"] != true && next.is_some_and(|next| {
+                            identity["stopDeviceIds"].as_array().is_some_and(|ids| ids.iter().any(|id| id == next))
+                        }) {
+                            identity["startPending"] = json!(true);
+                        }
                         history.insert(device.to_owned());
                     }
                 }
