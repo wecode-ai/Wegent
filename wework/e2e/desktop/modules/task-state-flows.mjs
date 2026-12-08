@@ -432,13 +432,19 @@ async function assertNumberedBoundary({
     9,
     'Holding the modifier should number only the first nine visible tasks'
   )
+  const firstBadgeContent = await control.command('getComputedStyleValue', firstRowSelector, {
+    target: '::after',
+    value: 'content',
+  })
   assert.match(
-    await control.command('getComputedStyleValue', firstRowSelector, {
-      target: '::after',
-      value: 'content',
-    }),
+    firstBadgeContent,
     /counter\(/,
     'Holding the modifier should display the task position on the trailing slot'
+  )
+  const modifierHint = process.platform === 'darwin' ? '⌘' : 'Ctrl+'
+  assert.ok(
+    firstBadgeContent.includes(modifierHint),
+    `The badge should show the modifier hint ${modifierHint}, got: ${firstBadgeContent}`
   )
   assert.match(
     await control.command('getComputedStyleValue', ninthRowSelector, {
@@ -510,10 +516,29 @@ async function verifySidebarShortcutNumbering({
   }
   const titleMetricsBefore = await readFirstTitleMetrics()
 
+  await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
+  await control.command('nativeKeyUp', composerSelector, { key: primary })
+  const flashWatchDeadline = Date.now() + 900
+  while (Date.now() < flashWatchDeadline) {
+    assert.equal(
+      Number(await control.command('getElementCount', `${viewport}[data-show-task-numbers]`)),
+      0,
+      'A quick modifier tap must not reveal task numbers'
+    )
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+
   for (const dismiss of ['release', 'blur']) {
+    const revealStart = Date.now()
     await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
     try {
       await control.command('waitFor', `${viewport}[data-show-task-numbers]`, timeout)
+      if (dismiss === 'release') {
+        assert.ok(
+          Date.now() - revealStart >= 250,
+          'Task numbers should reveal only after holding the modifier briefly'
+        )
+      }
       await assertNumberedBoundary({
         control,
         firstRowSelector: taskRowSelectorForButton(buttonId),

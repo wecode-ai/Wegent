@@ -2275,7 +2275,7 @@ button.plugin-market-card-menu:active {
     [inert] *,
     [aria-hidden='true'] *
   )::after {
-  content: counter(sidebar-task) / '';
+  content: var(--sidebar-shortcut-modifier, '⌘') counter(sidebar-task) / '';
   @apply absolute right-2 top-1/2 -translate-y-1/2 rounded bg-muted px-1 text-xs font-medium tabular-nums text-text-secondary;
 }
 

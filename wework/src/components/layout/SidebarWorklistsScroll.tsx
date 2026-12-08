@@ -6,11 +6,13 @@ import {
 
 import { useMutationEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
 import { navigationModifierHeld, navigationShortcutKey } from '@/lib/keybindings'
+import { getPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import {
   useCallback,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
   type RefObject,
   type UIEventHandler,
@@ -20,6 +22,9 @@ import { WorkbenchScrollbar } from './WorkbenchScrollbar'
 const SHORTCUT_TASK_ATTRIBUTE = 'data-sidebar-shortcut-task'
 const SHORTCUT_NUMBERED_ATTRIBUTE = 'data-sidebar-shortcut-numbered'
 const MAX_SHORTCUT_TASKS = 9
+// Hold the modifier this long before the badges appear, so incidental chords
+// like Cmd+C never flash the numbers. Digit dispatch stays immediate.
+const SHOW_NUMBERS_DELAY_MS = 400
 const SHORTCUT_OBSERVER_ATTRIBUTES = [SHORTCUT_TASK_ATTRIBUTE, 'inert', 'aria-hidden'] as const
 const SHORTCUT_ANCESTOR_ATTRIBUTES = ['inert', 'aria-hidden'] as const
 
@@ -103,6 +108,15 @@ export function SidebarWorklistsScroll({
   const [showNumbers, setShowNumbers] = useState(false)
   const numberedTasksRef = useRef<HTMLElement[]>([])
 
+  const showNumbersTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const clearShowNumbersTimer = useCallback(() => {
+    if (showNumbersTimerRef.current !== null) {
+      clearTimeout(showNumbersTimerRef.current)
+      showNumbersTimerRef.current = null
+    }
+  }, [])
+
   const clearNumberedTasks = useCallback(() => {
     if (numberedTasksRef.current.length > 0) {
       numberedTasksRef.current = clearNumberedShortcutTasks(numberedTasksRef.current)
@@ -117,15 +131,27 @@ export function SidebarWorklistsScroll({
     return numbered
   }, [viewportRef])
 
+  const scheduleShowNumbers = useCallback(() => {
+    if (showNumbersTimerRef.current !== null) return
+    showNumbersTimerRef.current = setTimeout(() => {
+      showNumbersTimerRef.current = null
+      syncNumberedTasks()
+      setShowNumbers(true)
+    }, SHOW_NUMBERS_DELAY_MS)
+  }, [syncNumberedTasks])
+
   const updateShowNumbers = (visible: boolean, repeat = false): HTMLElement[] => {
     if (!visible || !viewportRef.current) {
+      clearShowNumbersTimer()
       clearNumberedTasks()
       setShowNumbers(false)
       return []
     }
-    if (repeat && showNumbers) return numberedTasksRef.current
+    if (repeat && (showNumbers || showNumbersTimerRef.current !== null)) {
+      return numberedTasksRef.current
+    }
     const numbered = syncNumberedTasks()
-    setShowNumbers(true)
+    if (!showNumbers) scheduleShowNumbers()
     return numbered
   }
 
@@ -168,7 +194,12 @@ export function SidebarWorklistsScroll({
         data-scrolled={scrolled}
         data-show-task-numbers={showNumbers || undefined}
         onScroll={onScroll}
-        style={{ overflowY: locked ? 'hidden' : 'scroll' }}
+        style={
+          {
+            overflowY: locked ? 'hidden' : 'scroll',
+            '--sidebar-shortcut-modifier': getPlatform() === 'mac' ? '"⌘"' : '"Ctrl+"',
+          } as CSSProperties
+        }
         className={cn(
           'sidebar-worklists-viewport h-full w-full border-t border-transparent pb-3 [overflow-anchor:none] [mask-image:linear-gradient(to_bottom,black_0,black_calc(100%_-_16px),transparent_100%)]',
           scrolled &&
