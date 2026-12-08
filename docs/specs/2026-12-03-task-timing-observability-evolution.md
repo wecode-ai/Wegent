@@ -78,16 +78,19 @@ Wegent 当前没有显式 sampler 决策，缺口主要来自埋点不完整。�
 2. Agent 剩余时间命名为 **Agent 自身耗时**；
 3. UI 术语改为 **工具调用 / 等待用户 / 未观测 / 未归类**；
 4. `queue` 与 `provision` 分别聚合为 **排队耗时** 和 **环境准备耗时**；
-5. 不改变 executor 事件协议，不把一期扩展为全链路重构。
+5. 模型调用详情展示 Provider / Model、Attempt、Duration、TTFT 和 Generation Time；
+6. 新增 **上下文组装** span，覆盖 `_process_chat` 中附件同步、上下文准备、消息构建到
+   Agent 构建完成；
+7. 不新增数据库表，不把一期扩展为全链路重构。
 
 该范围是本切片的实现选择，不是长期禁止改 schema 或加埋点。
 
 ## 后续迭代
 
-1. **模型调用详情**：展示 Duration、TTFT、Generation Time、输入/输出 token 和输出速度；
+1. **模型调用 token 指标**：在数据源真实提供输入/输出 token 和输出速度后再展示；
    仅在服务端提供指标时展示 Prefill/Decode。
-2. **细分 Agent self time**：逐步增加 state I/O、context assembly、event processing、
-   permission 等采样，使剩余桶缩小。
+2. **细分 Agent self time**：优先评估 state I/O；event processing 先做聚合统计，不做逐
+   token span；permission / approval 与 retry / backoff 需要先梳理边界。
 3. **执行主体维度**：保留 Main Agent / Subagent actor 维度；Subagent 内的模型调用和工具
    调用仍归对应操作类型。
 4. **诊断分层**：在时间构成之后提供 Top Latency Contributors、Suspected Bottlenecks 和

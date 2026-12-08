@@ -454,9 +454,17 @@ pnpm --dir frontend test --runTestsByPath \
 `dequeuedAt` 到 `taskDispatchedAt` 边界；该边界不是禁止改 schema 或加埋点，后续按可验证、
 可 review 的切片推进。
 
+已完成切片：
+
+1. 模型调用从 Agent self time 拆出，并展示 Provider / Model、Attempt、Duration、TTFT、
+   Generation Time；
+2. 排队耗时与环境准备耗时拆为一级分类；
+3. 上下文组装从 Agent self time 拆出，覆盖 `_process_chat` 开始到 Agent 构建完成。
+
 后续追踪项：
 
-1. 模型调用详情：Duration / TTFT / Generation Time / token 指标；
-2. 细分 Agent self time 中的 state I/O、context assembly、event processing；
-3. 增加 Main Agent / Subagent actor 维度分析；
-4. 增加 Top Latency Contributors、Suspected Bottlenecks 与 Suggested Investigations。
+1. 本地端到端验证新任务的 queue / environment setup / context assembly span；
+2. 模型调用 token 指标：输入 token、输出 token、输出速度，仅在数据源提供后展示；
+3. 细分 Agent self time 中的 state I/O、event processing、permission、retry；
+4. 增加 Main Agent / Subagent actor 维度分析；
+5. 增加 Top Latency Contributors、Suspected Bottlenecks 与 Suggested Investigations。
