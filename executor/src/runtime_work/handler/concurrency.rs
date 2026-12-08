@@ -442,7 +442,7 @@ impl RuntimeTurnScheduler {
             Some(connection),
             self.connection_owner_cache.as_ref(),
         );
-        matches!(readiness, ControlConnectionReadiness::Authenticating(_)).then_some(readiness)
+        matches!(readiness, ControlConnectionReadiness::Authenticating).then_some(readiness)
     }
 
     pub(super) fn active(&self, kind: RuntimeTaskKind) -> usize {

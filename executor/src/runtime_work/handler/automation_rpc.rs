@@ -128,7 +128,7 @@ impl RuntimeWorkRpcHandler {
         } else {
             Err(AppIpcError::new(
                 "permission_denied",
-                "The arrangement requires its original backend account",
+                "Sign in with the account that created this arrangement",
             ))
         }
     }

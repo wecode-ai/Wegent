@@ -489,9 +489,6 @@ impl RuntimeWorkRpcHandler {
                     .ok_or_else(|| {
                         arrangement_error("Create a new arrangement using this signed-in account")
                     })?;
-                let gateway =
-                    super::claude_turns::cloud_model_gateway_base_url(account.backend_url())
-                        .map_err(arrangement_error)?;
                 let connection = self
                     .verified_grant_connection()
                     .await?
@@ -500,6 +497,9 @@ impl RuntimeWorkRpcHandler {
                             == Some(&account)
                     })
                     .ok_or_else(|| arrangement_error("The arrangement model account changed"))?;
+                let gateway =
+                    super::claude_turns::cloud_model_gateway_base_url(&connection.backend_url)
+                        .map_err(arrangement_error)?;
                 super::claude_turns::bind_scheduled_cloud_selection(
                     &mut payload,
                     &gateway,

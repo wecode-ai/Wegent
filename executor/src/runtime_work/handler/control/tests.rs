@@ -1031,8 +1031,7 @@ async fn local_control_inherits_only_its_persisted_cloud_account() {
         .is_none());
 
     handler.store.update_task("caller", |link| {
-        link.runtime_handle["personalRuntimeControlScope"] =
-            json!({"controlUserId":7,"controlBackendUrl":"https://first.example"});
+        link.runtime_handle["personalRuntimeControlScope"] = json!({"controlUserId":7});
     });
     handler.store = RuntimeWorkStore::new(path);
     assert!(handler
@@ -1040,7 +1039,18 @@ async fn local_control_inherits_only_its_persisted_cloud_account() {
         .await
         .unwrap()
         .is_some());
+    // The same account through another HTTP entry point keeps its saved scope.
     *handler.backend_connection.lock().unwrap() = Some(connection("https://second.example"));
+    assert!(handler
+        .trusted_control_account_scope(&caller)
+        .await
+        .unwrap()
+        .is_some());
+    // A different authenticated account never inherits the saved scope.
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        authenticated_user_id: Some(8),
+        ..connection("https://second.example")
+    });
     assert!(handler
         .trusted_control_account_scope(&caller)
         .await
@@ -1080,8 +1090,7 @@ async fn desktop_control_uses_the_verified_session_for_its_bound_root() {
     handler.store.update_task("caller", |link| {
         link.runtime_handle["executionRequest"]["user_id"] = json!(7);
         link.runtime_handle["personalRuntimeControl"] = json!(true);
-        link.runtime_handle["personalRuntimeControlScope"] =
-            json!({"controlUserId":7,"controlBackendUrl":backend_url});
+        link.runtime_handle["personalRuntimeControlScope"] = json!({"controlUserId":7});
     });
     let validated = handler
         .control_account_connection(&caller)

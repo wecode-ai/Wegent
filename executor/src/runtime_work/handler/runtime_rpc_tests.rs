@@ -27,7 +27,7 @@ fn compiled_continuation_records_the_verified_route_and_owner() {
     assert_eq!(
         payload["executionRequest"]["compiledContinuationAccount"],
         json!({
-            "controlUserId": 7, "controlBackendUrl": "https://external.example", "taskId": "native-task"
+            "controlUserId": 7, "taskId": "native-task"
         })
     );
     payload["executionRequest"]["user_id"] = json!(8);

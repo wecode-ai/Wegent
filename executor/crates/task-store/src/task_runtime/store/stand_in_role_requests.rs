@@ -67,7 +67,6 @@ impl LocalTaskStore {
         &self,
         user: i64,
         device: &str,
-        backend: &str,
     ) -> Result<Vec<(String, Value)>, TaskRuntimeError> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
@@ -75,20 +74,18 @@ impl LocalTaskStore {
              WHERE resource_type='stand_in_role_request'
                AND json_extract(metadata,'$.userId')=?1
                AND json_extract(metadata,'$.intent.sourceDevice')=?2
-               AND json_extract(metadata,'$.intent.backendUrl')=?3
                AND json_extract(metadata,'$.intent.sourceRoute') IS NOT NULL
                AND json_extract(metadata,'$.taskAddress') IS NULL
                AND json_extract(metadata,'$.terminalError') IS NULL
                AND coalesce(json_extract(metadata,'$.cancelRequested'),0)=0
                AND (coalesce(json_array_length(metadata,'$.intent.dependsOn'),0)=0
                     OR json_type(metadata,'$.dependencyEvidence')='array')
-               AND coalesce(json_extract(metadata,'$.retryAt'),0)<=?4
+               AND coalesce(json_extract(metadata,'$.retryAt'),0)<=?3
              ORDER BY coalesce(json_extract(metadata,'$.retryAt'),0),created_at,id LIMIT 4",
         )?;
-        let rows = statement.query_map(
-            params![user, device, backend, Utc::now().timestamp()],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )?;
+        let rows = statement.query_map(params![user, device, Utc::now().timestamp()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
         rows.map(|row| {
             let (id, raw) = row?;
             let metadata = serde_json::from_str(&raw)
@@ -552,26 +549,23 @@ impl LocalTaskStore {
         &self,
         user: i64,
         device: &str,
-        backend: &str,
     ) -> Result<Vec<(String, Value)>, TaskRuntimeError> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
             "SELECT id,metadata FROM loop_items WHERE resource_type='stand_in_role_request'
              AND json_extract(metadata,'$.userId')=?1
              AND json_extract(metadata,'$.intent.sourceDevice')=?2
-             AND json_extract(metadata,'$.intent.backendUrl')=?3
              AND json_extract(metadata,'$.intent.sourceRoute') IS NOT NULL
              AND (json_extract(metadata,'$.taskAddress') IS NOT NULL
                   OR json_extract(metadata,'$.terminalError') IS NOT NULL
                   OR json_extract(metadata,'$.cancelRequested')=1)
              AND json_extract(metadata,'$.resultReceipt') IS NULL
-             AND coalesce(json_extract(metadata,'$.retryAt'),0)<=?4
+             AND coalesce(json_extract(metadata,'$.retryAt'),0)<=?3
              ORDER BY coalesce(json_extract(metadata,'$.retryAt'),0),created_at,id LIMIT 4",
         )?;
-        let rows = statement.query_map(
-            params![user, device, backend, Utc::now().timestamp()],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )?;
+        let rows = statement.query_map(params![user, device, Utc::now().timestamp()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
         rows.map(|row| {
             let (id, raw) = row?;
             let metadata = serde_json::from_str(&raw)
@@ -586,24 +580,22 @@ impl LocalTaskStore {
         id: &str,
         user: i64,
         source: &str,
-        backend: &str,
         target: [&str; 2],
         attempt: u64,
     ) -> Result<Option<Value>, TaskRuntimeError> {
         let row: Option<String> = self.connection()?.query_row(
-            "UPDATE loop_items SET metadata=json_remove(json_set(metadata,'$.wokenResultAttempt',?7),'$.retryAt')
+            "UPDATE loop_items SET metadata=json_remove(json_set(metadata,'$.wokenResultAttempt',?6),'$.retryAt')
              WHERE id=?1 AND resource_type='stand_in_role_request'
                AND json_extract(metadata,'$.userId')=?2
                AND json_extract(metadata,'$.intent.sourceDevice')=?3
-               AND json_extract(metadata,'$.intent.backendUrl')=?4
                AND json_extract(metadata,'$.intent.sourceRoute') IS NOT NULL
-               AND json_extract(metadata,'$.intent.targetDevice') IN (?5,?6)
+               AND json_extract(metadata,'$.intent.targetDevice') IN (?4,?5)
                AND json_extract(metadata,'$.taskAddress.deviceId')=json_extract(metadata,'$.intent.targetDevice')
-               AND coalesce(json_extract(metadata,'$.attempt'),0)=?7
-               AND coalesce(json_extract(metadata,'$.wokenResultAttempt'),-1)<>?7
+               AND coalesce(json_extract(metadata,'$.attempt'),0)=?6
+               AND coalesce(json_extract(metadata,'$.wokenResultAttempt'),-1)<>?6
                AND coalesce(json_extract(metadata,'$.cancelRequested'),0)=0
                AND json_extract(metadata,'$.resultReceipt') IS NULL RETURNING metadata",
-            params![id, user, source, backend, target[0], target[1], attempt],
+            params![id, user, source, target[0], target[1], attempt],
             |row| row.get(0),
         ).optional()?;
         row.map(|raw| serde_json::from_str(&raw))
@@ -786,7 +778,7 @@ mod tests {
             .unwrap()
             .is_empty());
         let queued = store
-            .pending_remote_stand_in_role_requests(7, "desktop", backend)
+            .pending_remote_stand_in_role_requests(7, "desktop")
             .unwrap();
         assert_eq!(queued.len(), 2);
         assert!(queued
@@ -811,7 +803,7 @@ mod tests {
             && row["taskAddress"]["deviceId"] == "cloud"));
         assert_eq!(
             store
-                .pending_remote_stand_in_role_requests(8, "desktop", backend)
+                .pending_remote_stand_in_role_requests(8, "desktop")
                 .unwrap()[0]
                 .0,
             "foreign"
@@ -951,17 +943,20 @@ mod tests {
         drop(store);
         let store = LocalTaskStore::open(path).unwrap();
         let pending = store
-            .pending_remote_stand_in_role_requests(7, "desktop", backend)
+            .pending_remote_stand_in_role_requests(7, "desktop")
             .unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].0, "pending");
         assert_eq!(pending[0].1["intent"], intent);
+        // Recovery is scoped by account and source device, so the recorded HTTP
+        // entry point no longer decides whether a queued request is eligible.
+        assert_eq!(pending[0].1["intent"]["backendUrl"], backend);
         assert!(store
-            .pending_remote_stand_in_role_requests(8, "desktop", backend)
+            .pending_remote_stand_in_role_requests(8, "desktop")
             .unwrap()
             .is_empty());
         assert!(store
-            .pending_remote_stand_in_role_requests(7, "cloud", backend)
+            .pending_remote_stand_in_role_requests(7, "cloud")
             .unwrap()
             .is_empty());
         let details = {
@@ -1014,7 +1009,7 @@ mod tests {
             [],
         ).unwrap();
         let recovered = store
-            .pending_remote_stand_in_role_requests(7, "desktop", backend)
+            .pending_remote_stand_in_role_requests(7, "desktop")
             .unwrap();
         assert_eq!(recovered.len(), 2);
         assert!(recovered
@@ -1103,55 +1098,27 @@ mod tests {
             assert!(row["retryAt"].as_i64().unwrap() >= before + 15);
         }
         assert!(!store
-            .wake_remote_stand_in_role_result(
-                "task",
-                7,
-                "desktop",
-                backend,
-                ["peer-instance", "peer"],
-                0,
-            )
+            .wake_remote_stand_in_role_result("task", 7, "desktop", ["peer-instance", "peer"], 0,)
             .unwrap()
             .is_some());
         assert!(!store
-            .wake_remote_stand_in_role_result(
-                "task",
-                7,
-                "desktop",
-                backend,
-                ["cloud-instance", "cloud"],
-                1,
-            )
+            .wake_remote_stand_in_role_result("task", 7, "desktop", ["cloud-instance", "cloud"], 1,)
             .unwrap()
             .is_some());
         assert!(store
-            .due_remote_stand_in_role_results(7, "desktop", backend)
+            .due_remote_stand_in_role_results(7, "desktop")
             .unwrap()
             .is_empty());
         assert!(store
-            .wake_remote_stand_in_role_result(
-                "task",
-                7,
-                "desktop",
-                backend,
-                ["cloud-instance", "cloud"],
-                0,
-            )
+            .wake_remote_stand_in_role_result("task", 7, "desktop", ["cloud-instance", "cloud"], 0,)
             .unwrap()
             .is_some());
         assert!(!store
-            .wake_remote_stand_in_role_result(
-                "task",
-                7,
-                "desktop",
-                backend,
-                ["cloud-instance", "cloud"],
-                0,
-            )
+            .wake_remote_stand_in_role_result("task", 7, "desktop", ["cloud-instance", "cloud"], 0,)
             .unwrap()
             .is_some());
         let due = store
-            .due_remote_stand_in_role_results(7, "desktop", backend)
+            .due_remote_stand_in_role_results(7, "desktop")
             .unwrap();
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].0, "task");
@@ -1190,14 +1157,14 @@ mod tests {
         drop(store);
         let store = LocalTaskStore::open(path).unwrap();
         let pending = store
-            .due_remote_stand_in_role_results(7, "desktop", backend)
+            .due_remote_stand_in_role_results(7, "desktop")
             .unwrap();
         assert_eq!(pending[0].1["pendingResult"], result);
         store
             .record_remote_stand_in_role_result("task", 7, 0, "done", Some("first"))
             .unwrap();
         assert!(store
-            .due_remote_stand_in_role_results(7, "desktop", backend)
+            .due_remote_stand_in_role_results(7, "desktop")
             .unwrap()
             .is_empty());
         let requests = store
@@ -1263,7 +1230,7 @@ mod tests {
         assert!(row["taskAddress"].is_null() && row["resolvedResult"].is_null());
         assert_eq!(
             store
-                .pending_remote_stand_in_role_requests(7, "desktop", "backend")
+                .pending_remote_stand_in_role_requests(7, "desktop")
                 .unwrap(),
             vec![("task".into(), row)]
         );

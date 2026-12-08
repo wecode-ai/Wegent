@@ -27,7 +27,7 @@ pub(super) fn bind_compiled_continuation(
     request.insert(
         COMPILED_CONTINUATION_ACCOUNT.into(),
         json!({
-            "controlUserId": user, "controlBackendUrl": connection.backend_url, "taskId": task,
+            "controlUserId": user, "taskId": task,
         }),
     );
     Ok(())
