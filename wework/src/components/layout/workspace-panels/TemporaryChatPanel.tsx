@@ -321,9 +321,7 @@ export function TemporaryChatPanel({
       Boolean(modelControls.unavailable) ||
       needsSessionConfirmation ||
       (activeProviderPending && !explicitNewSession)
-    : showModelSelector
-      ? Boolean(address && !taskModelSelection?.selectionResolved)
-      : false
+    : Boolean(address && !taskModelSelection?.selectionResolved)
   const modelError = modelControls?.unavailableReason
     ? t(`standIn.errors.${modelControls.unavailableReason}`)
     : (modelControls?.error ??
@@ -411,7 +409,7 @@ export function TemporaryChatPanel({
               if (open && activeProviderPending) refreshActiveProvider()
             },
           }
-        : !showModelSelector
+        : !showModelSelector && !address
           ? {
               isModelSelectionReady: true,
             }

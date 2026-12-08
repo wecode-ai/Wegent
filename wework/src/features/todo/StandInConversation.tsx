@@ -19,18 +19,14 @@ import { localRuntimeAttachments } from '@/lib/runtime-attachments'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import { createStandInOpenedReceipt } from '@/telemetry/standInOpenedReceipt'
-import {
-  CLOUD_MODEL_NAMESPACE_OPTION,
-  CLOUD_MODEL_RESOURCE_USER_ID_OPTION,
-} from '@/features/workbench/runtimeModelSelection'
 import { modelSelectionFromRuntimeHandle } from '@/features/workbench/runtimeContextUsage'
-import type { ModelOptions, ModelSelectionConfig, RuntimeTaskAddress } from '@/types/api'
+import type { ModelSelectionConfig, RuntimeTaskAddress } from '@/types/api'
 import {
   createAsyncResource,
   getIdleResourceSnapshot,
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
-import type { RunnerModelIdentity, WorkspaceStandInSettings } from '@wegent/collaboration'
+import type { WorkspaceStandInSettings } from '@wegent/collaboration'
 import { composerIconActionDensity } from '@wegent/collaboration/controls/recipes'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { LayoutGrid } from 'lucide-react'
@@ -50,7 +46,7 @@ import {
 } from './standInDelegatedBranches'
 import { StandInDelegatedWork } from './StandInDelegatedWork'
 import { StandInSidebarTaskList, type StandInSidebarTasks } from './StandInSidebarTaskList'
-import { standInModelOptions, useStandInConversationModel } from './useStandInConversationModel'
+import { useStandInConversationModel } from './useStandInConversationModel'
 
 export function StandInConversation({
   api,
@@ -177,20 +173,18 @@ export function StandInConversation({
     pipelineTask?.task.modelSelection ??
     snapshot.data?.modelSelection ??
     modelSelectionFromRuntimeHandle(address?.runtimeHandle)
-  const modelSettings = isSharedConversation
-    ? sharedConversationModelSettings(settings, persistedModelSelection)
-    : settings
-  const hasComposerModel = showModelSelector || Boolean(modelSettings?.model)
+  const hasComposerModel = showModelSelector || Boolean(settings?.model)
   const modelControls = useStandInConversationModel(
     services ?? workbench?.services,
     {
-      ...modelSettings,
+      ...settings,
       executionDeviceId: deviceId,
       enabled: true,
       prompt: '',
       version: 0,
     },
-    active && !readOnly && hasComposerModel
+    active && !readOnly && hasComposerModel,
+    isSharedConversation ? persistedModelSelection : undefined
   )
   const conversationModelControls =
     !showModelSelector && modelControls.unavailable
@@ -502,67 +496,6 @@ export function StandInConversation({
       {details}
     </>
   )
-}
-
-function conversationModelIdentity(
-  selection?: ModelSelectionConfig | null
-): RunnerModelIdentity | null {
-  if (!selection?.modelName) return null
-  const options = selection.options ?? {}
-  if (
-    selection.modelType === 'public' ||
-    selection.modelType === 'user' ||
-    selection.modelType === 'group'
-  ) {
-    const namespace = options[CLOUD_MODEL_NAMESPACE_OPTION]
-    const rawOwner = options[CLOUD_MODEL_RESOURCE_USER_ID_OPTION]
-    const owner = rawOwner !== undefined && rawOwner !== '' ? Number(rawOwner) : NaN
-    if (!namespace || !Number.isInteger(owner) || owner < 0) return null
-    return {
-      runtime: 'codex',
-      source: 'cloud',
-      provider: 'cloud_gateway',
-      model_id: selection.modelName,
-      cloud_model: {
-        name: selection.modelName,
-        type: selection.modelType,
-        namespace,
-        resource_user_id: owner,
-      },
-    }
-  }
-  if (selection.modelType === 'runtime') {
-    const provider = options.codexProviderId ?? options.runnerModelProvider
-    if (!provider) return null
-    return {
-      runtime: 'codex',
-      provider,
-      model_id: selection.modelName,
-    }
-  }
-  return null
-}
-
-const SHARED_CONVERSATION_BEHAVIORAL_OPTIONS = [
-  'reasoning',
-  'speed',
-  'summary',
-  'collaborationMode',
-  'permissionMode',
-] as const
-
-function sharedConversationModelSettings(
-  settings: Pick<WorkspaceStandInSettings, 'model' | 'modelOptions'> | undefined,
-  selection?: ModelSelectionConfig | null
-): Pick<WorkspaceStandInSettings, 'model' | 'modelOptions'> | undefined {
-  const model = conversationModelIdentity(selection)
-  if (!model) return settings
-  const options = standInModelOptions(selection?.options ?? {})
-  const modelOptions: ModelOptions = {}
-  for (const key of SHARED_CONVERSATION_BEHAVIORAL_OPTIONS) {
-    if (options[key]) modelOptions[key] = options[key]
-  }
-  return { model, modelOptions }
 }
 
 /** API reconnects retain this conversation's accepted address while checking its metadata again. */

@@ -4173,9 +4173,9 @@ describe('TemporaryChatPanel', () => {
     expect(screen.getByTestId('request-user-input-option-__codex_approval-0')).toBeEnabled()
   })
 
-  it('does not block a non-selector stand-in panel when workbench model selection is unready', () => {
+  it('does not block an unbound non-selector stand-in panel when workbench model selection is unready, while keeping bound tasks guarded until synced', () => {
     mocks.globalModelReady = false
-    render(
+    const unbound = render(
       <TemporaryChatPanel
         currentProject={null}
         source={null}
@@ -4185,11 +4185,24 @@ describe('TemporaryChatPanel', () => {
         createTask={mocks.createTask}
       />
     )
-
     expect(screen.getByTestId('mock-send')).toBeEnabled()
+    unbound.unmount()
+
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={null}
+        initialAddress={address}
+        instanceId="stand-in-no-selector-bound-unsynced"
+        showModelSelector={false}
+        createTask={mocks.createTask}
+      />
+    )
+    expect(screen.getByTestId('mock-send')).toBeDisabled()
+    expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
   })
 
-  it('enables sending under unready workbench state and preserves saved mode over an unavailable primary model on reopen', async () => {
+  it('enables sending under unready workbench state and restores legacy partial saved selections without silently switching models', async () => {
     const user = userEvent.setup()
     mocks.realComposer = true
     mocks.useActualModelExecutionFields = true
@@ -4213,12 +4226,12 @@ describe('TemporaryChatPanel', () => {
       workspacePath: '/tmp/shared-workspace',
       runtimeHandle: {
         threadId: 'shared-thread-1',
+        // Legacy record missing cloud namespace/owner identity fields while carrying behavioral options.
         modelSelection: {
           modelName: huoshan.name,
           modelType: 'public',
           options: {
-            weworkCloudModelNamespace: 'default',
-            weworkCloudModelResourceUserId: '0',
+            reasoning: 'high',
             collaborationMode: 'plan',
           },
         },
@@ -4322,8 +4335,8 @@ describe('TemporaryChatPanel', () => {
 
     firstMount.unmount()
 
-    // Reopening restores the saved model and behavioral mode even if primary's model is unavailable.
-    renderShared({
+    // Reopening matches the legacy partial record against the catalog and preserves its behavioral options.
+    const secondMount = renderShared({
       model: { runtime: 'codex', provider: 'openai', model_id: 'removed-primary-model' },
     })
     await waitFor(() =>
@@ -4342,6 +4355,7 @@ describe('TemporaryChatPanel', () => {
         modelId: 'Huoshan',
         modelType: 'public',
         modelOptions: expect.objectContaining({
+          reasoning: 'high',
           collaborationMode: 'plan',
           weworkCloudModelNamespace: 'default',
           weworkCloudModelResourceUserId: '0',
@@ -4349,6 +4363,34 @@ describe('TemporaryChatPanel', () => {
       }),
       expect.any(Object)
     )
+
+    secondMount.unmount()
+
+    // Reopening a legacy record whose saved model is missing keeps it unavailable instead of switching models.
+    persistedTask = {
+      ...persistedTask!,
+      runtimeHandle: {
+        threadId: 'shared-thread-1',
+        modelSelection: {
+          modelName: 'retired-legacy-model',
+          modelType: 'public',
+          options: { collaborationMode: 'plan' },
+        },
+      },
+      modelSelection: {
+        modelName: 'retired-legacy-model',
+        modelType: 'public',
+        options: { collaborationMode: 'plan' },
+      },
+    }
+    renderShared(undefined)
+    await waitFor(() =>
+      expect(screen.getByText(enCommon.standIn.errors.model_unavailable)).toBeInTheDocument()
+    )
+    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('retired-legacy-model')
+    expect(screen.getByTestId('model-selector-button')).toBeEnabled()
+    setComposerValue(screen.getByTestId('chat-message-input'), '不会静默切换模型')
+    expect(screen.getByTestId('send-message-button')).toBeDisabled()
   })
 
   it('prompts and recovers in place when a directly used shared team has no available model yet', async () => {
