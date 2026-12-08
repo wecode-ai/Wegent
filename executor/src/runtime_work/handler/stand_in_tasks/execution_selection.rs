@@ -245,9 +245,9 @@ impl RuntimeWorkRpcHandler {
                 }
             }
             _ if identity.user != 0 => {
-                let connection = self.require_runtime_connection()?;
+                self.require_runtime_connection()?;
                 intent[OWNER_GRANT] = json!({"root":root,"rootTaskId":identity.task_id,
-                    "userId":identity.user,"backend":connection.backend_url,"ownerRequest":owner});
+                    "userId":identity.user,"ownerRequest":owner});
             }
             _ => {}
         }
@@ -504,7 +504,7 @@ async fn stand_in_model_catalog_is_account_bound_at_each_delegation_level() {
             "origin":{"type":"stand_in_task","initiatedBy":"stand_in","userId":7,
                 "deviceId":"worker-device","standInId":"specialist","sourceTaskId":parent},
             "executionRequest":{"user_id":7,"runtime_command_id":"current"},
-            "standInTaskPermissionsAccount":{"controlUserId":7,"controlBackendUrl":backend}
+            "standInTaskPermissionsAccount":{"controlUserId":7}
         });
         let identity = StandInMcpIdentity {
             task_id: task.into(),

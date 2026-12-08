@@ -15,6 +15,8 @@ pub(super) struct IndexedTasks {
     encoded: HashMap<String, Vec<u8>>,
     #[serde(skip)]
     background_terminal_count: usize,
+    #[serde(skip)]
+    active_assistants: BTreeMap<(i64, String), BTreeSet<String>>,
 }
 
 impl std::ops::Deref for IndexedTasks {
@@ -34,7 +36,13 @@ impl IndexedTasks {
         task.task_list_connection_events = Default::default();
         self.encoded.remove(&id);
         let count = count_background_terminals(&task);
-        let previous = self.links.insert(id, task);
+        let next_assistant = active_assistant(&task);
+        let previous = self.links.insert(id.clone(), task);
+        self.update_assistant_index(
+            &id,
+            previous.as_ref().and_then(active_assistant),
+            next_assistant,
+        );
         self.background_terminal_count += count;
         self.background_terminal_count -= previous.as_ref().map_or(0, count_background_terminals);
         previous
@@ -44,6 +52,7 @@ impl IndexedTasks {
         self.encoded.remove(id);
         let removed = self.links.remove(id)?;
         self.background_terminal_count -= count_background_terminals(&removed);
+        self.update_assistant_index(id, active_assistant(&removed), None);
         Some(removed)
     }
 
@@ -55,10 +64,13 @@ impl IndexedTasks {
         self.encoded.remove(id);
         let task = self.links.get_mut(id)?;
         let previous_count = count_background_terminals(task);
+        let previous_assistant = active_assistant(task);
         task.task_list_connection_events = Default::default();
         let result = update(task);
         self.background_terminal_count =
             self.background_terminal_count - previous_count + count_background_terminals(task);
+        let next_assistant = active_assistant(task);
+        self.update_assistant_index(id, previous_assistant, next_assistant);
         Some(result)
     }
 
@@ -74,6 +86,49 @@ impl IndexedTasks {
             }
         }
         self.background_terminal_count = self.links.values().map(count_background_terminals).sum();
+        self.active_assistants.clear();
+        for (id, task) in &self.links {
+            if let Some(assistant) = active_assistant(task) {
+                self.active_assistants
+                    .entry(assistant)
+                    .or_default()
+                    .insert(id.clone());
+            }
+        }
+    }
+
+    fn update_assistant_index(
+        &mut self,
+        id: &str,
+        previous: Option<(i64, String)>,
+        next: Option<(i64, String)>,
+    ) {
+        if previous == next {
+            return;
+        }
+        if let Some(previous) = previous {
+            if let Entry::Occupied(mut entry) = self.active_assistants.entry(previous) {
+                entry.get_mut().remove(id);
+                if entry.get().is_empty() {
+                    entry.remove();
+                }
+            }
+        }
+        if let Some(next) = next {
+            self.active_assistants
+                .entry(next)
+                .or_default()
+                .insert(id.to_owned());
+        }
+    }
+
+    pub(super) fn active_assistant_tasks(&self, user: i64, role: &str) -> Vec<String> {
+        self.active_assistants
+            .get(&(user, role.to_owned()))
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     pub(super) fn background_terminal_count(&self) -> usize {
@@ -99,4 +154,18 @@ impl IndexedTasks {
         output.push(b'}');
         Ok(())
     }
+}
+
+fn active_assistant(task: &RuntimeTaskLink) -> Option<(i64, String)> {
+    if !task.running
+        && !matches!(
+            task.status.as_str(),
+            "active" | "running" | "pending" | "queued"
+        )
+        && task.interaction_status.is_none()
+    {
+        return None;
+    }
+    let (user, role) = assistant_task_owner(&task.runtime_handle["origin"])?;
+    Some((user, role.to_owned()))
 }

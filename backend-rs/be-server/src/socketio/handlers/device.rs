@@ -48,8 +48,15 @@ async fn role_request(
             "Device registration is required",
         ));
     };
-    let data = serde_json::from_str(data.0.get())
+    let data: Value = serde_json::from_str(data.0.get())
         .map_err(|_| ClientError::new("INVALID_PAYLOAD", "Invalid event payload"))?;
+    if data["method"] == "runtime.stand_in.execution_placement" {
+        let result =
+            assistant_execution_placement(app, &session, device, context.id(), &data).await?;
+        return Ok(Reply::payload(
+            serde_json::json!({"id":data["id"],"ok":true,"result":result}),
+        ));
+    }
     let identity = wegent_runtime_work::RuntimeRequestIdentity {
         user_id: session.user_id,
         user_name: &session.user_name,
@@ -73,6 +80,49 @@ async fn role_request(
     )
     .await?;
     Ok(Reply::payload(result))
+}
+
+async fn assistant_execution_placement(
+    app: &AppState,
+    session: &SessionSnapshot,
+    device: &str,
+    socket: &str,
+    request: &Value,
+) -> Result<Value, ClientError> {
+    use crate::stand_in_account::{
+        execution_placement::{Outcome, record},
+        valid_role_id,
+    };
+    use serde_json::json;
+    let role = request["params"]["roleId"]
+        .as_str()
+        .filter(|id| *id == "@primary" || valid_role_id(id))
+        .ok_or_else(|| ClientError::new("INVALID_PAYLOAD", "Valid assistant role is required"))?;
+    let internal = || ClientError::new("INTERNAL_ERROR", "Assistant placement is unavailable");
+    let redis = app.redis.as_ref().ok_or_else(internal)?;
+    let online = crate::device_online_state::read_online_state_with(redis, session.user_id, device)
+        .await
+        .map_err(|_| internal())?;
+    if session.user_id <= 0
+        || request["params"]["userId"] != session.user_id
+        || online
+            .as_ref()
+            .and_then(|state| state["socket_id"].as_str())
+            != Some(socket)
+    {
+        return Ok(json!({"success":false,"code":"permission_denied"}));
+    }
+    match record(&app.mysql, session.user_id, role, device)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "Assistant execution placement failed");
+            internal()
+        })? {
+        Outcome::Recorded => Ok(json!({"recorded":true})),
+        Outcome::LocalRole => Ok(json!({"recorded":false})),
+        Outcome::Stopped => Ok(json!({"success":false,"code":"stand_in_role_stopped"})),
+        Outcome::MissingDevice => Ok(json!({"success":false,"code":"permission_denied"})),
+    }
 }
 
 /// `on_device_register` -> `_register_device_session`.

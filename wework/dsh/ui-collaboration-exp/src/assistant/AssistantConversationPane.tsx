@@ -15,6 +15,7 @@ import { useAssistantSources } from './useAssistantSources'
 
 export interface AssistantConversationPaneProps {
   active: boolean
+  stoppedRoleIds?: readonly string[]
   stoppedContent?: ReactNode
   address: Pick<RuntimeTaskAddress, 'deviceId' | 'taskId'>
 }
@@ -36,6 +37,7 @@ function AssistantConversationContent({
   active,
   address,
   accountKey,
+  stoppedRoleIds,
   stoppedContent,
 }: AssistantConversationPaneProps & { accountKey: string }) {
   const { t } = useTranslation('collaborationExp')
@@ -98,6 +100,9 @@ function AssistantConversationContent({
       accountKey={accountKey}
       conversation={conversation}
       stoppedContent={stoppedContent}
+      roleStopped={Boolean(
+        conversation.assistantRoleId && stoppedRoleIds?.includes(conversation.assistantRoleId)
+      )}
     />
   )
 }
@@ -106,14 +111,17 @@ function VerifiedAssistantConversation({
   active,
   accountKey,
   conversation,
+  roleStopped,
   stoppedContent,
 }: {
   active: boolean
   accountKey: string
   conversation: ExperiencePrivateConversation
+  roleStopped: boolean
   stoppedContent?: ReactNode
 }) {
   const { t } = useTranslation('collaborationExp')
+  const { t: common } = useTranslation('common')
   const scopeKey = JSON.stringify([
     'collaboration-exp-assistant-conversation',
     conversation.ownerUserId,
@@ -146,11 +154,16 @@ function VerifiedAssistantConversation({
         sendEphemeral={false}
         nativeConversation
         isAssistantView
-        readOnly={Boolean(stoppedContent)}
+        readOnly={roleStopped || Boolean(stoppedContent)}
         active={active}
         emptyStateText={t('assistant.conversationEmpty')}
         placeholder={t('assistant.placeholder')}
       />
+      {roleStopped && !stoppedContent && (
+        <p role="status" className="px-4 py-3 text-sm text-text-secondary">
+          {common('standIn.errors.stand_in_role_stopped')}
+        </p>
+      )}
       {stoppedContent}
     </div>
   )

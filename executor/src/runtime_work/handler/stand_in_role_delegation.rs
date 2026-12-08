@@ -88,11 +88,7 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         root: &str,
     ) -> Result<Value, AppIpcError> {
-        let mut grant = json!({"root":root,"rootTaskId":task,"userId":user});
-        if user != 0 {
-            grant["backend"] = json!(self.require_runtime_connection()?.backend_url);
-        }
-        Ok(grant)
+        Ok(json!({"root":root,"rootTaskId":task,"userId":user}))
     }
 
     pub(super) async fn reserve_initial_assistant_task(
@@ -330,17 +326,15 @@ impl RuntimeWorkRpcHandler {
         let Some(user) = actor.runtime_handle["origin"]["userId"].as_i64() else {
             return false;
         };
-        let Some(backend) = grant["backend"].as_str() else {
-            return false;
-        };
         let Some(connection) = self.backend_connection_snapshot().ok().flatten() else {
             return false;
         };
-        let Some(scope) = super::turns::ControlAccountScope::new(user, backend) else {
-            return false;
-        };
-        grant["userId"] == user
-            && Some(scope) == super::turns::ControlAccountScope::new(user, &connection.backend_url)
+        user > 0
+            && grant["userId"] == user
+            && super::runtime_owner::usable_owner_credential(&connection)
+            && connection
+                .authenticated_user_id
+                .is_none_or(|owner| owner == user)
             && super::runtime_owner::cached_connection_owner(
                 &self.verified_connection_owner,
                 &connection,
@@ -712,15 +706,7 @@ impl RuntimeWorkRpcHandler {
             None
         } else {
             let connection = self.require_runtime_connection()?;
-            let scope = grant["backend"]
-                .as_str()
-                .and_then(|backend| super::turns::ControlAccountScope::new(user, backend))
-                .ok_or_else(denied)?;
-            let connection = self.verify_role_grant_connection(&connection, user).await?;
-            if super::turns::ControlAccountScope::from_connection(&connection) != Some(scope) {
-                return Err(denied());
-            }
-            Some(connection)
+            Some(self.verify_role_grant_connection(&connection, user).await?)
         };
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
@@ -803,9 +789,6 @@ impl RuntimeWorkRpcHandler {
             .transpose()?;
         if let Some(source_route) = parent["sourceRoute"].as_str() {
             let connection = connection.as_ref().ok_or_else(denied)?;
-            if parent["backendUrl"] != connection.backend_url {
-                return Err(denied());
-            }
             let relay = self.open_role_relay(connection, budget).await?;
             let verified = relay
                 .verify_role_task(
@@ -1226,13 +1209,13 @@ impl RuntimeWorkRpcHandler {
             intent["ownerRequest"] = actor.runtime_handle["executionRequest"]
                 [super::stand_in_proposal_continuations::OWNER]
                 .clone();
-            if let Some(connection) = self
+            if self
                 .backend_connection_snapshot()?
-                .filter(|_| identity.user > 0)
+                .is_some_and(|_| identity.user > 0)
             {
                 intent[OWNER_GRANT] = json!({
                     "root":root,"rootTaskId":identity.task_id,"userId":identity.user,
-                    "backend":connection.backend_url,"ownerRequest":intent["ownerRequest"],
+                    "ownerRequest":intent["ownerRequest"],
                 });
             }
         } else if let Some((key, row)) = inherited.as_ref().filter(|(key, _)| *key == OWNER_GRANT) {
@@ -1305,7 +1288,7 @@ impl RuntimeWorkRpcHandler {
             .map(|connection| &connection.backend_url));
         let replay_checked = previous.is_some();
         let reservation = if let Some(previous) = previous {
-            if ["targetDevice", "sourceRoute", "backendUrl"]
+            if ["targetDevice", "sourceRoute"]
                 .iter()
                 .any(|key| previous["intent"][*key] != intent[*key])
             {
@@ -1411,8 +1394,7 @@ impl RuntimeWorkRpcHandler {
         }
         if !intent["sourceRoute"].is_null() {
             let connection = self.require_runtime_connection()?;
-            if intent["backendUrl"] != connection.backend_url
-                || intent["sourceRoute"] != self.cloud_device_id()?
+            if intent["sourceRoute"] != self.cloud_device_id()?
                 || self.connected_runtime_user(&connection).await? != user
             {
                 return Err(denied());
@@ -2052,7 +2034,7 @@ mod tests {
             .is_err());
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         let queue = store
-            .pending_remote_stand_in_role_requests(7, &handler.device_id, &backend)
+            .pending_remote_stand_in_role_requests(7, &handler.device_id)
             .unwrap();
         assert_eq!(queue.len(), 1);
         assert_eq!(queue[0].0, "due");
@@ -2080,7 +2062,7 @@ mod tests {
         let parent_id = "parent";
         let branch = json!({"root":root,"ancestors":["owner"],"roles":["@primary","specialist"]});
         let grant = json!({"root":root,"rootTaskId":"owner","userId":7,
-            "backend":connection.backend_url,"ownerRequest":{"revision":1,"cancelled":false}});
+            "backend":"https://another-entry.example","ownerRequest":{"revision":1,"cancelled":false}});
         let actor = RuntimeTaskLink {
             local_task_id: parent_id.into(),
             thread_id: Some("specialist-thread".into()),

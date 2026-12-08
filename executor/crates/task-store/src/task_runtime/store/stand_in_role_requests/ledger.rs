@@ -19,7 +19,7 @@ fn receipt_key(user: i64, root: &str, intent: &Value, request: &str) -> String {
     )
 }
 
-fn fingerprint(intent: &Value, followup: bool, legacy: bool) -> String {
+fn fingerprint_with_backend(intent: &Value, followup: bool, legacy: bool) -> String {
     let mut dependencies: Vec<_> = intent["dependsOn"]
         .as_array()
         .into_iter()
@@ -50,6 +50,15 @@ fn fingerprint(intent: &Value, followup: bool, legacy: bool) -> String {
         }
     }
     format!("{:x}", Sha256::digest(values.to_string()))
+}
+
+/// The entry point only routes a connection, so it never identifies a request.
+fn fingerprint(intent: &Value, followup: bool, legacy: bool) -> String {
+    let mut intent = intent.clone();
+    if let Some(object) = intent.as_object_mut() {
+        object.remove("backendUrl");
+    }
+    fingerprint_with_backend(&intent, followup, legacy)
 }
 
 fn request_id(intent: &Value, followup: bool) -> Option<&str> {
@@ -110,7 +119,13 @@ pub(super) fn replayed(
         [key], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
     ).optional()?;
     if let Some((branch, saved, legacy)) = recorded {
-        return if branch == id && saved == fingerprint(intent, followup, legacy) {
+        return if branch == id
+            && [
+                fingerprint(intent, followup, legacy),
+                fingerprint_with_backend(intent, followup, legacy),
+            ]
+            .contains(&saved)
+        {
             Ok(true)
         } else {
             Err(TaskRuntimeError::VersionConflict)

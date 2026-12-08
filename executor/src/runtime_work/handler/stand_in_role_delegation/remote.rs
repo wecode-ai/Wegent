@@ -92,18 +92,14 @@ impl RuntimeWorkRpcHandler {
         // Keep the oldest due request ahead of hints, before a hint clears its backoff.
         let due = if periodic {
             store
-                .due_remote_stand_in_role_results(user, &self.device_id, &connection.backend_url)
+                .due_remote_stand_in_role_results(user, &self.device_id)
                 .map_err(settings_error)?
         } else {
             Vec::new()
         };
         let pending = if periodic {
             store
-                .pending_remote_stand_in_role_requests(
-                    user,
-                    &self.device_id,
-                    &connection.backend_url,
-                )
+                .pending_remote_stand_in_role_requests(user, &self.device_id)
                 .map_err(settings_error)?
         } else {
             Vec::new()
@@ -145,7 +141,6 @@ impl RuntimeWorkRpcHandler {
                     &hint.task,
                     user,
                     &self.device_id,
-                    &connection.backend_url,
                     [&hint.sender[0], &hint.sender[1]],
                     hint.attempt,
                 )
@@ -288,9 +283,7 @@ impl RuntimeWorkRpcHandler {
         let gate = self.task_send_gate(&format!("stand-in-processing:{user}"));
         if intent.get(ISSUE_GRANT).is_some() && task_exists {
             let _guard = gate.lock().await;
-            if self.backend_connection_snapshot()?.as_ref() != Some(&connection)
-                || intent["backendUrl"] != connection.backend_url
-            {
+            if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
                 return Err(denied());
             }
             // Only acknowledge the exact already-committed attempt locally. If
@@ -400,7 +393,6 @@ impl RuntimeWorkRpcHandler {
         .prepare(intent, &mut role);
         prepared.delegation["sourceDeviceId"] = intent["sourceDevice"].clone();
         prepared.delegation["sourceRoute"] = intent["sourceRoute"].clone();
-        prepared.delegation["sourceBackendUrl"] = json!(connection.backend_url);
         let result = prepared
             .start(
                 self,
@@ -409,20 +401,15 @@ impl RuntimeWorkRpcHandler {
                 None,
                 if needs_new_grant && primary_task {
                     AssistantPermissionAuthority::Resolved(Some(
-                        InitialStandInPermissions::from_backend(
+                        InitialStandInPermissions::from_account(
                             serde_json::from_value(verified["taskPermissions"].clone())
                                 .map_err(|_| denied())?,
                             user,
-                            &connection.backend_url,
                         ),
                     ))
                 } else if needs_new_grant && verified["roleGrantAuthorized"] == true {
                     AssistantPermissionAuthority::Resolved(Some(
-                        InitialStandInPermissions::from_backend(
-                            grant?.unwrap_or_default(),
-                            user,
-                            &connection.backend_url,
-                        ),
+                        InitialStandInPermissions::from_account(grant?.unwrap_or_default(), user),
                     ))
                 } else {
                     AssistantPermissionAuthority::SourcePolicy
@@ -495,7 +482,6 @@ impl RuntimeWorkRpcHandler {
             })
             .ok_or_else(|| log_denial("source_task", denied()))?;
         if intent["sourceDevice"] != self.device_id
-            || intent["backendUrl"] != connection.backend_url
             || self.backend_connection_snapshot()?.as_ref() != Some(&connection)
         {
             return Err(log_denial("source_connection", denied()));
