@@ -26,10 +26,7 @@ use std::{
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
-use tokio::{
-    process::Command,
-    sync::Mutex,
-};
+use tokio::{process::Command, sync::Mutex};
 use toml_edit::DocumentMut;
 
 mod bundled;
@@ -673,13 +670,15 @@ async fn load_baseline_catalog_with_native(
     native: Option<&Value>,
     models: Vec<Value>,
 ) -> Result<Value, String> {
-    let upstream = upstream_catalog(client_version).await.unwrap_or_else(|error| {
-        log_executor_event(
-            "codex router upstream model catalog unavailable",
-            &[("error", error)],
-        );
-        None
-    });
+    let upstream = upstream_catalog(client_version)
+        .await
+        .unwrap_or_else(|error| {
+            log_executor_event(
+                "codex router upstream model catalog unavailable",
+                &[("error", error)],
+            );
+            None
+        });
     if let Some(mut catalog) = upstream {
         merge_base_models(&mut catalog, native, models).await?;
         return Ok(catalog);
