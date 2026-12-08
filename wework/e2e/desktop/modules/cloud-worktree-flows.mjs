@@ -134,7 +134,7 @@ async function openProjectComposer(context) {
 async function selectExecutionMode(control, mode, ref = null) {
   await control.command('click', '[data-testid="execution-mode-button"]')
   await control.command(
-    'click',
+    'clickWhenEnabled',
     mode === 'git_worktree'
       ? '[data-testid="execution-mode-git-worktree-button"]'
       : '[data-testid="execution-mode-current-workspace-button"]'

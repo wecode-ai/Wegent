@@ -15,6 +15,7 @@ export interface QuickPhraseMenuProps<Phrase extends QuickPhraseEntry = QuickPhr
   onManage?: () => void
   disabled?: boolean
   compact?: boolean
+  testId?: string
   projectPhrases?: Phrase[]
   onSelect: (phrase: Phrase) => void
   showMessageGroups?: boolean
@@ -103,6 +104,7 @@ export function QuickPhraseMenu<Phrase extends QuickPhraseEntry>({
   onManage,
   disabled,
   compact,
+  testId = 'quick-phrase-button',
   projectPhrases = [],
   onSelect,
   showMessageGroups = false,
@@ -165,7 +167,7 @@ export function QuickPhraseMenu<Phrase extends QuickPhraseEntry>({
         if (!next) setPreviewedStash(null)
       }}
       autoHighlight="always"
-      testId="quick-phrase-button"
+      testId={testId}
       menuTestId="quick-phrase-menu"
       searchTestId="quick-phrase-search-input"
       accessibleLabel={t('workbench.quick_phrases', '快捷短语')}

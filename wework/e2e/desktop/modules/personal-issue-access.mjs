@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { openIssueLinkedTasks } from './issue-linked-tasks.mjs'
 
 import {
   assistantMessage,
@@ -338,6 +339,7 @@ export function createPersonalIssueAccessRegression({
       await control.command('openWeworkScheme', 'body', {
         value: `wework://boards/${sourceProject.id}/issues/${sourceIssue.id}`,
       })
+      await openIssueLinkedTasks(control)
       await control.command('waitFor', `${CONTENT} [data-testid="cloud-todo-create-task"]`, {
         visible: true,
       })

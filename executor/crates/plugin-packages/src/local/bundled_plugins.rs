@@ -188,7 +188,7 @@ fn initialize_bundled_plugin_marketplace_from_paths_with_recovery(
         // Always rebuild bundled entries from the package, then merge non-bundled
         // personal entries back into the staged marketplace.
         copy_directory_recursive(source, &staging)?;
-        configure_image_mcp(source, &staging, destination, codex_home)?;
+        configure_bundled_mcp_relays(source, &staging, destination, codex_home)?;
         if let Some(entry) =
             manifest_entries_by_name(&staging.join(".agents/plugins/marketplace.json"))?
                 .get("wework-runtime")
@@ -250,65 +250,78 @@ fn initialize_bundled_plugin_marketplace_from_paths_with_recovery(
 }
 
 // Only the bundled source is present in staging here. Personal plugins are merged later.
-fn configure_image_mcp(
+fn configure_bundled_mcp_relays(
     source: &Path,
     staging: &Path,
     destination: &Path,
     codex_home: Option<&Path>,
 ) -> Result<(), String> {
-    let plugin = staging.join("plugins").join(IMAGE_PLUGIN_NAME);
     let binary_name = format!("wegent-image-mcp{}", env::consts::EXE_SUFFIX);
     let relay = source.with_file_name("bin").join(&binary_name);
-    if !relay.is_file() || !plugin.join("mcp/discovery.json").is_file() {
+    if !relay.is_file() {
         return Ok(());
     }
-    // Copy the relay binary into the plugin package so Codex executes the
-    // plugin-cache copy instead of locking an executable inside a versioned
-    // release slot that rollback/re-upgrade pruning must remove on Windows.
-    let staged_bin_dir = plugin.join("bin");
-    fs::create_dir_all(&staged_bin_dir).map_err(|e| e.to_string())?;
-    let staged_relay = staged_bin_dir.join(&binary_name);
-    fs::copy(&relay, &staged_relay).map_err(|e| e.to_string())?;
-    let command_path = match codex_home {
-        Some(codex_home) => {
-            let version = read_bundled_plugin_version(&plugin)?;
-            codex_home
-                .join("plugins/cache")
-                .join(MARKETPLACE_ID)
-                .join(IMAGE_PLUGIN_NAME)
-                .join(version)
-                .join("bin")
-                .join(&binary_name)
-        }
-        None => destination
-            .join("plugins")
-            .join(IMAGE_PLUGIN_NAME)
-            .join("bin")
-            .join(&binary_name),
-    };
-    let path = plugin.join(".mcp.json");
-    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    let server = &mut manifest["mcpServers"][IMAGE_PLUGIN_NAME];
     let node = env::var_os("WEWORK_NODE_PATH").filter(|path| Path::new(path).is_absolute());
     let electron =
         node.is_some() && env::var("WEWORK_NODE_RUNTIME_KIND").as_deref() == Ok("electron");
-    let mut args = vec![json!(node
+    let mut runtime_args = vec![json!(node
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("node")))];
     if electron {
-        args.push(json!("--electron"));
+        runtime_args.push(json!("--electron"));
         if let Some(bin) = env::var_os("WEWORK_RUNTIME_BIN") {
-            args.push(json!(PathBuf::from(bin).join("electron-node-bootstrap.cjs")));
+            runtime_args.push(json!(PathBuf::from(bin).join("electron-node-bootstrap.cjs")));
         }
     }
-    server["command"] = json!(command_path);
-    server["args"] = json!(args);
-    fs::write(
-        path,
-        serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())
+    for (name, worker_args) in [
+        (IMAGE_PLUGIN_NAME, [].as_slice()),
+        (
+            "wework-web-search-builtin",
+            ["--worker", "./mcp/server.mjs"].as_slice(),
+        ),
+    ] {
+        let plugin = staging.join("plugins").join(name);
+        if !plugin.join("mcp/discovery.json").is_file() {
+            continue;
+        }
+        // Codex runs the packaged relay from its plugin cache. Keeping the
+        // executable out of the release slot lets Windows prune old releases.
+        let staged_bin_dir = plugin.join("bin");
+        fs::create_dir_all(&staged_bin_dir).map_err(|e| e.to_string())?;
+        fs::copy(&relay, staged_bin_dir.join(&binary_name)).map_err(|e| e.to_string())?;
+        let command_path = match codex_home {
+            Some(codex_home) => codex_home
+                .join("plugins/cache")
+                .join(MARKETPLACE_ID)
+                .join(name)
+                .join(read_bundled_plugin_version(&plugin)?)
+                .join("bin")
+                .join(&binary_name),
+            None => destination
+                .join("plugins")
+                .join(name)
+                .join("bin")
+                .join(&binary_name),
+        };
+        let path = plugin.join(".mcp.json");
+        let mut manifest: Value =
+            serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        let server = &mut manifest["mcpServers"][name];
+        let args = worker_args
+            .iter()
+            .map(|argument| json!(argument))
+            .chain(runtime_args.iter().cloned())
+            .collect::<Vec<_>>();
+        server["command"] = json!(command_path);
+        server["args"] = json!(args);
+        fs::write(
+            path,
+            serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn read_bundled_plugin_version(plugin_root: &Path) -> Result<String, String> {

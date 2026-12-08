@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { openIssueLinkedTasks } from './issue-linked-tasks.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
@@ -74,6 +75,7 @@ export async function verifyIssuePersonalTaskPrivacy({
     value: `wework://boards/${projectId}/issues/${issueId}`,
   })
   await control.command('waitFor', `${CONTENT} [data-testid="cloud-todo-detail"]`)
+  await openIssueLinkedTasks(control)
   assert.equal(
     Number(
       await control.command(
@@ -89,10 +91,6 @@ export async function verifyIssuePersonalTaskPrivacy({
   assert.equal((await rpc('runtime.tasks.archive', address)).accepted, true)
   try {
     assert.equal((await rpc('runtime.tasks.get', address)).code, 'task_archived')
-    const toggle = `${CONTENT} [data-testid="cloud-todo-toggle-tasks"]`
-    if ((await control.command('getAttribute', toggle, { value: 'aria-expanded' })) !== 'true') {
-      await control.command('click', toggle)
-    }
     await control.command('scrollIntoView', openTask)
     await control.command('click', openTask)
     await control.command('waitFor', '[data-testid="transient-notice"]', {

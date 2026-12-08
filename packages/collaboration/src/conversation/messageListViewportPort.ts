@@ -1,5 +1,6 @@
 import type { RefObject } from 'react'
 import type { VirtualItem } from '@tanstack/react-virtual'
+import { flushSync } from 'react-dom'
 import type { MarkdownWindowingScope } from '../markdown/MarkdownWindowingScope'
 import {
   cacheConversationVirtualMeasurements,
@@ -165,6 +166,7 @@ export function createMessageListViewportPort() {
     input.onLayoutChange()
   }
   return {
+    canReadViewport: () => pendingResize === null,
     chunkLayout,
     recordMeasurement(
       row: HTMLElement,
@@ -286,10 +288,13 @@ export function createMessageListViewportPort() {
             next.measureRows(
               rows,
               () => {
-                if (pendingResize !== resize || !input?.ready || !attached()) return
+                const committed = input
+                if (pendingResize !== resize || !committed?.ready || !attached()) return
                 pendingResize = null
                 capture()
-                input.onLayoutChange?.('resize')
+                committed.onLayoutChange?.('resize')
+                const renders = committed.scope.getViewportRenders()
+                if (renders.length) flushSync(() => renders.forEach(render => render()))
               },
               () => {
                 if (pendingResize !== resize || !input?.ready || !attached()) return
@@ -304,7 +309,9 @@ export function createMessageListViewportPort() {
       }
       if (pendingResize === null) capture()
       if ((layoutChanged || nextLayout) && next.virtual && next.ready) {
-        next.scope.getViewportRenders().forEach(render => render())
+        // A resize measurement can temporarily move the native viewport away
+        // from its reader anchor. Materialize chunks after restoring it.
+        if (pendingResize === null) next.scope.getViewportRenders().forEach(render => render())
         // The chunk callback can read the native range when it actually needs it.
         previousScrollHeight = undefined
         if (isConversationDiagnosticsEnabled()) {
