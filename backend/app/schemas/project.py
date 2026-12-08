@@ -67,9 +67,11 @@ class ProjectTaskListResponse(BaseModel):
 
 
 class ProjectTaskDeletionScope(BaseModel):
-    """Active and archived task IDs for the owning user's delete confirmation."""
+    """One bounded page of the owning user's captured deletion scope."""
 
     task_ids: list[str]
+    count: int | None = None
+    next_cursor: str | None = None
 
 
 class ProjectTaskDeletionCount(BaseModel):

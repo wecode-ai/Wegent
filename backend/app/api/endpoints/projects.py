@@ -382,6 +382,7 @@ def list_project_tasks_endpoint(
             current_user.id,
             client_origin,
             count_only=deletion_scope == "count",
+            cursor=cursor,
         )
     return project_task_queries.list_project_tasks(
         db=db,

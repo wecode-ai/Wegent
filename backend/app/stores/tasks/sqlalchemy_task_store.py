@@ -8,7 +8,7 @@ import uuid
 from collections import defaultdict
 from datetime import datetime
 from time import perf_counter
-from typing import Any, Callable, Iterator, Literal, Optional, Sequence
+from typing import Any, Callable, Generator, Iterator, Literal, Optional, Sequence
 
 from sqlalchemy import and_, exists, func, or_, text, tuple_, union_all
 from sqlalchemy.orm import Query, Session
@@ -1282,14 +1282,14 @@ class SqlAlchemyTaskStore:
                 counts[project_id] = counts.get(project_id, 0) + count
         return counts
 
-    def project_task_ids_for_deletion(
+    def iter_project_task_ids_for_deletion(
         self,
         db: Session,
         *,
         project_id: int,
         user_id: int,
         client_origin: str | None,
-    ) -> list[int]:
+    ) -> Generator[int, None, None]:
         """Read only IDs, using the same disjoint sources as project task listing."""
         queries = [
             query.with_entities(model.id)
@@ -1299,7 +1299,11 @@ class SqlAlchemyTaskStore:
         ]
         # One statement captures both sources at the same point under READ COMMITTED.
         statement = union_all(*(query.statement for query in queries))
-        return list(db.execute(statement).scalars())
+        result = db.execute(statement.execution_options(yield_per=100))
+        try:
+            yield from result.scalars()
+        finally:
+            result.close()
 
     def project_has_tasks_for_deletion(
         self, db: Session, *, project_id: int, user_id: int, client_origin: str | None

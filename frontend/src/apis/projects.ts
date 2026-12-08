@@ -103,8 +103,13 @@ export const projectApis = {
     })
   },
 
-  getTaskDeletionScope: async (projectId: number): Promise<{ task_ids: string[] }> => {
-    return apiClient.get(`/projects/${projectId}/tasks?deletion_scope=ids`, {
+  getTaskDeletionScope: async (
+    projectId: number,
+    cursor?: string
+  ): Promise<{ task_ids: string[]; count: number | null; next_cursor: string | null }> => {
+    const query = new URLSearchParams({ deletion_scope: 'ids' })
+    if (cursor) query.set('cursor', cursor)
+    return apiClient.get(`/projects/${projectId}/tasks?${query}`, {
       cache: 'no-store',
     })
   },

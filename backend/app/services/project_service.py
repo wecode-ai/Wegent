@@ -49,6 +49,7 @@ from app.services.device.command_service import (
     execute_configured_device_command,
 )
 from app.services.device_service import device_service
+from app.services.project_deletion_snapshot import project_deletion_snapshot_page
 from app.services.project_task_queries import (
     _get_project_tasks,
     _task_status,
@@ -1540,7 +1541,13 @@ def delete_project(
 
 
 def project_task_deletion_scope(
-    db: Session, project_id: int, user_id: int, client_origin: str, *, count_only: bool
+    db: Session,
+    project_id: int,
+    user_id: int,
+    client_origin: str,
+    *,
+    count_only: bool,
+    cursor: str | None = None,
 ) -> ProjectTaskDeletionScope | ProjectTaskDeletionCount:
     project = _get_active_project(db, project_id, user_id, client_origin)
     if count_only:
@@ -1549,10 +1556,13 @@ def project_task_deletion_scope(
                 db, project_id=project.id, user_id=user_id, client_origin=client_origin
             )
         )
-    ids = task_store.project_task_ids_for_deletion(
-        db, project_id=project.id, user_id=user_id, client_origin=client_origin
+    return project_deletion_snapshot_page(
+        db,
+        project_id=project.id,
+        user_id=user_id,
+        client_origin=client_origin,
+        cursor=cursor,
     )
-    return ProjectTaskDeletionScope(task_ids=[str(task_id) for task_id in ids])
 
 
 def archive_project_chats(

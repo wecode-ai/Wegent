@@ -4,7 +4,16 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Callable, Literal, Mapping, Optional, Protocol, Sequence
+from typing import (
+    Any,
+    Callable,
+    Generator,
+    Literal,
+    Mapping,
+    Optional,
+    Protocol,
+    Sequence,
+)
 
 from sqlalchemy.orm import Session
 
@@ -484,14 +493,14 @@ class TaskStore(Protocol):
         sort_by: Literal["updated_at", "created_at"] = "updated_at",
     ) -> list[ProjectTaskSummary]: ...
 
-    def project_task_ids_for_deletion(
+    def iter_project_task_ids_for_deletion(
         self,
         db: Session,
         *,
         project_id: int,
         user_id: int,
         client_origin: str | None,
-    ) -> list[int]: ...
+    ) -> Generator[int, None, None]: ...
 
     def project_has_tasks_for_deletion(
         self, db: Session, *, project_id: int, user_id: int, client_origin: str | None

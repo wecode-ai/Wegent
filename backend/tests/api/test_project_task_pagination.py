@@ -26,7 +26,7 @@ from app.models.project import Project
 from app.models.resource_member import ResourceMember
 from app.models.task import TaskResource
 from app.models.user import User
-from app.services import project_service
+from app.services import project_deletion_snapshot, project_service
 from tests.service_results import service_result
 
 
@@ -63,6 +63,52 @@ def _task(db: Session, project: Project, **overrides: object) -> TaskResource:
     db.add(task)
     db.flush()
     return task
+
+
+def test_deletion_scope_paginates_a_single_confirmation(
+    client: TestClient,
+    test_db: Session,
+    project: Project,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cache = {}
+    monkeypatch.setattr(project_deletion_snapshot, "PAGE_SIZE", 2)
+    monkeypatch.setattr(
+        project_deletion_snapshot.cache_manager,
+        "set_from_sync",
+        lambda key, value, *, expire: cache.setdefault(key, value),
+    )
+    monkeypatch.setattr(
+        project_deletion_snapshot.cache_manager, "get_sync_or_raise", cache.get
+    )
+    existing = {_task(test_db, project).id for _ in range(5)}
+    unassigned = _task(test_db, project, project_id=None)
+    url = f"/api/projects/{project.id}/tasks"
+
+    with _selects(test_db) as statements:
+        first = client.get(url, params={"deletion_scope": "ids"}).json()
+    assert first["count"] == len(existing)
+    assert len(first["task_ids"]) == 2
+    assert sum("FROM tasks" in sql for sql in statements) == 1
+
+    unassigned.project_id = project.id
+    test_db.flush()
+    seen = first["task_ids"]
+    cursor = first["next_cursor"]
+    while cursor:
+        page = client.get(url, params={"deletion_scope": "ids", "cursor": cursor})
+        assert page.status_code == 200
+        assert len(page.json()["task_ids"]) <= 2
+        seen.extend(page.json()["task_ids"])
+        cursor = page.json()["next_cursor"]
+    assert len(seen) == len(existing)
+    assert set(seen) == {str(task_id) for task_id in existing}
+
+    cache.clear()
+    gone = client.get(
+        url, params={"deletion_scope": "ids", "cursor": first["next_cursor"]}
+    )
+    assert gone.status_code == 410
 
 
 @contextmanager

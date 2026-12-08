@@ -109,6 +109,8 @@
     "loadingScope": "正在统计任务…",
     "previewFailed": "无法获取此文件夹的任务数量。",
     "retryPreview": "重新获取任务数量",
+    "scopeExpired": "已删除 {{count}} 个任务。本次确认已过期，请重新打开对话框查看剩余任务。",
+    "paused": "已删除 {{count}} 个任务，当前页有 {{failed}} 个任务删除失败。重试后继续。",
     "requestFailed": "无法开始删除任务，请重试。",
     "previewChanged": "开始删除前，文件夹里的任务增加了。请核对更新后的数量。",
     "progress": "已删除 {{count}} 个任务",
