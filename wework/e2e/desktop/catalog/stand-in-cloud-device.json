@@ -32,6 +32,7 @@
     "wework/dsh/connection-dingtalk/**",
     "wework/e2e/desktop/modules/stand-in-instance-flows.mjs",
     "wework/e2e/desktop/modules/stand-in-cloud-peer-client.mjs",
+    "wework/e2e/desktop/modules/stand-in-retirement-recovery.mjs",
     "wework/e2e/desktop/scenarios/stand-in-list-confirmation.scenario.mjs",
     "executor/scripts/local_executor_install.sh",
     "backend/app/services/device/remote_device_startup.py",

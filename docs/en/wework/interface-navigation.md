@@ -4,7 +4,7 @@ sidebar_position: 2
 
 # Interface navigation and feature locations
 
-On macOS, hold `⌘` to see task numbers in the left sidebar. Press `⌘1` through `⌘9` to open the corresponding task. Use `⌘⇧1` through `⌘⇧9` to select a top tab by position, or `⌘⇧[` and `⌘⇧]` to move to the previous or next available tab. Positions start at 1 and follow the displayed order.
+On macOS, hold `⌘` briefly to reveal numbers with the `⌘` symbol at the trailing time position of each row in the left sidebar (on Windows, hold `Ctrl` to reveal `Ctrl+` numbers); task titles stay in place, and quick modifier taps do not reveal numbers. Press `⌘1` through `⌘9` to open the corresponding task. Use `⌘⇧1` through `⌘⇧9` to select a top tab by position, or `⌘⇧[` and `⌘⇧]` to move to the previous or next available tab. Positions start at 1 and follow the displayed order.
 
 To continue a task when a connected resource changes, describe the condition in the **task composer**. AI subscribes through tools; the source and wait state appear above the composer. Select **Wait condition** on the same row for details. When a Git connection needs attention, the same row offers Git hosting settings for the local device. **Retry sync** appears on supported online devices when automatic recovery is unavailable. The left task sidebar also shows event status. Goals can wait too. See [Ask AI to wait for connection events](./tasks.md#connection-event-waits).
 

@@ -58,6 +58,7 @@ async def create_connector_oauth_session(
         slug=slug,
         user_id=user.id,
         authorization_ticket=request.authorization_ticket if request else None,
+        wework_desktop=request is not None and request.source == "wework_desktop",
     )
 
 

@@ -298,10 +298,12 @@ async def test_rejected_refresh_drops_the_refresh_token(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wework_desktop", [False, True])
 async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
     test_db: Session,
     test_user: User,
     monkeypatch: pytest.MonkeyPatch,
+    wework_desktop: bool,
 ) -> None:
     """A standards-compliant MCP OAuth server can be connected without pre-registration."""
     app = connector_app_service.create_app(
@@ -376,6 +378,7 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
         test_db,
         slug="weibo-design",
         user_id=test_user.id,
+        wework_desktop=wework_desktop,
     )
     query = parse_qs(urlsplit(session.authorize_url).query)
     assert query["resource"] == ["https://fig.example.test/mcp"]
@@ -407,7 +410,7 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
         code="provider-code",
         state_token=query["state"][0],
     )
-    assert outcome == "success"
+    assert outcome == ("wework_desktop_success" if wework_desktop else "success")
 
     refreshed = connector_app_service.get_app_by_slug(test_db, "weibo-design")
     assert refreshed is not None
