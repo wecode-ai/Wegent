@@ -1016,7 +1016,28 @@ export function createDesktopScenario({
         participant,
         participantToken: participantSession.access_token,
       })
-      await rpc('runtime.stand_in.personal.save', { userId: user.id, settings: beforeResume })
+      const afterResume = await rpc('runtime.stand_in.personal.get', { userId: user.id })
+      const previousPolicy = beforeResume.roles.find(role => role.id === ROLE).collaboration.policy
+      await rpc('runtime.stand_in.personal.save', {
+        userId: user.id,
+        settings: {
+          ...afterResume,
+          roles: afterResume.roles.map(role =>
+            role.id === ROLE
+              ? {
+                  ...role,
+                  collaboration: {
+                    ...role.collaboration,
+                    policy: {
+                      ...role.collaboration.policy,
+                      askBeforeAct: previousPolicy.askBeforeAct,
+                    },
+                  },
+                }
+              : role
+          ),
+        },
+      })
       await verifyStandInRoleDeviceChange({
         control,
         environment,
