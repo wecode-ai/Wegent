@@ -164,7 +164,13 @@ impl RuntimeWorkRpcHandler {
             body["compileOnDevice"] = json!(true);
         }
         let materialized = if let Some(connection) = connection {
-            body["deviceId"] = json!(self.cloud_device_id()?);
+            let device = self.cloud_device_id().map_err(|error| {
+                AppIpcError::new(
+                    super::super::turns::ISSUE_DEVICE_REGISTRATION_PENDING,
+                    error.message,
+                )
+            })?;
+            body["deviceId"] = json!(device);
             Self::runtime_http_on(
                 connection,
                 reqwest::Method::POST,
@@ -291,12 +297,11 @@ mod tests {
                     authenticated_user_id: Some(7),
                     ..Default::default()
                 };
-                let handler = handler.with_backend_device_route(Arc::new(Mutex::new(Some(
-                    "app-record-42".into(),
-                ))));
+                let route = Arc::new(Mutex::new(None));
+                let handler = handler.with_backend_device_route(route.clone());
                 *handler.backend_connection.lock().unwrap() = Some(connection.clone());
-                let compiled = handler
-                    .materialize_local_execution(
+                let materialize = || {
+                    handler.materialize_local_execution(
                         None,
                         Some(&connection),
                         json!({
@@ -307,8 +312,13 @@ mod tests {
                         }),
                         false,
                     )
-                    .await
-                    .unwrap();
+                };
+                assert_eq!(
+                    materialize().await.unwrap_err().code,
+                    super::super::super::turns::ISSUE_DEVICE_REGISTRATION_PENDING
+                );
+                *route.lock().unwrap() = Some("app-record-42".into());
+                let compiled = materialize().await.unwrap();
                 assert_eq!(compiled["deviceId"], "control-test-device");
                 assert_eq!(compiled["executionRequest"]["user_id"], 7);
                 server.abort();

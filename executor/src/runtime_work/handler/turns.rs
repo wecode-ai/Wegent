@@ -303,6 +303,7 @@ pub(super) struct RemovedTurn {
 const USE_SAVED_STAND_IN_PERMISSIONS: &str = "useSavedStandInTaskPermissions";
 pub(super) const SAVED_TASK_GRANT_ACCOUNT: &str = "savedRoleGrantAccount";
 pub(super) const CONTROL_ACCOUNT_PENDING: &str = "control_account_pending";
+pub(super) const ISSUE_DEVICE_REGISTRATION_PENDING: &str = "issue_device_registration_pending";
 
 /// The authenticated account that owns a saved permission grant. The Backend
 /// URL only routes a connection and never identifies the account, so devices
@@ -332,6 +333,7 @@ pub(super) enum ControlConnectionReadiness {
     #[default]
     Disconnected,
     Authenticating,
+    AwaitingRegistration,
     Resolved,
 }
 
@@ -359,6 +361,13 @@ impl ControlConnectionReadiness {
         if matches!(self, Self::Resolved) {
             return false;
         }
+        if matches!(self, Self::AwaitingRegistration) {
+            return request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true))
+                && request
+                    .extra
+                    .get(SAVED_TASK_GRANT_ACCOUNT)
+                    .is_some_and(|account| account["issueIdentity"].is_string());
+        }
         let StandInPermissionSource::ControlSavedTask(scope) =
             StandInPermissionSource::queued_account(request)
         else {
@@ -371,7 +380,7 @@ impl ControlConnectionReadiness {
         match self {
             Self::Disconnected => true,
             Self::Authenticating => true,
-            Self::Resolved => false,
+            Self::Resolved | Self::AwaitingRegistration => false,
         }
     }
 }
@@ -2174,14 +2183,15 @@ impl RuntimeWorkRpcHandler {
                             )))),
                         },
                         Ok(None) => Some(Err(super::stand_in_role_delegation::denied())),
-                        Err(error) if error.code == CONTROL_ACCOUNT_PENDING => {
-                            drop(restore_permit);
-                            handler.park_waiting_prepared_turn(turn).await;
-                            handler.quota_wake.notify_one();
-                            return;
-                        }
                         Err(error) => Some(Err(error)),
                     };
+                    if matches!(&refreshed, Some(Err(error)) if matches!(error.code.as_str(), CONTROL_ACCOUNT_PENDING | ISSUE_DEVICE_REGISTRATION_PENDING))
+                    {
+                        drop(restore_permit);
+                        handler.park_waiting_prepared_turn(turn).await;
+                        handler.quota_wake.notify_one();
+                        return;
+                    }
                     let refreshed = if used_restore_permit && matches!(refreshed, Some(Ok(_))) {
                         tokio::select! {
                             biased;
@@ -5352,6 +5362,20 @@ mod tests {
         let mut scheduler = recovered();
         scheduler.bind_backend_connection(snapshot.clone());
         scheduler.bind_connection_owner_cache(owner_cache.clone());
+        let route = Arc::new(Mutex::new(None));
+        scheduler.bind_backend_device_route(Some(route.clone()));
+        let control = &mut scheduler.queued_turns[0];
+        control
+            .request
+            .extra
+            .insert(RESTORED_TURN_MARKER.into(), json!(true));
+        control.request.extra.insert(
+            SAVED_TASK_GRANT_ACCOUNT.into(),
+            json!({
+                "controlUserId": 7,
+                "issueIdentity": "saved-issue",
+            }),
+        );
         assert_eq!(scheduler.take_available()[0].local_task_id, "ordinary");
         assert!(scheduler.finish("ordinary").is_empty());
         assert_eq!(scheduler.queued_position("control"), Some(0));
@@ -5360,7 +5384,14 @@ mod tests {
             super::super::runtime_owner::connection_owner_key(&replacement),
             Some(7),
         ));
+        assert!(scheduler.force_start("control").is_none());
+        assert!(scheduler.take_available().is_empty());
+        assert_eq!(scheduler.queued_position("control"), Some(0));
+        *route.lock().unwrap() = Some("app-record-42".into());
+        assert!(scheduler.take_device_registration_wait());
+        assert!(!scheduler.take_device_registration_wait());
         assert_eq!(scheduler.take_available()[0].local_task_id, "control");
+        assert!(scheduler.take_available().is_empty());
     }
 
     #[test]
