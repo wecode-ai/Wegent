@@ -15,6 +15,7 @@ export async function verifyLocalPluginLogin({ control, homePath, resultDir }) {
     health: ['node', 'scripts/login.mjs', 'health'],
     start: ['node', 'scripts/login.mjs', 'start'],
     logout: ['node', 'scripts/login.mjs', 'logout'],
+    managedRecovery: { sourceDirectoryEnvironment: 'AUTH_DIR' },
   }
   await createZipFixture(archivePath, {
     '.codex-plugin/plugin.json': JSON.stringify({
@@ -33,6 +34,7 @@ export async function verifyLocalPluginLogin({ control, homePath, resultDir }) {
             protocolVersion: 1,
             credentialType: 'oauth2',
             adapter: 'scripts/account.mjs',
+            localEnvironment: { AUTH_DIR: { type: 'directory' } },
           },
         },
       ],
@@ -83,9 +85,11 @@ console.log(JSON.stringify({ status: existsSync(marker) || action === 'logout' ?
     '[data-testid="plugin-connection-manage-connector:local-only"]'
   )
   await control.command('clickWhenEnabled', '[data-testid="confirmation-request-confirm"]')
-  await control.command(
+  const loggedOut = await control.command(
     'waitFor',
     '[data-testid="plugin-connection-manage-connector:local-only"]',
     { text: '登录', enabled: true }
   )
+  assert.equal(loggedOut.trim(), '登录', 'Local logout retained the connected label')
+  await assert.rejects(readFile(marker), { code: 'ENOENT' })
 }

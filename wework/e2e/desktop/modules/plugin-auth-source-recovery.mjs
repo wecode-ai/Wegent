@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { readFile, rm, writeFile } from 'node:fs/promises'
+import { open, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { until } from './plugin-regression-fixture.mjs'
+import { requestPluginExecutor, until } from './plugin-regression-fixture.mjs'
 import { CLOUD_DEVICE_ID } from './shared.mjs'
 
 // Reuse the account checkpoint's Electron, provider, source Executor, cloud
@@ -51,6 +51,7 @@ export async function verifyPluginAuthSourceRecovery({
   }
   const call = (action, data) =>
     observer.timeout(10_000).emitWithAck('plugin.auth.recovery', { action, ...data })
+  const notificationLog = await observeSourceNotification(join(resultDir, 'executor.log'))
   try {
     await new Promise((resolve, reject) => {
       const timeout = setTimeout(
@@ -96,15 +97,8 @@ export async function verifyPluginAuthSourceRecovery({
     )
     assert.equal(claimed.source.kind, 'device')
     await until(
-      () => readFile(join(resultDir, 'executor.log'), 'utf8'),
-      log =>
-        log
-          .split('\n')
-          .some(
-            line =>
-              line.includes('plugin auth source recovery notification received') &&
-              line.includes(`request_id=${claimed.request_id}`)
-          ),
+      () => notificationLog.received(claimed.request_id),
+      Boolean,
       'The directed recovery notification did not reach the source Executor Socket handler'
     )
     await until(
@@ -117,11 +111,9 @@ export async function verifyPluginAuthSourceRecovery({
       'The directed source notification did not reach the real account adapter'
     )
     const target = { connection_id: account.id, request_id: claimed.request_id }
-    assert.equal(
-      (await call('claim', target)).owns_claim,
-      false,
-      'An unrelated device claimed source credentials'
-    )
+    const foreignClaim = await call('claim', target)
+    assert.equal(foreignClaim.success, false, 'An unrelated device claimed source credentials')
+    assert.equal(foreignClaim.error, 'plugin_auth_recovery_mismatch')
     const rejected = await call('finish', {
       ...target,
       claim_id: claimed.claim_id,
@@ -129,6 +121,7 @@ export async function verifyPluginAuthSourceRecovery({
       reason: null,
     })
     assert.equal(rejected.success, false, 'An unrelated device completed another source recovery')
+    assert.equal(rejected.error, 'plugin_auth_recovery_mismatch')
     assert.equal(
       notices.length,
       0,
@@ -164,21 +157,38 @@ export async function verifyPluginAuthSourceRecovery({
     )
     const current = await connectionFor('mail')
     assert.ok(current.revision > account.revision)
-    const stale = await call('finish', {
+    const foreignLateFinish = await call('finish', {
       ...target,
       claim_id: claimed.claim_id,
       state: 'needs_auth',
       reason: 'plugin_auth_reconnect_required',
     })
-    assert.equal(stale.success, false, 'A stale result changed the recovered account')
+    assert.equal(
+      foreignLateFinish.success,
+      false,
+      'A late foreign result changed the recovered account'
+    )
+    assert.equal(foreignLateFinish.error, 'plugin_auth_recovery_mismatch')
+    assert.equal((await slot()).state, 'completed')
+    assert.equal(typeof claimed.migration_id, 'string')
+    const expiredEnrollment = await requestPluginExecutor(control, 'executor.plugin_auth.migrate', {
+      migration_id: claimed.migration_id,
+    })
+    assert.equal(
+      expiredEnrollment.payload.error?.code,
+      'plugin_auth_migration_expired',
+      'The actual source Executor accepted an expired recovery enrollment'
+    )
     await invokeCloud('cloud-account-read')
+    assert.equal(notices.length, 0, 'The unrelated device received a delayed recovery notification')
     await writeFile(
       join(resultDir, 'plugin-auth-source-recovery.json'),
       JSON.stringify(
         {
           sourceOnly: true,
           unrelatedClaimsRejected: true,
-          staleResultsRejected: true,
+          lateForeignResultsRejected: true,
+          expiredSourceEnrollmentRejected: true,
           businessSucceededAfterRecovery: true,
           credentialOutputRedacted: true,
         },
@@ -188,7 +198,29 @@ export async function verifyPluginAuthSourceRecovery({
     )
   } finally {
     observer.disconnect()
+    await notificationLog.close()
     await rm(gate, { force: true })
     await rm(expected, { force: true })
+  }
+}
+
+async function observeSourceNotification(path) {
+  const file = await open(path, 'r')
+  let offset = (await file.stat()).size
+  let remainder = ''
+  const buffer = Buffer.alloc(64 * 1024)
+  return {
+    async received(requestId) {
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, offset)
+      offset += bytesRead
+      const lines = (remainder + buffer.toString('utf8', 0, bytesRead)).split('\n')
+      remainder = lines.pop().slice(-512)
+      return lines.some(
+        line =>
+          line.includes('plugin auth source recovery notification received') &&
+          line.includes(`request_id=${requestId}`)
+      )
+    },
+    close: () => file.close(),
   }
 }
