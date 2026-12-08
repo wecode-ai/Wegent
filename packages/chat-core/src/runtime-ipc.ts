@@ -378,7 +378,9 @@ function readRejectedTaskReceipt(
   const receipt =
     method === "runtime.tasks.guidance" && code === "no_active_turn"
       ? details?.guidanceReceipt
-      : method === "runtime.tasks.rollback" || method === "runtime.tasks.compact"
+      : method === "runtime.tasks.rollback" ||
+          method === "runtime.tasks.compact" ||
+          method === "runtime.archived_conversations.unarchive"
         ? details?.taskReceipt
         : undefined;
   if (

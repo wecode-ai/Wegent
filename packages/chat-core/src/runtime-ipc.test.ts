@@ -188,6 +188,12 @@ describe("createCloudRuntimeIpcClient", () => {
       fields: { workspacePath: "/workspace" },
       message: "runtime task session is not ready",
     },
+    {
+      method: "runtime.archived_conversations.unarchive",
+      code: "runtime_rpc_failed",
+      fields: { workspacePath: "/workspace" },
+      message: "Failed to restore archived worktree",
+    },
   ])("preserves the Executor rejection for $method", async ({
     method,
     code,
