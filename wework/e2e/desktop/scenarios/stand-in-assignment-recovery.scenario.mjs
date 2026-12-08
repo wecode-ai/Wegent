@@ -9,6 +9,10 @@ import { verifyStandInStartupRecovery } from '../modules/stand-in-startup-recove
 import { verifyStandInWorkspaceRecovery } from '../modules/stand-in-workspace-recovery.mjs'
 import { sendStandInNotificationFollowUp } from '../modules/stand-in-flows.mjs'
 import {
+  currentRuntimeTaskFromDebugSnapshot,
+  waitForWorkbenchDebugState,
+} from '../modules/workspace-flows.mjs'
+import {
   assistantMessage,
   createSse,
   latestModelInputText,
@@ -133,6 +137,14 @@ export function createDesktopScenario({
       await control.command('openWeworkScheme', 'body', {
         value: `wework://tasks/${encodeURIComponent(binding.device_id)}/${encodeURIComponent(taskId)}`,
       })
+      await waitForWorkbenchDebugState(
+        control,
+        snapshot =>
+          currentRuntimeTaskFromDebugSnapshot(snapshot)?.taskId === taskId &&
+          snapshot.workbench?.composer?.scopeKey?.endsWith(`:${taskId}`),
+        'The existing Issue conversation did not open after reconnecting',
+        uiTimeoutMs
+      )
       await sendStandInNotificationFollowUp(
         control,
         '[data-workspace-tab-content][aria-hidden="false"]',
