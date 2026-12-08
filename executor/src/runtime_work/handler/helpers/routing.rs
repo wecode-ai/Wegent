@@ -548,6 +548,7 @@ fn personal_codex_home_changed(request: &ExecutionRequest, link: &RuntimeTaskLin
 }
 
 fn bound_codex_thread_request(link: &RuntimeTaskLink) -> Result<ExecutionRequest, String> {
+    use crate::agents::runtime_capabilities::BOT_GRANT_FIELDS;
     use crate::runtime_work::conversation_sessions::PERSONAL_CODEX_DEVICE_HOME;
 
     let mut request = runtime_event_request_from_link(link);
@@ -560,27 +561,22 @@ fn bound_codex_thread_request(link: &RuntimeTaskLink) -> Result<ExecutionRequest
         let bots = request
             .bot
             .as_array_mut()
+            .filter(|bots| !bots.is_empty())
             .ok_or("Personal Codex Bot is missing")?;
-        for bot in bots.iter_mut() {
-            if let Some(fields) = bot.as_object_mut() {
-                fields.remove("mcp_servers");
-                fields.remove("mcpServers");
+        let mode = if device_home {
+            "follow_device"
+        } else {
+            "manual"
+        };
+        for bot in bots {
+            let fields = bot.as_object_mut().ok_or("Personal Codex Bot is missing")?;
+            for field in BOT_GRANT_FIELDS {
+                fields.remove(*field);
             }
-        }
-        let leader = bots
-            .first_mut()
-            .and_then(Value::as_object_mut)
-            .ok_or("Personal Codex Bot is missing")?;
-        leader.insert(
-            "capability_mode".into(),
-            json!(if device_home {
-                "follow_device"
-            } else {
-                "manual"
-            }),
-        );
-        if !device_home {
-            leader.insert("native_capability_scope".into(), json!("bot"));
+            fields.insert("capability_mode".into(), json!(mode));
+            if !device_home {
+                fields.insert("native_capability_scope".into(), json!("bot"));
+            }
         }
     }
     Ok(request)

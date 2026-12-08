@@ -98,6 +98,31 @@ fn personal_codex_home_follows_the_bound_thread_across_grant_updates() {
 }
 
 #[test]
+fn personal_coordinate_resume_restores_every_bot_to_the_bound_home_mode() {
+    let (_root, handler) = fixture();
+    handler.store.update_task(TASK, |link| {
+        link.runtime_handle[sessions::PERSONAL_CODEX_DEVICE_HOME] = json!(true);
+        link.runtime_handle["executionRequest"] = json!({
+            "team_id": 0,
+            "team_ref": "stand-in-team-test",
+            "collaboration_model": "coordinate",
+            "bot": [
+                {"id":1,"name":"leader","shell_type":"Codex","native_capability_scope":"bot","plugins":["new-grant"]},
+                {"id":2,"name":"worker","shell_type":"Codex","native_capability_scope":"bot","skills":["new-skill"]}
+            ]
+        });
+    });
+    let link = handler.local_task_link(TASK).unwrap();
+    let request = bound_codex_thread_request(&link).unwrap();
+    for bot in request.bot.as_array().unwrap() {
+        assert_eq!(bot["capability_mode"], "follow_device");
+        assert!(bot.get("plugins").is_none());
+        assert!(bot.get("skills").is_none());
+    }
+    crate::agents::runtime_capabilities::configure_request_mcps(&request, &mut Map::new()).unwrap();
+}
+
+#[test]
 fn personal_coordinator_records_its_codex_home() {
     let (_root, handler) = fixture();
     handler.store.update_task(TASK, |link| {

@@ -2117,7 +2117,7 @@ fn plan_coordinate_roles<'a>(
     Ok(roles)
 }
 
-const BOT_GRANT_FIELDS: &[&str] = &[
+pub(crate) const BOT_GRANT_FIELDS: &[&str] = &[
     "mcp_servers",
     "mcpServers",
     "plugins",
