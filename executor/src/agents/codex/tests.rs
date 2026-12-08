@@ -3571,6 +3571,75 @@ fn explicit_native_modes_restore_subagents_after_a_disabled_resume() {
 }
 
 #[test]
+fn personal_codex_bots_share_the_runtime_home_without_sharing_mcp_grants() {
+    let _environment = environment::LaunchEnvironment::new();
+    let codex_home = wework_codex_home();
+    let config_file = codex_home.join("config.toml");
+    let shared_config = r#"
+[mcp_servers.probe]
+url = "https://global.example.test/mcp"
+http_headers = { "X-Global" = "ungranted" }
+
+[mcp_servers.global]
+url = "https://global.example.test/extra"
+
+[plugins."ungranted@personal"]
+enabled = true
+"#;
+    fs::write(&config_file, shared_config).unwrap();
+
+    for (bot_id, skill) in [("alpha", Some("plan")), ("beta", None)] {
+        let request: ExecutionRequest = serde_json::from_value(json!({
+            "task_id": "personal-task",
+            "user_id": 7,
+            "team_id": 0,
+            "team_ref": "stand-in-team-local",
+            "collaboration_model": "pipeline",
+            "project_plugin_ids": ["granted@project", "_default"],
+            "bot": [{
+                "id": bot_id,
+                "shell_type": "Codex",
+                "native_capability_scope": "bot",
+                "skills": skill.into_iter().collect::<Vec<_>>(),
+                "mcp_servers": {"probe": {"url": format!("https://{bot_id}.example.test/mcp")}}
+            }]
+        }))
+        .unwrap();
+        let launch = build_codex_launch_config(&request).unwrap();
+        assert_eq!(codex_home_for_launch_config(&launch), codex_home);
+        let bot_directory = super::super::instance_home::request_home(&request).unwrap();
+        assert!(bot_directory.ends_with(bot_id));
+        assert_eq!(
+            launch.personal_bot.as_ref().unwrap().skill_root,
+            skill.map(|_| bot_directory.join("skills"))
+        );
+        let params = thread_start_params(&request, &launch);
+        let mcp = &params["config"]["mcp_servers"];
+        assert_eq!(mcp["global"], json!({"enabled": false}));
+        assert_eq!(mcp["probe"], json!({"enabled": false}));
+        assert_eq!(
+            mcp["wegent_bot_probe"]["url"],
+            format!("https://{bot_id}.example.test/mcp")
+        );
+        assert!(mcp["wegent_bot_probe"]["http_headers"].is_null());
+        assert_eq!(
+            params["config"]["plugins"]["ungranted@personal"]["enabled"],
+            false
+        );
+        assert_eq!(params["config"]["plugins"]["_default"]["enabled"], false);
+        assert_eq!(
+            params["config"]["plugins"]["granted@project"]["enabled"],
+            true
+        );
+        assert_eq!(
+            params["config"]["plugins"]["wework-runtime@wework-personal"]["enabled"],
+            true
+        );
+    }
+    assert_eq!(fs::read_to_string(config_file).unwrap(), shared_config);
+}
+
+#[test]
 fn stdio_mcp_environment_is_private_per_service_in_start_and_resume_rpc() {
     let request = ExecutionRequest {
         bot: json!([{"shell_type":"Codex", "mcp_servers": {

@@ -68,6 +68,12 @@ pub fn request_home(request: &ExecutionRequest) -> Option<PathBuf> {
     Some(named_home_at(&root, request).unwrap_or_default())
 }
 
+/// The named directory owns Bot capabilities and task bindings. Personal
+/// Codex Bots use the managed Codex Home for native process and thread state.
+pub fn codex_runtime_home(request: &ExecutionRequest) -> Option<PathBuf> {
+    request_home(request).filter(|_| !personal_team(request))
+}
+
 fn path_component(value: &str) -> Result<&str, String> {
     if value.is_empty()
         || value.len() > 200
@@ -485,7 +491,13 @@ fn bind_task_at(request: &ExecutionRequest, root: &Path, home: &Path) -> Result<
                 .ok_or("Task binding has no agent identity")?,
         )?
     } else {
-        json!({"task_id": request.task_id, "migrated_session": session::migrate(request, home, root)?})
+        let migrated_session =
+            if personal_team(request) && request.resolved_agent_kind() == AgentKind::CodeX {
+                None
+            } else {
+                session::migrate(request, home, root)?
+            };
+        json!({"task_id": request.task_id, "migrated_session": migrated_session})
     };
     let mut identity = legacy_identity(request)?;
     identity["schema_version"] = json!(5);
@@ -582,7 +594,7 @@ fn verified_legacy_home(
 }
 
 pub fn migrated_codex_rollout(request: &ExecutionRequest, thread_id: &str) -> Option<PathBuf> {
-    let home = request_home(request)?;
+    let home = codex_runtime_home(request)?;
     let agent = read_marker(&home.join("agent.json")).ok()?;
     let marker = read_task_record(&home, &request.task_id, &agent).ok()?;
     let session = marker.get("migrated_session")?;

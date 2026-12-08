@@ -17,7 +17,7 @@ pub(super) const WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV: &str = "WEWORK_CODEX_SUB
 #[path = "home_auth.rs"]
 mod auth;
 pub(super) use auth::acquire_named_home;
-pub(super) use auth::acquire_shared_auth;
+pub(super) use auth::acquire_shared_auth_with_default;
 pub(crate) use auth::prepare_provider_migration;
 pub(crate) use auth::provider_state_is_current;
 
@@ -66,16 +66,7 @@ fn normalize_wework_codex_config(codex_home: &Path) -> Result<(), String> {
         )
     })?;
     log_config_state("codex config normalization read", &config_path, &content);
-    let legacy_instructions = document
-        .get("instructions")
-        .and_then(|item| item.as_str())
-        .unwrap_or_default();
-    let developer_instructions = document
-        .get("developer_instructions")
-        .and_then(|item| item.as_str())
-        .unwrap_or_default();
-    let user_instructions =
-        select_wework_codex_user_instructions(legacy_instructions, developer_instructions);
+    let user_instructions = wework_codex_user_instructions(&document);
 
     document.remove("instructions");
     if user_instructions.is_empty() {
@@ -109,13 +100,15 @@ fn normalize_wework_codex_config(codex_home: &Path) -> Result<(), String> {
     replace_config(&config_path, next_content)
 }
 
-pub(crate) fn read_wework_codex_user_instructions(codex_home: &Path) -> Result<String, String> {
+pub(super) fn read_wework_codex_config(
+    codex_home: &Path,
+) -> Result<toml_edit::DocumentMut, String> {
     use toml_edit::DocumentMut;
 
     let config_path = codex_home.join("config.toml");
     let content = match fs::read_to_string(&config_path) {
         Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(DocumentMut::new()),
         Err(error) => {
             return Err(format!(
                 "failed to read Codex config {}: {error}",
@@ -123,12 +116,12 @@ pub(crate) fn read_wework_codex_user_instructions(codex_home: &Path) -> Result<S
             ));
         }
     };
-    let document = content.parse::<DocumentMut>().map_err(|error| {
-        format!(
-            "failed to parse Codex config {}: {error}",
-            config_path.display()
-        )
-    })?;
+    content
+        .parse::<DocumentMut>()
+        .map_err(|_| format!("failed to parse Codex config {}", config_path.display()))
+}
+
+pub(super) fn wework_codex_user_instructions(document: &toml_edit::DocumentMut) -> String {
     let legacy_instructions = document
         .get("instructions")
         .and_then(|item| item.as_str())
@@ -137,10 +130,7 @@ pub(crate) fn read_wework_codex_user_instructions(codex_home: &Path) -> Result<S
         .get("developer_instructions")
         .and_then(|item| item.as_str())
         .unwrap_or_default();
-    Ok(select_wework_codex_user_instructions(
-        legacy_instructions,
-        developer_instructions,
-    ))
+    select_wework_codex_user_instructions(legacy_instructions, developer_instructions)
 }
 
 pub(crate) fn select_wework_codex_user_instructions(

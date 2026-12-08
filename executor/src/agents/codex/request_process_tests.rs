@@ -1110,6 +1110,53 @@ async fn native_rpc_responses_protect_the_gap_before_turn_and_goal_notifications
 mod connection_mcp;
 
 #[tokio::test]
+async fn personal_bot_action_resume_applies_scoped_mcp_before_loading_the_thread() {
+    let fixture = Fixture::with_script(
+        r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case "$line" in
+    *'"method":"thread/resume"'*)
+      printf '%s\n' "$line" > "$(dirname "$0")/resume.json"
+      printf '{"id":%s,"result":{"thread":{"id":"thread-1"}}}\n' "$id" ;;
+    *) printf '{"id":%s,"result":{}}\n' "$id" ;;
+  esac
+done
+"#,
+    );
+    fs::write(
+        wework_codex_home().join("config.toml"),
+        "[mcp_servers.global]\nurl = 'https://global.example.test/mcp'\n",
+    )
+    .unwrap();
+    let request: ExecutionRequest = serde_json::from_value(json!({
+        "task_id": "personal-action",
+        "team_id": 0,
+        "user_id": 7,
+        "team_ref": "stand-in-team-local",
+        "bot": [{
+            "id": "worker", "shell_type": "Codex", "native_capability_scope": "bot",
+            "mcp_servers": {"granted": {"url": "https://bot.example.test/mcp"}}
+        }]
+    }))
+    .unwrap();
+    let params = Map::from_iter([("threadId".into(), json!("thread-1"))]);
+    fixture
+        .client
+        .resume_thread_for_action(&request, params)
+        .await
+        .unwrap();
+    let captured: Value =
+        serde_json::from_slice(&fs::read(fixture._directory.path().join("resume.json")).unwrap())
+            .unwrap();
+    let mcp = &captured["params"]["config"]["mcp_servers"];
+    assert_eq!(mcp["global"], json!({"enabled": false}));
+    assert_eq!(mcp["granted"]["url"], "https://bot.example.test/mcp");
+    fixture.client.restart().await;
+}
+
+#[tokio::test]
 async fn concurrent_action_resumes_queue_on_the_thread_lifecycle_gate() {
     let fixture = Fixture::with_script(
         r#"#!/bin/sh

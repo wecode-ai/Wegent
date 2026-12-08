@@ -585,7 +585,7 @@ pub fn configure_request_mcps(
 ) -> Result<bool, String> {
     let team = wegent_execution_contracts::is_coordinate_team(request)
         && request.bot.as_array().is_some_and(|bots| bots.len() > 1);
-    if let Some(home) = super::instance_home::request_home(request)
+    if let Some(home) = super::instance_home::codex_runtime_home(request)
         .filter(|_| !team && !request.project_group_execution())
     {
         return codex_mcp::prepare(&home, request, thread_config);

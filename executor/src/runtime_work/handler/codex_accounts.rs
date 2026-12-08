@@ -300,7 +300,7 @@ fn account_identity(account: &ParsedAuthAccount, auth: &[u8]) -> String {
 }
 
 pub(super) fn quota_account_identity(request: &ExecutionRequest) -> Result<Option<String>, String> {
-    let home = crate::agents::instance_home::request_home(request)
+    let home = crate::agents::instance_home::codex_runtime_home(request)
         .unwrap_or_else(crate::agents::wework_codex_home);
     let auth = match fs::read(home.join("auth.json")) {
         Ok(auth) => auth,

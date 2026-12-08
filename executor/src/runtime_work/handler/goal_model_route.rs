@@ -67,6 +67,7 @@ impl RuntimeWorkRpcHandler {
             &link.local_task_id,
         );
         self.apply_backend_connection(&mut request);
+        self.restore_personal_bot_grants(&link.local_task_id, &mut request)?;
         self.resolve_local_model_reference(&mut request, &link.local_task_id)?;
         let gateway_credentials = self
             .model_gateway_credentials(

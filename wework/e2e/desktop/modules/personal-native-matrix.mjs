@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { findRolloutPath } from './running-history-fixtures.mjs'
 import {
   checkPersonalBotTurn,
   installPersonalBotCapability,
@@ -28,6 +29,7 @@ import {
 
 export function personalNativeMatrix({
   captureScreenshot,
+  codexHome,
   resultDir,
   uiTimeoutMs,
   writeText,
@@ -375,6 +377,18 @@ export function personalNativeMatrix({
         cell.boundBots.map(bot => String(bot.id)).sort()
       )
       const observed = Object.values(cell.observed)
+      if (runtime === 'codex' && mode === 'pipeline') {
+        const threads = new Set(observed.map(bot => bot.threadId))
+        assert.equal(threads.size, cell.boundBots.length)
+        assert.ok(threads.has(task.threadId), 'The task must retain its final native thread')
+        for (const bot of observed) {
+          assert.ok(bot.threadId, 'The model request must identify the Bot thread')
+          assert.ok(
+            await findRolloutPath(join(codexHome, 'sessions'), bot.threadId),
+            `Bot ${bot.botId} must persist its thread in the device Codex Home`
+          )
+        }
+      }
       assert.deepEqual(
         observed.map(row => row.receipt).sort(),
         probe.receipts

@@ -9,6 +9,13 @@ use super::*;
 use crate::agents::codex::{spawn_codex_app_server, CodexLaunchConfig};
 use crate::agents::codex::{CodexAuthMode, EnvRestore};
 
+fn acquire_shared_auth(
+    home: &Path,
+    requested: Option<CodexAuthMode>,
+) -> Result<crate::file_lease::FileLease, String> {
+    auth::acquire_shared_auth_with_default(home, requested, CodexAuthMode::WeworkRouter)
+}
+
 #[test]
 fn unknown_subscription_preference_preserves_credentials_and_refuses_access() {
     let _lock = crate::test_env::lock();
@@ -181,6 +188,21 @@ fn unscoped_standalone_reuses_router_mode_and_allows_subscription_when_idle() {
 
     let _official = acquire_shared_auth(&shared_home, subscription).unwrap();
     assert!(!shared_home.join("auth.json").exists());
+}
+
+#[test]
+fn personal_bot_adopts_the_idle_shared_mode_and_can_join_a_running_router() {
+    let _lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let subscription = CodexAuthMode::LocalSubscription;
+    let router = CodexAuthMode::WeworkRouter;
+    let bot = auth::acquire_shared_auth_with_default(home, None, subscription).unwrap();
+    let desktop = acquire_shared_auth(home, Some(subscription)).unwrap();
+    drop((bot, desktop));
+
+    let _router = acquire_shared_auth(home, Some(router)).unwrap();
+    let _bot = auth::acquire_shared_auth_with_default(home, None, subscription).unwrap();
 }
 
 #[tokio::test]

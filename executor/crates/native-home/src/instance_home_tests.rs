@@ -664,6 +664,7 @@ fn personal_bot_grants_bind_native_homes_to_the_owner_team_and_pipeline_member()
             .join("personal-teams/4/stand-in-team-local/bots/reviewer")
     );
     assert!(request_home(&request).is_some());
+    assert!(codex_runtime_home(&request).is_none());
     drop(acquire_at(&request, root.path(), &home).unwrap());
     request.bot[0]["id"] = json!(2);
     assert_ne!(named_home_at(root.path(), &request).unwrap(), home);

@@ -98,6 +98,8 @@ Local custom and OpenAI official marketplace uninstall continues through Codex a
 
 Wework uses a separate Codex home so it does not write directly into the user's command-line Codex config directory. By default this is the `codex` child directory under the executor home, and it can be overridden with `WEGENT_CODEX_HOME`.
 
+Codex Bots on a personal stand-in team store new conversations in the device's Wework Codex Home and share its official marketplace snapshot. The executor registers each Bot's Skill directory and authorized MCP servers at turn startup. When a Bot MCP server shares a name with a global server, the executor assigns the Bot server a separate runtime name to keep global authentication settings out of its definition. Older conversations remain in their original Bot Homes.
+
 Wework uses its own Codex home on first launch. Startup and configuration imports skip native Codex credentials.
 
 Select **Sign in** under **Settings → Personal → Models → Codex subscription → Manage account**. Wework asks the local Executor to start Codex app-server's ChatGPT browser-login protocol, opens the authorization page in the system browser, and detects completion from the changed `auth.json` digest. After sign-in, authentication remains stored in the separate Wework Codex home. The login callback uses Codex app-server's local success page and does not redirect into the Codex application. Cancelling, timing out, leaving the page, or failing to open the browser cancels the matching login session; the frontend never reads or displays tokens, authentication file paths, or file digests.
