@@ -75,14 +75,14 @@ pub(super) fn role_has_automatic_collaboration(role: &Value) -> bool {
             .is_some_and(|rows| rows.iter().any(|row| row["policy"]["automatic"] != false))
 }
 
-fn cloud_account_role<'a>(account: &'a Value, id: &str) -> Option<&'a Value> {
+pub(super) fn cloud_account_role<'a>(account: &'a Value, id: &str) -> Option<&'a Value> {
     account["definitions"]
         .as_array()?
         .iter()
         .find(|definition| definition["roleId"] == id)
 }
 
-fn cloud_account_primary_device(account: &Value) -> Option<&str> {
+pub(super) fn cloud_account_primary_device(account: &Value) -> Option<&str> {
     cloud_account_role(account, "@primary")?["bot"]["spec"]["execution_policy"]["environment_id"]
         .as_str()
         .map(str::trim)

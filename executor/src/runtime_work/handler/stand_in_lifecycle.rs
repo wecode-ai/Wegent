@@ -1,6 +1,9 @@
 //! Stop intake before cancelling every identity conversation and delegated task.
-use super::stand_in::settings_error;
 use super::*;
+use super::{
+    personal_stand_in::{cloud_account_primary_device, cloud_account_role},
+    stand_in::settings_error,
+};
 
 use crate::runtime_work::store::assistant_task_owner;
 
@@ -111,7 +114,26 @@ impl RuntimeWorkRpcHandler {
         else {
             return Ok(());
         };
-        let device = self.cloud_device_id()?;
+        let relay = self
+            .device_role_relay
+            .lock()
+            .expect("device role relay lock")
+            .clone()
+            .filter(|relay| {
+                relay.backend == connection.backend_url && relay.relay.strong_count() > 0
+            });
+        let (device, relay) = match (self.cloud_device_id(), relay) {
+            (Ok(device), Some(relay)) => (device, relay),
+            (device, _) => {
+                return self
+                    .verify_assistant_placement_before_device_registration(
+                        &connection,
+                        &role,
+                        device.ok().as_deref(),
+                    )
+                    .await;
+            }
+        };
         let scope = (connection.backend_url.clone(), user, device.clone());
         {
             let mut cache = self.assistant_execution_placements.lock().unwrap();
@@ -122,18 +144,6 @@ impl RuntimeWorkRpcHandler {
                 return Ok(());
             }
         }
-        let relay = self
-            .device_role_relay
-            .lock()
-            .expect("device role relay lock")
-            .clone()
-            .filter(|relay| relay.backend == connection.backend_url)
-            .ok_or_else(|| {
-                AppIpcError::new(
-                    "cloud_unavailable",
-                    "The device relay connection is unavailable",
-                )
-            })?;
         let budget =
             crate::workbench_control::read_budget::ReadBudget::new(Duration::from_secs(10));
         let placement = crate::runtime_work::reader::RuntimeReader::on_device(relay, budget)
@@ -161,6 +171,52 @@ impl RuntimeWorkRpcHandler {
             }
         }
         Ok(())
+    }
+
+    async fn verify_assistant_placement_before_device_registration(
+        &self,
+        connection: &ConnectionConfig,
+        role: &str,
+        device: Option<&str>,
+    ) -> Result<(), AppIpcError> {
+        let account = Self::cloud_assistant_account_on(connection, false).await?;
+        if self.backend_connection_snapshot()?.as_ref() != Some(connection) {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Assistant execution account changed",
+            ));
+        }
+        let Some(account) = account else {
+            return Ok(());
+        };
+        let definition = cloud_account_role(&account, role);
+        if definition.is_some_and(|definition| definition["stopped"] == true)
+            || account["retiredRoleIds"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| id == role))
+        {
+            return Err(AppIpcError::new(
+                "stand_in_role_stopped",
+                "This assistant is stopped",
+            ));
+        }
+        let Some(definition) = definition else {
+            return Ok(());
+        };
+        let runs_here = |id: &str| id == self.device_id || device == Some(id);
+        let assigned = definition["bot"]["spec"]["execution_policy"]["environment_id"]
+            .as_str()
+            .or_else(|| cloud_account_primary_device(&account));
+        let recorded = definition["executionDeviceHistory"]
+            .as_array()
+            .is_some_and(|history| history.iter().filter_map(Value::as_str).any(runs_here));
+        if assigned.is_some_and(runs_here) || recorded {
+            return Ok(());
+        }
+        Err(AppIpcError::new(
+            "cloud_unavailable",
+            "Wait for this Runtime to register its assistant execution device",
+        ))
     }
 
     pub(super) fn validate_assistant_role_lifecycle(

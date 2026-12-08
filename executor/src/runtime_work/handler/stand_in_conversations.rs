@@ -1149,6 +1149,27 @@ mod model_selection_tests {
                 usize::from(mode == "solo")
             );
         }
+        *handler.device_role_relay.lock().unwrap() = None;
+        let placement_request = |role: &str| {
+            let mut request = ExecutionRequest::default();
+            request.extra.insert(
+                "origin".into(),
+                json!({"type":"stand_in_identity","userId":7,"standInId":role}),
+            );
+            request
+        };
+        handler
+            .record_assistant_execution_placement(&placement_request("local-only"), "local-task")
+            .await
+            .unwrap();
+        assert_eq!(
+            handler
+                .record_assistant_execution_placement(&placement_request("solo"), "new-cloud-task")
+                .await
+                .unwrap_err()
+                .code,
+            "cloud_unavailable"
+        );
         handler
             .codex_app_server
             .request("test/stop", json!({}))
