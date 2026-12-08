@@ -736,3 +736,149 @@ fn inactive_notification_during_activation_cannot_release_the_prepared_route() {
         let _ = fs::remove_dir_all(root);
     });
 }
+
+#[test]
+fn executor_shutdown_during_goal_resume_startup_rpc_preserves_auto_recovery() {
+    run_goal_test(async {
+        let (event_tx, mut event_rx) = broadcast::channel(64);
+        let mut handler = RuntimeWorkRpcHandler::with_event_sender("device", "codex", event_tx);
+        let root = std::env::temp_dir().join(format!(
+            "wegent-goal-shutdown-startup-rpc-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let thread = "33333333-3333-4333-8333-333333333333";
+        let mut link =
+            RuntimeTaskLink::new_pending("task-1".into(), "/project".into(), "Goal".into());
+        link.thread_id = Some(thread.into());
+        link.goal_status = Some("active".into());
+        let mut request = ExecutionRequest {
+            task_id: "task-1".into(),
+            subtask_id: "request-1".into(),
+            ..Default::default()
+        };
+        request.model_config = json!({
+            "model_id": "goal-shutdown-model",
+            "base_url": "http://synthetic.invalid/v1",
+            "api_key": "synthetic-key"
+        });
+        store_runtime_execution_request(&mut link.runtime_handle, &request);
+        handler.upsert_local_task(link);
+        handler.retain_runtime_model_config("task-1", &request.model_config);
+        assert!(handler.ensure_active_goal_turn("task-1", None));
+        handler.persist_goal("task-1").await.unwrap();
+
+        install_native_history(&mut handler, &root, vec![], None);
+        handler.codex_app_server.detach_shutdown_state_for_test();
+        fs::write(root.join("thread_resume.defer"), "").unwrap();
+
+        assert!(handler.resume_active_goal("task-1").await.unwrap());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if fs::read_to_string(root.join("requests.jsonl"))
+                    .unwrap_or_default()
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .any(|entry| entry["method"] == "thread/resume")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("resumed Goal turn should reach thread/resume before shutdown");
+
+        handler
+            .codex_app_server
+            .simulate_executor_shutdown_for_test()
+            .await;
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .active_task_ids
+                .contains_key("task-1")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("resumed Goal execution should settle promptly after executor shutdown");
+        let _operation = handler.turn_queue_operation.lock().await;
+        drop(_operation);
+
+        {
+            let goals = handler.active_goal_turns.lock().unwrap();
+            let active = goals
+                .get("task-1")
+                .expect("active Goal journal must be preserved across executor shutdown");
+            assert_ne!(
+                active
+                    .request
+                    .extra
+                    .get(GOAL_NEEDS_ATTENTION_MARKER)
+                    .and_then(Value::as_bool),
+                Some(true),
+                "executor shutdown during startup RPC must not mark the Goal needsAttention"
+            );
+        }
+        let persisted = turns::read_runtime_turn_state(&handler.turn_queue_path).unwrap();
+        let persisted_goal = persisted
+            .active_goal_turns
+            .get("task-1")
+            .expect("persisted active Goal must remain in turn-queue-v2.sqlite");
+        assert_ne!(
+            persisted_goal
+                .request
+                .extra
+                .get(GOAL_NEEDS_ATTENTION_MARKER)
+                .and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_ne!(
+            handler
+                .local_task_link("task-1")
+                .unwrap()
+                .goal_execution_status
+                .as_deref(),
+            Some("needsAttention")
+        );
+        let mut emitted = Vec::new();
+        while let Ok(event) = event_rx.try_recv() {
+            emitted.push(event);
+        }
+        assert!(
+            !emitted
+                .iter()
+                .any(|event| event["event"] == "response.failed"),
+            "executor shutdown must not emit response.failed: {emitted:?}"
+        );
+
+        let restarted = RuntimeWorkRpcHandler::new("device", "codex");
+        let queued = restarted
+            .turn_scheduler
+            .lock()
+            .unwrap()
+            .queued_turns
+            .iter()
+            .any(|turn| {
+                turn.local_task_id == "task-1"
+                    && turn.request.extra.get(RESUME_GOAL_ONLY_MARKER) == Some(&Value::Bool(true))
+            });
+        assert!(
+            queued,
+            "persisted Goal interrupted during startup RPC must auto-queue on the next restart"
+        );
+        assert_eq!(
+            restarted
+                .local_task_link("task-1")
+                .unwrap()
+                .goal_execution_status
+                .as_deref(),
+            Some("recovering")
+        );
+        let _ = fs::remove_dir_all(root);
+    });
+}

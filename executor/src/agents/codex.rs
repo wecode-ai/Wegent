@@ -8,7 +8,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{atomic::AtomicBool, atomic::Ordering, Arc, Mutex as StdMutex, OnceLock, Weak},
+    sync::{atomic::AtomicBool, Arc, Mutex as StdMutex, OnceLock, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -166,7 +166,9 @@ mod plugin_skills;
 mod process_exit;
 mod startup;
 mod state_registry;
-use state_registry::CodexAppServerStates;
+#[cfg(test)]
+use state_registry::SharedCodexState;
+use state_registry::{CodexAppServerStates, SharedState};
 #[path = "codex/turn_recovery.rs"]
 mod turn_recovery;
 use child::CodexAppServerChild;
@@ -413,7 +415,7 @@ pub use standard_engine::CodexAppServerEngine;
 pub struct CodexAppServerClient {
     binary: String,
     home: Option<PathBuf>,
-    state: Arc<Mutex<CodexAppServerSharedState>>,
+    state: SharedState,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -481,6 +483,18 @@ impl CodexAppServerClient {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn detach_shutdown_state_for_test(&mut self) {
+        self.state = SharedCodexState::new(CodexAppServerSharedState::default());
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn simulate_executor_shutdown_for_test(&self) {
+        self.state.request_shutdown();
+        let mut state = self.state.lock().await;
+        stop_codex_app_server_process(&mut state, Some(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN)).await;
+    }
+
     pub fn new(binary: impl Into<String>) -> Self {
         let binary = resolve_codex_binary(&binary.into());
         Self {
@@ -508,12 +522,8 @@ impl CodexAppServerClient {
         })
     }
 
-    pub(crate) async fn executor_shutdown_requested(&self) -> bool {
-        self.state
-            .lock()
-            .await
-            .executor_shutdown_requested
-            .load(Ordering::Acquire)
+    pub(crate) fn executor_shutdown_requested(&self) -> bool {
+        self.state.shutdown_requested()
     }
 
     pub(crate) fn history_clients(&self) -> Vec<(PathBuf, Self)> {
@@ -808,7 +818,12 @@ impl CodexAppServerClient {
 
     async fn request_existing(&self, method: &str, params: Value) -> Result<Value, String> {
         let timeout_seconds = codex_rpc_timeout_seconds();
-        let response_rx = self.start_existing_request(method, params).await?;
+        let response_rx = self
+            .start_existing_request(method, params)
+            .await
+            .map_err(|error| {
+                normalize_executor_shutdown_error(error, self.executor_shutdown_requested())
+            })?;
 
         with_rpc_timeout(method, timeout_seconds, async {
             response_rx
@@ -816,6 +831,9 @@ impl CodexAppServerClient {
                 .map_err(|_| "codex app-server response channel closed".to_owned())?
         })
         .await
+        .map_err(|error| {
+            normalize_executor_shutdown_error(error, self.executor_shutdown_requested())
+        })
     }
 
     async fn start_existing_request(
@@ -1066,11 +1084,11 @@ impl CodexAppServerClient {
         {
             stop_codex_app_server_process(&mut state, None).await;
         }
+        state.ensure_process_start_allowed()?;
         if state.process.is_none() {
             if !start_if_missing {
                 return Err("codex app-server is not running".to_owned());
             }
-            state.ensure_process_start_allowed()?;
             let mut process_launch_config = launch_config.cloned().unwrap_or_default();
             process_launch_config.env = process_environment.clone();
             let (process, next_id) = start_persistent_codex_app_server(
@@ -1082,7 +1100,10 @@ impl CodexAppServerClient {
                 state.auth_mode,
                 Arc::clone(&state.thread_activity_changed),
             )
-            .await?;
+            .await
+            .map_err(|error| {
+                normalize_executor_shutdown_error(error, self.executor_shutdown_requested())
+            })?;
             state.thread_context_configurations.clear();
             state.process = Some(process);
             state.process_environment = process_environment;
@@ -1146,6 +1167,9 @@ impl CodexAppServerClient {
                 "result": result,
             }))
             .await
+            .map_err(|error| {
+                normalize_executor_shutdown_error(error, self.executor_shutdown_requested())
+            })
     }
 
     pub(crate) fn answer_routed_command_approval(
@@ -1264,6 +1288,7 @@ impl CodexAppServerClient {
         {
             stop_codex_app_server_process(&mut state, None).await;
         }
+        state.ensure_process_start_allowed()?;
         Ok(state
             .process
             .as_ref()
@@ -1563,8 +1588,8 @@ impl CodexAppServerClient {
         {
             stop_codex_app_server_process(&mut state, None).await;
         }
+        state.ensure_process_start_allowed()?;
         if state.process.is_none() {
-            state.ensure_process_start_allowed()?;
             let launch_config = CodexLaunchConfig {
                 env: process_environment.clone(),
                 ..CodexLaunchConfig::default()
@@ -1579,7 +1604,10 @@ impl CodexAppServerClient {
                 state.auth_mode,
                 Arc::clone(&state.thread_activity_changed),
             )
-            .await?;
+            .await
+            .map_err(|error| {
+                normalize_executor_shutdown_error(error, self.executor_shutdown_requested())
+            })?;
             initialize_elapsed = Some(initialize_started_at.elapsed());
             state.thread_context_configurations.clear();
             state.process = Some(process);
@@ -1619,8 +1647,8 @@ impl CodexAppServerClient {
         {
             stop_codex_app_server_process(&mut state, None).await;
         }
+        state.ensure_process_start_allowed()?;
         if state.process.is_none() {
-            state.ensure_process_start_allowed()?;
             let mut process_launch_config = launch_config.clone();
             process_launch_config.env = process_environment.clone();
             let (process, next_id) = start_persistent_codex_app_server(
@@ -1632,7 +1660,10 @@ impl CodexAppServerClient {
                 state.auth_mode,
                 Arc::clone(&state.thread_activity_changed),
             )
-            .await?;
+            .await
+            .map_err(|error| {
+                normalize_executor_shutdown_error(error, self.executor_shutdown_requested())
+            })?;
             state.thread_context_configurations.clear();
             state.process = Some(process);
             state.process_environment = process_environment;
@@ -1716,14 +1747,11 @@ fn shared_codex_app_server_states() -> &'static CodexAppServerStates {
     STATES.get_or_init(Default::default)
 }
 
-fn shared_codex_app_server_state(binary: &str) -> Arc<Mutex<CodexAppServerSharedState>> {
+fn shared_codex_app_server_state(binary: &str) -> SharedState {
     codex_app_server_state(binary, None)
 }
 
-fn codex_app_server_state(
-    binary: &str,
-    home: Option<PathBuf>,
-) -> Arc<Mutex<CodexAppServerSharedState>> {
+fn codex_app_server_state(binary: &str, home: Option<PathBuf>) -> SharedState {
     shared_codex_app_server_states().state(binary, home)
 }
 
@@ -2827,7 +2855,35 @@ impl CodexTurnConnection<'_> {
     }
 }
 
+fn normalize_executor_shutdown_error(error: String, executor_shutdown_requested: bool) -> String {
+    if executor_shutdown_requested
+        && error != CODEX_APP_SERVER_TURN_CANCELLED
+        && error != super::AUTOMATIC_INPUT_WAITING_FOR_HUMAN
+    {
+        return CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned();
+    }
+    error
+}
+
 async fn drive_codex_turn(
+    client: &CodexAppServerClient,
+    request: ExecutionRequest,
+    options: CodexAppServerTurnOptions,
+    private_owner: Option<&CodexAppServerClient>,
+    route_command_approvals: bool,
+) -> Result<CodexAppServerTurn, String> {
+    drive_codex_turn_inner(
+        client,
+        request,
+        options,
+        private_owner,
+        route_command_approvals,
+    )
+    .await
+    .map_err(|error| normalize_executor_shutdown_error(error, client.executor_shutdown_requested()))
+}
+
+async fn drive_codex_turn_inner(
     client: &CodexAppServerClient,
     request: ExecutionRequest,
     options: CodexAppServerTurnOptions,
@@ -3302,7 +3358,10 @@ async fn drive_codex_turn(
         Ok(finish_codex_turn(state, thread_id, outcome, turn_fields, if private_owner.is_some() { "codex turn request finished" } else { "codex shared turn request finished" }))
     }
     .await
-    .map_err(|error| temporary_thread_error(&prepared.request, direct_thread_id.as_deref(), error));
+    .map_err(|error| {
+        let error = temporary_thread_error(&prepared.request, direct_thread_id.as_deref(), error);
+        normalize_executor_shutdown_error(error, client.executor_shutdown_requested())
+    });
 
     if private_owner.is_some() {
         client.restart().await;
@@ -3638,7 +3697,7 @@ async fn read_shared_turn_notifications(
         };
         let executor_shutdown_requested =
             matches!(received, Err(broadcast::error::RecvError::Closed))
-                && client.executor_shutdown_requested().await;
+                && client.executor_shutdown_requested();
         let notification = shared_notification_result(
             received,
             last_outcome.clone(),
@@ -3667,7 +3726,7 @@ async fn read_shared_turn_notifications(
         if message.get("method").and_then(Value::as_str) == Some("codex/app-server/exited") {
             return stopped_shared_turn_outcome(
                 last_outcome,
-                client.executor_shutdown_requested().await,
+                client.executor_shutdown_requested(),
                 state.goal_is_active(),
                 message
                     .get("params")

@@ -11,7 +11,7 @@ fn shared_client() -> CodexAppServerClient {
     CodexAppServerClient {
         binary: "unused".into(),
         home: None,
-        state: Arc::new(Mutex::new(state)),
+        state: SharedCodexState::new(state),
     }
 }
 

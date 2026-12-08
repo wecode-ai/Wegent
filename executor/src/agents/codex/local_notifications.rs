@@ -106,7 +106,7 @@ mod tests {
     #[tokio::test]
     async fn shared_local_diagnostics_follow_the_replacement_process_generation() {
         let mut client = CodexAppServerClient::new("local-notification-restart");
-        client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
+        client.state = SharedCodexState::new(CodexAppServerSharedState::default());
         let runtime = Arc::clone(&client.state.lock().await.runtime_notifications);
         let thread_activity_changed = Arc::new(tokio::sync::Notify::new());
         let first = CodexNotificationHub::for_runtime(

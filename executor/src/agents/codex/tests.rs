@@ -677,7 +677,7 @@ pub(super) fn spawn_idle_app_server_child() -> CodexAppServerChild {
 #[tokio::test]
 async fn restarting_app_server_keeps_admission_locked_until_cleanup_finishes() {
     let mut client = CodexAppServerClient::new("codex-restart-admission-test");
-    client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
+    client.state = SharedCodexState::new(CodexAppServerSharedState::default());
     let mut child = spawn_idle_app_server_child();
     let stdin = child.stdin.take().expect("the child should expose stdin");
     let pending = Arc::new(Mutex::new(HashMap::new()));
@@ -720,7 +720,7 @@ async fn explicit_unsubscribe_keeps_thread_admission_locked_until_the_native_res
     let _activation = crate::services::capability_activation::activate().await;
     ensure_codex_mcp_endpoints().await.unwrap();
     let mut client = CodexAppServerClient::new("explicit-unsubscribe-admission");
-    client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
+    client.state = SharedCodexState::new(CodexAppServerSharedState::default());
     let mut child = spawn_idle_app_server_child();
     let stdin = child.stdin.take().unwrap();
     let pending = Arc::new(Mutex::new(HashMap::new()));
@@ -880,17 +880,119 @@ async fn assert_shutdown_prevents_native_start(
                 .prepare_request_with_process(true, Some(&launch), "model/list", &Value::Null)
                 .await
                 .map(|_| ()),
+            client
+                .prepare_request_with_process(false, Some(&launch), "thread/goal/get", &Value::Null)
+                .await
+                .map(|_| ()),
+            client.existing_process().await.map(|_| ()),
         ]
     })
     .await
     .expect("All startup entry points must promptly reject executor shutdown");
     assert_eq!(
         outcomes,
-        vec![Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.into()); 3],
+        vec![Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.into()); 5],
         "shutdown admitted a native process: marker={}",
         marker.exists()
     );
     assert!(!marker.exists(), "shutdown started a native process");
+}
+
+#[tokio::test]
+async fn terminating_shared_app_servers_fails_inflight_rpcs_with_shutdown_error() {
+    let _environment = environment::LaunchEnvironment::new();
+    let _activation = crate::services::capability_activation::activate().await;
+    ensure_codex_mcp_endpoints().await.unwrap();
+    let registry = CodexAppServerStates::default();
+    let state = registry.state("shutdown-inflight-rpc", None);
+    let client = CodexAppServerClient {
+        binary: "shutdown-inflight-rpc".to_owned(),
+        home: None,
+        state: Arc::clone(&state),
+    };
+    let mut child = spawn_idle_app_server_child();
+    let stdin = child.stdin.take().expect("the child should expose stdin");
+    let pending = Arc::new(Mutex::new(HashMap::new()));
+    let notifications = CodexNotificationHub::new();
+    {
+        let mut locked = state.lock().await;
+        locked.process_environment = client.process_environment(&BTreeMap::new(), &BTreeMap::new());
+        locked.process = Some(CodexAppServerProcess {
+            child,
+            stdin: Arc::new(Mutex::new(stdin)),
+            pending: Arc::clone(&pending),
+            notifications,
+            reader_task: tokio::spawn(std::future::pending()),
+        });
+    }
+
+    let resume_client = client.clone();
+    let resume_rpc = tokio::spawn(async move {
+        resume_client
+            .request_for_launch_config_once(
+                "thread/resume",
+                json!({"threadId": "thread-1"}),
+                &CodexLaunchConfig::default(),
+            )
+            .await
+    });
+    let goal_client = client.clone();
+    let goal_rpc = tokio::spawn(async move {
+        goal_client
+            .request_existing("thread/goal/get", json!({"threadId": "thread-1"}))
+            .await
+    });
+
+    timeout(Duration::from_secs(2), async {
+        while pending.lock().await.len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both RPCs should register in pending before shutdown");
+
+    // Hold the state lock while initiating shutdown to verify executor_shutdown_requested
+    // reads the atomic flag without contending on the state mutex.
+    let state_guard = state.lock().await;
+    let shutdown = registry.terminate(std::time::Instant::now() + Duration::from_secs(5));
+    tokio::pin!(shutdown);
+    assert!(futures_util::poll!(&mut shutdown).is_pending());
+    assert!(
+        client.executor_shutdown_requested(),
+        "shutdown flag must be observable without acquiring the state mutex"
+    );
+    drop(state_guard);
+
+    let (terminated, resume_result, goal_result) = timeout(Duration::from_secs(2), async {
+        tokio::join!(shutdown, resume_rpc, goal_rpc)
+    })
+    .await
+    .expect("in-flight RPCs must fail promptly during executor shutdown");
+
+    assert_eq!(terminated.unwrap(), 1);
+    assert_eq!(
+        resume_result.unwrap(),
+        Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned())
+    );
+    assert_eq!(
+        goal_result.unwrap(),
+        Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned())
+    );
+    assert_eq!(
+        normalize_executor_shutdown_error("codex app-server response channel closed".into(), true),
+        CODEX_APP_SERVER_EXECUTOR_SHUTDOWN
+    );
+    assert_eq!(
+        normalize_executor_shutdown_error(CODEX_APP_SERVER_TURN_CANCELLED.into(), true),
+        CODEX_APP_SERVER_TURN_CANCELLED
+    );
+    assert_eq!(
+        normalize_executor_shutdown_error(
+            crate::agents::AUTOMATIC_INPUT_WAITING_FOR_HUMAN.into(),
+            true
+        ),
+        crate::agents::AUTOMATIC_INPUT_WAITING_FOR_HUMAN
+    );
 }
 
 #[tokio::test]
@@ -960,7 +1062,7 @@ async fn idle_restart_preserves_pending_reads_until_the_native_response() {
     let _environment = environment::LaunchEnvironment::new();
     let _activation = crate::services::capability_activation::activate().await;
     let mut client = CodexAppServerClient::new("codex-idle-restart-pending-read-test");
-    client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
+    client.state = SharedCodexState::new(CodexAppServerSharedState::default());
     let mut child = spawn_idle_app_server_child();
     let stdin = child.stdin.take().unwrap();
     let pending = Arc::new(Mutex::new(HashMap::new()));
@@ -5634,7 +5736,7 @@ async fn stand_in_elicitation_preserves_deadline_and_rejects_persistent_answers(
 #[tokio::test]
 async fn expired_native_approval_emits_expiry_without_waiting_for_an_answer() {
     let mut client = CodexAppServerClient::new("expired-approval");
-    client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
+    client.state = SharedCodexState::new(CodexAppServerSharedState::default());
     let mut child = spawn_idle_app_server_child();
     let stdin = child.stdin.take().expect("the child should expose stdin");
     let hub = CodexNotificationHub::new();

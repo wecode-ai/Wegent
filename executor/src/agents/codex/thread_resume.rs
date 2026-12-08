@@ -30,6 +30,9 @@ impl CodexAppServerClient {
                 .await
             })
             .await
+            .map_err(|error| {
+                normalize_executor_shutdown_error(error, self.executor_shutdown_requested())
+            })
         })
     }
 }

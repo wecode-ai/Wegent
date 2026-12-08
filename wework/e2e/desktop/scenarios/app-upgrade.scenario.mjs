@@ -865,6 +865,9 @@ export async function createDesktopScenario(options) {
           0
         )
           await control.command('click', '[data-testid="settings-back-button"]')
+        // Verify and pause the rolled-back Goal before repeated shutdown handoffs
+        // so immutable historical source binaries do not race startup RPCs with exit.
+        await goalContinuity.verifyResumed('rollback')
         if (process.platform === 'darwin' && checkpoint === 'app-rollback-recovery') {
           await assertDelayedRecoveryHandoffs({
             root,
@@ -881,7 +884,6 @@ export async function createDesktopScenario(options) {
           })
         }
         await pruneWithRolledBackSource(root, resultDir, options.homePath)
-        await goalContinuity.verifyResumed('rollback')
         await auxiliaryHistory.verify('rollback')
         await send(`${PROMPT} continue after rollback`)
         await continuity.assertThread()

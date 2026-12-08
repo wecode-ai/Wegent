@@ -211,7 +211,7 @@ mod tests {
 
     async fn router_client_with_child(mut child: CodexAppServerChild) -> CodexAppServerClient {
         let mut client = CodexAppServerClient::new("auth-mode-concurrency");
-        client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
+        client.state = SharedCodexState::new(CodexAppServerSharedState::default());
         let stdin = Arc::new(Mutex::new(child.stdin.take().unwrap()));
         let stdout = child.stdout.take().unwrap();
         let mut state = client.state.lock().await;

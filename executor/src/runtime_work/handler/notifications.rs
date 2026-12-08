@@ -106,7 +106,7 @@ impl RuntimeWorkRpcHandler {
                     .retain(|pending| pending.message.process_generation() != generation);
                 log_executor_event("runtime work notification router app-server exited", &[]);
                 self.publish_codex_account_event("runtime.codex.app_server.exited", &message);
-                if !self.codex_app_server.executor_shutdown_requested().await {
+                if !self.codex_app_server.executor_shutdown_requested() {
                     self.settle_native_transport_exit(generation);
                 }
                 continue;
