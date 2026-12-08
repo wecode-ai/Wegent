@@ -75,6 +75,7 @@ export function createDesktopScenario({
   workspacePath,
   uiTimeoutMs,
   modelResponseTimeoutMs,
+  workbenchReadyTimeoutMs,
   restartDesktopApp,
 }) {
   const downloadsPath = resultDir ? join(resultDir, 'downloads') : null
@@ -126,7 +127,7 @@ export function createDesktopScenario({
     const result = await storyUntil(
       async () => JSON.parse(await control.command('getBundledPluginUpdates', 'body')),
       value => value.states?.['wework-runtime']?.status === 'ready',
-      uiTimeoutMs,
+      workbenchReadyTimeoutMs,
       'The default runtime plugin must be ready'
     )
     assert.ok(result.marketplace?.path)

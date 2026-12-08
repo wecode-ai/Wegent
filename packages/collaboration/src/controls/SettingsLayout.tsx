@@ -22,14 +22,17 @@ export function SettingsGroup({ className, ...props }: HTMLAttributes<HTMLDivEle
   )
 }
 
-interface SettingsRowProps extends Omit<HTMLAttributes<HTMLDivElement>, 'children'> {
+type SettingsRowProps = Omit<HTMLAttributes<HTMLDivElement>, 'children'> & {
   label: ReactNode
   description?: ReactNode
   requiredLabel?: string
   error?: string
   labelClassName?: string
   children?: ReactNode
-}
+} & (
+    | { layout?: 'horizontal'; headerAction?: never }
+    | { layout: 'stacked'; headerAction?: ReactNode }
+  )
 
 export function SettingsRow({
   label,
@@ -38,9 +41,50 @@ export function SettingsRow({
   error,
   children,
   labelClassName,
+  layout = 'horizontal',
+  headerAction,
   className,
   ...props
 }: SettingsRowProps) {
+  const heading = (
+    <div className="min-w-0 flex-1">
+      <div className={cn('text-sm font-medium text-text-primary', labelClassName)}>
+        {label}
+        {requiredLabel && (
+          <span
+            className={cn('ml-1 font-normal', error ? 'text-destructive' : 'text-text-muted')}
+          >
+            ({requiredLabel})
+          </span>
+        )}
+      </div>
+      {description && (
+        <div className="mt-0.5 text-xs leading-4 text-text-secondary">{description}</div>
+      )}
+      {error && (
+        <div role="alert" className="mt-0.5 text-xs leading-4 text-destructive">
+          {error}
+        </div>
+      )}
+    </div>
+  )
+
+  if (layout === 'stacked') {
+    return (
+      <div className={cn('space-y-2 px-4 py-3', className)} {...props}>
+        {headerAction ? (
+          <div className="flex items-start justify-between gap-3">
+            {heading}
+            <div className="flex shrink-0 items-center gap-2">{headerAction}</div>
+          </div>
+        ) : (
+          heading
+        )}
+        {children && <div className="min-w-0">{children}</div>}
+      </div>
+    )
+  }
+
   return (
     <div
       className={cn(
@@ -49,26 +93,7 @@ export function SettingsRow({
       )}
       {...props}
     >
-      <div className="min-w-0 flex-1">
-        <div className={cn('text-sm font-medium text-text-primary', labelClassName)}>
-          {label}
-          {requiredLabel && (
-            <span
-              className={cn('ml-1 font-normal', error ? 'text-destructive' : 'text-text-muted')}
-            >
-              ({requiredLabel})
-            </span>
-          )}
-        </div>
-        {description && (
-          <div className="mt-0.5 text-xs leading-4 text-text-secondary">{description}</div>
-        )}
-        {error && (
-          <div role="alert" className="mt-0.5 text-xs leading-4 text-destructive">
-            {error}
-          </div>
-        )}
-      </div>
+      {heading}
       {children && (
         <div className="flex min-w-0 max-w-full shrink-0 items-center justify-end gap-2">
           {children}

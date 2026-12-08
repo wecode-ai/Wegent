@@ -544,6 +544,17 @@ pub(crate) fn calendar_confirmation(request: &ExecutionRequest) -> Option<bool> 
         .flatten()
 }
 
+pub(crate) fn is_stand_in_origin(origin: &Value) -> bool {
+    matches!(
+        origin["initiatedBy"].as_str(),
+        Some("stand_in" | "stand_in_identity" | "stand_in_coordinator")
+    ) || origin["initiatedBy"].is_null()
+        && matches!(
+            origin["type"].as_str(),
+            Some("stand_in_identity" | "stand_in_coordinator")
+        )
+}
+
 pub(super) fn private_stand_in_chat(origin: &Value) -> bool {
     origin["type"] == "stand_in_identity"
         && origin["initiatedBy"] == "stand_in_identity"
