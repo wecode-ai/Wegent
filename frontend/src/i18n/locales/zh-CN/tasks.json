@@ -250,7 +250,8 @@
       "agent": "Agent 自身耗时",
       "model": "模型调用",
       "waiting_user": "等待用户",
-      "runtime": "排队与环境准备",
+      "queue": "排队耗时",
+      "environment_setup": "环境准备耗时",
       "gap": "未观测",
       "no_samples_compact": "{{count}} 类暂无采样点",
       "coverage": "观测覆盖 {{observed}} · {{percent}}",
@@ -277,9 +278,13 @@
         "description": "系统交还控制权后，等待用户回复、确认或批准",
         "example": "上一轮结束后等待追问、批准、澄清或表单"
       },
-      "runtime": {
-        "description": "任务出队前后的排队、实例创建、就绪与派发",
-        "example": "队列等待、调度、环境准备"
+      "queue": {
+        "description": "任务从入队到出队的等待",
+        "example": "队列等待、调度"
+      },
+      "environment_setup": {
+        "description": "任务出队后到派发完成的环境准备",
+        "example": "实例创建、就绪、依赖初始化、派发"
       },
       "gap": {
         "description": "窗口内暂无观测记录覆盖的区间",

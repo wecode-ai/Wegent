@@ -44,13 +44,13 @@ Generation Time 也不等于服务端 Decode Time。服务端指标缺失时不�
 ### Queue / Environment Setup
 
 Ray、Modal、RunPod、Baseten 等平台均区分排队等待和执行环境启动，但 Agent observability
-产品尚无统一默认分类。Wegent 当前 `queue` 与 `provision` 的边界仍不够完整，第一版合并为
-**排队与环境准备**；后续补齐 `dequeuedAt` 到 `taskDispatchedAt` 的可靠边界后，再拆为：
+产品尚无统一默认分类。Wegent 将两者拆为：
 
 - **Queue Time / 排队耗时**
 - **Environment Setup Time / 环境准备耗时**
 
-环境准备应覆盖实例创建、ready、workspace 准备和 dispatch，避免出队后的等待落入未观测。
+环境准备从 `dequeuedAt` 开始，到 `taskDispatchedAt` 结束，覆盖实例创建、ready、
+workspace 准备和 dispatch，避免出队后的等待落入未观测。
 
 ### Unobserved / Unclassified
 
@@ -77,21 +77,20 @@ Wegent 当前没有显式 sampler 决策，缺口主要来自埋点不完整。�
 1. 基于既有 `kind=agent` + `actor_type=model` 拆出 **模型调用**；
 2. Agent 剩余时间命名为 **Agent 自身耗时**；
 3. UI 术语改为 **工具调用 / 等待用户 / 未观测 / 未归类**；
-4. `queue` + `provision` 本期合并为 **排队与环境准备**；
+4. `queue` 与 `provision` 分别聚合为 **排队耗时** 和 **环境准备耗时**；
 5. 不改变 executor 事件协议，不把一期扩展为全链路重构。
 
 该范围是本切片的实现选择，不是长期禁止改 schema 或加埋点。
 
 ## 后续迭代
 
-1. **拆分排队与环境准备**：补齐出队到派发的完整边界，再拆成两个一级分类。
-2. **模型调用详情**：展示 Duration、TTFT、Generation Time、输入/输出 token 和输出速度；
+1. **模型调用详情**：展示 Duration、TTFT、Generation Time、输入/输出 token 和输出速度；
    仅在服务端提供指标时展示 Prefill/Decode。
-3. **细分 Agent self time**：逐步增加 state I/O、context assembly、event processing、
+2. **细分 Agent self time**：逐步增加 state I/O、context assembly、event processing、
    permission 等采样，使剩余桶缩小。
-4. **执行主体维度**：保留 Main Agent / Subagent actor 维度；Subagent 内的模型调用和工具
+3. **执行主体维度**：保留 Main Agent / Subagent actor 维度；Subagent 内的模型调用和工具
    调用仍归对应操作类型。
-5. **诊断分层**：在时间构成之后提供 Top Latency Contributors、Suspected Bottlenecks 和
+4. **诊断分层**：在时间构成之后提供 Top Latency Contributors、Suspected Bottlenecks 和
    Suggested Investigations，不直接输出组织责任。
 
 ## 演进原则

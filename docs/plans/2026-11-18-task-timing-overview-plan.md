@@ -449,14 +449,14 @@ pnpm --dir frontend test --runTestsByPath \
 
 ## 后续演进追踪
 
-当前阶段以低风险语义收口为边界：基于既有 `kind` 与 `actor_type` 拆出模型调用，并修正
-工具调用、等待用户、未观测、未归类等术语。排队与环境准备暂保持合并，待出队到派发边界
-可靠后再拆分。该边界不是禁止改 schema 或加埋点；后续按可验证、可 review 的切片推进。
+当前阶段已完成低风险语义收口：基于既有 `kind` 与 `actor_type` 拆出模型调用，修正工具
+调用、等待用户、未观测、未归类等术语，并将排队与环境准备拆为一级分类。环境准备使用
+`dequeuedAt` 到 `taskDispatchedAt` 边界；该边界不是禁止改 schema 或加埋点，后续按可验证、
+可 review 的切片推进。
 
 后续追踪项：
 
 1. 模型调用详情：Duration / TTFT / Generation Time / token 指标；
-2. 拆分 Queue Time 与 Environment Setup Time；
-3. 细分 Agent self time 中的 state I/O、context assembly、event processing；
-4. 增加 Main Agent / Subagent actor 维度分析；
-5. 增加 Top Latency Contributors、Suspected Bottlenecks 与 Suggested Investigations。
+2. 细分 Agent self time 中的 state I/O、context assembly、event processing；
+3. 增加 Main Agent / Subagent actor 维度分析；
+4. 增加 Top Latency Contributors、Suspected Bottlenecks 与 Suggested Investigations。

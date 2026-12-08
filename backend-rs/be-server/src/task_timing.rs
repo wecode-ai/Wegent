@@ -479,16 +479,17 @@ fn triage_categories(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<Timi
     );
     let active_intervals = merge_intervals(&child_intervals, &agent_intervals);
     let exclusive_waiting_intervals = subtract_intervals(&waiting_intervals, &active_intervals);
-    let runtime_intervals = subtract_intervals(
-        &clip_intervals(
-            intervals_by_kinds(spans, &["queue", "provision"], window),
-            window,
-        ),
+    let queue_intervals = subtract_intervals(
+        &clip_intervals(intervals_by_kinds(spans, &["queue"], window), window),
+        &merge_intervals(&active_intervals, &exclusive_waiting_intervals),
+    );
+    let environment_intervals = subtract_intervals(
+        &clip_intervals(intervals_by_kinds(spans, &["provision"], window), window),
         &merge_intervals(&active_intervals, &exclusive_waiting_intervals),
     );
     let attributed_intervals = merge_intervals(
         &merge_intervals(&active_intervals, &exclusive_waiting_intervals),
-        &runtime_intervals,
+        &merge_intervals(&queue_intervals, &environment_intervals),
     );
     let exclusive_other_intervals = subtract_intervals(
         &clip_intervals(other_intervals(spans, window), window),
@@ -521,9 +522,14 @@ fn triage_categories(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<Timi
             sample_count(spans, &["waiting_user"]),
         ),
         category_with_samples(
-            "runtime",
-            union_ms(&runtime_intervals),
-            sample_count(spans, &["queue", "provision"]),
+            "queue",
+            union_ms(&queue_intervals),
+            sample_count(spans, &["queue"]),
+        ),
+        category_with_samples(
+            "environment_setup",
+            union_ms(&environment_intervals),
+            sample_count(spans, &["provision"]),
         ),
         category_with_samples(
             "other",
@@ -583,12 +589,20 @@ fn coverage_categories(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<Ti
             sample_count(spans, &["waiting_user"]),
         ),
         category_with_samples(
-            "runtime",
+            "queue",
             union_ms(&clip_intervals(
-                intervals_by_kinds(spans, &["queue", "provision"], window),
+                intervals_by_kinds(spans, &["queue"], window),
                 window,
             )),
-            sample_count(spans, &["queue", "provision"]),
+            sample_count(spans, &["queue"]),
+        ),
+        category_with_samples(
+            "environment_setup",
+            union_ms(&clip_intervals(
+                intervals_by_kinds(spans, &["provision"], window),
+                window,
+            )),
+            sample_count(spans, &["provision"]),
         ),
         category_with_samples(
             "other",
@@ -1019,12 +1033,12 @@ mod tests {
         let get = |kind: &str| category(&response.triage, kind).duration_ms;
 
         // Attribution is exclusive by specificity: tool > subagent > agent,
-        // active work > waiting marker, then runtime, then unknown kinds.
+        // active work > waiting marker, then setup stages, then unknown kinds.
         assert_eq!(get("tool"), 6);
         assert_eq!(get("subagent"), 7);
         assert_eq!(get("agent"), 7);
         assert_eq!(get("waiting_user"), 5);
-        assert_eq!(get("runtime"), 0);
+        assert_eq!(get("environment_setup"), 0);
         assert_eq!(get("other"), 2);
         assert_eq!(get("gap"), 3);
 
@@ -1033,7 +1047,8 @@ mod tests {
             "subagent",
             "agent",
             "waiting_user",
-            "runtime",
+            "queue",
+            "environment_setup",
             "other",
         ]
         .iter()
@@ -1173,6 +1188,25 @@ mod tests {
     }
 
     #[test]
+    fn triage_separates_queue_from_environment_setup() {
+        let rows = vec![span("queue", 0, 3), span("provision", 3, 8)];
+        let response = aggregate(
+            1,
+            7,
+            "COMPLETED",
+            session(Some(0), Some(8)),
+            rows,
+            Vec::new(),
+            8,
+        );
+        let get = |kind: &str| category(&response.triage, kind).duration_ms;
+
+        assert_eq!(get("queue"), 3);
+        assert_eq!(get("environment_setup"), 5);
+        assert_eq!(get("gap"), 0);
+    }
+
+    #[test]
     fn triage_categories_do_not_double_overlap() {
         let rows = vec![
             span("agent", 0, 20),
@@ -1283,7 +1317,7 @@ mod tests {
     }
 
     #[test]
-    fn resumed_runtime_time_excludes_waiting_user_overlap() {
+    fn resumed_environment_setup_excludes_waiting_user_overlap() {
         let rows = vec![span("waiting_user", 10, 20), span("provision", 10, 20)];
         let response = aggregate(
             1,
@@ -1303,7 +1337,7 @@ mod tests {
                 .duration_ms
         };
         assert_eq!(get("waiting_user"), 10);
-        assert_eq!(get("runtime"), 0);
+        assert_eq!(get("environment_setup"), 0);
     }
 
     #[test]

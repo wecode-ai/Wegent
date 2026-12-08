@@ -254,7 +254,8 @@
       "agent": "Agent self time",
       "model": "Model call",
       "waiting_user": "Waiting for user",
-      "runtime": "Queue & environment setup",
+      "queue": "Queue time",
+      "environment_setup": "Environment setup time",
       "gap": "Unobserved",
       "no_samples_compact": "{{count}} categories have no samples",
       "coverage": "Observed coverage {{observed}} · {{percent}}",
@@ -281,9 +282,13 @@
         "description": "Time after the system returns control to the user while waiting for a reply, confirmation, or approval",
         "example": "Waiting for a follow-up, approval, clarification, or a form"
       },
-      "runtime": {
-        "description": "Queueing, instance creation, readiness, and dispatch",
-        "example": "Queue wait, scheduling, environment setup"
+      "queue": {
+        "description": "Time waiting in the queue before a task is dequeued",
+        "example": "Queue wait, scheduling"
+      },
+      "environment_setup": {
+        "description": "Environment preparation from dequeuing to task dispatch",
+        "example": "Instance creation, readiness, dependency setup, dispatch"
       },
       "gap": {
         "description": "An interval not covered by an observed record",

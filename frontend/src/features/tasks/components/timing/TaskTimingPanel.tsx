@@ -63,7 +63,8 @@ const LEGEND_CATEGORY_ORDER = [
   'subagent',
   'tool',
   'waiting_user',
-  'runtime',
+  'queue',
+  'environment_setup',
   'other',
   'gap',
 ]

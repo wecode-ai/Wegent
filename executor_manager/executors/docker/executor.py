@@ -108,12 +108,12 @@ def _stage_durations(
         return None
 
     set_duration("queueDurationMs", timing.get("enqueuedAt"), timing.get("dequeuedAt"))
-    set_duration(
-        "dispatchWaitMs", timing.get("dequeuedAt"), boundary("instanceCreateStartedAt")
+    environment_start = boundary(
+        "dequeuedAt", "instanceCreateStartedAt", "instanceReadyAt"
     )
     set_duration(
         "provisionDurationMs",
-        boundary("instanceCreateStartedAt", "instanceReadyAt"),
+        environment_start,
         boundary("taskDispatchedAt"),
     )
     set_duration(

@@ -37,6 +37,13 @@ const timingResponse: TaskTimingResponse = {
     { kind: 'agent', duration_ms: 8_000, sample_count: 1, observed: true },
     { kind: 'model', duration_ms: 10_000, sample_count: 1, observed: true },
     { kind: 'tool', duration_ms: 4_000, sample_count: 1, observed: true },
+    { kind: 'queue', duration_ms: 2_000, sample_count: 1, observed: true },
+    {
+      kind: 'environment_setup',
+      duration_ms: 1_000,
+      sample_count: 1,
+      observed: true,
+    },
     { kind: 'gap', duration_ms: 1_000, sample_count: 0, observed: false },
   ],
   coverage: [
@@ -75,6 +82,40 @@ const timingResponse: TaskTimingResponse = {
       start_at_ms: 5_000,
       end_at_ms: 9_000,
       duration_ms: 4_000,
+      clock: 'executor-manager',
+      source: 'executor',
+      metadata: {},
+    },
+    {
+      id: 5,
+      subtask_id: 11,
+      parent_span_id: '',
+      span_id: 'queue-1',
+      kind: 'queue',
+      actor_id: 'queue',
+      actor_type: 'runtime',
+      actor_label: 'Queue',
+      status: 'completed',
+      start_at_ms: 3_000,
+      end_at_ms: 5_000,
+      duration_ms: 2_000,
+      clock: 'executor-manager',
+      source: 'executor',
+      metadata: {},
+    },
+    {
+      id: 6,
+      subtask_id: 11,
+      parent_span_id: '',
+      span_id: 'environment-setup-1',
+      kind: 'provision',
+      actor_id: 'environment setup',
+      actor_type: 'runtime',
+      actor_label: 'Environment setup',
+      status: 'completed',
+      start_at_ms: 5_000,
+      end_at_ms: 6_000,
+      duration_ms: 1_000,
       clock: 'executor-manager',
       source: 'executor',
       metadata: {},
@@ -298,17 +339,21 @@ describe('TaskTimingPanel', () => {
     expect(await screen.findByTestId('task-timing-attribution-bar')).toBeInTheDocument()
     expect(screen.getByTestId('task-timing-wall-time')).toHaveTextContent('17s')
     expect(screen.getByTestId('task-timing-status')).toHaveTextContent('timing.status.COMPLETED')
-    expect(screen.getAllByTestId('task-timing-legend-item')).toHaveLength(4)
-    expect(screen.getAllByTestId('task-timing-attribution-segment')).toHaveLength(4)
-    expect(screen.getAllByTestId('task-timing-span-row')).toHaveLength(2)
+    expect(screen.getAllByTestId('task-timing-legend-item')).toHaveLength(6)
+    expect(screen.getAllByTestId('task-timing-attribution-segment')).toHaveLength(6)
+    expect(screen.getAllByTestId('task-timing-span-row')).toHaveLength(4)
     expect(screen.getByTestId('task-timing-span-pagination')).toHaveTextContent(
-      'timing.spans.pagination_range:1,2,2'
+      'timing.spans.pagination_range:1,4,4'
     )
     expect(screen.queryByTestId('task-timing-prev-page')).not.toBeInTheDocument()
     expect(screen.getAllByText('Agent execution').length).toBeGreaterThan(0)
     expect(screen.getAllByText('pnpm test').length).toBeGreaterThan(0)
-    const firstDuration = screen.getAllByTestId('task-timing-span-row')[0]
-    expect(firstDuration).toHaveTextContent('12s')
+    expect(screen.getAllByText('Queue').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Environment setup').length).toBeGreaterThan(0)
+    const agentRow = screen
+      .getAllByTestId('task-timing-span-row')
+      .find(row => row.textContent?.includes('Agent execution'))
+    expect(agentRow).toHaveTextContent('12s')
   })
 
   it('hides categories without positive sampled time', async () => {

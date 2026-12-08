@@ -522,6 +522,11 @@ fn integer_field(value: &Value, key: &str) -> Option<i64> {
 
 fn boundary_spans(event: &ExecutionEvent, timing: &Value) -> Vec<NewTimingSpan> {
     let mut spans = Vec::new();
+    let environment_start_key = ["dequeuedAt", "instanceCreateStartedAt", "instanceReadyAt"]
+        .iter()
+        .find(|key| timing.get(*key).is_some())
+        .copied()
+        .unwrap_or("instanceCreateStartedAt");
     push_boundary_span(
         &mut spans,
         event,
@@ -537,8 +542,8 @@ fn boundary_spans(event: &ExecutionEvent, timing: &Value) -> Vec<NewTimingSpan> 
         event,
         timing,
         "provision",
-        "Runtime provision",
-        "instanceCreateStartedAt",
+        "Environment setup",
+        environment_start_key,
         "taskDispatchedAt",
         "provisionDurationMs",
     );
@@ -668,9 +673,9 @@ mod tests {
                 "dequeuedAt": 2,
                 "instanceCreateStartedAt": 3,
                 "instanceCreateFinishedAt": 5,
-                "taskDispatchedAt": 10,
+                "taskDispatchedAt": 9,
                 "agentStartedAt": 6,
-                "agentFinishedAt": 9,
+                "agentFinishedAt": 8,
             }),
         )]);
         event
@@ -741,9 +746,25 @@ mod tests {
         assert_eq!(spans[0].kind, "queue");
         assert_eq!(spans[0].duration_ms(), Some(1));
         assert_eq!(spans[1].kind, "provision");
+        assert_eq!(spans[1].start_at_ms, Some(2));
+        assert_eq!(spans[1].end_at_ms, Some(9));
         assert_eq!(spans[1].duration_ms(), Some(7));
         assert_eq!(spans[2].kind, "agent");
-        assert_eq!(spans[2].duration_ms(), Some(3));
+        assert_eq!(spans[2].duration_ms(), Some(2));
+    }
+
+    #[test]
+    fn legacy_provision_boundaries_fallback_without_dequeued_at() {
+        let timing = json!({
+            "instanceCreateStartedAt": 3,
+            "taskDispatchedAt": 8
+        });
+        let spans = boundary_spans(&event(), &timing);
+
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].kind, "provision");
+        assert_eq!(spans[0].start_at_ms, Some(3));
+        assert_eq!(spans[0].end_at_ms, Some(8));
     }
 
     #[test]

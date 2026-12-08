@@ -15,7 +15,8 @@ const TIMELINE_CATEGORY_ORDER = [
   'tool',
   'subagent',
   'waiting_user',
-  'runtime',
+  'queue',
+  'environment_setup',
   'other',
 ]
 
@@ -212,7 +213,7 @@ export function timelineCategory(kind: string, actorType?: string | null): strin
       return kind
     case 'queue':
     case 'provision':
-      return 'runtime'
+      return kind === 'queue' ? 'queue' : 'environment_setup'
     default:
       return 'other'
   }
@@ -230,7 +231,8 @@ export function categoryBackground(kind: string): string {
       return 'h-full bg-emerald-500 dark:bg-emerald-400'
     case 'waiting_user':
       return 'h-full bg-amber-400 dark:bg-amber-300'
-    case 'runtime':
+    case 'queue':
+    case 'environment_setup':
       return 'h-full bg-cyan-500 dark:bg-cyan-400'
     default:
       return 'h-full bg-rose-500 dark:bg-rose-400'
