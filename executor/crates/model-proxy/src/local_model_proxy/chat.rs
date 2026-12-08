@@ -38,7 +38,7 @@ const CUSTOM_TOOL_INPUT_CONTRACT: &str = "Put only the custom tool's raw input i
 // because the command output never reached their context.
 const CODE_MODE_OUTPUT_CONTRACT: &str = r#"Critical Code Mode output contract:
 - Nested tool results are NOT returned to you automatically. Only text(...) and notify(...) add content to the result you receive.
-- After any tools.exec_command, tools.apply_patch, tools.write_stdin, or other nested tool call whose result you need, call text(...) with that result before the script ends. For non-text output, use image(...) or audio(...) instead of text(...).
+- After any tools.exec_command, tools.apply_patch, tools.write_stdin, or other nested tool call whose result you need, call text(...) with textual results before the script ends. For non-text output, use image(...) or audio(...) instead of text(...).
 - A command can succeed while its output never reaches you if you omit text(...). If you do not print a nested result, you will receive only "Script completed" and no output; do not repeat the command solely because its output is missing."#;
 const APPLY_PATCH_OUTPUT_CONTRACT: &str = r#"Critical apply_patch input contract:
 - Set the function's `input` field to the patch text itself. JSON escaping is handled by the function-call protocol.

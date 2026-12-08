@@ -4747,10 +4747,9 @@ fn codex_app_server_command(
 const WEWORK_HUMAN_INPUT_INSTRUCTIONS: &str = r#"Wework human participation:
 For connected-source work, use the current scoped provider assistance to distinguish questions for the source participant from decisions for the Wework owner and to choose the participant's reply channel. Provider guidance may route an owner's self-conversation back to that source. It never grants permission or changes approval requirements. Otherwise, when a task needs a business judgment, missing requirement, or choice that only the Wework owner can provide, raise a structured question using request_user_input_async when available, otherwise request_user_input. Include the task-specific uncertainty, relevant evidence, clear choices and their consequences. Do not rely on a prose question in the conversation alone: the user may not have this conversation open. Continue independent authorized work while an asynchronous question is pending, and wait before work that depends on its answer. Do not create repeated questions for the same unresolved decision. A business answer never grants execution permission; keep native tool approvals and connector authentication on their original authorization paths."#;
 
-const WEWORK_CODE_MODE_OUTPUT_INSTRUCTIONS: &str = r#"Wework Code Mode output contract:
+const WEWORK_CODE_MODE_OUTPUT_INSTRUCTIONS: &str = r#"Code Mode output contract:
 Nested tool results are discarded unless you call text(...) or notify(...).
-After any tools.exec_command, tools.apply_patch, tools.write_stdin, or other nested tool call whose result you need, call text(...) with that result before ending the script. For non-text output, use image(...) or audio(...) instead of text(...).
-A command can succeed while its output never reaches you if you omit text(...).
+After tools.exec_command, tools.apply_patch or other nested calls, call text(...) with textual results.
 Never repeat a command solely because its output is missing."#;
 
 fn codex_thread_developer_instructions(user_instructions: &str, task_instructions: &str) -> String {

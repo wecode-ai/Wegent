@@ -60,7 +60,7 @@ fn exec_tool_description_requires_text_output() {
         .expect("exec description");
     assert!(description.starts_with("Critical Code Mode output contract:"));
     assert!(description.contains("Nested tool results are NOT returned to you automatically"));
-    assert!(description.contains("call text(...) with that result"));
+    assert!(description.contains("call text(...) with textual results"));
     assert!(description.contains("do not repeat the command"));
     assert!(description.contains("Original tool definition:"));
 }
