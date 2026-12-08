@@ -199,7 +199,7 @@ Wework's Codex executions always use Code Mode, where nested tools are called th
 
 When adapting Chat Completions and Anthropic Messages requests, the proxy adds an output contract to the `exec` tool description. It tells the model to call `text(...)` for nested results it needs, and that omitting the call still executes the command while hiding its output. The developer instructions repeat the same contract so the model does not interpret missing output as a command that never ran.
 
-When `exec` finishes with an empty `Output:` section, the proxy appends a `Wework Code Mode notice` to the tool result. The notice asks the model to print the nested result with `text(...)` instead of repeating the command, and the proxy records a `local model proxy empty code mode output` event for per-model silent-output monitoring.
+When `exec` finishes with an empty `Output:` section, the proxy appends a `Wework Code Mode notice` to the tool result. The notice asks the model to print the nested result with `text(...)` instead of repeating the command, and the proxy records a `local model proxy empty code mode output` event for silent-output monitoring.
 
 ### Anthropic Empty-Output Recovery
 

@@ -186,7 +186,7 @@ Wework 的 Codex 执行固定使用 Code Mode，嵌套工具通过 `exec` 中的
 
 转换 Chat Completions 和 Anthropic Messages 请求时，代理在 `exec` 工具说明中加入输出契约，要求模型在需要嵌套结果时调用 `text(...)`，并说明遗漏输出时命令仍会执行、但模型不会收到结果。开发指令中重复同一契约，避免模型把“没有输出”误判为“命令没有执行”。
 
-若 `exec` 已结束但 `Output:` 之后为空，代理会在工具结果末尾追加 `Wework Code Mode notice`，提示模型用 `text(...)` 打印嵌套结果，而不是重复执行同一命令；同时记录 `local model proxy empty code mode output` 事件，便于按模型统计静默输出率。
+若 `exec` 已结束但 `Output:` 之后为空，代理会在工具结果末尾追加 `Wework Code Mode notice`，提示模型用 `text(...)` 打印嵌套结果，而不是重复执行同一命令；同时记录 `local model proxy empty code mode output` 事件，便于统计静默输出率。
 
 ### Anthropic 空输出恢复
 
