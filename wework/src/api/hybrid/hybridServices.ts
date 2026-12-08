@@ -91,6 +91,7 @@ import type {
   RuntimeSidebarMutationResponse,
   RuntimeTaskAddress,
   RuntimeTaskCancelRequest,
+  RuntimeTaskCancelResponse,
   RuntimeTaskCreateRequest,
   RuntimeTaskForkRequest,
   RuntimeTaskIMNotificationSubscriptionRequest,
@@ -697,6 +698,15 @@ export function createHybridWorkbenchServices(
             { ...request },
             logicalDeviceId
           ),
+        cancelRuntimeTask: (request: RuntimeTaskCancelRequest) =>
+          request.clientUserMessageId !== undefined
+            ? cloudRuntimeIpc.request<RuntimeTaskCancelResponse>(
+                'runtime.tasks.cancel',
+                { ...request },
+                logicalDeviceId,
+                30_000
+              )
+            : cloudServices.runtimeWorkApi!.cancelRuntimeTask(request),
       }
       cloudRuntimeApis.set(logicalDeviceId, { isAppDevice, api })
       return api

@@ -5,6 +5,57 @@
 use super::*;
 
 #[test]
+fn app_message_cancel_keeps_the_owned_address_and_message_scope() {
+    let payload = json!({
+        "deviceId": "untrusted-device",
+        "taskId": "  conversation  ",
+        "workspacePath": "/workspace/",
+        "runtimeHandle": {"wegentTeam": {"id": 24}, "unrelated": true},
+        "clientUserMessageId": "pending-send",
+    });
+    let (address, message_id) = app_message_cancel(&payload, "owned-app").unwrap().unwrap();
+    assert_eq!(message_id, "pending-send");
+    assert_eq!(
+        Value::Object(address.payload()),
+        json!({
+            "deviceId": "owned-app",
+            "taskId": "conversation",
+            "workspacePath": "/workspace",
+            "runtimeHandle": {"wegentTeam": {"id": 24}},
+        })
+    );
+    let mut invalid = payload;
+    invalid["clientUserMessageId"] = json!(" ");
+    assert!(app_message_cancel(&invalid, "owned-app").is_err());
+}
+
+#[test]
+fn app_message_cancel_preserves_the_http_business_receipt() {
+    let address = NormalizedAddress::new("owned-app".into(), Some("/workspace"), "task", None);
+    assert_eq!(
+        app_cancel_receipt(
+            &json!({"success": false, "accepted": false, "taskId": "task", "error": "cancel was refused"}),
+            &address,
+        ),
+        json!({
+            "accepted": false, "taskId": "task", "workspacePath": "/workspace",
+            "error": "cancel was refused",
+        })
+    );
+    assert_eq!(
+        app_cancel_receipt(&json!({"success": true, "taskId": "canonical"}), &address),
+        json!({
+            "accepted": true, "taskId": "canonical", "workspacePath": "/workspace",
+            "error": null,
+        })
+    );
+    let revoked = json!({
+        "success": false, "code": "remote_control_disabled", "error": "Access revoked",
+    });
+    assert_eq!(app_cancel_receipt(&revoked, &address), revoked);
+}
+
+#[test]
 fn personal_runtime_credentials_are_only_issued_for_remote_personal_turns() {
     let payload = json!({"executionRequest": {"user_id": 23}});
     for method in [

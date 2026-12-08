@@ -146,7 +146,7 @@ async fn call_task_control(
 ) -> Result<Value, FastApiError> {
     let owner = i64::from(user_id);
     ensure_owned_device(state, owner, &address.device_id).await?;
-    touch_workspace_mapping(state, owner, address).await?;
+    touch_workspace_mapping(&state.devices.mysql, owner, address).await?;
     let services = RuntimeRequestServices {
         auth: &state.auth,
         mysql: &state.devices.mysql,
