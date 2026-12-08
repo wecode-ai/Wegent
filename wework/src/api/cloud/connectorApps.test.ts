@@ -1,8 +1,10 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { ApiError } from '@/api/http'
-import { authorizeWegentConnector } from './connectorApps'
+import { authorizeWegentConnector, createConnectorOAuthSession } from './connectorApps'
 
 const http = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn() }))
+const runtime = vi.hoisted(() => ({ electron: false }))
+vi.mock('@/lib/runtime-environment', () => ({ isElectronRuntime: () => runtime.electron }))
 vi.mock('@/api/http', async importOriginal => ({
   ...(await importOriginal<typeof import('@/api/http')>()),
   createHttpClient: () => http,
@@ -31,6 +33,19 @@ function openAuthorization(isCurrent?: () => boolean) {
     { isCurrent }
   )
 }
+
+test.each([false, true])(
+  'only identifies the OAuth session as desktop for Electron (%s)',
+  async electron => {
+    runtime.electron = electron
+    await createConnectorOAuthSession('https://backend.example/api', 'access', 'provider')
+    expect(http.post).toHaveBeenCalledWith(
+      '/connector-apps/provider/oauth/sessions',
+      electron ? { source: 'wework_desktop' } : undefined
+    )
+    runtime.electron = false
+  }
+)
 
 test('a pending authorization stops after the final poll', async () => {
   http.get.mockResolvedValue({ status: 'pending' })

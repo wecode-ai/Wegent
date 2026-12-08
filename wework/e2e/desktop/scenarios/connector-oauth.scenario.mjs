@@ -457,10 +457,36 @@ export function createDesktopScenario({
       await control.command('clickWhenEnabled', '[data-testid="cloud-connector-auth-authorize"]', {
         timeoutMs: uiTimeoutMs,
       })
-      const consentUrl = await until(
+      const firstConsentUrl = await until(
         () => provider.consentUrl,
         Boolean,
         'Connector OAuth did not reuse the system browser provider session',
+        uiTimeoutMs
+      )
+      // Cancel dismisses the card for this turn. A new attempt starts when a
+      // subsequent turn reports that the connector still needs authorization.
+      await control.command('focusMainWindow', 'body')
+      await control.command('clickWhenEnabled', '[data-testid="cloud-connector-auth-cancel"]', {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', '[data-testid="cloud-connector-auth-card"]', {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.equal(provider.tokenRequests, 0, 'Cancelling must not exchange an authorization code')
+      assert.equal(modelRequests.filter(isResumeRequest).length, 0)
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: `${PROMPT} retry` })
+      await control.command('clickWhenEnabled', ACTIVE_SEND_BUTTON_SELECTOR, {
+        timeoutMs: uiTimeoutMs,
+      })
+      provider.requireNextConsent()
+      await control.command('clickWhenEnabled', '[data-testid="cloud-connector-auth-authorize"]', {
+        timeoutMs: uiTimeoutMs,
+      })
+      const consentUrl = await until(
+        () => provider.consentUrl,
+        url => Boolean(url) && url !== firstConsentUrl,
+        'Connector OAuth did not start a second authorization round after cancellation',
         uiTimeoutMs
       )
       await externalBrowser.waitForPage(consentUrl, 'Allow connector')
@@ -530,7 +556,11 @@ export function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
 
-      assert.equal(provider.authorizeRequests, 1, 'The consent page must load exactly once')
+      assert.equal(
+        provider.authorizeRequests,
+        2,
+        'Each authorization attempt must open consent once'
+      )
       assert.equal(provider.tokenRequests, 1, 'The code exchange must run exactly once')
 
       assert.ok(catalogAtResume, 'The blocked step never resumed')

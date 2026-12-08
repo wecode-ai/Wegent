@@ -331,7 +331,15 @@ def test_discover_oauth_connector_requires_authorization(
 
 
 @pytest.mark.parametrize(
-    "mode", ["manual", "external", "disconnect_before_late_callback", "declined"]
+    "mode",
+    [
+        "manual",
+        "external",
+        "disconnect_before_late_callback",
+        "declined",
+        "desktop",
+        "desktop_declined",
+    ],
 )
 def test_github_oauth_api_flow_connects_polls_and_disconnects(
     test_client: TestClient,
@@ -343,6 +351,7 @@ def test_github_oauth_api_flow_connects_polls_and_disconnects(
     mode: str,
 ):
     external = mode in {"external", "disconnect_before_late_callback"}
+    desktop = mode in {"desktop", "desktop_declined"}
     app = _create_app(
         test_db,
         test_admin_user,
@@ -398,6 +407,8 @@ def test_github_oauth_api_flow_connects_polls_and_disconnects(
         if external
         else None
     )
+    if desktop:
+        payload = {"source": "wework_desktop"}
     pending = []
     for _ in range(2 if external else 1):
         response = test_client.post(path, headers=headers, json=payload)
@@ -409,7 +420,11 @@ def test_github_oauth_api_flow_connects_polls_and_disconnects(
         return test_client.get(
             "/api/connector-apps/oauth/callback",
             params={"state": state, **(result or {"code": "provider-code"})},
-            headers={"Accept-Language": "en;q=0.5, zh-CN;q=0.9"} if external else {},
+            headers=(
+                {"Accept-Language": "en;q=0.5, zh-CN;q=0.9"}
+                if external or mode == "desktop"
+                else {}
+            ),
         )
 
     def poll(session: dict):
@@ -430,11 +445,13 @@ def test_github_oauth_api_flow_connects_polls_and_disconnects(
         assert response.status_code == 204
 
     first = pending[0]
-    if mode == "declined":
+    if mode in {"declined", "desktop_declined"}:
         declined = complete(first, error="access_denied")
         assert declined.status_code == 200
         assert 'data-testid="connector-oauth-result-declined"' in declined.text
         assert "<h1>Authorization declined</h1>" in declined.text
+        assert "Close this window and return to Wegent to try again." in declined.text
+        assert 'data-close-countdown=""' in declined.text
         assert poll(first)["status"] == "declined"
         return
 
@@ -443,12 +460,21 @@ def test_github_oauth_api_flow_connects_polls_and_disconnects(
     assert completed.headers["content-type"].startswith("text/html")
     assert completed.headers["cache-control"] == "no-store"
     assert 'data-testid="connector-oauth-result-success"' in completed.text
-    if external:
+    if desktop:
+        assert completed.headers["content-language"] == "zh-CN"
+        assert "<title>连接器已连接 · Wework</title>" in completed.text
+        assert "将在 {seconds} 秒后尝试关闭此标签页，请返回 Wework。" in completed.text
+        assert "请手动关闭此浏览器标签页，然后返回 Wework。" in completed.text
+    elif external:
         assert completed.headers["content-language"] == "zh-CN"
         assert "<h1>连接器已连接</h1>" in completed.text
+        assert "你可以关闭此窗口，返回 Wegent 继续使用。" in completed.text
+        assert 'data-close-countdown=""' in completed.text
     else:
         assert completed.headers["content-language"] == "en"
         assert "<h1>Connector is connected</h1>" in completed.text
+        assert "You can close this window and return to Wegent." in completed.text
+        assert 'data-close-countdown=""' in completed.text
     assert poll(first)["status"] == "success"
     assert poll(first)["connection"]["external_account_name"] == "octocat"
 

@@ -2,6 +2,7 @@ import { beginOperation } from '@/telemetry/operationBus'
 import { pluginTelemetryIdentityFromParts } from '@/telemetry/pluginIdentity'
 import { observeOperation } from '@/telemetry/observeOperation'
 import { ApiError, createHttpClient } from '@/api/http'
+import { isElectronRuntime } from '@/lib/runtime-environment'
 
 export interface WegentConnectorToken {
   access_token: string
@@ -148,7 +149,8 @@ export function createConnectorOAuthSession(
   slug: string
 ): Promise<ConnectorOAuthSession> {
   return client(apiBaseUrl, token).post<ConnectorOAuthSession>(
-    `/connector-apps/${encodeURIComponent(slug)}/oauth/sessions`
+    `/connector-apps/${encodeURIComponent(slug)}/oauth/sessions`,
+    isElectronRuntime() ? { source: 'wework_desktop' } : undefined
   )
 }
 
