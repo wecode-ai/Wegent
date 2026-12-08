@@ -550,8 +550,14 @@ mod tests {
             "runtime_command_id".into(),
             json!("stand-in-role-result:receipt"),
         );
+        // The recorded entry point only proves the Issue came from a backend, so
+        // the same account through another entry point still restores its gateway.
+        let mut other_entry = result.clone();
+        other_entry.extra.get_mut("origin").unwrap()["backendUrl"] = json!("https://other.example");
+        restore_stand_in_gateway_credential(&mut other_entry, &connection);
+        assert_eq!(other_entry.model_config["api_key"], "active-session");
         let mut foreign = result.clone();
-        foreign.extra.get_mut("origin").unwrap()["backendUrl"] = json!("https://other.example");
+        foreign.extra.get_mut("origin").unwrap()["userId"] = json!(8);
         restore_stand_in_gateway_credential(&mut foreign, &connection);
         assert!(foreign.model_config["api_key"].is_null());
         let mut direct = result.clone();

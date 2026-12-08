@@ -1038,7 +1038,18 @@ async fn local_control_inherits_only_its_persisted_cloud_account() {
         .await
         .unwrap()
         .is_some());
+    // The same account through another HTTP entry point keeps its saved scope.
     *handler.backend_connection.lock().unwrap() = Some(connection("https://second.example"));
+    assert!(handler
+        .trusted_control_account_scope(&caller)
+        .await
+        .unwrap()
+        .is_some());
+    // A different authenticated account never inherits the saved scope.
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        authenticated_user_id: Some(8),
+        ..connection("https://second.example")
+    });
     assert!(handler
         .trusted_control_account_scope(&caller)
         .await

@@ -5341,14 +5341,25 @@ mod tests {
         ));
         assert_eq!(scheduler.take_available()[0].local_task_id, "control");
 
-        // A known different backend must reach normal terminal validation even
-        // before that backend has returned an authenticated user.
-        *snapshot.lock().unwrap() = Some(ConnectionConfig {
+        // Another entry point still waits until the Backend authenticates the
+        // account, then reaches normal terminal validation.
+        let replacement = ConnectionConfig {
             backend_url: "https://replacement.example".into(),
             ..connection
-        });
+        };
+        *snapshot.lock().unwrap() = Some(replacement.clone());
+        let owner_cache = super::super::runtime_owner::ConnectionOwnerCache::default();
         let mut scheduler = recovered();
-        scheduler.bind_backend_connection(snapshot);
+        scheduler.bind_backend_connection(snapshot.clone());
+        scheduler.bind_connection_owner_cache(owner_cache.clone());
+        assert_eq!(scheduler.take_available()[0].local_task_id, "ordinary");
+        assert!(scheduler.finish("ordinary").is_empty());
+        assert_eq!(scheduler.queued_position("control"), Some(0));
+        assert!(scheduler.take_available().is_empty());
+        *owner_cache.lock().unwrap() = Some((
+            super::super::runtime_owner::connection_owner_key(&replacement),
+            Some(7),
+        ));
         assert_eq!(scheduler.take_available()[0].local_task_id, "control");
     }
 
