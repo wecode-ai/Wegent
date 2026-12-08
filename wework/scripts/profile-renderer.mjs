@@ -1799,9 +1799,6 @@ export function createDesktopScenario({
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
         sampleCpu = () => cpuSnapshot(pids, executorPid)
-        // Collect deferred startup and warmup garbage before measuring steady-state idle CPU
-        // so V8's delayed MemoryReducer sweep does not attribute warmup cleanup to idle time.
-        await command('HeapProfiler.collectGarbage')
         await idleGcTrace?.start()
         let idleStart
         let idleStartMetrics

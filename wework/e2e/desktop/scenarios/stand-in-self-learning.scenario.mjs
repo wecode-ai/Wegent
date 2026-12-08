@@ -277,10 +277,8 @@ export function createDesktopScenario(options) {
             text: '选择模型',
             timeoutMs: options.uiTimeoutMs,
           })
-          assert.equal(
-            await control.command('getElementCount', learningReset, { visible: true }),
-            '0'
-          )
+          assert.equal(await control.command('getElementCount', learningReset), '0')
+          await control.command('scrollIntoView', learningSelector)
           await control.command('clickWhenEnabled', learningSelector, {
             timeoutMs: options.uiTimeoutMs,
           })
@@ -302,6 +300,10 @@ export function createDesktopScenario(options) {
         await selectLearningModel()
         await verifyLearningModelDismissal(control, options.uiTimeoutMs)
         await control.command('waitFor', learningReset, {
+          timeoutMs: options.uiTimeoutMs,
+        })
+        await control.command('scrollIntoView', learningReset)
+        await control.command('waitFor', learningReset, {
           visible: true,
           timeoutMs: options.uiTimeoutMs,
         })
@@ -312,6 +314,7 @@ export function createDesktopScenario(options) {
           visible: false,
           timeoutMs: options.uiTimeoutMs,
         })
+        assert.equal(await control.command('getElementCount', learningReset), '0')
         await selectLearningModel()
         if ((await control.command('getElementCount', menu, { visible: true })) !== '0') {
           await control.command('press', menu, { key: 'Escape' })
