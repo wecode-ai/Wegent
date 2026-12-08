@@ -107,6 +107,26 @@ fn does_not_add_code_mode_output_notice_when_exec_has_output() {
 }
 
 #[test]
+fn ignores_code_mode_output_that_ends_with_output_label() {
+    let input = json!({
+        "model": "kimi-for-coding",
+        "input": [
+            {"type": "custom_tool_call", "call_id": "call_exec", "name": "exec",
+             "input": "text('command wrote Output:')"},
+            {"type": "custom_tool_call_output", "call_id": "call_exec",
+             "output": "Script completed\nWall time 0.0 seconds\nOutput:\ncommand wrote Output:"}
+        ],
+        "tools": [{"type": "custom", "name": "exec", "description": "Run JavaScript"}]
+    });
+
+    let (converted, _) = responses_to_chat(&input).expect("request should convert");
+    let content = converted["messages"][1]["content"]
+        .as_str()
+        .expect("tool output");
+    assert!(!content.contains("Wework Code Mode notice"));
+}
+
+#[test]
 fn explains_apply_patch_hunk_failures_and_requests_a_retry() {
     let input = json!({
         "model": "kimi-for-coding",

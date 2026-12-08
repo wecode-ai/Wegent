@@ -7,8 +7,13 @@ If a nested tool call produced the result you need, call text(...) with it befor
 Do not repeat the command solely because its output is missing.";
 
 fn code_mode_output_missing(text: &str) -> bool {
-    text.starts_with("Script completed\n")
-        && (text.ends_with("Output:\n") || text.ends_with("Output:"))
+    if !text.starts_with("Script completed\n") {
+        return false;
+    }
+    let Some(header) = text.find("\nOutput:") else {
+        return false;
+    };
+    text[header + "\nOutput:".len()..].trim().is_empty()
 }
 
 fn add_code_mode_output_notice(output: &mut ToolOutput, tool_name: Option<&str>) -> Option<usize> {
