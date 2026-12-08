@@ -1,3 +1,4 @@
+import { SettingsRow } from '@/components/settings/settings-ui'
 import type { StandInIdentity } from '@/api/personalStandIn'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -56,20 +57,16 @@ export function StandInBackgroundModel({
 
   if (kind === 'learning') {
     return (
-      <div
+      <SettingsRow
+        layout="stacked"
+        className="px-3"
         role="group"
         aria-labelledby={labelId}
         data-testid={prefix}
-        className="space-y-2 px-3 py-3"
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <div id={labelId} className="text-sm font-medium text-text-primary">
-              {label}
-            </div>
-            <p className="mt-0.5 text-xs leading-4 text-text-secondary">{description}</p>
-          </div>
-          {value?.model && (
+        label={<span id={labelId}>{label}</span>}
+        description={description}
+        headerAction={
+          value?.model ? (
             <ControlButton
               variant="ghost"
               size="sm"
@@ -81,10 +78,11 @@ export function StandInBackgroundModel({
             >
               {t('standIn.workspace.learning_model_reset')}
             </ControlButton>
-          )}
-        </div>
-        <div className="min-w-0">{fields}</div>
-      </div>
+          ) : undefined
+        }
+      >
+        {fields}
+      </SettingsRow>
     )
   }
 
