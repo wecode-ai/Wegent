@@ -46,7 +46,7 @@
     "wework/src/features/todo/PersonalIssueList.tsx",
     "packages/collaboration/src/platform/PersonalIssueList.tsx",
     "packages/collaboration/src/platform/personalHomeIssuesSource.ts",
-    "wework/src/features/todo/usePersonalHomeIssues*",
+    "wework/src/features/todo/personalIssueChanges.ts",
     "executor/crates/task-store/src/task_runtime/store/my_work.rs",
     "wework/src/features/todo/PersonalIssueErrors*",
     "backend-rs/src/local_project_import*",

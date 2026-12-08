@@ -56,7 +56,9 @@ export function SelectTrigger({
           )}
         />
       )}
-      <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0 text-text-secondary" />
+      {appearance !== 'chip' && (
+        <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0 text-text-secondary" />
+      )}
     </UiSelectTrigger>
   )
 }

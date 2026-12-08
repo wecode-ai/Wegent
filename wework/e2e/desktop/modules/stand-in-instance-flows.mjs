@@ -32,7 +32,26 @@ export async function stopBoundStandIn(control, _timeoutMs) {
 }
 
 export async function bindStoppedStandIn(control, userId, deviceId, timeoutMs, cloud) {
-  await control.command('clickWhenEnabled', testId(`stand-in-instance-bind-${userId}-${deviceId}`))
+  await control.command('clickWhenEnabled', testId('stand-in-instance-resume'), { timeoutMs })
+  await control.command('select', testId('stand-in-instance-recovery-device'), {
+    value: deviceId,
+    timeoutMs,
+  })
+  await bindStandInDevice(control, userId, deviceId, timeoutMs, cloud)
+}
+
+export async function bindStandInDevice(control, userId, deviceId, timeoutMs, cloud) {
+  await control.command(
+    'clickWhenEnabled',
+    testId(`stand-in-instance-bind-${userId}-${deviceId}`),
+    {
+      timeoutMs,
+    }
+  )
+  await control.command('waitFor', testId('stand-in-instance-stopped'), {
+    visible: false,
+    timeoutMs,
+  })
   await control.command('waitFor', testId('stand-in-overview'), { timeoutMs })
   await assertStandInAccountDevice(userId, deviceId, timeoutMs, cloud)
   assert.equal(await control.command('getElementCount', testId('stand-in-workspace-location')), '0')

@@ -1,6 +1,6 @@
 //! Device-owned personal automation. Cloud APIs only synchronize existing Issue work.
 use super::stand_in_agent::apply_stand_in_agent;
-use super::stand_in_workspace::{apply_stand_in_workspace, restore_existing_task_workspace};
+use super::stand_in_workspace::{apply_stand_in_workspace_async, restore_existing_task_workspace};
 use super::*;
 use crate::agents::normalize_reasoning_effort_alias;
 use crate::runtime_work::response::local_task_json;
@@ -631,10 +631,6 @@ impl RuntimeWorkRpcHandler {
                         participant_ids.contains(&issue.id),
                         Some(IssueIntakeTrigger::Assignment),
                     )
-                    .map(|mut scoped| {
-                        scoped["projectName"] = config["projectName"].clone();
-                        scoped
-                    })
                 })
                 .filter(|config| {
                     self.stand_in_issue_runs_here(config, &issue_value)
@@ -903,7 +899,6 @@ impl RuntimeWorkRpcHandler {
             issue["id"].as_str().unwrap_or_default()
         ));
         let manual = config["manual"] == true;
-        let mut execution_config = std::borrow::Cow::Borrowed(config);
         let _guard = if manual {
             None
         } else {
@@ -923,21 +918,9 @@ impl RuntimeWorkRpcHandler {
             }) {
                 return Ok(());
             }
-            if config["projectName"]
-                .as_str()
-                .is_none_or(|name| name.trim().is_empty())
-            {
-                let project = config["projectId"]
-                    .as_str()
-                    .and_then(|id| store.get_project(id).ok());
-                if let Some(project) = project {
-                    execution_config.to_mut()["projectName"] = json!(project.name);
-                }
-            }
             Some(guard)
         };
-        self.execute_stand_in_task(&execution_config, issue, binding)
-            .await
+        self.execute_stand_in_task(config, issue, binding).await
     }
 
     /// Prepare an independent stand-in profile using its model policy.
@@ -1200,7 +1183,7 @@ impl RuntimeWorkRpcHandler {
             .get("workspace")
             .is_some_and(|workspace| !workspace.is_null())
         {
-            apply_stand_in_workspace(&mut payload, config)?;
+            apply_stand_in_workspace_async(&mut payload, config).await?;
             return Ok(payload);
         }
         payload["executionRequest"]["standaloneChatWorkspace"] = json!(true);

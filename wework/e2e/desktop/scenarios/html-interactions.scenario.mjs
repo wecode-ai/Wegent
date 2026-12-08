@@ -247,10 +247,23 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
       let createdId
       let archiveAddress
       try {
-        await control.command('scrollToBottomAsUser', SCROLLER_SELECTOR)
         const outer = () =>
           getSingleElementMetrics(control, SCROLLER_SELECTOR, 'Generated interaction conversation')
-        const beforeWheel = await outer()
+        await waitForValue(
+          outer,
+          metrics => metrics.scrollHeight - metrics.clientHeight >= 120,
+          'Generated interaction conversation did not have room for an upward wheel gesture',
+          uiTimeoutMs
+        )
+        await control.command('scrollToBottomAsUser', SCROLLER_SELECTOR)
+        const beforeWheel = await waitForValue(
+          outer,
+          metrics =>
+            metrics.scrollTop >= 120 &&
+            Math.abs(metrics.scrollHeight - metrics.clientHeight - metrics.scrollTop) <= 1,
+          'Generated interaction conversation did not reach the bottom before wheel input',
+          uiTimeoutMs
+        )
         const wheelInput = await frameAction(
           'wheel',
           '[data-testid="generated-prompt"]',
@@ -264,7 +277,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, modelRespons
         const afterUp = await waitForValue(
           outer,
           metrics => metrics.scrollTop < beforeWheel.scrollTop - 20,
-          'Wheel input over the form did not scroll the conversation upward',
+          `Wheel input over the form did not scroll the conversation upward from ${beforeWheel.scrollTop}: ${JSON.stringify(wheelInput.probe)}`,
           uiTimeoutMs
         )
         await frameAction('wheel', '[data-testid="generated-prompt"]', undefined, { deltaY: 120 })

@@ -22,6 +22,7 @@ interface MentionActionOptions<Project, Conversation> extends Pick<
   | 'onSetPlanMode'
   | 'onDraw'
   | 'onPickWorkspacePaths'
+  | 'onPendingPathTransfer'
   | 'onPasteFiles'
   | 'workspaceTarget'
 > {
@@ -60,6 +61,7 @@ export function selectComposerMentionRow<Project, Conversation>(
     selectMentionCandidate,
     workspaceTarget,
     onPickWorkspacePaths,
+    onPendingPathTransfer,
     onPasteFiles,
     setActionError,
   }: MentionActionOptions<Project, Conversation>
@@ -141,9 +143,15 @@ export function selectComposerMentionRow<Project, Conversation>(
   if (row.kind === 'draw-action') onDraw?.()
   if (row.kind === 'files-action' && onPickWorkspacePaths) {
     setActionError(null)
+    const transfer = onPickWorkspacePaths(workspaceTarget?.path)
+    if (onPendingPathTransfer) {
+      onPendingPathTransfer(transfer, editor.getPosition() ?? { offset: trigger.start })
+      editor.focus()
+      return true
+    }
     const owningElement = editor.element
     const isCurrentEditor = () => editorRef.current === editor && editor.element === owningElement
-    void onPickWorkspacePaths(workspaceTarget?.path)
+    void transfer
       .then(async ({ attachmentFiles, referenceEntries }) => {
         const currentEditor = editorRef.current
         if (!currentEditor || !isCurrentEditor()) return

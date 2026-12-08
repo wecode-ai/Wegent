@@ -502,14 +502,12 @@ impl RuntimeWorkRpcHandler {
                             || role_receives_participating_issues(role)
                     })
                     .map(|role| {
-                        let mut config = project_role(
+                        project_role(
                             &role,
                             role["userId"].as_i64().unwrap_or_default(),
                             &project.id,
                             "local",
-                        );
-                        config["projectName"] = json!(project.name);
-                        config
+                        )
                     })
                     .collect::<Vec<_>>()
             })

@@ -272,6 +272,10 @@ impl RuntimeWorkRpcHandler {
                 .ok_or_else(denied)?,
         };
         let mut intent = saved["intent"].clone();
+        intent
+            .as_object_mut()
+            .ok_or_else(denied)?
+            .remove("repositories");
         // An explicit owner message may select an older task. The task's original
         // group still owns its ancestry, dependencies, cancellation and routing.
         let task_root = saved["root"].as_str().ok_or_else(denied)?;

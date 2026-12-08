@@ -5,7 +5,16 @@ import { useDeadlineExpired } from '../clock'
 import { useRef, useState } from 'react'
 import { IssueHeaderContext } from './IssueHeaderContext'
 import { PopoverClose } from '../controls/Popover'
-import { Check, CircleAlert, Copy, Folder, Maximize2, Minimize2, X } from 'lucide-react'
+import {
+  Check,
+  ChevronRight,
+  CircleAlert,
+  Copy,
+  Folder,
+  Maximize2,
+  Minimize2,
+  X,
+} from 'lucide-react'
 import { IssuePropertiesPopover } from './IssuePropertiesPopover'
 import { IssueSaveButton } from './IssueSaveButton'
 import { cn } from './issueEditorSupport'
@@ -117,8 +126,10 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
     fullScreenReadingColumn,
     fullScreenSectionPadding,
     personalTaskAction,
+    parentItem,
   } = viewModel
   const draftForm = createProps?.draftForm
+  const desktopIssueLayout = workspacePanel && props.desktopIssueLayout
   const embedded = props.presentation === 'embedded'
   const issueActions = [...(props.issueActions ?? [])]
   if (editable && props.onDelete) {
@@ -174,6 +185,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
         aria-busy={fieldSaves.pending || undefined}
         className={cn(
           'flex flex-col overflow-hidden rounded-2xl bg-background shadow-2xl',
+          desktopIssueLayout && 'desktop-issue-detail',
           workspacePanel
             ? 'todo-floating-panel-surface h-full w-full max-w-none'
             : embedded
@@ -214,19 +226,52 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
             titleRef={titleRef}
           >
             <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-xs text-text-secondary">
-              <Folder className="h-3.5 w-3.5" />
-              <span className="truncate">
-                {item
-                  ? `${editProps?.project?.name ?? (item.cloud_project_id ? t('todo.project_space', '项目空间') : t('independentIssues.noProject', '独立事项'))} / ${item.id}`
-                  : (draftForm?.heading ??
-                    `${createProps?.project?.name ?? ''} · ${
-                      createProps?.initialParent
-                        ? t('todo.new_sub_issue', '新建子任务')
-                        : t('todo.new_issue', '新建任务')
-                    }`)}
-              </span>
+              {!desktopIssueLayout && <Folder className="h-3.5 w-3.5" />}
+              {desktopIssueLayout && item ? (
+                <>
+                  <span className="truncate">
+                    {editProps?.project?.name ?? t('independentIssues.noProject', '独立事项')}
+                  </span>
+                  <ChevronRight className="shrink-0" size={14} aria-hidden="true" />
+                  {parentItem &&
+                  parentItem.can_view_detail !== false &&
+                  parentItem.cloud_project_id === item.cloud_project_id &&
+                  (props.onOpenRelatedIssue ?? props.onOpenChildTask) ? (
+                    <>
+                      <ControlButton
+                        variant="unstyled"
+                        type="button"
+                        data-testid="issue-parent-link"
+                        className="truncate hover:text-text-primary"
+                        onClick={() =>
+                          (props.onOpenRelatedIssue ?? props.onOpenChildTask)?.(parentItem)
+                        }
+                        title={parentItem.title}
+                      >
+                        {parentItem.id}
+                      </ControlButton>
+                      <ChevronRight className="shrink-0" size={14} aria-hidden="true" />
+                    </>
+                  ) : null}
+                  <span className="truncate font-mono" title={item.id}>
+                    {item.id}
+                  </span>
+                </>
+              ) : (
+                <span className="truncate">
+                  {item
+                    ? `${editProps?.project?.name ?? (item.cloud_project_id ? t('todo.project_space', '项目空间') : t('independentIssues.noProject', '独立事项'))} / ${item.id}`
+                    : (draftForm?.heading ??
+                      `${createProps?.project?.name ?? ''} · ${
+                        createProps?.initialParent
+                          ? t('todo.new_sub_issue', '新建子任务')
+                          : t('todo.new_issue', '新建任务')
+                      }`)}
+                </span>
+              )}
             </span>
           </IssueHeaderContext>
+          {desktopIssueLayout && <span className="flex-1" />}
           {item && <IssueCopyIdButton key={item.id} id={item.id} t={t} />}
           {!isCreate &&
           (issueDirty || fieldSaves.pending || fieldSaves.saved || fieldSaves.error) ? (
@@ -244,7 +289,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
                     : t('todo.saved')}
             </span>
           ) : null}
-          {personalTaskAction && personalTaskActionPinned ? (
+          {personalTaskAction && personalTaskActionPinned && !desktopIssueLayout ? (
             <div
               className="task-detail-persistent-action shrink-0"
               data-testid="issue-persistent-task-action"

@@ -250,10 +250,13 @@ async fn serve_runtime_plan(
             .await
             .map_err(AppError::Server),
         (Some(http_server), Some(local_sidecar)) => {
-            let server_config = http_server.server_config();
+            // Restored turns can configure the model router as soon as the sidecar starts.
+            let listener = server::bind(http_server.server_config())
+                .await
+                .map_err(AppError::Server)?;
             let local_sidecar_future = serve_local_sidecar(config, local_sidecar, desktop_recovery);
             tokio::select! {
-                result = server::serve(server_config) => result.map_err(AppError::Server),
+                result = server::serve_bound(listener) => result.map_err(AppError::Server),
                 result = local_sidecar_future => result.map_err(AppError::Server),
             }
         }

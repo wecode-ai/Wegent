@@ -4,7 +4,6 @@
 
 use super::codex_config::optional_proxy_url;
 use super::*;
-use crate::runtime_work::worktrees::same_path;
 use ignore::WalkBuilder;
 
 use crate::server::local_decision_proxy::DECISION_PROXY_PROTOCOL_VERSION;
@@ -642,7 +641,7 @@ impl RuntimeWorkRpcHandler {
         let linked_path = normalize_workspace_path(&path);
         let linked = tokio::task::spawn_blocking(move || {
             store.workspace_task_summaries(&linked_path, |task| {
-                normalize_workspace_path(&task.workspace_path) == linked_path
+                task.references_worktree_path(&linked_path)
             })
         })
         .await
@@ -719,40 +718,82 @@ impl RuntimeWorkRpcHandler {
             return Ok(json!({"success": true, "released": []}));
         }
 
-        let tasks = match archived_workspace {
-            Some(path) => self
-                .store
-                .workspace_task_summaries(path, |task| same_path(&task.workspace_path, path)),
-            None => self.store.list_task_summaries(true),
-        };
-        if tasks
-            .iter()
-            .any(|task| task_ids.contains(&task.local_task_id) && task.running)
-        {
-            return Err(AppIpcError::new(
-                "workspace_cleanup_busy",
-                "A linked Runtime task is still running",
-            ));
-        }
         let worktrees = self.worktrees.clone();
         let include_unlinked_worktrees = archived_workspace.is_none();
-        let archived_workspace = archived_workspace.map(str::to_owned);
-        let entries = tokio::task::spawn_blocking(move || {
-            if let Some(path) = archived_workspace {
-                return worktrees
-                    .worktree_for_cleanup(Path::new(&path))
-                    .map(|record| record.map(|record| (record, tasks)).into_iter().collect());
+        let entries = if let Some(path) = archived_workspace {
+            let mut candidate_paths = Vec::new();
+            let mut seen_candidate_keys = HashSet::new();
+            for task_id in &task_ids {
+                if let Some(link) = self.store.read_task(task_id, Clone::clone) {
+                    if link.running {
+                        return Err(AppIpcError::new(
+                            "workspace_cleanup_busy",
+                            "A linked Runtime task is still running",
+                        ));
+                    }
+                    for associated in link.associated_worktree_paths() {
+                        if seen_candidate_keys.insert(
+                            crate::runtime_work::worktrees::association_path_key(&associated),
+                        ) {
+                            candidate_paths.push(associated);
+                        }
+                    }
+                }
             }
-            worktrees.list(&tasks)
-        })
-        .await
-        .map_err(|error| {
-            AppIpcError::new(
-                "worktree_list_failed",
-                format!("Worktree cleanup lookup failed: {error}"),
-            )
-        })?
-        .map_err(|error| AppIpcError::new("worktree_list_failed", error))?;
+            if seen_candidate_keys
+                .insert(crate::runtime_work::worktrees::association_path_key(path))
+            {
+                candidate_paths.push(path.to_owned());
+            }
+            let records = tokio::task::spawn_blocking(move || {
+                worktrees.worktrees_for_cleanup(&candidate_paths)
+            })
+            .await
+            .map_err(|error| {
+                AppIpcError::new(
+                    "worktree_list_failed",
+                    format!("Worktree cleanup lookup failed: {error}"),
+                )
+            })?
+            .map_err(|error| AppIpcError::new("worktree_list_failed", error))?;
+            let mut resolved = Vec::with_capacity(records.len());
+            for record in records {
+                let linked = self.store.workspace_task_summaries(&record.path, |task| {
+                    task.references_worktree_path(&record.path)
+                });
+                if linked
+                    .iter()
+                    .any(|task| task_ids.contains(&task.local_task_id) && task.running)
+                {
+                    return Err(AppIpcError::new(
+                        "workspace_cleanup_busy",
+                        "A linked Runtime task is still running",
+                    ));
+                }
+                resolved.push((record, linked));
+            }
+            resolved
+        } else {
+            let tasks = self.store.list_task_summaries(true);
+            if tasks
+                .iter()
+                .any(|task| task_ids.contains(&task.local_task_id) && task.running)
+            {
+                return Err(AppIpcError::new(
+                    "workspace_cleanup_busy",
+                    "A linked Runtime task is still running",
+                ));
+            }
+            tokio::task::spawn_blocking(move || worktrees.list(&tasks))
+                .await
+                .map_err(|error| {
+                    AppIpcError::new(
+                        "worktree_list_failed",
+                        format!("Worktree cleanup lookup failed: {error}"),
+                    )
+                })?
+                .map_err(|error| AppIpcError::new("worktree_list_failed", error))?
+        };
         let mut released = Vec::new();
         let mut shared = Vec::new();
         for (record, linked) in entries.into_iter().filter(|(record, linked)| {
@@ -958,9 +999,30 @@ impl RuntimeWorkRpcHandler {
             .get("models")
             .and_then(Value::as_array)
             .ok_or_else(|| AppIpcError::new("invalid_request", "models must be an array"))?;
-        let count = crate::server::codex_model_catalog::write_custom_models(entries)
+        let models = crate::server::codex_model_catalog::write_custom_models(entries)
             .map_err(|error| AppIpcError::new("invalid_model_catalog", error))?;
-        Ok(json!({"saved": true, "modelCount": count}))
+        let already_loaded = if payload["checkLoaded"] == true {
+            match crate::server::codex_model_catalog::catalog_inputs_revision(&models) {
+                Ok(revision) => {
+                    self.codex_app_server
+                        .has_loaded_catalog_inputs_revision(revision)
+                        .await
+                        // An override save may publish while the process state lock is pending.
+                        && crate::server::codex_model_catalog::catalog_inputs_revision(&models)
+                            .is_ok_and(|current| current == revision)
+                }
+                Err(error) => {
+                    log_executor_event(
+                        "codex model catalog revision unavailable",
+                        &[("error", error)],
+                    );
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        Ok(json!({"saved": true, "modelCount": models.len(), "alreadyLoaded": already_loaded}))
     }
 
     pub(super) async fn restart_codex_app_server(

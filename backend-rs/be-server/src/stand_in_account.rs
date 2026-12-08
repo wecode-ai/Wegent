@@ -897,7 +897,7 @@ async fn disable_retired_project_roster_entries(
         return Ok(());
     }
     tx.execute(
-        "UPDATE loop_items FORCE INDEX (ix_loop_items_user_id)
+        "UPDATE loop_items
          SET status='disabled',version=version+1,updated_at=UTC_TIMESTAMP(6)
          WHERE user_id=? AND resource_type='project_assistant_roster' AND status='active'
          AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))

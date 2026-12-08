@@ -1,7 +1,7 @@
 import { usePanelResizeDrag } from '@/components/layout/usePanelResizeDrag'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
-import { createAsyncResource } from '@wegent/chat-core/async-resource'
+import { createAsyncResource, type AsyncResourceSnapshot } from '@wegent/chat-core/async-resource'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { useDocumentEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -95,9 +95,9 @@ export function ProcessExplorerView({
   const snapshot = state.data?.snapshot ?? null
   const error = state.error ?? null
   const load = source.reload
-  // A hidden window stops sampling; the first frame after it is shown is fresh.
+  // Request a complete snapshot when a hidden window becomes visible.
   useDocumentEvent('visibilitychange', () => {
-    if (!document.hidden) void load()
+    if (!document.hidden) void source.resume()
   })
   useWindowEvent('keydown', event => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'w') {
@@ -458,14 +458,40 @@ interface SnapshotFailure {
 let nextSnapshotSequence = 0
 
 function createProcessSnapshotSource(client: ProcessExplorerClient, refreshIntervalMs: number) {
-  return createAsyncResource<SnapshotRead>(
+  let completeOnResume = false
+  let resumePreview: AsyncResourceSnapshot<SnapshotRead> | undefined
+  const listeners = new Set<() => void>()
+  const resource = createAsyncResource<SnapshotRead>(
     'process-explorer-snapshot',
     async signal => {
       const sequence = ++nextSnapshotSequence
       const startedAt = Date.now()
       traceSnapshotLoad('requested', sequence, startedAt)
       try {
-        const snapshot = await client.snapshot({ waitForSystemProcesses: false })
+        const complete = completeOnResume
+        if (complete) {
+          const loading = resource.getSnapshot()
+          void client.snapshot({ waitForSystemProcesses: false }).then(
+            preview => {
+              if (signal.aborted || resource.getSnapshot() !== loading) return
+              resumePreview = {
+                ...loading,
+                error: undefined,
+                data: {
+                  snapshot: { ...preview, collectingSystemProcesses: true },
+                  sequence,
+                  startedAt,
+                },
+              }
+              listeners.forEach(listener => listener())
+            },
+            () => {
+              // The complete request owns error reporting.
+            }
+          )
+        }
+        const snapshot = await client.snapshot({ waitForSystemProcesses: complete })
+        if (complete && !signal.aborted) completeOnResume = false
         if (signal.aborted)
           traceSnapshotLoad('received', sequence, startedAt, {
             accepted: false,
@@ -502,6 +528,26 @@ function createProcessSnapshotSource(client: ProcessExplorerClient, refreshInter
       },
     }
   )
+  return {
+    getSnapshot: () => resumePreview ?? resource.getSnapshot(),
+    reload: resource.reload,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      const unsubscribe = resource.subscribe(() => {
+        resumePreview = undefined
+        listener()
+      })
+      return () => {
+        unsubscribe()
+        listeners.delete(listener)
+        if (!listeners.size) resumePreview = undefined
+      }
+    },
+    resume() {
+      completeOnResume = true
+      return resource.reload()
+    },
+  }
 }
 
 function traceSnapshotLoad(
