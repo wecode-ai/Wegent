@@ -607,12 +607,18 @@ class DockerExecutor(Executor):
         callback_token = get_metadata_field(task, CALLBACK_TOKEN)
         sandbox = task_type == "sandbox"
         repository = get_sandbox_repository()
+        guard = (
+            {"require_pending_sandbox": True}
+            if sandbox and get_metadata_field(task, "prepare_only", False)
+            else {}
+        )
         if repository.save_executor_binding(
             task_id,
             executor_name,
             sandbox=sandbox,
             callback_token=callback_token,
             container_id=container_id,
+            **guard,
         ):
             return
 

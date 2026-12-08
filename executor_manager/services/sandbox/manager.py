@@ -14,6 +14,7 @@ This service handles:
 import asyncio
 import os
 import time
+import uuid
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -482,6 +483,11 @@ class SandboxManager(metaclass=SingletonMeta):
             timeout=timeout,
             metadata=sandbox_metadata,
         )
+        if sandbox_metadata.get(WORKSPACE_RESTORE_PENDING):
+            # A delayed restore for the previous runtime must never resolve this one.
+            sandbox.container_name = generate_executor_name(
+                sandbox.sandbox_id, uuid.uuid4().hex, sandbox.user_name
+            )
 
         assert lease is not None
         owner = (lease.lock_name, lease.owner_token)
@@ -598,6 +604,8 @@ class SandboxManager(metaclass=SingletonMeta):
 
         # Build task data for executor
         task_data = self._build_sandbox_task(sandbox, resolved_skills)
+        if sandbox.metadata.get(WORKSPACE_RESTORE_PENDING):
+            task_data.update(executor_name=sandbox.container_name, prepare_only=True)
 
         # Get executor and create container
         executor = ExecutorDispatcher.get_executor(EXECUTOR_DISPATCHER_MODE)

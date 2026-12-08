@@ -783,11 +783,13 @@ class TestSandboxManager:
         )
         errors = iter(["Skill sync failed", None, None])
         container_running = False
+        runtime_names = []
 
         async def start_container(sandbox, *, lease=None):
             nonlocal container_running
             assert not container_running
             container_running = True
+            runtime_names.append(sandbox.container_name)
             sandbox.set_running("http://sandbox.example:8080")
             return next(errors)
 
@@ -833,6 +835,36 @@ class TestSandboxManager:
                 error
             )
             load.return_value = sandbox
+        assert len(set(runtime_names)) == len(runtime_names)
+
+    @pytest.mark.asyncio
+    async def test_restore_retry_prepares_its_reserved_runtime_name(
+        self, sandbox_manager_with_mock_redis, sample_sandbox, mocker
+    ):
+        manager = sandbox_manager_with_mock_redis
+        sample_sandbox.metadata["workspace_restore_pending"] = True
+        executor = mocker.Mock()
+        executor.submit_executor.side_effect = lambda task, _: {
+            "status": "success",
+            "executor_name": task["executor_name"],
+        }
+        mocker.patch(
+            "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor",
+            return_value=executor,
+        )
+        mocker.patch.object(
+            manager,
+            "_wait_for_container_ready",
+            return_value="http://sandbox.example:8080",
+        )
+        mocker.patch.object(manager._runtime_binder, "bind")
+        mocker.patch.object(manager._skill_synchronizer, "sync")
+
+        assert await manager._start_sandbox_container(sample_sandbox) is None
+        task = executor.submit_executor.call_args.args[0]
+        assert task["executor_name"] == sample_sandbox.container_name
+        assert task["prepare_only"] is True
+        assert task["task_id"] == sample_sandbox.metadata["task_id"]
 
     @pytest.mark.asyncio
     async def test_restore_reservation_keeps_runtime_identity_after_lease_loss(

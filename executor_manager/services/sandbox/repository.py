@@ -936,6 +936,7 @@ class SandboxRepository(metaclass=SingletonMeta):
         ttl: Optional[int] = None,
         *,
         sandbox: bool = False,
+        require_pending_sandbox: bool = False,
         **extra_fields,
     ) -> bool:
         """Save executor binding for task continuity.
@@ -969,6 +970,18 @@ class SandboxRepository(metaclass=SingletonMeta):
             container_id = extra_fields.get("container_id")
             owner_key = f"{binding_key}:owner"
             with self.redis_client.pipeline() as pipe:
+                if require_pending_sandbox:
+                    session_key = f"{SESSION_HASH_PREFIX}{task_id}"
+                    pipe.watch(session_key, binding_key)
+                    current = json.loads(
+                        pipe.hget(session_key, SANDBOX_FIELD_NAME) or "{}"
+                    )
+                    if (
+                        current.get("container_name") != executor_name
+                        or current.get("status") != SandboxStatus.PENDING.value
+                    ):
+                        return False
+                    pipe.multi()
                 pipe.setex(binding_key, ttl, json.dumps(binding_value))
                 if token and container_id:
                     pipe.set(

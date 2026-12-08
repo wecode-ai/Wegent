@@ -58,6 +58,26 @@ def test_repository_rejects_non_positive_binding_ttl(
         _create_repository(mocker, mock_redis_client)
 
 
+def test_restore_retry_binding_rejects_a_replaced_runtime(mocker, mock_redis_client):
+    repository = _create_repository(mocker, mock_redis_client)
+    pipe = mock_redis_client.pipeline.return_value.__enter__.return_value
+    pipe.hget.return_value = json.dumps(
+        {"container_name": "new-runtime", "status": "pending"}
+    )
+    binding = {
+        "sandbox": True,
+        "callback_token": "test-token",
+        "container_id": "docker-id",
+        "require_pending_sandbox": True,
+    }
+
+    assert not repository.save_executor_binding(123, "old-runtime", **binding)
+    pipe.setex.assert_not_called()
+    assert repository.save_executor_binding(123, "new-runtime", **binding)
+    pipe.setex.assert_called_once()
+    pipe.execute.assert_called_once()
+
+
 def test_manager_scope_prefers_explicit_configuration(
     monkeypatch, mocker, mock_redis_client
 ):
