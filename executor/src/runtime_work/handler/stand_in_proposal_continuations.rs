@@ -1,11 +1,12 @@
 //! Configuration acceptance resumes only its verified, still-current owner request.
+use super::stand_in_subagents::{matches_parent_turn, COMMAND_PREFIX, RESUME_MARKER};
 use super::*;
 use crate::runtime_work::store::OWNER_STOPPED_THROUGH;
 use crate::task_runtime::mcp::StandInMcpIdentity;
 use wegent_local_task_store::StandInProfileDraft;
 
 pub(super) const OWNER: &str = "standInOwnerRequest";
-const EXPECTED: &str = "standInExpectedOwnerRequest";
+pub(super) const EXPECTED: &str = "standInExpectedOwnerRequest";
 
 fn owner_command_conversation_identity(origin: &Value) -> Option<String> {
     if origin["type"] != "stand_in_identity" {
@@ -63,6 +64,17 @@ fn project_owner_state(current: &Value, incoming: &Value) -> Option<Value> {
     }
 }
 
+fn native_resume_owner(link: &RuntimeTaskLink) -> Option<Value> {
+    let persisted = &link.runtime_handle[OWNER];
+    let profile = &link.runtime_handle["executionRequest"][OWNER];
+    let mut owner = project_owner_state(persisted, profile)
+        .or_else(|| persisted.is_object().then(|| persisted.clone()))?;
+    if !owner_revision_is_after_last_stop(link, owner["revision"].as_u64()?) {
+        owner["cancelled"] = json!(true);
+    }
+    Some(owner)
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) fn current_stand_in_owner_request(&self, task: &str) -> Option<Value> {
         let link = self.local_task_link(task)?;
@@ -117,8 +129,21 @@ impl RuntimeWorkRpcHandler {
         activity: bool,
         direct_owner_input: bool,
     ) -> Result<(), AppIpcError> {
-        let expected = request.extra.remove(EXPECTED);
+        let expected = request
+            .extra
+            .remove(EXPECTED)
+            .filter(|owner| !owner.is_null());
         request.extra.remove(OWNER);
+        request.extra.remove(RESUME_MARKER);
+        let native_completion = activity
+            && request
+                .extra
+                .get("runtime_command_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with(COMMAND_PREFIX));
+        if native_completion {
+            request.extra.insert(RESUME_MARKER.into(), json!(true));
+        }
         if !activity {
             request.extra.remove("standInRoleResultRoot");
         }
@@ -139,25 +164,9 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
-        let native_completion = activity
-            && request
-                .extra
-                .get("runtime_command_id")
-                .and_then(Value::as_str)
-                .is_some_and(|id| id.starts_with(super::stand_in_subagents::COMMAND_PREFIX));
         let current = if native_completion {
             self.store
-                .read_loaded_task(task, |link| {
-                    let persisted = &link.runtime_handle[OWNER];
-                    let profile = &link.runtime_handle["executionRequest"][OWNER];
-                    let mut owner = project_owner_state(persisted, profile)
-                        .or_else(|| persisted.is_object().then(|| persisted.clone()))?;
-                    let revision = owner["revision"].as_u64()?;
-                    if !owner_revision_is_after_last_stop(link, revision) {
-                        owner["cancelled"] = json!(true);
-                    }
-                    Some(owner)
-                })
+                .read_loaded_task(task, native_resume_owner)
                 .flatten()
                 .filter(|owner| {
                     owner["taskId"] == task
@@ -168,15 +177,11 @@ impl RuntimeWorkRpcHandler {
         } else {
             self.current_stand_in_owner_request(task)
         };
-        if native_completion
-            && current
-                .as_ref()
-                .is_some_and(|owner| owner["cancelled"] == true)
-        {
+        if native_completion && current != expected {
             return Err(denied());
         }
         if activity {
-            if let Some(expected) = expected.filter(|value| !value.is_null()) {
+            if let Some(expected) = expected {
                 if current.as_ref() != Some(&expected) || expected["cancelled"] == true {
                     return Err(denied());
                 }
@@ -336,6 +341,19 @@ impl RuntimeWorkRpcHandler {
         request: &ExecutionRequest,
         task: &str,
     ) -> bool {
+        if request.extra.get(RESUME_MARKER) == Some(&Value::Bool(true)) {
+            return self
+                .store
+                .read_loaded_task(task, |link| {
+                    request
+                        .extra
+                        .get("runtime_command_id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|command| matches_parent_turn(link, command))
+                        && native_resume_owner(link).as_ref() == request.extra.get(EXPECTED)
+                })
+                .unwrap_or(false);
+        }
         request.extra.get(EXPECTED).is_none_or(|expected| {
             self.current_stand_in_owner_request(task).as_ref() == Some(expected)
                 && expected["cancelled"] != true

@@ -3,6 +3,19 @@ use super::*;
 use crate::runtime_work::lifecycle::{native_execution_state, NativeExecutionPhase};
 
 pub(super) const COMMAND_PREFIX: &str = "stand-in-result:native-subagent:";
+pub(super) const RESUME_MARKER: &str = "standInNativeSubagentResume";
+
+pub(super) fn matches_parent_turn(link: &RuntimeTaskLink, command: &str) -> bool {
+    // Queued results survive Executor restarts. Match the persisted turn projection.
+    let Some(thread) = link.thread_id.as_deref() else {
+        return false;
+    };
+    command
+        .strip_prefix(COMMAND_PREFIX)
+        .and_then(|binding| binding.strip_prefix(thread))
+        .and_then(|binding| binding.strip_prefix(':'))
+        .is_some_and(|turn| link.runtime_handle["lastTurnId"] == turn)
+}
 
 pub(super) struct NativeSubagentCompletion {
     thread: String,
@@ -12,6 +25,7 @@ pub(super) struct NativeSubagentCompletion {
     pub(super) child_turn: String,
     automatic: bool,
     final_answer_started: bool,
+    owner_request: Option<Value>,
 }
 
 pub(super) enum ChildEvent {
@@ -101,6 +115,11 @@ pub(super) fn observe(
             .to_owned(),
         automatic: super::automatic_turns::is_automatic_input(&route.request),
         final_answer_started: route.stand_in_final_turn.as_deref() == Some(turn),
+        owner_request: route
+            .request
+            .extra
+            .get(super::stand_in_proposal_continuations::OWNER)
+            .cloned(),
     })
 }
 
@@ -142,7 +161,9 @@ impl NativeSubagentCompletion {
         evidence: &str,
     ) -> Option<Value> {
         let user = self.eligible_owner(link, device)?;
-        let request = link.runtime_handle["executionRequest"].clone();
+        let mut request = link.runtime_handle["executionRequest"].clone();
+        request[super::stand_in_proposal_continuations::EXPECTED] =
+            self.owner_request.clone().unwrap_or(Value::Null);
         let context = request["conversationContext"].clone();
         let mut payload = super::stand_in_task_results::stand_in_result_activity(
             &link.local_task_id,
@@ -217,6 +238,11 @@ mod tests {
     fn late_native_subagent_resumes_only_the_original_stand_in_turn() {
         let mut route =
             RuntimeThreadEventRoute::new("task".into(), ExecutionRequest::default(), false, 1);
+        let owner = json!({"id": "original-owner", "revision": 1});
+        route.request.extra.insert(
+            super::super::stand_in_proposal_continuations::OWNER.into(),
+            owner.clone(),
+        );
         let completed = CodexNotification::from(json!({
             "method": "item/completed",
             "params": {
@@ -287,6 +313,10 @@ mod tests {
         assert_eq!(payload["taskId"], "task");
         assert_eq!(payload["conversationContext"], "private_discussion");
         assert_eq!(payload["automaticStandIn"], false);
+        assert_eq!(
+            payload["executionRequest"][super::super::stand_in_proposal_continuations::EXPECTED],
+            owner
+        );
         assert!(payload["message"]
             .as_str()
             .unwrap()
