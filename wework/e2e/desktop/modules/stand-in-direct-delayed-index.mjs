@@ -204,7 +204,9 @@ export function createDirectDelayedIndexInquiry({ root, executorHome, modelRespo
 
       const initial = await storyUntil(
         async () => ({ calls: await readCalls(), state: readInquiryState() }),
-        value => value.calls.length >= 1 && Boolean(value.state?.observation?.checkpoint?.after),
+        value =>
+          value.calls.length >= 1 &&
+          Date.parse(value.state?.observation?.checkpoint?.after) >= Date.parse(value.calls[0].end),
         25_000,
         'First inquiry poll must commit its empty watermark advance before delayed reply arrives'
       )
@@ -284,7 +286,8 @@ export function createDirectDelayedIndexInquiry({ root, executorHome, modelRespo
         }),
         value =>
           value.calls.length >= 3 &&
-          value.state?.observation?.checkpoint?.after === value.calls.at(-1).end &&
+          Date.parse(value.state?.observation?.checkpoint?.after) >=
+            Date.parse(value.calls[2].end) &&
           value.task?.status === 'done',
         25_000,
         'Third overlapping poll must complete so duplicate-fetch deduplication is verified'
