@@ -3389,7 +3389,6 @@ impl RuntimeWorkRpcHandler {
         thread_id: &str,
         mut request: ExecutionRequest,
     ) -> Result<Value, AppIpcError> {
-        self.restore_personal_bot_grants(local_task_id, &mut request)?;
         let gateway_credentials = crate::agents::model_gateway::credentials(
             &self.backend_connection,
             &mut request,
@@ -3551,8 +3550,6 @@ impl RuntimeWorkRpcHandler {
             &link.local_task_id,
         );
         self.apply_backend_connection(&mut request);
-        self.restore_personal_bot_grants(&link.local_task_id, &mut request)
-            .map_err(|error| error.message)?;
         let mut params = Map::new();
         params.insert("threadId".to_owned(), Value::String(thread_id.to_owned()));
         params.insert(

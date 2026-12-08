@@ -3,102 +3,6 @@
 
 use super::*;
 
-#[derive(Debug, Clone)]
-pub(super) struct PersonalBotConfig {
-    pub skill_root: Option<PathBuf>,
-    pub plugin_policy: Value,
-    shared_mcp_names: BTreeSet<String>,
-}
-
-pub(super) fn personal_bot_config<'a>(
-    config: &toml_edit::DocumentMut,
-    project_plugins: impl Iterator<Item = &'a str>,
-    skill_root: Option<PathBuf>,
-) -> PersonalBotConfig {
-    let shared_mcp_names = config
-        .get("mcp_servers")
-        .and_then(|item| item.as_table_like())
-        .into_iter()
-        .flat_map(|servers| servers.iter().map(|(name, _)| name.to_owned()))
-        .collect();
-
-    // Installed plugins can contribute MCP independently of the native MCP table.
-    // Keep the host workflow Skills and explicitly authorized project plugins.
-    let host_runtime = "wework-runtime@wework-personal";
-    let mut host_enabled = true;
-    let mut policy = Map::from_iter([("_default".into(), json!({"enabled":false}))]);
-    if let Some(plugins) = config.get("plugins").and_then(|item| item.as_table_like()) {
-        host_enabled = plugins
-            .get(host_runtime)
-            .and_then(|item| item.get("enabled"))
-            .and_then(|item| item.as_bool())
-            != Some(false);
-        policy.extend(
-            plugins
-                .iter()
-                .map(|(id, _)| (id.to_owned(), json!({"enabled":false}))),
-        );
-    }
-    policy.insert(host_runtime.into(), json!({"enabled": host_enabled}));
-    policy.extend(
-        project_plugins
-            .filter(|id| *id != "_default")
-            .map(|id| (id.to_owned(), json!({"enabled": true}))),
-    );
-    PersonalBotConfig {
-        skill_root,
-        plugin_policy: Value::Object(policy),
-        shared_mcp_names,
-    }
-}
-
-impl PersonalBotConfig {
-    pub(super) fn startup_overrides(&self) -> [String; 2] {
-        let disabled_servers = self
-            .shared_mcp_names
-            .iter()
-            .map(|name| (name.clone(), json!({"enabled": false})))
-            .collect();
-        [
-            format!("plugins={}", toml_json_value(&self.plugin_policy)),
-            format!(
-                "mcp_servers={}",
-                toml_json_value(&Value::Object(disabled_servers))
-            ),
-        ]
-    }
-
-    pub(super) fn apply_to_thread(&self, config: &mut Map<String, Value>) {
-        config.insert("plugins".into(), self.plugin_policy.clone());
-        scope_shared_servers(config, &self.shared_mcp_names);
-    }
-}
-
-fn scope_shared_servers(config: &mut Map<String, Value>, names: &BTreeSet<String>) {
-    if names.is_empty() {
-        return;
-    }
-    let servers = config
-        .get_mut("mcp_servers")
-        .and_then(Value::as_object_mut)
-        .expect("consolidated MCP table");
-    for name in names {
-        // Codex merges inherited fields by server name, including headers and
-        // credentials. Give a conflicting Bot definition its own native key.
-        if let Some(granted) = servers.remove(name) {
-            let base = format!("wegent_bot_{name}");
-            let mut alias = base.clone();
-            let mut suffix = 2;
-            while names.contains(&alias) || servers.contains_key(&alias) {
-                alias = format!("{base}_{suffix}");
-                suffix += 1;
-            }
-            servers.insert(alias, granted);
-        }
-        servers.insert(name.clone(), json!({"enabled":false}));
-    }
-}
-
 pub(super) fn consolidate_thread_config(config: &mut Map<String, Value>) {
     let mut servers = config.remove("mcp_servers").unwrap_or_else(|| json!({}));
     let mut keys = config
@@ -124,8 +28,8 @@ pub(super) fn consolidate_thread_config(config: &mut Map<String, Value>) {
             .expect("MCP config table")
             .insert(path.last().unwrap().get().to_owned(), value);
     }
-    // Each request publishes one complete table. Codex merges it with saved
-    // configuration, so scoped Bots explicitly disable inherited definitions.
+    // One replacement is independent of native HashMap iteration order and
+    // removes services and grants omitted from the current execution.
     config.insert("mcp_servers".to_owned(), servers);
 }
 
@@ -146,8 +50,9 @@ pub(super) fn configure_task_mcp(
     } else {
         request
     };
-    let manual_native_team =
-        coordinate_team(request) && request.bot[0]["capability_mode"] != "follow_device";
+    let manual_native_team = coordinate_team(request)
+        && request.bot[0]["capability_mode"] != "follow_device"
+        && !super::super::instance_home::personal_codex_uses_device_capabilities(request);
     if !manual_native_team
         && !request.project_group_execution()
         && super::super::instance_home::request_home(request).is_none()
@@ -232,14 +137,6 @@ impl CodexAppServerClient {
             thread_config: task_identity_thread_config(request),
             ..CodexLaunchConfig::default()
         };
-        if super::super::instance_home::personal_team(request) {
-            let home_config = home::read_wework_codex_config(&wework_codex_home())?;
-            launch.personal_bot = Some(personal_bot_config(
-                &home_config,
-                project_plugin_ids(request),
-                None,
-            ));
-        }
         configure_task_mcp(request, &mut launch)?;
         if super::memory_review::applies(request) {
             super::memory_review::configure(&mut launch)?;

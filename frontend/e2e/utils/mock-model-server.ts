@@ -13,7 +13,6 @@
  */
 
 import * as http from 'http'
-import { posix } from 'node:path'
 import { writePhaseChangingMessage, type PhaseChangingMessage } from './mock-responses-phase'
 import { handlePreviewFileSource } from './preview-file-source'
 import { startMockServer } from './mock-server-lifecycle'
@@ -178,22 +177,6 @@ function scenarioAgentIds(request: ModelRequest | null): string[] {
   return [...matches].map(match => match[1])
 }
 
-function scenarioSkillFile(text: string, skill: string): string {
-  const configured = text.match(
-    new RegExp(`For the configured Skill ${skill}, read and follow ("[^"\n]+")`)
-  )?.[1]
-  if (configured) return JSON.parse(configured)
-  const entry = text.match(new RegExp(`\\(file: ([^\\n)]+/${skill}/SKILL\\.md)\\)`))?.[1]
-  if (!entry) throw new Error(`Model did not receive a Skill path for ${skill}`)
-  if (posix.isAbsolute(entry)) return entry
-  const [alias, ...segments] = entry.split('/')
-  const root = [...text.matchAll(/^- `([^`]+)` = `([^`]+)`[ \t]*$/gm)].find(
-    match => match[1] === alias
-  )?.[2]
-  if (!root) throw new Error(`Model did not receive the Skill root for ${alias}`)
-  return posix.join(root, ...segments)
-}
-
 function resolveScenarioValue(value: unknown, request: ModelRequest | null): unknown {
   if (Array.isArray(value)) {
     return value.map(item => resolveScenarioValue(item, request))
@@ -209,13 +192,14 @@ function resolveScenarioValue(value: unknown, request: ModelRequest | null): unk
   if (typeof value === 'string') {
     const match = value.match(/^\$scenario\.agent_id:(\d+)$/)
     if (match) return scenarioAgentIds(request)[Number(match[1])] ?? value
-    const skill = value.match(/^\$scenario\.read_configured_skill:([a-z0-9-]+)(?::([a-z0-9-]+))?$/)
+    const skill = value.match(/^\$scenario\.read_configured_skill:([a-z0-9-]+)$/)?.[1]
     if (skill) {
-      const file = scenarioSkillFile(getRequestText(request), skill[1])
-      const quote = (path: string) => "'" + path.replaceAll("'", "'\\''") + "'"
-      const sibling =
-        skill[2] && posix.join(posix.dirname(posix.dirname(file)), skill[2], 'SKILL.md')
-      return (sibling ? `test ! -e ${quote(sibling)} && ` : '') + `cat -- ${quote(file)}`
+      const path = getRequestText(request).match(
+        new RegExp(`For the configured Skill ${skill}, read and follow ("[^"\n]+")`)
+      )?.[1]
+      if (!path) throw new Error(`Configured Skill path missing for ${skill}`)
+      const file: string = JSON.parse(path)
+      return "cat -- '" + file.replaceAll("'", "'\\''") + "'"
     }
   }
   return value
@@ -740,10 +724,8 @@ const server = http.createServer((req, res) => {
       toolScenario.capturedHeaders.push({ ...req.headers })
     }
     let scenarioStep: ToolScenarioStep | undefined
-    let scenarioToolCalls: ToolCallRule[] = []
     try {
       scenarioStep = nextScenarioStep(toolScenario, parsedBody)
-      scenarioToolCalls = resolveScenarioToolCalls(parsedBody, scenarioStep?.toolCalls ?? [])
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       console.error(`Mock tool scenario failed: ${message}`)
@@ -758,7 +740,7 @@ const server = http.createServer((req, res) => {
           writeResponsesToolCalls(
             res,
             parsedBody,
-            scenarioToolCalls,
+            resolveScenarioToolCalls(parsedBody, scenarioStep.toolCalls ?? []),
             parsedBody?.model || 'mock-codex',
             scenarioStep.preamble,
             streamRule?.holdDone ? responseGate : undefined
@@ -783,9 +765,17 @@ const server = http.createServer((req, res) => {
       if (toolScenario && scenarioStep) {
         if (scenarioStep.toolCalls?.length) {
           if (parsedBody?.stream === true) {
-            writeStreamingToolCalls(res, parsedBody, scenarioToolCalls)
+            writeStreamingToolCalls(
+              res,
+              parsedBody,
+              resolveScenarioToolCalls(parsedBody, scenarioStep.toolCalls)
+            )
           } else {
-            writeJsonToolCalls(res, parsedBody, scenarioToolCalls)
+            writeJsonToolCalls(
+              res,
+              parsedBody,
+              resolveScenarioToolCalls(parsedBody, scenarioStep.toolCalls)
+            )
           }
           return
         }
@@ -855,9 +845,19 @@ const server = http.createServer((req, res) => {
         if (scenarioStep.toolCalls?.length) {
           const model = parsedBody?.model || 'mock-claude'
           if (parsedBody?.stream === true) {
-            writeAnthropicStreamingToolCalls(res, parsedBody, model, scenarioToolCalls)
+            writeAnthropicStreamingToolCalls(
+              res,
+              parsedBody,
+              model,
+              resolveScenarioToolCalls(parsedBody, scenarioStep.toolCalls)
+            )
           } else {
-            writeAnthropicJsonToolCalls(res, parsedBody, model, scenarioToolCalls)
+            writeAnthropicJsonToolCalls(
+              res,
+              parsedBody,
+              model,
+              resolveScenarioToolCalls(parsedBody, scenarioStep.toolCalls)
+            )
           }
           return
         }

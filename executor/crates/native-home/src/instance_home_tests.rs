@@ -664,8 +664,19 @@ fn personal_bot_grants_bind_native_homes_to_the_owner_team_and_pipeline_member()
             .join("personal-teams/4/stand-in-team-local/bots/reviewer")
     );
     assert!(request_home(&request).is_some());
-    assert!(codex_runtime_home(&request).is_none());
     drop(acquire_at(&request, root.path(), &home).unwrap());
+    request.bot[0]["capability_mode"] = json!("manual");
+    assert!(request_home(&request).is_some());
+    request.bot[0]["capability_mode"] = json!("follow_device");
+    assert!(request_home(&request).is_none());
+    assert!(acquire(&request).unwrap().is_none());
+    request
+        .extra
+        .insert("task_data".into(), json!({"project_group_execution":true}));
+    assert!(request_home(&request).is_some());
+    request.extra.remove("task_data");
+    request.bot[0]["shell_type"] = json!("ClaudeCode");
+    assert!(request_home(&request).is_some());
     request.bot[0]["id"] = json!(2);
     assert_ne!(named_home_at(root.path(), &request).unwrap(), home);
 }

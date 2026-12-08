@@ -182,7 +182,6 @@ pub(crate) use diagnostics::redact_diagnostic_text;
 use diagnostics::{json_scalar_field, json_string_field};
 #[cfg(test)]
 use home::prepare_wework_codex_home;
-use home::CODEX_HOME_ENV;
 use home::WEGENT_CODEX_HOME_ENV;
 #[cfg(test)]
 use home::WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV;
@@ -190,6 +189,7 @@ pub(crate) use home::{
     executor_home, prepare_provider_migration, provider_state_is_current, replace_config,
     select_wework_codex_user_instructions, wework_codex_home,
 };
+use home::{read_wework_codex_user_instructions, CODEX_HOME_ENV};
 use plugin_skills::PluginSkillResolver;
 mod collaboration;
 mod effective_instructions;
@@ -491,7 +491,7 @@ impl CodexAppServerClient {
     }
 
     pub(crate) fn for_request(&self, request: &ExecutionRequest) -> Result<Self, String> {
-        let Some(home) = super::instance_home::codex_runtime_home(request) else {
+        let Some(home) = super::instance_home::request_home(request) else {
             return Ok(self.clone());
         };
         self.for_home(home)
@@ -2278,13 +2278,7 @@ async fn start_persistent_codex_app_server(
             .config_overrides
             .push(r#"cli_auth_credentials_store="ephemeral""#.to_owned());
     }
-    let idle_auth_mode = if launch_config.personal_bot.is_some() {
-        auth_mode
-    } else {
-        CodexAuthMode::WeworkRouter
-    };
-    let (home, auth_lease) =
-        acquire_codex_app_server_home(&launch_config, requested_auth, idle_auth_mode).await?;
+    let (home, auth_lease) = acquire_codex_app_server_home(&launch_config, requested_auth)?;
     let catalog = if private_turn.is_some() {
         None
     } else {
@@ -2335,21 +2329,6 @@ async fn start_persistent_codex_app_server(
             rpc.notify("initialized", json!({})),
         )
         .await?;
-        if let Some(root) = launch_config
-            .personal_bot
-            .as_ref()
-            .and_then(|bot| bot.skill_root.as_ref())
-        {
-            with_rpc_timeout(
-                "skills/extraRoots/set",
-                timeout_seconds,
-                rpc.request_ignoring_notifications(
-                    "skills/extraRoots/set",
-                    json!({"extraRoots": [root]}),
-                ),
-            )
-            .await?;
-        }
         Ok(rpc.into_parts())
     }
     .await;
@@ -3413,14 +3392,7 @@ async fn run_private_codex_turn(
 ) -> Result<CodexAppServerTurn, String> {
     let _home_lease = super::instance_home::acquire(&request)?;
     let owner = owner.for_request(&request)?;
-    let scoped_personal_bot = super::instance_home::personal_team(&request);
-    // Keep the shared Home admitted between private turns. Otherwise each cold
-    // private process can acquire the writer lease and scan the global history.
-    if scoped_personal_bot && owner.existing_process().await.is_err() {
-        owner.ensure_process().await?;
-    }
     let state = owner.state.lock().await;
-    let _shared_home_turn = scoped_personal_bot.then(|| state.preparing_turns.begin());
     let private = private_codex_turn_client(&owner, &state, &request, runtime_notifications);
     drop(state);
     drive_codex_turn(&private, request, options, Some(&owner), false).await
@@ -3443,11 +3415,6 @@ fn private_codex_turn_client(
             private_states: Arc::clone(&state.private_states),
             thread_activity_changed: Arc::clone(&state.thread_activity_changed),
             runtime_proxy_env: runtime_proxy_env(&request.model_config),
-            auth_mode: if super::instance_home::personal_team(request) {
-                state.auth_mode
-            } else {
-                CodexAuthMode::default()
-            },
             ..Default::default()
         }),
     }
@@ -4651,29 +4618,21 @@ async fn spawn_codex_app_server(
     launch_config: &CodexLaunchConfig,
     auth_mode: Option<CodexAuthMode>,
 ) -> Result<CodexAppServerChild, String> {
-    let (home, auth_lease) =
-        acquire_codex_app_server_home(launch_config, auth_mode, CodexAuthMode::WeworkRouter)
-            .await?;
+    let (home, auth_lease) = acquire_codex_app_server_home(launch_config, auth_mode)?;
     spawn_codex_app_server_with_home(binary, launch_config, &home, auth_lease).await
 }
 
-async fn acquire_codex_app_server_home(
+fn acquire_codex_app_server_home(
     launch_config: &CodexLaunchConfig,
     auth_mode: Option<CodexAuthMode>,
-    idle_auth_mode: CodexAuthMode,
 ) -> Result<(PathBuf, Option<crate::file_lease::FileLease>), String> {
     let codex_home = codex_home_for_launch_config(launch_config);
-    let named_home = launch_config.env.contains_key(CODEX_HOME_ENV);
-    tokio::task::spawn_blocking(move || {
-        let auth_lease = if named_home {
-            home::acquire_named_home(&codex_home)?
-        } else {
-            home::acquire_shared_auth_with_default(&codex_home, auth_mode, idle_auth_mode)?
-        };
-        Ok((codex_home, Some(auth_lease)))
-    })
-    .await
-    .map_err(|error| format!("Codex Home startup failed: {error}"))?
+    let auth_lease = if launch_config.env.contains_key(CODEX_HOME_ENV) {
+        Some(home::acquire_named_home(&codex_home)?)
+    } else {
+        Some(home::acquire_shared_auth(&codex_home, auth_mode)?)
+    };
+    Ok((codex_home, auth_lease))
 }
 
 fn codex_home_for_launch_config(launch_config: &CodexLaunchConfig) -> PathBuf {
@@ -4736,11 +4695,6 @@ fn codex_app_server_command(
             continue;
         }
         command.arg("-c").arg(config_override);
-    }
-    if let Some(bot) = &launch_config.personal_bot {
-        for config_override in bot.startup_overrides() {
-            command.arg("-c").arg(config_override);
-        }
     }
     command.arg("app-server");
     for (key, value) in &launch_config.env {
@@ -4991,7 +4945,6 @@ struct CodexLaunchConfig {
     mcp_unavailable: bool,
     runtime_policy_root: Option<PathBuf>,
     runtime_skill_revisions: Option<String>,
-    personal_bot: Option<mcp_config::PersonalBotConfig>,
     effort: Option<String>,
     summary: Option<String>,
     local_proxy_registration: Option<Arc<LocalProxyRegistration>>,
@@ -5081,18 +5034,16 @@ fn build_codex_launch_config_with_route_scope(
     let reasoning = normalize_reasoning(codex_reasoning_config(&request.model_config));
     let service_tier = normalize_service_tier(request.model_config.get("service_tier"));
     let thread_config = thread_config(&reasoning, service_tier.as_deref());
-    let scoped_bot = super::instance_home::personal_team(request);
-    let bot_home = super::instance_home::request_home(request);
-    let instance_home = bot_home.clone().filter(|_| !scoped_bot);
+    let instance_home = super::instance_home::request_home(request);
+    let has_instance_home = instance_home.is_some();
     let codex_home = instance_home.clone().unwrap_or_else(wework_codex_home);
-    let home_config = home::read_wework_codex_config(&codex_home)?;
     let mut launch_config = CodexLaunchConfig {
-        auth_mode: (bot_home.is_none()
+        auth_mode: (!has_instance_home
             && is_official_codex_model(&request.model_config)
             && home::codex_subscription_enabled())
         .then_some(CodexAuthMode::LocalSubscription),
         thread_config,
-        user_developer_instructions: home::wework_codex_user_instructions(&home_config),
+        user_developer_instructions: read_wework_codex_user_instructions(&codex_home)?,
         runtime_policy_root: Some(codex_home.join("runtime-policies")),
         runtime_skill_revisions: (request.extra.get("enable_tools") != Some(&Value::Bool(false)))
             .then(|| host_skills::runtime_skill_revisions(&codex_home))
@@ -5144,23 +5095,9 @@ fn build_codex_launch_config_with_route_scope(
     launch_config
         .config_overrides
         .extend(codex_model_config_overrides(&request.model_config));
-    if scoped_bot {
-        let skill_root = bot_home
-            .filter(|_| {
-                request.extra.get("enable_tools") != Some(&Value::Bool(false))
-                    && super::claude_code::has_task_skill_names(request)
-            })
-            .map(|home| home.join("skills"));
-        launch_config.personal_bot = Some(mcp_config::personal_bot_config(
-            &home_config,
-            project_plugin_ids(request),
-            skill_root,
-        ));
-    } else {
-        launch_config
-            .config_overrides
-            .extend(project_plugin_config_overrides(request));
-    }
+    launch_config
+        .config_overrides
+        .extend(project_plugin_config_overrides(request));
 
     if let Some(model) = &model {
         launch_config
@@ -5563,12 +5500,6 @@ fn codex_model_config_overrides(model_config: &Value) -> Vec<String> {
 }
 
 fn project_plugin_config_overrides(request: &ExecutionRequest) -> Vec<String> {
-    project_plugin_ids(request)
-        .map(|plugin_id| format!("{}=true", toml_key_path(&["plugins", plugin_id, "enabled"])))
-        .collect()
-}
-
-fn project_plugin_ids(request: &ExecutionRequest) -> impl Iterator<Item = &str> {
     request
         .extra
         .get("project_plugin_ids")
@@ -5587,6 +5518,8 @@ fn project_plugin_ids(request: &ExecutionRequest) -> impl Iterator<Item = &str> 
         })
         .collect::<BTreeSet<_>>()
         .into_iter()
+        .map(|plugin_id| format!("{}=true", toml_key_path(&["plugins", plugin_id, "enabled"]),))
+        .collect()
 }
 
 pub(crate) fn codex_request_inherits_wework_default(request: &ExecutionRequest) -> bool {
@@ -7718,9 +7651,6 @@ fn append_thread_launch_params(
         }
     }
     mcp_config::consolidate_thread_config(&mut config);
-    if let Some(bot) = &launch_config.personal_bot {
-        bot.apply_to_thread(&mut config);
-    }
     if !config.is_empty() {
         params.insert("config".to_owned(), Value::Object(config));
     }

@@ -346,6 +346,9 @@ pub(super) fn replace_bot_grants(
         let (grant, used) = entries.get_mut(&bot["id"]).ok_or_else(invalid)?;
         *used = true;
         let fields = bot.as_object_mut().ok_or_else(invalid)?;
+        if fields.get("capability_mode").and_then(Value::as_str) == Some("follow_device") {
+            fields.remove("capability_mode");
+        }
         for key in LOCAL_BOT_GRANTS {
             if let Some(v) = grant.get(key) {
                 fields.insert(key.into(), v.clone());
@@ -761,7 +764,10 @@ mod tests {
         settings["roles"] = json!([empty_role("review", "target")]);
         let saved = store.save_personal_stand_in(7, "target", settings).unwrap();
         let reference = saved["roles"][0]["teamRef"].as_str().unwrap();
-        let id = store.personal_execution_team(7, reference).unwrap()["bot"][0]["id"].clone();
+        let mut device_team = store.personal_execution_team(7, reference).unwrap();
+        let id = device_team["bot"][0]["id"].clone();
+        device_team["bot"][0]["capability_mode"] = json!("follow_device");
+        write_definition(&store.connection().unwrap(), 7, reference, &device_team).unwrap();
         let grant = json!({"id":id,"skills":["check"],"skill_refs":{"check":{"skill_id":12}},
             "mcp_servers":{"check":{"url":"https://example.invalid/mcp","headers":{"X-Test":"private"}}}});
         let save = |value: Value, grants: Value| {
@@ -786,11 +792,9 @@ mod tests {
         }
         let current = save(saved, json!([grant])).unwrap();
         let reference = current["roles"][0]["teamRef"].as_str().unwrap();
-        assert_eq!(
-            store.personal_execution_team(7, reference).unwrap()["bot"][0]["skill_refs"]["check"]
-                ["skill_id"],
-            12
-        );
+        let granted = store.personal_execution_team(7, reference).unwrap();
+        assert!(granted["bot"][0]["capability_mode"].is_null());
+        assert_eq!(granted["bot"][0]["skill_refs"]["check"]["skill_id"], 12);
         assert!(store.personal_execution_team(8, reference).is_err());
         let exported = store.portable_personal_team(7, "target", "review").unwrap();
         assert_eq!(exported["bot"][0]["id"], id);

@@ -144,7 +144,7 @@ fn global_mcp_backend_context_rebinds_without_argv_credentials() {
 }
 
 #[test]
-fn coordinate_manual_team_keeps_explicit_mcp_without_loading_device_registry() {
+fn coordinate_team_uses_mcp_capabilities_for_its_mode() {
     let _environment = environment::LaunchEnvironment::new();
     let path = crate::local::capabilities::default_manifest_path();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -213,6 +213,23 @@ fn coordinate_manual_team_keeps_explicit_mcp_without_loading_device_registry() {
         1
     );
     assert!(resumed.thread_config["mcp_servers"].get(alias).is_none());
+
+    request.extra.insert("team_id".into(), json!(0));
+    request
+        .extra
+        .insert("team_ref".into(), json!("stand-in-team-local"));
+    for mode in [Value::Null, json!("follow_device")] {
+        request.bot = json!([
+            {"id":"lead","shell_type":"Codex","capability_mode":mode},
+            {"id":"member","shell_type":"Codex","capability_mode":mode}
+        ]);
+        let mut launch = CodexLaunchConfig::default();
+        super::mcp_config::configure_task_mcp(&request, &mut launch).unwrap();
+        assert_eq!(
+            launch.thread_config["mcp_servers.device-only"]["url"],
+            "https://example.test/device"
+        );
+    }
 }
 
 #[test]
@@ -3568,75 +3585,6 @@ fn explicit_native_modes_restore_subagents_after_a_disabled_resume() {
         assert_eq!(params["config"]["agents.enabled"], true);
         assert_eq!(params["config"]["features.multi_agent_v2"], true);
     }
-}
-
-#[test]
-fn personal_codex_bots_share_the_runtime_home_without_sharing_mcp_grants() {
-    let _environment = environment::LaunchEnvironment::new();
-    let codex_home = wework_codex_home();
-    let config_file = codex_home.join("config.toml");
-    let shared_config = r#"
-[mcp_servers.probe]
-url = "https://global.example.test/mcp"
-http_headers = { "X-Global" = "ungranted" }
-
-[mcp_servers.global]
-url = "https://global.example.test/extra"
-
-[plugins."ungranted@personal"]
-enabled = true
-"#;
-    fs::write(&config_file, shared_config).unwrap();
-
-    for (bot_id, skill) in [("alpha", Some("plan")), ("beta", None)] {
-        let request: ExecutionRequest = serde_json::from_value(json!({
-            "task_id": "personal-task",
-            "user_id": 7,
-            "team_id": 0,
-            "team_ref": "stand-in-team-local",
-            "collaboration_model": "pipeline",
-            "project_plugin_ids": ["granted@project", "_default"],
-            "bot": [{
-                "id": bot_id,
-                "shell_type": "Codex",
-                "native_capability_scope": "bot",
-                "skills": skill.into_iter().collect::<Vec<_>>(),
-                "mcp_servers": {"probe": {"url": format!("https://{bot_id}.example.test/mcp")}}
-            }]
-        }))
-        .unwrap();
-        let launch = build_codex_launch_config(&request).unwrap();
-        assert_eq!(codex_home_for_launch_config(&launch), codex_home);
-        let bot_directory = super::super::instance_home::request_home(&request).unwrap();
-        assert!(bot_directory.ends_with(bot_id));
-        assert_eq!(
-            launch.personal_bot.as_ref().unwrap().skill_root,
-            skill.map(|_| bot_directory.join("skills"))
-        );
-        let params = thread_start_params(&request, &launch);
-        let mcp = &params["config"]["mcp_servers"];
-        assert_eq!(mcp["global"], json!({"enabled": false}));
-        assert_eq!(mcp["probe"], json!({"enabled": false}));
-        assert_eq!(
-            mcp["wegent_bot_probe"]["url"],
-            format!("https://{bot_id}.example.test/mcp")
-        );
-        assert!(mcp["wegent_bot_probe"]["http_headers"].is_null());
-        assert_eq!(
-            params["config"]["plugins"]["ungranted@personal"]["enabled"],
-            false
-        );
-        assert_eq!(params["config"]["plugins"]["_default"]["enabled"], false);
-        assert_eq!(
-            params["config"]["plugins"]["granted@project"]["enabled"],
-            true
-        );
-        assert_eq!(
-            params["config"]["plugins"]["wework-runtime@wework-personal"]["enabled"],
-            true
-        );
-    }
-    assert_eq!(fs::read_to_string(config_file).unwrap(), shared_config);
 }
 
 #[test]

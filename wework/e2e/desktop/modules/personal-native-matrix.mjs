@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { findRolloutPath } from './running-history-fixtures.mjs'
 import {
@@ -27,6 +27,12 @@ import {
   responseCompleted,
 } from './response-protocol.mjs'
 
+const sharedSkill = {
+  name: 'personal-native-global-skill-probe',
+  marker: 'Standalone Skill provided by the Wework device',
+  token: 'synthetic-device-mcp-token',
+}
+
 export function personalNativeMatrix({
   captureScreenshot,
   codexHome,
@@ -44,6 +50,13 @@ export function personalNativeMatrix({
     if (!request.includes(cell.id)) return false
     cell.modelCalls++
     assert.ok(!cell.denied, 'Unequal native Coordinate grants reached the model')
+    if (cell.runtime === 'codex') {
+      assert.equal(
+        input.includes(sharedSkill.name),
+        cell.usesDeviceCapabilities,
+        'Global Skill visibility must follow the Bot capability mode'
+      )
+    }
     const child =
       cell.mode === 'coordinate' &&
       (cell.runtime === 'codex'
@@ -131,13 +144,37 @@ export function personalNativeMatrix({
     assert.ok(user.ok)
     const userId = (await user.json()).id
     const probe = await startPersonalBotProbe(resultDir)
+    const skillDirectory = join(codexHome, 'skills', sharedSkill.name)
+    const setDeviceMcp = value =>
+      requestExecutor(
+        control,
+        'runtime.codex.app_server.request',
+        {
+          method: 'config/value/write',
+          params: { keyPath: 'mcp_servers.personalprobe', value, mergeStrategy: 'replace' },
+        },
+        uiTimeoutMs
+      )
     try {
+      await mkdir(skillDirectory, { recursive: true })
+      await writeFile(
+        join(skillDirectory, 'SKILL.md'),
+        `---\nname: ${sharedSkill.name}\ndescription: E2E fixture for the shared Codex Skill root.\n---\n${sharedSkill.marker}\n`
+      )
+      await setDeviceMcp({
+        url: probe.config.url,
+        http_headers: { 'X-Test-Token': sharedSkill.token },
+      })
       const capabilities = await Promise.all(
         [1, 2].map(slot => installPersonalBotCapability(cloud, resultDir, slot, probe))
       )
       await verifyMatrix(control, cloud, userId, capabilities, probe)
     } finally {
-      await probe.close()
+      await Promise.all([
+        setDeviceMcp(null),
+        probe.close(),
+        rm(skillDirectory, { recursive: true, force: true }),
+      ])
     }
   }
 
@@ -179,6 +216,7 @@ export function personalNativeMatrix({
         const denied = variant === 'coordinate-denied'
         const shared = variant === 'coordinate-shared'
         const mode = variant === unequal ? 'coordinate' : variant
+        const usesDeviceCapabilities = runtime === 'codex' && mode === 'solo'
         const id = 'personal-' + runtime.replace('_', '-') + '-' + variant
         const definition = {
           id,
@@ -192,7 +230,8 @@ export function personalNativeMatrix({
           result: id + ' complete',
           calls: 0,
           modelCalls: 0,
-          capabilities,
+          capabilities: usesDeviceCapabilities ? [sharedSkill, capabilities[1]] : capabilities,
+          usesDeviceCapabilities,
           denied,
           shared,
           probe,
@@ -263,23 +302,25 @@ export function personalNativeMatrix({
           boundBots,
           team.bot.map(({ id, name, role }) => ({ id, name, role }))
         )
-        const provisioned = await rpc('runtime.stand_in.personal.save', {
-          userId,
-          settings: saved,
-          ownedTeam: {
-            roleId: id,
-            botGrants: team.bot.map((bot, index) => ({
-              id: bot.id,
-              ...capabilities[mode === 'pipeline' || variant === unequal ? index : 0].grants,
-              ...(shared &&
-                index === 1 && {
-                  mcp_servers: {
-                    personalprobe_review: capabilities[1].grants.mcp_servers.personalprobe,
-                  },
-                }),
-            })),
-          },
-        })
+        const provisioned = usesDeviceCapabilities
+          ? saved
+          : await rpc('runtime.stand_in.personal.save', {
+              userId,
+              settings: saved,
+              ownedTeam: {
+                roleId: id,
+                botGrants: team.bot.map((bot, index) => ({
+                  id: bot.id,
+                  ...capabilities[mode === 'pipeline' || variant === unequal ? index : 0].grants,
+                  ...(shared &&
+                    index === 1 && {
+                      mcp_servers: {
+                        personalprobe_review: capabilities[1].grants.mcp_servers.personalprobe,
+                      },
+                    }),
+                })),
+              },
+            })
         assert.equal(provisioned.roles.find(row => row.id === id)?.teamRef, teamRef)
         cells.push({ ...definition, teamRef, boundBots })
       }
@@ -377,15 +418,16 @@ export function personalNativeMatrix({
         cell.boundBots.map(bot => String(bot.id)).sort()
       )
       const observed = Object.values(cell.observed)
-      if (runtime === 'codex' && mode === 'pipeline') {
+      if (runtime === 'codex' && (mode === 'pipeline' || cell.usesDeviceCapabilities)) {
         const threads = new Set(observed.map(bot => bot.threadId))
         assert.equal(threads.size, cell.boundBots.length)
         assert.ok(threads.has(task.threadId), 'The task must retain its final native thread')
         for (const bot of observed) {
           assert.ok(bot.threadId, 'The model request must identify the Bot thread')
-          assert.ok(
-            await findRolloutPath(join(codexHome, 'sessions'), bot.threadId),
-            `Bot ${bot.botId} must persist its thread in the device Codex Home`
+          assert.equal(
+            Boolean(await findRolloutPath(join(codexHome, 'sessions'), bot.threadId)),
+            cell.usesDeviceCapabilities,
+            `Bot ${bot.botId} must persist its thread in the Home for its capability mode`
           )
         }
       }
@@ -407,6 +449,7 @@ export function personalNativeMatrix({
         taskId: task.taskId,
         teamRef,
         mode,
+        usesDeviceCapabilities: cell.usesDeviceCapabilities,
         runtime: task.runtime,
         result: cell.result,
       })

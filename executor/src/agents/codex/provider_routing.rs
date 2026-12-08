@@ -127,8 +127,7 @@ pub(super) fn configure_request_provider(
 }
 
 fn request_home(request: &ExecutionRequest) -> Result<PathBuf, String> {
-    let home =
-        super::super::instance_home::codex_runtime_home(request).unwrap_or_else(wework_codex_home);
+    let home = super::super::instance_home::request_home(request).unwrap_or_else(wework_codex_home);
     if !home.is_absolute() {
         return Err("Named Agent Home identity is incomplete".to_owned());
     }

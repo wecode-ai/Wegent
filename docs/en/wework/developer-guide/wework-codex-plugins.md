@@ -98,7 +98,7 @@ Local custom and OpenAI official marketplace uninstall continues through Codex a
 
 Wework uses a separate Codex home so it does not write directly into the user's command-line Codex config directory. By default this is the `codex` child directory under the executor home, and it can be overridden with `WEGENT_CODEX_HOME`.
 
-Codex Bots on a personal stand-in team store new conversations in the device's Wework Codex Home and share its official marketplace snapshot. The executor registers each Bot's Skill directory and authorized MCP servers at turn startup. When a Bot MCP server shares a name with a global server, the executor assigns the Bot server a separate runtime name to keep global authentication settings out of its definition. Older conversations remain in their original Bot Homes.
+Codex Bots on a personal stand-in team that follow device capabilities share the device's Wework Codex Home, marketplace cache, Skills, and MCP servers. Bots with explicitly assigned capabilities use a dedicated Home for their authorized configuration. A Pipeline selects the Home of the Bot running the current stage.
 
 Wework uses its own Codex home on first launch. Startup and configuration imports skip native Codex credentials.
 

@@ -1628,7 +1628,7 @@ test.describe('Agent conversation regression', () => {
       cleanup.unshift(`teams/${name}`)
       const teamId = Number((await created.json()).id)
       const [leader, worker] = grants
-      const [leaderSkill, leaderMcp] = groupBotProbe('Codex', leader, worker, false)
+      const [leaderSkill, leaderMcp] = groupBotProbe('Codex', leader, worker)
       const [, workerMcp] = groupBotProbe('Codex', worker, leader)
       await configureToolScenario(request, prompt, [
         leaderSkill,

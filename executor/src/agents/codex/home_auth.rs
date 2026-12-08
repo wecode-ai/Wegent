@@ -49,36 +49,37 @@ pub(crate) fn prepare_provider_migration(
 
 /// The startup gate keeps mode selection atomic while lifetime readers protect
 /// authentication from changes by every executor sharing this Home.
-pub(in crate::agents::codex) fn acquire_shared_auth_with_default(
+pub(in crate::agents::codex) fn acquire_shared_auth(
     home: &Path,
     requested: Option<CodexAuthMode>,
-    idle_mode: CodexAuthMode,
 ) -> Result<FileLease, String> {
     // A process can load credentials even when reusing another owner's mode.
     super::require_known_auth_preference()?;
-    acquire_process_home(home, requested, Some(idle_mode))
+    acquire_process_home(home, requested, true)
 }
 
 pub(in crate::agents::codex) fn acquire_named_home(home: &Path) -> Result<FileLease, String> {
-    acquire_process_home(home, None, None)
+    acquire_process_home(home, None, false)
 }
 
 fn acquire_process_home(
     home: &Path,
     requested: Option<CodexAuthMode>,
-    idle_mode: Option<CodexAuthMode>,
+    managed: bool,
 ) -> Result<FileLease, String> {
     fs::create_dir_all(home).map_err(|error| format!("create Codex Home: {error}"))?;
     let gate = FileLease(open_lock(&home.join(".wework-auth-start.lock"))?);
-    FileExt::lock_exclusive(&gate.0).map_err(|error| lock_error(error, requested))?;
+    gate.0
+        .try_lock_exclusive()
+        .map_err(|error| lock_error(error, requested))?;
     let mut users = FileLease(open_lock(&home.join(".wework-auth-processes.lock"))?);
     match users.0.try_lock_exclusive() {
         Ok(()) => {
             // The desktop upgrade hook owns bulk migration. This also admits
             // interrupted upgrades and headless executor startup before any RPC.
             super::super::provider_migration::migrate(home)?;
-            if let Some(idle_mode) = idle_mode {
-                let mode = requested.unwrap_or(idle_mode);
+            if managed {
+                let mode = requested.unwrap_or(CodexAuthMode::WeworkRouter);
                 super::prepare_wework_codex_home(home)?;
                 write_mode(&mut users.0, mode)?;
             }
@@ -89,7 +90,7 @@ fn acquire_process_home(
         }
         Err(error) if is_contended(&error) => {
             FileExt::try_lock_shared(&users.0).map_err(|error| lock_error(error, requested))?;
-            if idle_mode.is_none() {
+            if !managed {
                 return Ok(users);
             }
             let mut current = String::new();

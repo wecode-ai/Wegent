@@ -98,7 +98,7 @@ Codex 安装成功但 `plugin/installed` 尚未确认时，安装回执保留原
 
 Wework 使用独立的 Codex home，避免直接污染用户命令行 Codex 的配置目录。默认路径来自 executor home 下的 `codex` 子目录，也可以通过 `WEGENT_CODEX_HOME` 显式覆盖。
 
-个人替身团队的 Codex 机器人使用设备上的 Wework Codex Home 保存新会话并复用官方市场快照。执行器在轮次开始时为该机器人注册 Skill 目录和获授权的 MCP。机器人有同名 MCP 时，执行器为该定义分配独立的运行名，避免 Codex 合并全局定义中的认证设置。旧机器人 Home 中的会话仍保留在原目录。
+个人替身团队的 Codex 机器人使用设备能力时，复用设备上的 Wework Codex Home、插件市场缓存、Skill 和 MCP。为机器人指定能力时，执行器使用该机器人的独立 Home 加载授权配置。Pipeline 按当前阶段的机器人选择 Home。
 
 Wework 首次启动时使用自己的 Codex home。启动和配置导入均跳过原生 Codex 登录凭据。
 
