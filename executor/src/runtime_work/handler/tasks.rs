@@ -2038,9 +2038,7 @@ impl RuntimeWorkRpcHandler {
                 .await?;
             self.refresh_stand_in_confirmation(&local_task_id, &mut request)?;
         }
-        // A prepared local request defaults to a new native session, while a
-        // continuation must resume its thread. Only the Backend's explicit
-        // unproven-session fallback or a user-selected boundary starts fresh.
+        // The dispatcher checks the bound personal Home after queued turns serialize.
         let backend_fallback = request.legacy_session_fallback;
         request.new_session = start_new_session || backend_fallback;
         let start_fresh_native_session = request.new_session;
@@ -2094,10 +2092,13 @@ impl RuntimeWorkRpcHandler {
             if let Some(link) = existing_link.as_ref() {
                 let settled_through = settles_async_questions
                     .then(|| self.current_async_question_seq(&local_task_id));
-                if let Some(receipt) = self
-                    .guide_stand_in_input(link, &payload, &request, owner_input)
-                    .await?
-                {
+                let receipt = if personal_codex_home_changed(&request, link) {
+                    None
+                } else {
+                    self.guide_stand_in_input(link, &payload, &request, owner_input)
+                        .await?
+                };
+                if let Some(receipt) = receipt {
                     if receipt["accepted"] == true {
                         if let Some(settled_through) = settled_through {
                             self.settle_pending_async_questions_through(

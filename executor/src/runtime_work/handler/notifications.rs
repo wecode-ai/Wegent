@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
+use crate::runtime_work::conversation_sessions::{PENDING_ISSUE_START, PERSONAL_CODEX_DEVICE_HOME};
 
 impl RuntimeWorkRpcHandler {
     pub(super) fn register_scoped_child_route(&self, parent_turn: &ActiveCodexTurn, child: &str) {
@@ -562,7 +562,11 @@ impl RuntimeWorkRpcHandler {
         request: ExecutionRequest,
         active: bool,
     ) -> bool {
-        if !self.record_local_task_thread(&local_task_id, thread_id) {
+        if !self.bind_local_task_thread(
+            &local_task_id,
+            thread_id,
+            personal_codex_device_home(&request),
+        ) {
             return false;
         }
         let pending_id = pending_thread_event_route_id(&local_task_id);
@@ -670,7 +674,17 @@ impl RuntimeWorkRpcHandler {
         );
     }
 
+    #[cfg(test)]
     pub(super) fn record_local_task_thread(&self, local_task_id: &str, thread_id: &str) -> bool {
+        self.bind_local_task_thread(local_task_id, thread_id, None)
+    }
+
+    fn bind_local_task_thread(
+        &self,
+        local_task_id: &str,
+        thread_id: &str,
+        device_home: Option<bool>,
+    ) -> bool {
         if thread_id.trim().is_empty() {
             return false;
         }
@@ -693,6 +707,11 @@ impl RuntimeWorkRpcHandler {
                 handle.remove(PENDING_ISSUE_START);
             }
             if changed {
+                if let Some(device_home) = device_home
+                    .filter(|_| link.runtime_handle["origin"]["type"] == "stand_in_identity")
+                {
+                    link.runtime_handle[PERSONAL_CODEX_DEVICE_HOME] = json!(device_home);
+                }
                 clear_completed_transcript_messages(&mut link.runtime_handle);
                 clear_transcript_snapshot_messages(&mut link.runtime_handle);
             }

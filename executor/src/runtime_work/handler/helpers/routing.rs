@@ -527,6 +527,26 @@ fn restore_request_home_identity(request: &mut ExecutionRequest, link: &RuntimeT
     }
 }
 
+fn personal_codex_device_home(request: &ExecutionRequest) -> Option<bool> {
+    use crate::agents::instance_home::{personal_codex_uses_device_capabilities, personal_team};
+
+    let device_home = personal_codex_uses_device_capabilities(request);
+    (device_home
+        || (personal_team(request)
+            && request.resolved_agent_kind() == crate::protocol::AgentKind::CodeX))
+        .then_some(device_home)
+}
+
+/// Pending requests can be saved before their native thread is bound.
+fn personal_codex_home_changed(request: &ExecutionRequest, link: &RuntimeTaskLink) -> bool {
+    use crate::runtime_work::conversation_sessions::PERSONAL_CODEX_DEVICE_HOME;
+
+    link.runtime_handle[PERSONAL_CODEX_DEVICE_HOME]
+        .as_bool()
+        .zip(personal_codex_device_home(request))
+        .is_some_and(|(bound, next)| bound != next)
+}
+
 /// Bind a generic Codex follow-up to the backend Team Home that owns its thread.
 fn restore_bound_team_home(
     request: &mut ExecutionRequest,

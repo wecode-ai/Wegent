@@ -25,6 +25,41 @@ fn fixture() -> (tempfile::TempDir, RuntimeWorkRpcHandler) {
     (root, handler)
 }
 
+#[test]
+fn personal_codex_home_follows_the_bound_thread_across_grant_updates() {
+    let (_root, handler) = fixture();
+    let mut device_request = ExecutionRequest::default();
+    device_request.extra.insert("team_id".into(), json!(0));
+    device_request
+        .extra
+        .insert("team_ref".into(), json!("stand-in-team-test"));
+    device_request.bot = json!([{"id": 1, "shell_type": "Codex"}]);
+    assert!(handler.register_thread_event_route(
+        "device-thread",
+        TASK.into(),
+        device_request.clone(),
+        true
+    ));
+
+    let mut scoped_request = device_request;
+    scoped_request.bot[0]["native_capability_scope"] = json!("bot");
+    handler.store.update_task(TASK, |link| {
+        store_runtime_execution_request(&mut link.runtime_handle, &scoped_request);
+    });
+    let before = handler.local_task_link(TASK).unwrap();
+    assert!(personal_codex_home_changed(&scoped_request, &before));
+
+    assert!(handler.register_thread_event_route(
+        "scoped-thread",
+        TASK.into(),
+        scoped_request.clone(),
+        true
+    ));
+    let after = handler.local_task_link(TASK).unwrap();
+    assert!(!personal_codex_home_changed(&scoped_request, &after));
+    assert!(sessions::is_closed_thread(&after, "device-thread"));
+}
+
 #[tokio::test]
 async fn conversation_sessions_invalid_link_does_not_break_other_task_search() {
     let (_root, handler) = fixture();

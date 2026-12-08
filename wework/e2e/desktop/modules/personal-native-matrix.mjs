@@ -14,6 +14,7 @@ import {
   verifyNegativeProbes,
 } from './personal-claude-approvals.mjs'
 import { createPersonalTeamCloudAdoption } from './personal-team-cloud-adoption.mjs'
+import { until } from './plugin-regression-fixture.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
 import { finishStandInOnboarding } from './stand-in-instance-flows.mjs'
@@ -36,6 +37,7 @@ const sharedSkill = {
 export function personalNativeMatrix({
   captureScreenshot,
   codexHome,
+  homePath,
   resultDir,
   uiTimeoutMs,
   writeText,
@@ -424,6 +426,22 @@ export function personalNativeMatrix({
         assert.ok(threads.has(task.threadId), 'The task must retain its final native thread')
         for (const bot of observed) {
           assert.ok(bot.threadId, 'The model request must identify the Bot thread')
+          if (mode === 'pipeline') {
+            const botHome = join(
+              homePath,
+              '.wegent',
+              'workbench',
+              'personal-teams',
+              String(userId),
+              teamRef,
+              'bots',
+              String(bot.botId)
+            )
+            assert.ok(
+              await findRolloutPath(join(botHome, 'sessions'), bot.threadId),
+              `Bot ${bot.botId} must persist its rollout in its dedicated Home`
+            )
+          }
           assert.equal(
             Boolean(await findRolloutPath(join(codexHome, 'sessions'), bot.threadId)),
             cell.usesDeviceCapabilities,
@@ -438,7 +456,7 @@ export function personalNativeMatrix({
           .map(row => row.receipt)
           .sort()
       )
-      evidence.push({
+      const run = {
         boundBots: cell.boundBots,
         botCapabilities: Object.values(cell.observed),
         approvals,
@@ -452,7 +470,62 @@ export function personalNativeMatrix({
         usesDeviceCapabilities: cell.usesDeviceCapabilities,
         runtime: task.runtime,
         result: cell.result,
-      })
+      }
+      if (cell.usesDeviceCapabilities) {
+        await until(
+          () => rpc('runtime.tasks.get', { taskId }),
+          value => value.task?.status === 'done' && value.task.running === false,
+          'The device-capability turn did not settle before granting explicit capabilities'
+        )
+        const settings = await rpc('runtime.stand_in.personal.get', { userId })
+        await rpc('runtime.stand_in.personal.save', {
+          userId,
+          settings,
+          ownedTeam: {
+            roleId: id,
+            botGrants: [{ id: cell.boundBots[0].id, ...capabilities[0].grants }],
+          },
+        })
+        const transitionId = id + '-after-grant'
+        cell = {
+          ...cell,
+          id: transitionId,
+          capabilities,
+          usesDeviceCapabilities: false,
+          observed: {},
+          result: transitionId + ' complete',
+        }
+        await control.command('fill', input, { value: transitionId + ' verify new grants' })
+        await control.command('clickWhenEnabled', chat + ' [data-testid="send-message-button"]')
+        await control.command('waitFor', chat + ' [data-testid="message-assistant"]', {
+          text: cell.result,
+          timeoutMs: 60000,
+        })
+        const { task: continued } = await rpc('runtime.tasks.get', { taskId })
+        const [bot] = Object.values(cell.observed)
+        assert.ok(bot?.threadId, 'The explicitly granted Bot must execute')
+        assert.equal(continued.threadId, bot.threadId)
+        assert.notEqual(
+          continued.threadId,
+          task.threadId,
+          'The Home change must start a new thread'
+        )
+        const sessions = join(
+          homePath,
+          '.wegent',
+          'workbench',
+          'personal-teams',
+          String(userId),
+          teamRef,
+          'sessions'
+        )
+        assert.ok(
+          await findRolloutPath(sessions, bot.threadId),
+          'Expected the new dedicated rollout'
+        )
+        run.threadAfterGrant = bot.threadId
+      }
+      evidence.push(run)
       await writeFile(
         join(resultDir, 'personal-native-execution.json'),
         JSON.stringify(evidence, null, 2)

@@ -5,12 +5,14 @@ import { CLAUDE_BINARY, writeText, writeToolCall } from './claude-runtime.scenar
 export async function createDesktopScenario({
   captureScreenshot,
   codexHome,
+  homePath,
   resultDir,
   uiTimeoutMs,
 }) {
   const matrix = personalNativeMatrix({
     captureScreenshot,
     codexHome,
+    homePath,
     resultDir,
     uiTimeoutMs,
     writeText,

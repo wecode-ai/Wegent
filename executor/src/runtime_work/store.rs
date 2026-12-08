@@ -71,6 +71,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "userMessagePresentations",
     "changeRequests",
     "conversationSessions",
+    super::conversation_sessions::PERSONAL_CODEX_DEVICE_HOME,
     "connectionEventSubscriptions",
 ];
 

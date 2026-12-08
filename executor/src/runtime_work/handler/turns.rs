@@ -2796,7 +2796,13 @@ impl RuntimeWorkRpcHandler {
                     .local_task_link(&turn.local_task_id)
                     .filter(super::super::conversation_sessions::is_identity_conversation)
                 {
-                    turn.resume_thread_id = link.thread_id;
+                    if personal_codex_home_changed(&turn.request, &link) {
+                        turn.request.new_session = true;
+                        turn.direct_thread_id = None;
+                        turn.resume_thread_id = None;
+                    } else {
+                        turn.resume_thread_id = link.thread_id;
+                    }
                 }
             }
             let thread_id = turn
