@@ -538,29 +538,29 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn stand_in_schedule_cannot_be_retargeted_to_the_same_user_on_another_backend() {
+    async fn stand_in_schedule_keeps_its_verified_account_across_entry_points() {
         let directory = tempfile::tempdir().unwrap();
         let mut handler = RuntimeWorkRpcHandler::new("device", "unused");
         handler.automation_store = AutomationStore::new(directory.path().join("automations.json"));
-        let connect = |backend: &str| {
+        let connect = |backend: &str, user| {
             let connection = ConnectionConfig {
                 backend_url: backend.into(),
                 auth_token: "wg-test".into(),
-                authenticated_user_id: Some(7),
+                authenticated_user_id: Some(user),
                 ..Default::default()
             };
             *handler.verified_connection_owner.lock().unwrap() = Some((
                 super::super::runtime_owner::connection_owner_key(&connection),
-                Some(7),
+                Some(user),
             ));
             *handler.backend_connection.lock().unwrap() = Some(connection);
         };
-        connect("https://first.example");
+        connect("https://first.example", 7);
         let created = handler.create_automation(json!({"automation":{
             "id":"scope-check","version":0,"name":"Review","prompt":"Review","taskPayload":{},
             "schedule":{"type":"cron","expression":"0 9 * * *"},
             "taskRequest":{"standInOwner":{"userId":7,"roleId":"@primary",
-                "accountScope":{"controlUserId":7,"controlBackendUrl":"https://second.example"}}}
+                "accountScope":{"controlUserId":8,"controlBackendUrl":"https://second.example"}}}
         }})).await.unwrap();
         let public_owner = json!({"userId": 7, "roleId": "@primary"});
         assert_eq!(
@@ -582,15 +582,19 @@ mod tests {
         );
         let saved = handler.automation_store.get("scope-check").unwrap();
         assert_eq!(
-            saved.task_request["standInOwner"]["accountScope"]["controlBackendUrl"],
-            "https://first.example"
+            saved.task_request["standInOwner"]["accountScope"],
+            json!({"controlUserId":7})
         );
         assert!(handler
             .verified_schedule_account(&saved)
             .await
             .unwrap()
             .is_some());
-        connect("https://second.example");
+        connect("https://second.example", 7);
+        assert!(
+            handler.verified_schedule_account(&saved).await.unwrap() == ControlAccountScope::new(7)
+        );
+        connect("https://second.example", 8);
         assert_eq!(
             handler
                 .verified_schedule_account(&saved)
@@ -612,10 +616,18 @@ mod tests {
             .automation_store
             .list_runs(Some("scope-check"))
             .is_empty());
-        connect("https://first.example");
         let mut update = created["automation"].clone();
-        update["taskRequest"]["standInOwner"]["accountScope"]["controlBackendUrl"] =
-            json!("https://second.example");
+        update["taskRequest"]["standInOwner"]["accountScope"] =
+            json!({"controlUserId":8,"controlBackendUrl":"https://second.example"});
+        assert_eq!(
+            handler
+                .update_automation(json!({"automation":update.clone()}))
+                .await
+                .unwrap_err()
+                .code,
+            "permission_denied"
+        );
+        connect("https://second.example", 7);
         handler
             .update_automation(json!({"automation":update}))
             .await
