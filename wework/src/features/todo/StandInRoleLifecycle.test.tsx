@@ -8,13 +8,14 @@ import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { StandInRoleLifecycle } from './StandInRoleLifecycle'
 import { makeAccount } from './standInConnectionFixtures'
 
-it('retries only the executors that have not confirmed cancellation', async () => {
+it.each([false, true])('retries pending stops (%s)', async startPending => {
   const initial = makeAccount('current', '0')
   const definition = {
     ...initial.definitions[0],
     executionDeviceHistory: ['previous', 'offline'],
     stoppedDeviceIds: ['offline'],
     activationPendingDeviceIds: ['previous'],
+    startPending,
   }
   let account: PersonalAssistantAccount = { ...initial, definitions: [definition] }
   const updateDefinitions = vi.fn(
@@ -49,6 +50,7 @@ it('retries only the executors that have not confirmed cancellation', async () =
   )
 
   const view = render(surface())
+  if (startPending) expect(screen.getByTestId('stand-in-role-retry_start')).toBeEnabled()
   fireEvent.click(screen.getByTestId('stand-in-role-stop'))
   fireEvent.click(screen.getByTestId('stand-in-role-stop-confirm'))
   await waitFor(() =>

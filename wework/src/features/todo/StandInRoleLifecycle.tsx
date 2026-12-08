@@ -155,14 +155,14 @@ export function StandInRoleLifecycle(props: Props) {
   const running = useRef(false)
   const stopping =
     (!definition.stopped && !definition.startPending) || Boolean(definition.stopPending)
-  const apply = async () => {
+  const apply = async (stop: boolean) => {
     if (running.current) return
     running.current = true
     setConfirm(false)
     setPending(true)
     setError(undefined)
     try {
-      await changeLifecycle(props, stopping)
+      await changeLifecycle(props, stop)
     } catch (cause) {
       setError(getStandInErrorMessage(cause, 'save_settings_failed'))
     } finally {
@@ -199,24 +199,37 @@ export function StandInRoleLifecycle(props: Props) {
             size="sm"
             variant="destructive"
             data-testid="stand-in-role-stop-confirm"
-            onClick={() => void apply()}
+            onClick={() => void apply(true)}
           >
             {t('standIn.roleLifecycle.stop')}
           </Button>
         </>
       ) : (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={pending}
-          data-testid={`stand-in-role-${action}`}
-          onClick={() => {
-            if (stopping && !definition.stopPending) setConfirm(true)
-            else void apply()
-          }}
-        >
-          {t(`standIn.roleLifecycle.${action}`)}
-        </Button>
+        <>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={pending}
+            data-testid={`stand-in-role-${action}`}
+            onClick={() => {
+              if (stopping && !definition.stopPending) setConfirm(true)
+              else void apply(stopping)
+            }}
+          >
+            {t(`standIn.roleLifecycle.${action}`)}
+          </Button>
+          {definition.startPending && !definition.stopPending && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={pending}
+              data-testid="stand-in-role-stop"
+              onClick={() => setConfirm(true)}
+            >
+              {t('standIn.roleLifecycle.stop')}
+            </Button>
+          )}
+        </>
       )}
       {error && (
         <p role="alert" className="text-xs text-error">

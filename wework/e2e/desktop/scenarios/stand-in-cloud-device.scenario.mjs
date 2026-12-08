@@ -121,9 +121,18 @@ export function createDesktopScenario({
     userId: USER,
   })
   const rpc = (control, method, params) => requestExecutor(control, method, params, uiTimeoutMs)
-  const stop = control => stopBoundStandIn(control, uiTimeoutMs)
-  const bind = (control, user, device) =>
-    bindStoppedStandIn(control, user, device, uiTimeoutMs, cloud)
+  let captureDeviceStop = true
+  const stop = async control => {
+    const capture = captureDeviceStop ? name => captureScreenshot(control, name) : undefined
+    await stopBoundStandIn(control, uiTimeoutMs, capture)
+    captureDeviceStop = false
+  }
+  let captureDeviceResume = true
+  const bind = async (control, user, device) => {
+    const capture = captureDeviceResume ? name => captureScreenshot(control, name) : undefined
+    await bindStoppedStandIn(control, user, device, uiTimeoutMs, cloud, capture)
+    captureDeviceResume = false
+  }
   const readCloudAssistant = (token = cloud.authToken) =>
     fetchJson(`${cloud.backendUrl}/api/v1/personal-assistant`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -252,6 +261,7 @@ export function createDesktopScenario({
       '0',
       'The stopped conversation must remain readable with its composer unavailable'
     )
+    await captureScreenshot(control, 'device-flow-06-read-only-conversation.png')
     assert.equal(
       await control.command('getElementCount', testId('stand-in-instance-recovery-device')),
       '0',
@@ -304,11 +314,15 @@ export function createDesktopScenario({
       uiTimeoutMs
     )
     await openStandInSettings(control)
+    await control.command('waitFor', testId('stand-in-role-stop'), { timeoutMs: uiTimeoutMs })
+    await captureScreenshot(control, 'assistant-flow-01-settings.png')
     await control.command('clickWhenEnabled', testId('stand-in-role-stop'), {
       timeoutMs: uiTimeoutMs,
     })
+    await captureScreenshot(control, 'assistant-flow-02-stop-confirmation.png')
     await control.command('clickWhenEnabled', testId('stand-in-role-stop-confirm'))
     await control.command('waitFor', testId('stand-in-role-start'), { timeoutMs: uiTimeoutMs })
+    await captureScreenshot(control, 'assistant-flow-03-stopped-settings.png')
     await until(
       () => heldTurns.get(ROLE_HOLD)?.closed,
       Boolean,
@@ -352,12 +366,14 @@ export function createDesktopScenario({
       text: ROLE_SIBLING_DONE,
       timeoutMs: modelResponseTimeoutMs,
     })
+    await captureScreenshot(control, 'assistant-flow-04-sibling-stays-active.png')
     await control.command('clickWhenEnabled', testId(`stand-in-overview-role-${roleId}`))
     await openStandInSettings(control)
     await control.command('clickWhenEnabled', testId('stand-in-role-start'), {
       timeoutMs: uiTimeoutMs,
     })
     await control.command('waitFor', testId('stand-in-role-stop'), { timeoutMs: uiTimeoutMs })
+    await captureScreenshot(control, 'assistant-flow-05-restarted-settings.png')
     assert.equal(
       (await readCloudAssistant()).assistant.definitions.find(row => row.roleId === roleId).stopped,
       undefined
