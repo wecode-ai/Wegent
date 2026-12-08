@@ -517,28 +517,41 @@ async function verifySidebarShortcutNumbering({
   const titleMetricsBefore = await readFirstTitleMetrics()
 
   await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
-  await control.command('nativeKeyUp', composerSelector, { key: primary })
-  const flashWatchDeadline = Date.now() + 900
-  while (Date.now() < flashWatchDeadline) {
+  const holdWatchDeadline = Date.now() + 150
+  while (Date.now() < holdWatchDeadline) {
     assert.equal(
       Number(await control.command('getElementCount', `${viewport}[data-show-task-numbers]`)),
       0,
-      'A quick modifier tap must not reveal task numbers'
+      'A quick modifier tap must not reveal task numbers during the hold'
+    )
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  await control.command('nativeKeyUp', composerSelector, { key: primary })
+  const releaseWatchDeadline = Date.now() + 600
+  while (Date.now() < releaseWatchDeadline) {
+    assert.equal(
+      Number(await control.command('getElementCount', `${viewport}[data-show-task-numbers]`)),
+      0,
+      'A quick modifier tap must not reveal task numbers after the release'
     )
     await new Promise(resolve => setTimeout(resolve, 50))
   }
 
   for (const dismiss of ['release', 'blur']) {
-    const revealStart = Date.now()
     await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
     try {
-      await control.command('waitFor', `${viewport}[data-show-task-numbers]`, timeout)
       if (dismiss === 'release') {
-        assert.ok(
-          Date.now() - revealStart >= 250,
-          'Task numbers should reveal only after holding the modifier briefly'
-        )
+        const earlyRevealDeadline = Date.now() + 250
+        while (Date.now() < earlyRevealDeadline) {
+          assert.equal(
+            Number(await control.command('getElementCount', `${viewport}[data-show-task-numbers]`)),
+            0,
+            'Task numbers must not appear before the hold delay elapses'
+          )
+          await new Promise(resolve => setTimeout(resolve, 25))
+        }
       }
+      await control.command('waitFor', `${viewport}[data-show-task-numbers]`, timeout)
       await assertNumberedBoundary({
         control,
         firstRowSelector: taskRowSelectorForButton(buttonId),

@@ -147,9 +147,9 @@ export function SidebarWorklistsScroll({
       setShowNumbers(false)
       return []
     }
-    if (repeat && (showNumbers || showNumbersTimerRef.current !== null)) {
-      return numberedTasksRef.current
-    }
+    // While the reveal timer is pending, repeats must re-sync so a list
+    // reorder during the delay cannot steer the digit shortcut to a stale row.
+    if (repeat && showNumbers) return numberedTasksRef.current
     const numbered = syncNumberedTasks()
     if (!showNumbers) scheduleShowNumbers()
     return numbered
