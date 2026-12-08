@@ -6,7 +6,7 @@
 use super::runtime_handle_messages::append_completed_transcript_messages;
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     env, fs,
     future::Future,
     path::{Path, PathBuf},
@@ -230,6 +230,7 @@ mod stand_in_schedules;
 mod stand_in_share_sync;
 mod stand_in_shared_conversation;
 mod stand_in_source_tasks;
+mod stand_in_subagents;
 mod stand_in_task_permissions;
 mod stand_in_task_results;
 mod stand_in_tasks;
@@ -786,6 +787,8 @@ struct RuntimeThreadEventRoute {
     active: bool,
     nested: bool,
     generation: u64,
+    stand_in_final_turn: Option<String>,
+    stand_in_child_events: BTreeMap<(u64, String), stand_in_subagents::ChildEvent>,
 }
 
 #[derive(Default)]
@@ -1006,6 +1009,8 @@ impl RuntimeThreadEventRoute {
             active,
             nested: false,
             generation,
+            stand_in_final_turn: None,
+            stand_in_child_events: BTreeMap::new(),
         }
     }
 }

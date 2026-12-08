@@ -3451,6 +3451,8 @@ fn issue_stand_in_delegation_survives_start_and_resume_without_a_user_spawn_requ
             .as_str()
             .unwrap();
         assert!(policy.contains("without requiring the user to request delegation"));
+        assert!(policy.contains("keep the current turn open and call the native wait_agent tool"));
+        assert!(policy.contains("Issue writeback or reassignment when authorized"));
         assert!(policy.contains("If you are a delegated subagent"));
         assert!(policy.contains("never expands native permissions"));
         assert_eq!(
@@ -3465,12 +3467,34 @@ fn issue_stand_in_delegation_survives_start_and_resume_without_a_user_spawn_requ
     for origin in [
         json!({"type":"project_task"}),
         json!({"type":"project_coordinator"}),
-        json!({"type":"stand_in_task"}),
-        json!({"type":"stand_in_task","initiatedBy":"stand_in","publicConversation":true}),
     ] {
         request.extra.insert("origin".into(), origin);
         assert!(codex_collaboration_config_overrides(&request).is_empty());
         assert!(collaboration::thread_config(&request).is_empty());
+    }
+    for (kind, initiator) in [
+        ("stand_in_identity", "stand_in_identity"),
+        ("stand_in_coordinator", "stand_in_coordinator"),
+        ("stand_in_schedule", "stand_in"),
+        ("connection_work", "stand_in"),
+        ("another_provider_work", "stand_in"),
+    ] {
+        request.extra.insert(
+            "origin".into(),
+            json!({"type":kind,"initiatedBy":initiator}),
+        );
+        for params in [
+            thread_start_params(&request, &config),
+            thread_resume_params("existing-stand-in", &request, &config),
+        ] {
+            assert_eq!(params["config"]["features.multi_agent_v2"], true);
+            let policy = params["config"]["features.multi_agent_v2.root_agent_usage_hint_text"]
+                .as_str()
+                .unwrap();
+            assert!(
+                policy.contains("keep the current turn open and call the native wait_agent tool")
+            );
+        }
     }
     request.extra.insert(
         "origin".into(),

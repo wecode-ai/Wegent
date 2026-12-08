@@ -4,6 +4,8 @@ sidebar_position: 36
 
 # Collaboration permission architecture and invariants
 
+Native subagent results bind to the original parent thread and turn. Personal assistant conversations also retain the parent turn's owner request and verify at queue admission that it has not been replaced or cancelled. The executor rechecks the parent turn and owner request before launch so a stale result cannot continue under a new request's authority. Existing source authorization, Issue task permissions and native approvals still apply. CP01–CP20 remain unchanged.
+
 The Executor skips scopes with an active run, then checks candidates in queue order until it finds the first eligible run. Each authorization check reuses the Team and legacy Agent binding it has already verified. The claim transaction independently revalidates current project, Issue, Team and device grants and execution scope, so the preflight cannot bypass revocation.
 
 Device polling claims prepared executions. The post-commit wake path prepares pending assignments immediately, and the background scheduler recovers pending work. Each claim preflight and claim transaction reads the devices granted by both the workspace and the project once, then checks the bound device and the claiming device separately. The claim transaction reads current grants directly.

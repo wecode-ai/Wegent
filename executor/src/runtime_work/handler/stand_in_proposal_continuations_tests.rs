@@ -794,6 +794,40 @@ async fn restart_after_queue_acceptance_before_outbox_ack_uses_the_original_rece
 }
 
 #[tokio::test]
+async fn native_subagent_resume_cannot_inherit_a_new_owner_or_parent_turn() {
+    let (_root, handler, identity) = fixture();
+    let task = &identity.task_id;
+    let owner = owner_input(&handler, &identity, "owner").await;
+    handler.record_runtime_turn_id(task, "subtask", "parent-turn", None);
+    let mut payload = json!({
+        "executionRequest": handler.local_task_link(task).unwrap().runtime_handle["executionRequest"],
+        "commandId": format!("{COMMAND_PREFIX}native-thread:parent-turn"),
+    });
+    payload["executionRequest"][EXPECTED] = owner.clone();
+    let mut request = execution_request(&payload).unwrap();
+    apply_runtime_payload_metadata(&mut request, &payload);
+    let mut wake = request.clone();
+    handler
+        .stamp_stand_in_owner_request(task, &mut wake, true, false)
+        .unwrap();
+    assert!(handler.stand_in_owner_request_matches(&wake, task));
+
+    handler.record_runtime_turn_id(task, "subtask", "newer-turn", None);
+    assert!(!handler.stand_in_owner_request_matches(&wake, task));
+    handler.record_runtime_turn_id(task, "subtask", "parent-turn", None);
+
+    owner_input(&handler, &identity, "replacement-owner").await;
+    assert!(!handler.stand_in_owner_request_matches(&wake, task));
+    assert_eq!(
+        handler
+            .stamp_stand_in_owner_request(task, &mut request, true, false)
+            .unwrap_err()
+            .code,
+        "owner_request_changed"
+    );
+}
+
+#[tokio::test]
 async fn immediate_owner_admission_survives_crash_before_link_generation_write() {
     let (root, mut handler, identity) = fixture();
     let old = owner_input(&handler, &identity, "old-owner").await;

@@ -549,6 +549,15 @@ export function createDesktopScenario(options) {
         model = createTrainingModel([NEW_CASE], regressionReply)
         await publishHistory(history, true, [NEW_CASE])
         await rpc('runtime.automations.run_now', { automationId: arrangement.id })
+        const newCase = await until(
+          async () =>
+            (await rpc('runtime.stand_in.memory.list', { userId: USER })).items.find(
+              row => row.evidence?.trainingCase?.scene === NEW_CASE[1]
+            ),
+          Boolean,
+          'The second review must collect the new demonstration',
+          options.modelResponseTimeoutMs
+        )
         const report = await until(
           () =>
             rpc('runtime.stand_in.proposal.get', {
@@ -562,10 +571,6 @@ export function createDesktopScenario(options) {
         )
         const judged = report.latest.judgments.filter(row => row.round === 'initial')
         const oldIds = new Set(pending.training.evaluation.map(row => row.caseId))
-        const newCase = (await rpc('runtime.stand_in.memory.list', { userId: USER })).items.find(
-          row => row.evidence?.trainingCase?.scene === NEW_CASE[1]
-        )
-        assert.ok(newCase, 'The second review must collect the new demonstration')
         assert.ok(
           judged.some(row => row.caseId === newCase.id && row.verdict === 'candidate_better')
         )
