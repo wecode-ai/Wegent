@@ -45,6 +45,7 @@ export async function startResourceBudget(checkpoint, cloudEnvironment, resultDi
         ),
         budget,
         ...summary,
+        mysqlBinaryPrepared: actual.mysqlBinaryPrepared,
         digests: actual.digests,
         commands: actual.commands,
       })
