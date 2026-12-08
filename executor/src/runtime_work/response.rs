@@ -163,6 +163,8 @@ pub(crate) struct RuntimeTaskLink {
     pub ephemeral: bool,
     pub runtime_project_key: Option<String>,
     pub runtime_workspace_roots: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub managed_worktree_paths: Vec<String>,
     pub project_instructions: String,
     pub project_plugin_ids: Vec<String>,
     #[serde(skip)]
@@ -282,6 +284,7 @@ impl RuntimeTaskLink {
             ephemeral: false,
             runtime_project_key: None,
             runtime_workspace_roots: Vec::new(),
+            managed_worktree_paths: Vec::new(),
             project_instructions: String::new(),
             project_plugin_ids: Vec::new(),
             list_order: None,
@@ -333,6 +336,7 @@ impl RuntimeTaskLink {
             ephemeral: false,
             runtime_project_key: None,
             runtime_workspace_roots: Vec::new(),
+            managed_worktree_paths: Vec::new(),
             project_instructions: String::new(),
             project_plugin_ids: Vec::new(),
             list_order: None,
@@ -477,6 +481,10 @@ impl RuntimeTaskLink {
                 .as_ref()
                 .map(|link| link.runtime_workspace_roots.clone())
                 .unwrap_or_default(),
+            managed_worktree_paths: local_link
+                .as_ref()
+                .map(|link| link.managed_worktree_paths.clone())
+                .unwrap_or_default(),
             project_instructions: local_link
                 .as_ref()
                 .map(|link| link.project_instructions.clone())
@@ -500,6 +508,33 @@ impl RuntimeTaskLink {
                 .map(|link| link.runtime_handle)
                 .unwrap_or_else(|| json!({})),
         }
+    }
+
+    pub(crate) fn associated_worktree_paths(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut paths = Vec::new();
+        let source = if !self.managed_worktree_paths.is_empty() {
+            self.managed_worktree_paths.as_slice()
+        } else {
+            std::slice::from_ref(&self.workspace_path)
+        };
+        for path in source {
+            let trimmed = path.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let key = super::util::normalize_workspace_path(trimmed);
+            if seen.insert(key) {
+                paths.push(trimmed.to_owned());
+            }
+        }
+        paths
+    }
+
+    pub(crate) fn references_worktree_path(&self, path: &str) -> bool {
+        self.associated_worktree_paths()
+            .iter()
+            .any(|candidate| super::worktrees::same_path(candidate, path))
     }
 
     pub(crate) fn has_platform_history(&self) -> bool {
@@ -558,6 +593,7 @@ impl RuntimeTaskLink {
             ephemeral: self.ephemeral,
             runtime_project_key: self.runtime_project_key.clone(),
             runtime_workspace_roots: self.runtime_workspace_roots.clone(),
+            managed_worktree_paths: self.managed_worktree_paths.clone(),
             project_instructions: self.project_instructions.clone(),
             project_plugin_ids: self.project_plugin_ids.clone(),
             list_order: self.list_order,
@@ -797,6 +833,7 @@ impl Default for RuntimeTaskLink {
             ephemeral: false,
             runtime_project_key: None,
             runtime_workspace_roots: Vec::new(),
+            managed_worktree_paths: Vec::new(),
             project_instructions: String::new(),
             project_plugin_ids: Vec::new(),
             list_order: None,
