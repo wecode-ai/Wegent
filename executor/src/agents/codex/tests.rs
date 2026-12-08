@@ -674,6 +674,39 @@ pub(super) fn spawn_idle_app_server_child() -> CodexAppServerChild {
         .into()
 }
 
+/// Spawns a long-lived idle child that never reads stdin.
+///
+/// On Windows, `cmd /C pause` consumes stdin and exits as soon as a test writes
+/// an RPC frame, so tests that send JSON-RPC requests must use this helper.
+pub(super) fn spawn_nonreading_idle_app_server_child() -> CodexAppServerChild {
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = Command::new("powershell.exe");
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Seconds 60",
+        ]);
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 60"]);
+        command
+    };
+    configure_codex_app_server_process_group(&mut command);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("the nonreading idle app-server child should start")
+        .into()
+}
+
 #[tokio::test]
 async fn restarting_app_server_keeps_admission_locked_until_cleanup_finishes() {
     let mut client = CodexAppServerClient::new("codex-restart-admission-test");
@@ -910,7 +943,7 @@ async fn terminating_shared_app_servers_fails_inflight_rpcs_with_shutdown_error(
         home: None,
         state: Arc::clone(&state),
     };
-    let mut child = spawn_idle_app_server_child();
+    let mut child = spawn_nonreading_idle_app_server_child();
     let stdin = child.stdin.take().expect("the child should expose stdin");
     let pending = Arc::new(Mutex::new(HashMap::new()));
     let notifications = CodexNotificationHub::new();
