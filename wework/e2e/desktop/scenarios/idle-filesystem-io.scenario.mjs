@@ -7,6 +7,8 @@ import { waitForValue } from '../modules/wait.mjs'
 const STALE_IMAGES = 12
 const OLD_DATE = new Date('2000-01-01T00:00:00Z')
 const IMAGE_PREFIX = 'wework-image-preview-'
+// Chromium took 11.2 seconds to stop recording on the Windows CI runner.
+const TRACE_FINALIZATION_TIMEOUT_MS = 15_000
 
 function summarizeFilesystemTrace(events, paths) {
   const operations = {}
@@ -100,7 +102,7 @@ export async function createDesktopScenario({ executorHome, resultDir, uiTimeout
         () => readTrace(tracePath),
         Array.isArray,
         'Electron did not finalize the filesystem trace after idle cleanup',
-        uiTimeoutMs
+        Math.max(uiTimeoutMs, TRACE_FINALIZATION_TIMEOUT_MS)
       )
       const images = summarizeFilesystemTrace(events, tracedPaths(imagePaths))
       const root = summarizeFilesystemTrace(events, tracedPaths([temp]))
