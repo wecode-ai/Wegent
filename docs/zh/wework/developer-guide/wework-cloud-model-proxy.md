@@ -79,6 +79,8 @@ OpenAI Responses 上游在 `auto` 和 `standard` 模式下会收到 `type: "mess
 
 完整兼容 Codex 请求的 Responses 服务可将该字段改为 `"passthrough"`。模式配置优先于 `native_tool_search`、`native_namespace_tools` 等单项工具设置；不合法的模式或非 Responses 透传配置会在执行前报错。
 
+转换到 Anthropic Messages 且模型为 GLM 系列时，代理把 Codex 的 `reasoning.effort` 映射为上游的 `thinking: {"type": "adaptive"}` 和 `output_config.effort`。GLM 系列按上游支持的 `low`、`high`、`max` 归一化（`medium`/`high` 为 `high`，`xhigh`/`max`/`ultra` 为 `max`）；`none`、`off` 或 `disabled` 不发送思考字段。历史中的 `reasoning_content` 会作为 assistant `thinking` 块回传；GLM 端点接受无 Claude 签名的摘要。Codex 只在模型目录声明推理支持时才发送 `reasoning.effort`，该声明同时作为 Anthropic adaptive thinking 的能力开关。
+
 模型目录遇到不合法的 `codex_request_mode` 时会忽略该字段，保留模型的其他有效信息，避免一个错误配置导致整个模型列表不可用。目录读取不会修改存储的 Model CRD；实际调用仍校验原始配置，本机和云端执行都会在请求发送至模型服务前返回 HTTP 400。
 
 透传响应保留上游正常数据块的原始字节。若发生读取错误或流在 Responses 终态之前结束，仅追加 `response.failed`；已有 `response.completed`、`response.failed` 或 `response.incomplete` 后不会重复追加。独立的 `[DONE]` 不能代替 Responses 终态。
@@ -177,6 +179,14 @@ Responses 适配会添加 `[tool_result without a matching tool_call]` 来源标
 ### Codex 子代理消息转换
 
 executor 将 Codex 子代理的 `agent_message` 规范为 `developer` 消息。Chat Completions 适配器将其转换为 `messages` 中的 `system` 消息，Anthropic Messages 适配器将其写入请求的 `system` 字段。`model-sse-parsing` 检查点使用真实 Codex 父子代理和模拟 Anthropic 上游，验证子代理任务及完成结果都通过该字段送达。
+
+### Code Mode 工具输出契约
+
+Wework 的 Codex 执行固定使用 Code Mode，嵌套工具通过 `exec` 中的 `tools.*` 调用。Code Mode 只把 `text(...)` 和 `notify(...)` 显式追加的内容写入工具结果；仅执行 `await tools.exec_command(...)` 或 `await tools.apply_patch(...)` 而不调用 `text(...)` 时，模型只会收到 `Script completed` 状态头，看不到命令或补丁的返回值。
+
+转换 Chat Completions 和 Anthropic Messages 请求时，代理在 `exec` 工具说明中加入输出契约，要求模型在需要嵌套结果时调用 `text(...)`，并说明遗漏输出时命令仍会执行、但模型不会收到结果。开发指令中重复同一契约，避免模型把“没有输出”误判为“命令没有执行”。
+
+若 `exec` 已结束但 `Output:` 之后为空，代理会在工具结果末尾追加 `Wework Code Mode notice`，提示模型用 `text(...)` 打印嵌套结果，而不是重复执行同一命令；同时记录 `local model proxy empty code mode output` 事件，便于按模型统计静默输出率。
 
 ### Anthropic 空输出恢复
 

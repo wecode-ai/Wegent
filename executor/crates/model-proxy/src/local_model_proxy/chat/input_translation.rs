@@ -1,5 +1,37 @@
 use super::*;
 
+const CODE_MODE_EMPTY_OUTPUT_NOTICE: &str =
+    "Wework Code Mode notice: this exec completed without emitting any output.
+Nested tool results are returned only when you call text(...) or notify(...).
+If a nested tool call produced the result you need, call text(...) with it before the script ends.
+Do not repeat the command solely because its output is missing.";
+
+fn code_mode_output_missing(text: &str) -> bool {
+    text.starts_with("Script completed\n")
+        && text
+            .rsplit_once("Output:")
+            .is_some_and(|(_, output)| output.trim().is_empty())
+}
+
+fn add_code_mode_output_notice(output: &mut ToolOutput, tool_name: Option<&str>) {
+    if tool_name != Some("exec")
+        || !output.images.is_empty()
+        || !code_mode_output_missing(&output.text)
+    {
+        return;
+    }
+    let output_bytes = output.text.len();
+    output.text.push_str("\n\n");
+    output.text.push_str(CODE_MODE_EMPTY_OUTPUT_NOTICE);
+    log_executor_event(
+        "local model proxy empty code mode output",
+        &[
+            ("tool_name", "exec".to_owned()),
+            ("output_bytes", output_bytes.to_string()),
+        ],
+    );
+}
+
 pub(super) fn append_input(
     input: &Value,
     context: &ToolContext,
@@ -213,6 +245,7 @@ pub(super) fn append_chat_tool_output(
     if tool_name == Some("apply_patch") {
         output.text = friendly_apply_patch_output(&output.text);
     }
+    add_code_mode_output_notice(&mut output, tool_name);
     let has_images = !output.images.is_empty();
     if has_images {
         append_tool_image_content(pending_tool_image_content, tool_name, output.images);

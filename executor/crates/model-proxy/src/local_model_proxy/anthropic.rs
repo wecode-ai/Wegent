@@ -31,6 +31,7 @@ pub(super) fn responses_to_anthropic(body: &Value) -> Result<(Value, ToolContext
             .unwrap_or_else(|| Value::from(DEFAULT_MAX_OUTPUT_TOKENS)),
     );
     result.insert("stream".to_owned(), Value::Bool(true));
+    let replay_thinking = apply_anthropic_reasoning(&chat_body, &mut result);
 
     let mut system = Vec::new();
     let mut messages = Vec::new();
@@ -43,7 +44,7 @@ pub(super) fn responses_to_anthropic(body: &Value) -> Result<(Value, ToolContext
         match message.get("role").and_then(Value::as_str) {
             Some("system") => system.push(text_value(message.get("content"))),
             Some("tool") => append_tool_result(message, &mut messages),
-            Some("assistant") => messages.push(assistant_message(message)),
+            Some("assistant") => messages.push(assistant_message(message, replay_thinking)),
             _ => append_user_content(anthropic_content(message.get("content")), &mut messages),
         }
     }
@@ -86,8 +87,59 @@ pub(super) fn responses_to_anthropic(body: &Value) -> Result<(Value, ToolContext
     Ok((Value::Object(result), context))
 }
 
-fn assistant_message(message: &Value) -> Value {
+fn apply_anthropic_reasoning(chat_body: &Value, result: &mut Map<String, Value>) -> bool {
+    // Codex only sends reasoning when the model catalog declares reasoning
+    // support; this implementation enables adaptive thinking for GLM models,
+    // whose Anthropic-compatible endpoint is verified to accept it.
+    let Some(effort) = chat_body
+        .get("reasoning_effort")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|effort| !effort.is_empty())
+    else {
+        return false;
+    };
+    let normalized = effort.to_ascii_lowercase();
+    if matches!(normalized.as_str(), "none" | "off" | "disabled") {
+        return false;
+    }
+    let model = chat_body
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !model.to_ascii_lowercase().contains("glm") {
+        return false;
+    }
+    result.insert("thinking".to_owned(), json!({"type": "adaptive"}));
+    result.insert(
+        "output_config".to_owned(),
+        json!({"effort": glm_reasoning_effort(&normalized)}),
+    );
+    true
+}
+
+fn glm_reasoning_effort(effort: &str) -> &'static str {
+    match effort {
+        "medium" | "high" => "high",
+        "xhigh" | "max" | "ultra" => "max",
+        _ => "low",
+    }
+}
+
+fn assistant_message(message: &Value, replay_thinking: bool) -> Value {
     let mut content = Vec::new();
+    if replay_thinking {
+        if let Some(reasoning) = message
+            .get("reasoning_content")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|reasoning| !reasoning.is_empty())
+        {
+            // GLM's Anthropic-compatible endpoint accepts summarized thinking
+            // without Claude's signature field.
+            content.push(json!({"type": "thinking", "thinking": reasoning}));
+        }
+    }
     let text = text_value(message.get("content"));
     if !text.is_empty() {
         content.push(json!({"type": "text", "text": text}));

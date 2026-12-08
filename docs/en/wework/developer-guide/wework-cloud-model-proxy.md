@@ -81,6 +81,8 @@ For example, configure Kimi Responses with:
 
 Responses services that fully support Codex requests can set this field to `"passthrough"`. The request mode takes precedence over individual tool settings such as `native_tool_search` and `native_namespace_tools`. Invalid modes and passthrough configurations for other protocols are rejected before execution.
 
+When adapting to Anthropic Messages for GLM models, the proxy maps Codex `reasoning.effort` to upstream `thinking: {"type": "adaptive"}` and `output_config.effort`. GLM models are normalized to the upstream `low`, `high`, and `max` levels (`medium`/`high` become `high`; `xhigh`/`max`/`ultra` become `max`). `none`, `off`, and `disabled` omit the thinking fields. History `reasoning_content` is replayed as assistant `thinking` blocks; the GLM endpoint accepts summarized thinking without Claude signatures. Codex sends `reasoning.effort` only when the model catalog declares reasoning support, and that declaration is also the capability gate for Anthropic adaptive thinking.
+
 The model catalog omits invalid `codex_request_mode` values while preserving other valid model metadata, so one misconfigured model cannot break the entire list. Catalog reads do not modify the stored Model CRD. Actual calls still validate the original configuration: both local and cloud execution return HTTP 400 before sending a request to the model provider.
 
 Passthrough preserves the original bytes of normal upstream chunks. A read error or EOF before a Responses terminal event only appends `response.failed`; no additional failure is emitted after `response.completed`, `response.failed`, or `response.incomplete`. A standalone `[DONE]` marker does not replace a Responses terminal event.
@@ -190,6 +192,14 @@ The Responses adapter adds the `[tool_result without a matching tool_call]` mark
 ### Codex subagent message conversion
 
 The executor normalizes Codex subagent `agent_message` items to `developer` messages. The Chat Completions adapter converts them to a `system` message within `messages`, and the Anthropic Messages adapter writes them to the request's `system` field. The `model-sse-parsing` checkpoint uses real Codex parent and child agents with a simulated Anthropic upstream to verify that both the child task and the completion reach that field.
+
+### Code Mode Tool Output Contract
+
+Wework's Codex executions always use Code Mode, where nested tools are called through `tools.*` inside `exec`. Code Mode only writes content explicitly appended by `text(...)` or `notify(...)` into the tool result. Executing `await tools.exec_command(...)` or `await tools.apply_patch(...)` without `text(...)` leaves the model with only the `Script completed` status header and no command or patch output.
+
+When adapting Chat Completions and Anthropic Messages requests, the proxy adds an output contract to the `exec` tool description. It tells the model to call `text(...)` for nested results it needs, and that omitting the call still executes the command while hiding its output. The developer instructions repeat the same contract so the model does not interpret missing output as a command that never ran.
+
+When `exec` finishes with an empty `Output:` section, the proxy appends a `Wework Code Mode notice` to the tool result. The notice asks the model to print the nested result with `text(...)` instead of repeating the command, and the proxy records a `local model proxy empty code mode output` event for per-model silent-output monitoring.
 
 ### Anthropic Empty-Output Recovery
 
