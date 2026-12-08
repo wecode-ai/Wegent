@@ -12,6 +12,9 @@ import { preReadBrowserRuntime } from './external-browser-preread.mjs'
 const CHROME_BINARY = process.env.WEWORK_E2E_EXTERNAL_CHROME_BIN || '/opt/google/chrome/chrome'
 const CHROMEDRIVER_BINARY =
   process.env.WEWORK_E2E_EXTERNAL_CHROMEDRIVER_BIN || '/opt/wegent-e2e/chromedriver/chromedriver'
+// Starting a real Chrome session on a shared CI runner regularly exceeds the
+// 10s UI-step budget. Keep the extra allowance scoped to browser startup.
+const MINIMUM_BROWSER_START_TIMEOUT_MS = 30_000
 
 export async function requestExternalBrowser(baseUrl, path, body, budgetMs, fetcher = fetch) {
   const method = body === undefined ? 'GET' : 'POST'
@@ -82,6 +85,7 @@ function driverPort(child, timeoutMs) {
 
 /** Register the real browser only in this checkpoint's private XDG directories. */
 export async function prepareExternalBrowserFixture(resultDir, timeoutMs) {
+  const startupTimeoutMs = Math.max(timeoutMs, MINIMUM_BROWSER_START_TIMEOUT_MS)
   assert.equal(process.platform, 'linux')
   await Promise.all([access(CHROME_BINARY), access(CHROMEDRIVER_BINARY)])
   const preRead = await preReadBrowserRuntime(
@@ -222,29 +226,33 @@ export async function prepareExternalBrowserFixture(resultDir, timeoutMs) {
         child.stderr.pipe(output, { end: false })
         child.once('close', () => output.end())
         stopDiagnostics = recordBrowserStartup(child.pid, resultDir)
-        baseUrl = `http://127.0.0.1:${await driverPort(child, timeoutMs)}`
+        baseUrl = `http://127.0.0.1:${await driverPort(child, startupTimeoutMs)}`
         await record('create-browser-session')
-        const session = await request('/session', {
-          capabilities: {
-            alwaysMatch: {
-              browserName: 'chrome',
-              'goog:chromeOptions': {
-                binary: CHROME_BINARY,
-                // Chrome rejects OS URL handoffs when --enable-automation is present.
-                excludeSwitches: ['enable-automation'],
-                args: [
-                  `--user-data-dir=${profile}`,
-                  '--no-sandbox',
-                  '--disable-dev-shm-usage',
-                  '--no-first-run',
-                  '--no-default-browser-check',
-                  '--enable-logging=stderr',
-                  '--v=1',
-                ],
+        const session = await request(
+          '/session',
+          {
+            capabilities: {
+              alwaysMatch: {
+                browserName: 'chrome',
+                'goog:chromeOptions': {
+                  binary: CHROME_BINARY,
+                  // Chrome rejects OS URL handoffs when --enable-automation is present.
+                  excludeSwitches: ['enable-automation'],
+                  args: [
+                    `--user-data-dir=${profile}`,
+                    '--no-sandbox',
+                    '--disable-dev-shm-usage',
+                    '--no-first-run',
+                    '--no-default-browser-check',
+                    '--enable-logging=stderr',
+                    '--v=1',
+                  ],
+                },
               },
             },
           },
-        })
+          startupTimeoutMs
+        )
         sessionId = session.sessionId
         assert.ok(sessionId, 'ChromeDriver did not create a real browser session')
         await record('ready')
