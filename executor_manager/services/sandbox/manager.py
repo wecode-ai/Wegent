@@ -507,6 +507,8 @@ class SandboxManager(metaclass=SingletonMeta):
         else:
             workspace_error = await self._ensure_sandbox_workspace(sandbox)
             if workspace_error:
+                if error:
+                    sandbox.metadata[WORKSPACE_RESTORE_PENDING] = True
                 error = workspace_error
                 sandbox.set_failed(error)
                 sandbox.base_url = None

@@ -769,8 +769,11 @@ class TestSandboxManager:
         restore.assert_awaited_once_with(sandbox)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "workspace_error", [None, "Workspace initialization failed"]
+    )
     async def test_create_sandbox_retries_restore_until_acknowledged(
-        self, sandbox_manager_with_mock_redis, mocker
+        self, sandbox_manager_with_mock_redis, mocker, workspace_error
     ):
         from executor_manager.models.sandbox import SandboxStatus
 
@@ -797,16 +800,22 @@ class TestSandboxManager:
         mocker.patch.object(
             manager, "_start_sandbox_container", side_effect=start_container
         )
-        mocker.patch.object(manager, "_ensure_sandbox_workspace", return_value=None)
+        mocker.patch.object(
+            manager,
+            "_ensure_sandbox_workspace",
+            side_effect=[workspace_error, None, None],
+        )
         mocker.patch.object(
             manager, "_delete_sandbox_container", side_effect=remove_container
         )
         mocker.patch.object(
-            manager, "_restore_sandbox_after_create", side_effect=[False, False, True]
+            manager,
+            "_restore_sandbox_after_create",
+            side_effect=[False, True] if workspace_error else [False, False, True],
         )
 
         for expected_error in (
-            "Skill sync failed",
+            workspace_error or "Skill sync failed",
             "Workspace archive could not be restored",
             None,
         ):
