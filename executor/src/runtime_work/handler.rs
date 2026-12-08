@@ -223,6 +223,7 @@ mod stand_in_schedules;
 mod stand_in_share_sync;
 mod stand_in_shared_conversation;
 mod stand_in_source_tasks;
+mod stand_in_subagents;
 mod stand_in_task_permissions;
 mod stand_in_task_results;
 mod stand_in_tasks;
@@ -755,6 +756,7 @@ struct RuntimeThreadEventRoute {
     active: bool,
     nested: bool,
     generation: u64,
+    stand_in_final_turn: Option<String>,
 }
 
 #[derive(Default)]
@@ -975,6 +977,7 @@ impl RuntimeThreadEventRoute {
             active,
             nested: false,
             generation,
+            stand_in_final_turn: None,
         }
     }
 }

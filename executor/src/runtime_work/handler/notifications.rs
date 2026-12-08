@@ -36,6 +36,7 @@ impl RuntimeWorkRpcHandler {
                 active,
                 nested: true,
                 generation,
+                stand_in_final_turn: None,
             },
         );
         let replay = begin_pending_codex_notification_replays(&mut routing, &[child.to_owned()]);
@@ -204,6 +205,13 @@ impl RuntimeWorkRpcHandler {
         let event_mapper = route.event_mapper.clone();
         let route_active = route.active;
         let route_nested = route.nested;
+        let stand_in_completion = (!route_nested
+            && route_request
+                .extra
+                .get("origin")
+                .is_some_and(crate::runtime_work::is_stand_in_origin))
+        .then(|| super::stand_in_subagents::observe(route, &message))
+        .flatten();
         let nested_command_approval =
             route_nested && message["method"] == "item/commandExecution/requestApproval";
         let (closed_session, parent_allows_command_approval) = self
@@ -282,6 +290,7 @@ impl RuntimeWorkRpcHandler {
                         active: route_active,
                         nested: true,
                         generation,
+                        stand_in_final_turn: None,
                     },
                 );
             }
@@ -508,6 +517,9 @@ impl RuntimeWorkRpcHandler {
                             &event_request,
                             message.into_value(),
                         );
+                }
+                if let Some(completion) = stand_in_completion {
+                    self.schedule_stand_in_subagent_completion(&local_task_id, completion);
                 }
             }
         }
