@@ -2090,6 +2090,12 @@ impl RuntimeWorkRpcHandler {
             .unwrap_or_else(|| "codex".to_owned());
         if active_stand_in && !start_fresh_native_session {
             if let Some(link) = existing_link.as_ref() {
+                if link.runtime_handle
+                    [crate::runtime_work::conversation_sessions::PERSONAL_CODEX_DEVICE_HOME]
+                    .is_boolean()
+                {
+                    self.restore_personal_bot_grants(&local_task_id, &mut request)?;
+                }
                 let settled_through = settles_async_questions
                     .then(|| self.current_async_question_seq(&local_task_id));
                 let receipt = if personal_codex_home_changed(&request, link) {

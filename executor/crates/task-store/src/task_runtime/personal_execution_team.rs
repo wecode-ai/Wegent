@@ -589,6 +589,19 @@ impl LocalTaskStore {
         definition(&connection, user, &reference)
     }
 
+    /// Grant replacement provisions every Bot in an owned local Team together.
+    pub fn personal_team_has_bot_grants(
+        &self,
+        user: i64,
+        reference: &str,
+    ) -> Result<bool, TaskRuntimeError> {
+        Ok(self.connection()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM loop_items WHERE id=?1 AND resource_type='local_team' AND created_by_user_id=?2 AND deleted_at IS NULL AND json_extract(metadata,'$.bot[0].native_capability_scope')='bot')",
+            params![reference, user],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn personal_execution_team(
         &self,
         user: i64,
@@ -793,6 +806,8 @@ mod tests {
         let current = save(saved, json!([grant])).unwrap();
         let reference = current["roles"][0]["teamRef"].as_str().unwrap();
         let granted = store.personal_execution_team(7, reference).unwrap();
+        assert!(store.personal_team_has_bot_grants(7, reference).unwrap());
+        assert!(!store.personal_team_has_bot_grants(8, reference).unwrap());
         assert!(granted["bot"][0]["capability_mode"].is_null());
         assert_eq!(granted["bot"][0]["skill_refs"]["check"]["skill_id"], 12);
         assert!(store.personal_execution_team(8, reference).is_err());

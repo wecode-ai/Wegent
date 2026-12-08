@@ -143,26 +143,50 @@ impl RuntimeWorkRpcHandler {
                 return Ok(());
             }
         }
-        if request.bot[0]["native_capability_scope"] != "bot"
-            || !request
+        let Some(reference) = request
+            .extra
+            .get("team_ref")
+            .and_then(Value::as_str)
+            .filter(|id| id.starts_with("stand-in-team-"))
+        else {
+            return Ok(());
+        };
+        let refresh_mode = personal_codex_device_home(request).is_some()
+            && request
                 .extra
-                .get("team_ref")
-                .and_then(Value::as_str)
-                .is_some_and(|id| id.starts_with("stand-in-team-"))
-        {
+                .get("origin")
+                .is_some_and(|origin| origin["type"] == "stand_in_identity");
+        if request.bot[0]["native_capability_scope"] != "bot" && !refresh_mode {
             return Ok(());
         }
         let denied =
             || AppIpcError::new("permission_denied", "Personal Team binding is unavailable");
-        let link = self.local_task_link(task).ok_or_else(denied)?;
-        let origin = &link.runtime_handle["origin"];
-        let user = super::stand_in_lifecycle::stand_in_owner(origin).ok_or_else(denied)?;
+        let (origin, pipeline) = self
+            .store
+            .read_task(task, |link| {
+                let state = &link.runtime_handle[STATE];
+                (
+                    link.runtime_handle["origin"].clone(),
+                    json!([state["root"], state["stage"]]),
+                )
+            })
+            .ok_or_else(denied)?;
+        let user = super::stand_in_lifecycle::stand_in_owner(&origin).ok_or_else(denied)?;
         if request.extra.get("user_id").and_then(Value::as_i64) != Some(user) {
             return Err(denied());
         }
         self.verify_local_stand_in_owner(user)?;
-        let store = LocalTaskStore::open(self.task_store_path.as_ref())
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
             .map_err(super::stand_in::settings_error)?;
+        if request.bot[0]["native_capability_scope"] != "bot"
+            && !store
+                .personal_team_has_bot_grants(user, reference)
+                .map_err(super::stand_in::settings_error)?
+        {
+            return Ok(());
+        }
         let role = origin["standInId"].as_str().unwrap_or("@primary");
         let current = store
             .owned_personal_role_team(user, &self.device_id, role)
@@ -172,8 +196,7 @@ impl RuntimeWorkRpcHandler {
         }
         let current_bots = current["bot"].as_array().ok_or_else(denied)?;
         let stage = if let Some(marker) = request.extra.get("personalPipelineTurn") {
-            let saved = &link.runtime_handle[STATE];
-            if *marker != json!([saved["root"], saved["stage"]]) {
+            if *marker != pipeline {
                 return Err(denied());
             }
             Some(marker[1].as_u64().ok_or_else(denied)? as usize)
@@ -189,7 +212,14 @@ impl RuntimeWorkRpcHandler {
                 .get(stage.unwrap_or(index))
                 .filter(|bot| bot["id"] == target["id"])
                 .ok_or_else(denied)?;
-            for key in ["skills", "skill_refs", "mcp_servers"] {
+            let mode_fields = refresh_mode
+                .then_some(["native_capability_scope", "capability_mode"])
+                .into_iter()
+                .flatten();
+            for key in ["skills", "skill_refs", "mcp_servers"]
+                .into_iter()
+                .chain(mode_fields)
+            {
                 target.as_object_mut().expect("validated Bot").remove(key);
                 if let Some(value) = bot.get(key) {
                     target[key] = value.clone();
