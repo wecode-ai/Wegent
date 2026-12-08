@@ -200,6 +200,7 @@ export function StandInComposerFields({
             onChange={onChange}
             disabled={disabled}
             models={models}
+            menuAlign="start"
           />
         </div>
       </div>
@@ -251,13 +252,19 @@ export function StandInModelFields({
   disabled,
   models,
   buttonTestId,
+  buttonClassName,
   loadingTestId = 'stand-in-models-loading',
   retryTestId = 'stand-in-models-retry',
+  menuAlign,
+  maxClosedWidth,
 }: Pick<StandInComposerProps, 'draft' | 'onChange' | 'disabled'> & {
   models: ReturnType<typeof useStandInComposerDraft>['models']
   buttonTestId?: string
+  buttonClassName?: string
   loadingTestId?: string
   retryTestId?: string
+  menuAlign?: 'start' | 'end'
+  maxClosedWidth?: number
 }) {
   const { t } = useTranslation('common')
   return (
@@ -266,7 +273,10 @@ export function StandInModelFields({
         draft={draft}
         models={models}
         buttonTestId={buttonTestId}
+        buttonClassName={buttonClassName}
         disabled={disabled}
+        menuAlign={menuAlign}
+        maxClosedWidth={maxClosedWidth}
         onChange={onChange}
       />
       {models.loading && (
@@ -290,7 +300,12 @@ export function StandInModelPicker({
 }: Pick<StandInComposerProps, 'draft' | 'disabled'> &
   Pick<
     ModelSelectorProps,
-    'buttonTestId' | 'buttonClassName' | 'menuPlacement' | 'menuAlign' | 'menuClassName'
+    | 'buttonTestId'
+    | 'buttonClassName'
+    | 'menuPlacement'
+    | 'menuAlign'
+    | 'menuClassName'
+    | 'maxClosedWidth'
   > & {
     models: ReturnType<typeof useStandInComposerDraft>['models']
     onChange(update: (current: WorkspaceStandInSettings) => WorkspaceStandInSettings): void

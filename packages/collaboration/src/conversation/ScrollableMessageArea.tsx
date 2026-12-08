@@ -1,5 +1,12 @@
 import { ArrowDown } from 'lucide-react'
-import { memo, useCallback, useLayoutEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  ScrollArea,
+  ScrollAreaContent,
+  ScrollAreaScrollbar,
+  ScrollAreaThumb,
+  ScrollAreaViewport,
+} from '../controls/ScrollArea'
 import { Button as ControlButton } from '../markdown/Button'
 
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
@@ -53,6 +60,7 @@ function ScrollableMessagePaneContent({
   stickyFooterClassName,
   scrollButtonClassName,
   scrollTestId = 'chat-message-scroll-area',
+  overlayScrollbar = false,
   externalScrollRef,
   externalScrollInteractionRef,
   turnNavigationPortalTarget,
@@ -93,6 +101,10 @@ function ScrollableMessagePaneContent({
 }: ScrollableMessageAreaProps) {
   const { t, translate } = useConversationTranslation()
   const [historyControlsTarget, setHistoryControlsTarget] = useState<HTMLDivElement | null>(null)
+  const internalScrollbarRef = useRef<HTMLDivElement>(null)
+  const useOverlayScrollbar = overlayScrollbar && !externalScrollRef
+  const scrollInteractionRef =
+    externalScrollInteractionRef ?? (useOverlayScrollbar ? internalScrollbarRef : undefined)
   const {
     internalScrollRef,
     scrollRef,
@@ -122,7 +134,7 @@ function ScrollableMessagePaneContent({
   } = useConversationScrollController({
     messages,
     externalScrollRef,
-    externalScrollInteractionRef,
+    externalScrollInteractionRef: scrollInteractionRef,
     loading,
     isWaitingForAssistant,
     conversationKey,
@@ -215,7 +227,7 @@ function ScrollableMessagePaneContent({
     navigationPaused: searchNavigationPaused,
     contentRef,
     scrollRef,
-    interactionRef: externalScrollInteractionRef,
+    interactionRef: scrollInteractionRef,
     onNavigationTargetChange: handleTurnNavigationScrollTargetChange,
     onNavigationFailure: onSearchNavigationFailure,
   })
@@ -235,6 +247,145 @@ function ScrollableMessagePaneContent({
     </ControlButton>
   ) : null
 
+  const scrollerBody = (
+    <>
+      <div
+        ref={bindContentRef}
+        data-testid={`${scrollTestId}-content`}
+        className={cn(
+          'min-w-0 [overflow-anchor:none]',
+          'flex flex-1 shrink-0 flex-col',
+          contentClassName
+        )}
+      >
+        {messages.length === 0 &&
+        !timelineItem &&
+        !(isWaitingForAssistant && waitingIndicatorStyle === 'dots') ? (
+          loading ? (
+            <div
+              data-testid="chat-loading-state"
+              className="flex min-h-full items-center justify-center px-6 py-16 text-center text-sm text-text-muted"
+            >
+              {t('workbench.loading_conversation')}
+            </div>
+          ) : historyError ? (
+            historyError
+          ) : (
+            <div
+              data-testid="chat-empty-state"
+              className="flex min-h-full flex-col items-center justify-center px-6 py-16 text-center"
+            >
+              <h2 className="text-sm font-medium text-text-primary">
+                {t('workbench.empty_conversation_title')}
+              </h2>
+              <p className="mt-2 max-w-sm text-xs leading-5 text-text-muted">
+                {t('workbench.empty_conversation_description')}
+              </p>
+            </div>
+          )
+        ) : (
+          <>
+            {historyError}
+            {hasMoreBefore && (
+              <ConversationHistoryBoundary
+                key={`history:${currentScrollKey ?? 'keyless-conversation'}`}
+                boundaryKey={historyBoundaryKey}
+                loading={loading || loadingMoreBefore}
+                failed={Boolean(historyError)}
+                suspended={autoScrollSuspended}
+                manual={historyLoadingMode === 'manual'}
+                controlsTarget={historyControlsTarget}
+                scrollRef={scrollRef}
+                onPrepare={prepareHistory}
+                onLoad={onLoadMoreBefore}
+              />
+            )}
+            <MessageList
+              timelineItem={timelineItem}
+              userMessageServices={userMessageServices}
+              virtualize={virtualize}
+              useContentVisibility={useContentVisibility}
+              onVirtualMeasurement={onVirtualMeasurement}
+              renderVisualization={renderVisualization}
+              showProcessingStatus={showProcessingStatus}
+              key={currentScrollKey ?? 'keyless-conversation'}
+              messages={messages}
+              turns={turns}
+              onBeforeUserMessageToggle={preserveUserMessagePosition}
+              onVirtualLayoutChange={handleVirtualLayoutChange}
+              scrollElementRef={scrollRef}
+              initialDistanceFromBottomPx={initialDistanceFromBottomPx}
+              className={messageListClassName}
+              layoutRevision={layoutRevision}
+              conversationKey={conversationKey}
+              forceVirtualMessageId={
+                searchTarget?.messageId ??
+                turnNavigationTargetMessageId ??
+                (currentScrollKey
+                  ? getConversationScrollSnapshot(currentScrollKey)?.anchor?.messageId
+                  : null)
+              }
+              searchMessageId={searchTarget?.messageId}
+              isWaitingForAssistant={isWaitingForAssistant}
+              waitingIndicatorStyle={waitingIndicatorStyle}
+              disableContentVisibility={turnNavigationLoading}
+              devices={devices}
+              onContinueInNewConversation={onContinueInNewConversation}
+              onRetryFailedMessage={onRetryFailedMessage}
+              onSwitchModelForFailedMessage={onSwitchModelForFailedMessage}
+              onLoadFileChangesDiff={onLoadFileChangesDiff}
+              onRevertFileChanges={onRevertFileChanges}
+              onOpenFileChangesReview={onOpenFileChangesReview}
+              fileChangesDiffPreviewDisabledSubtaskId={fileChangesDiffPreviewDisabledSubtaskId}
+              onOpenWorkspaceFile={onOpenWorkspaceFile}
+              onOpenLocalSkillFile={onOpenLocalSkillFile}
+              onRequestUserInputSubmit={onRequestUserInputSubmit}
+              onRequestUserInputIgnore={onRequestUserInputIgnore}
+              onOpenAssistantPlan={onOpenAssistantPlan}
+              onOpenSubagent={onOpenSubagent}
+              onEditLastUserMessage={onEditLastUserMessage}
+              canEditLastUserMessage={canEditLastUserMessage}
+              onForkMessage={onForkMessage}
+              hideRequestUserInputBlocks={hideRequestUserInputBlocks}
+              hiddenRequestUserInputIds={hiddenRequestUserInputIds}
+              onShareSelectionAsIssue={onShareSelectionAsIssue}
+              onAddSelectionToConversation={onAddSelectionToConversation}
+              onAskSelectionInSidebar={onAskSelectionInSidebar}
+              onFillSelectionToAnswer={onFillSelectionToAnswer}
+              virtualAnchorToEnd={virtualAnchorToEnd}
+              virtualAnchor={virtualAnchor}
+              virtualScrollAdjustmentEnabled={virtualScrollAdjustmentEnabled}
+              virtualizerRef={virtualizerRef}
+              scrollTailHeight={scrollTailHeight}
+              onVirtualScrollAdjustment={onVirtualScrollAdjustment}
+              onNativeScrollRange={captureNativeScrollRange}
+              renderGapAfterMessage={renderMessageGap}
+            />
+            {contentFooter ? (
+              <div
+                ref={contentFooterRef}
+                data-testid={`${scrollTestId}-content-footer`}
+                className={contentFooterClassName}
+              >
+                {contentFooter}
+              </div>
+            ) : null}
+          </>
+        )}
+      </div>
+      {stickyFooter ? (
+        <div
+          ref={stickyFooterRef}
+          data-testid={`${scrollTestId}-sticky-footer`}
+          className={cn('sticky bottom-0 z-10 w-full shrink-0', stickyFooterClassName)}
+        >
+          <div className="relative h-0">{scrollToBottomButton}</div>
+          {stickyFooter}
+        </div>
+      ) : null}
+    </>
+  )
+
   return (
     <div ref={setHistoryControlsTarget} className={cn('relative min-h-0 flex-1', className)}>
       {turnNavigationLoading && (
@@ -246,149 +397,44 @@ function ScrollableMessagePaneContent({
           <span>{t('message_navigation.loading_target')}</span>
         </div>
       )}
-      <div
-        ref={internalScrollRef}
-        data-testid={scrollTestId}
-        data-scroll-origin="top"
-        className={cn(
-          'h-full overflow-y-auto [overflow-anchor:none]',
-          'flex flex-col',
-          scrollerClassName
-        )}
-      >
+      {useOverlayScrollbar ? (
+        <ScrollArea type="auto" className="relative flex h-full min-h-0 flex-col">
+          <ScrollAreaViewport
+            ref={internalScrollRef}
+            data-testid={scrollTestId}
+            data-scroll-origin="top"
+            className={cn(
+              'relative flex h-full min-h-0 min-w-0 flex-1 flex-col !overflow-x-hidden scrollbar-none [overflow-anchor:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+              scrollerClassName
+            )}
+          >
+            <ScrollAreaContent className="relative flex min-h-full w-full min-w-0 shrink-0 grow flex-col p-0">
+              {scrollerBody}
+            </ScrollAreaContent>
+          </ScrollAreaViewport>
+          <ScrollAreaScrollbar
+            ref={internalScrollbarRef}
+            orientation="vertical"
+            data-testid={`${scrollTestId}-scrollbar`}
+            className="workbench-scrollbar !bottom-[3px] !right-[3px] !top-[3px] z-20 w-2 p-0"
+          >
+            <ScrollAreaThumb className="workbench-scrollbar-thumb relative flex-1 rounded-full" />
+          </ScrollAreaScrollbar>
+        </ScrollArea>
+      ) : (
         <div
-          ref={bindContentRef}
-          data-testid={`${scrollTestId}-content`}
+          ref={internalScrollRef}
+          data-testid={scrollTestId}
+          data-scroll-origin="top"
           className={cn(
-            'min-w-0 [overflow-anchor:none]',
-            'flex flex-1 shrink-0 flex-col',
-            contentClassName
+            'h-full overflow-y-auto [overflow-anchor:none]',
+            'flex flex-col',
+            scrollerClassName
           )}
         >
-          {messages.length === 0 && !timelineItem && !(isWaitingForAssistant && waitingIndicatorStyle === 'dots') ? (
-            loading ? (
-              <div
-                data-testid="chat-loading-state"
-                className="flex min-h-full items-center justify-center px-6 py-16 text-center text-sm text-text-muted"
-              >
-                {t('workbench.loading_conversation')}
-              </div>
-            ) : historyError ? (
-              historyError
-            ) : (
-              <div
-                data-testid="chat-empty-state"
-                className="flex min-h-full flex-col items-center justify-center px-6 py-16 text-center"
-              >
-                <h2 className="text-sm font-medium text-text-primary">
-                  {t('workbench.empty_conversation_title')}
-                </h2>
-                <p className="mt-2 max-w-sm text-xs leading-5 text-text-muted">
-                  {t('workbench.empty_conversation_description')}
-                </p>
-              </div>
-            )
-          ) : (
-            <>
-              {historyError}
-              {hasMoreBefore && (
-                <ConversationHistoryBoundary
-                  key={`history:${currentScrollKey ?? 'keyless-conversation'}`}
-                  boundaryKey={historyBoundaryKey}
-                  loading={loading || loadingMoreBefore}
-                  failed={Boolean(historyError)}
-                  suspended={autoScrollSuspended}
-                  manual={historyLoadingMode === 'manual'}
-                  controlsTarget={historyControlsTarget}
-                  scrollRef={scrollRef}
-                  onPrepare={prepareHistory}
-                  onLoad={onLoadMoreBefore}
-                />
-              )}
-              <MessageList
-                timelineItem={timelineItem}
-                userMessageServices={userMessageServices}
-                virtualize={virtualize}
-                useContentVisibility={useContentVisibility}
-                onVirtualMeasurement={onVirtualMeasurement}
-                renderVisualization={renderVisualization}
-                showProcessingStatus={showProcessingStatus}
-                key={currentScrollKey ?? 'keyless-conversation'}
-                messages={messages}
-                turns={turns}
-                onBeforeUserMessageToggle={preserveUserMessagePosition}
-                onVirtualLayoutChange={handleVirtualLayoutChange}
-                scrollElementRef={scrollRef}
-                initialDistanceFromBottomPx={initialDistanceFromBottomPx}
-                className={messageListClassName}
-                layoutRevision={layoutRevision}
-                conversationKey={conversationKey}
-                forceVirtualMessageId={
-                  searchTarget?.messageId ??
-                  turnNavigationTargetMessageId ??
-                  (currentScrollKey
-                    ? getConversationScrollSnapshot(currentScrollKey)?.anchor?.messageId
-                    : null)
-                }
-                searchMessageId={searchTarget?.messageId}
-                isWaitingForAssistant={isWaitingForAssistant}
-                waitingIndicatorStyle={waitingIndicatorStyle}
-                disableContentVisibility={turnNavigationLoading}
-                devices={devices}
-                onContinueInNewConversation={onContinueInNewConversation}
-                onRetryFailedMessage={onRetryFailedMessage}
-                onSwitchModelForFailedMessage={onSwitchModelForFailedMessage}
-                onLoadFileChangesDiff={onLoadFileChangesDiff}
-                onRevertFileChanges={onRevertFileChanges}
-                onOpenFileChangesReview={onOpenFileChangesReview}
-                fileChangesDiffPreviewDisabledSubtaskId={fileChangesDiffPreviewDisabledSubtaskId}
-                onOpenWorkspaceFile={onOpenWorkspaceFile}
-                onOpenLocalSkillFile={onOpenLocalSkillFile}
-                onRequestUserInputSubmit={onRequestUserInputSubmit}
-                onRequestUserInputIgnore={onRequestUserInputIgnore}
-                onOpenAssistantPlan={onOpenAssistantPlan}
-                onOpenSubagent={onOpenSubagent}
-                onEditLastUserMessage={onEditLastUserMessage}
-                canEditLastUserMessage={canEditLastUserMessage}
-                onForkMessage={onForkMessage}
-                hideRequestUserInputBlocks={hideRequestUserInputBlocks}
-                hiddenRequestUserInputIds={hiddenRequestUserInputIds}
-                onShareSelectionAsIssue={onShareSelectionAsIssue}
-                onAddSelectionToConversation={onAddSelectionToConversation}
-                onAskSelectionInSidebar={onAskSelectionInSidebar}
-                onFillSelectionToAnswer={onFillSelectionToAnswer}
-                virtualAnchorToEnd={virtualAnchorToEnd}
-                virtualAnchor={virtualAnchor}
-                virtualScrollAdjustmentEnabled={virtualScrollAdjustmentEnabled}
-                virtualizerRef={virtualizerRef}
-                scrollTailHeight={scrollTailHeight}
-                onVirtualScrollAdjustment={onVirtualScrollAdjustment}
-                onNativeScrollRange={captureNativeScrollRange}
-                renderGapAfterMessage={renderMessageGap}
-              />
-              {contentFooter ? (
-                <div
-                  ref={contentFooterRef}
-                  data-testid={`${scrollTestId}-content-footer`}
-                  className={contentFooterClassName}
-                >
-                  {contentFooter}
-                </div>
-              ) : null}
-            </>
-          )}
+          {scrollerBody}
         </div>
-        {stickyFooter ? (
-          <div
-            ref={stickyFooterRef}
-            data-testid={`${scrollTestId}-sticky-footer`}
-            className={cn('sticky bottom-0 z-10 w-full shrink-0', stickyFooterClassName)}
-          >
-            <div className="relative h-0">{scrollToBottomButton}</div>
-            {stickyFooter}
-          </div>
-        ) : null}
-      </div>
+      )}
       <MessageTurnNavigation
         messageTarget={messageTarget}
         key={currentScrollKey ?? 'keyless-conversation'}
@@ -396,7 +442,7 @@ function ScrollableMessagePaneContent({
         messages={messages}
         turnNavigation={turnNavigation}
         scrollRef={scrollRef}
-        interactionRef={externalScrollInteractionRef}
+        interactionRef={scrollInteractionRef}
         contentRef={contentRef}
         onLoadTurnNavigationItem={onLoadTurnNavigationItem}
         onRequestTurnNavigation={onRequestTurnNavigation}
