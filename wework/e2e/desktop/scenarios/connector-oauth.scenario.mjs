@@ -734,6 +734,41 @@ export function createDesktopScenario({
         api,
         slug: CONNECTOR_OAUTH_SLUG,
         mcpUrl: `${provider.url}/mcp`,
+        authorizeFromSettings: async () => {
+          const authorize = testId(`connector-authorize-${CONNECTOR_OAUTH_SLUG}`)
+          const cancel = testId(`connector-cancel-authorization-${CONNECTOR_OAUTH_SLUG}`)
+          const initialTokenRequests = provider.tokenRequests
+          const startConsent = async previousUrl => {
+            provider.requireNextConsent()
+            await control.command('clickWhenEnabled', authorize, { timeoutMs: uiTimeoutMs })
+            const url = await until(
+              () => provider.consentUrl,
+              current => Boolean(current) && current !== previousUrl,
+              'App connections did not open a new system browser consent page',
+              uiTimeoutMs
+            )
+            await externalBrowser.waitForPage(url, 'Allow connector')
+            return url
+          }
+
+          const cancelledUrl = await startConsent(provider.consentUrl)
+          await control.command('focusMainWindow', 'body')
+          await control.command('clickWhenEnabled', cancel, { timeoutMs: uiTimeoutMs })
+          await control.command('waitFor', cancel, { visible: false, timeoutMs: uiTimeoutMs })
+          await startConsent(cancelledUrl)
+          assert.equal(
+            provider.tokenRequests,
+            initialTokenRequests,
+            'Cancellation and retry must not exchange a code before user consent'
+          )
+          await externalBrowser.click('#approve')
+          await control.command('focusMainWindow', 'body')
+          await control.command('waitFor', testId(`connector-connection-${CONNECTOR_OAUTH_SLUG}`), {
+            text: '已连接',
+            timeoutMs: uiTimeoutMs,
+          })
+          assert.equal(provider.tokenRequests, initialTokenRequests + 1)
+        },
       })
     },
 
