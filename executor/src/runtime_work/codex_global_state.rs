@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex, OnceLock, RwLock,
+        Arc, Mutex, OnceLock, RwLock,
     },
     thread,
     time::{Duration, SystemTime},
@@ -115,7 +115,7 @@ struct CodexGlobalProjectSourceSignature {
 #[derive(Clone, Default)]
 struct CodexGlobalProjectCache {
     signature: Option<CodexGlobalProjectSourceSignature>,
-    index: CodexGlobalProjectIndex,
+    index: Arc<CodexGlobalProjectIndex>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -196,6 +196,10 @@ impl CodexGlobalProjectIndex {
     }
 
     pub fn load() -> Self {
+        (*Self::load_shared()).clone()
+    }
+
+    pub fn load_shared() -> Arc<Self> {
         let _stage = diagnostics::Stage::start("load");
         // Reads overlay durable pending records without waiting for the GUI probe.
         // Explicit force-flush mode retains its synchronous write contract.
@@ -204,7 +208,7 @@ impl CodexGlobalProjectIndex {
         } else {
             start_codex_global_state_oplog_flush_watcher();
         }
-        cached_codex_global_project_index()
+        cached_codex_global_project_index_shared()
     }
 
     pub fn projects(&self) -> &[CodexGlobalProject] {
@@ -999,31 +1003,31 @@ fn apply_codex_global_state_ops(
     }
 }
 
-fn cached_codex_global_project_index() -> CodexGlobalProjectIndex {
+fn cached_codex_global_project_index_shared() -> Arc<CodexGlobalProjectIndex> {
     let _stage = diagnostics::Stage::start("cached_index");
     let signature = codex_global_project_source_signature();
     if let Ok(cache) = diagnostics::trace("cache_read_lock", || codex_global_project_cache().read())
     {
         if cache.signature.as_ref() == Some(&signature) {
-            return cache.index.clone();
+            return Arc::clone(&cache.index);
         }
     }
     refresh_codex_global_project_cache_with_signature(signature)
 }
 
-fn refresh_codex_global_project_cache() -> CodexGlobalProjectIndex {
+fn refresh_codex_global_project_cache() -> Arc<CodexGlobalProjectIndex> {
     refresh_codex_global_project_cache_with_signature(codex_global_project_source_signature())
 }
 
 fn refresh_codex_global_project_cache_with_signature(
     signature: CodexGlobalProjectSourceSignature,
-) -> CodexGlobalProjectIndex {
-    let index = build_codex_global_project_index_from_files();
+) -> Arc<CodexGlobalProjectIndex> {
+    let index = Arc::new(build_codex_global_project_index_from_files());
     if let Ok(mut cache) =
         diagnostics::trace("cache_write_lock", || codex_global_project_cache().write())
     {
         cache.signature = Some(signature);
-        cache.index = index.clone();
+        cache.index = Arc::clone(&index);
     }
     index
 }

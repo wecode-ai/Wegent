@@ -124,6 +124,10 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
 
       // Standalone checkpoints decline initial consent; opt in through the real preference.
       const toggle = '[data-testid="general-telemetry-toggle"]'
+      await control.command('waitFor', '[data-testid="settings-button"]', {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('click', '[data-testid="settings-button"]')
       await control.command('click', '[data-testid="settings-menu-button"]')
       await control.command('waitFor', toggle)
