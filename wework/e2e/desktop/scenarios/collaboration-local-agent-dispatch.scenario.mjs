@@ -151,8 +151,9 @@ async function createIssueAndAssignAgent(control, agentId, timeoutMs) {
     text: ASSIGNED_TASK,
     timeoutMs,
   })
-  const availability = scoped('[data-testid="issue-collaborators-unavailable"]')
-  const addParticipant = scoped('[data-testid="cloud-todo-add-collaborator"]')
+  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-collaborators"]'))
+  const availability = '[data-testid="issue-collaborators-unavailable"]'
+  const addParticipant = '[data-testid="cloud-todo-add-collaborator"]'
   await control.command('waitFor', availability, {
     text: '此项目暂不支持编辑参与者',
     visible: true,
@@ -166,6 +167,7 @@ async function createIssueAndAssignAgent(control, agentId, timeoutMs) {
   await control.command('waitFor', scoped('[data-testid="cloud-todo-collaborator-select"]'), {
     visible: false,
   })
+  await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-collaborators"]'))
   await control.command('waitFor', scoped('[data-testid="cloud-todo-save"]'), {
     visible: false,
   })

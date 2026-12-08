@@ -24,6 +24,7 @@ import { createProjectOnlyNavigationRegression } from '../modules/project-only-n
 import { createProjectSpacePickerRegression } from '../modules/project-space-picker.mjs'
 import { getSingleElementMetrics } from '../modules/conversation-layout.mjs'
 import { verifyIssueConversationDrawers } from '../modules/issue-conversation-drawers.mjs'
+import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { verifyCollaborationIssueHome } from '../modules/collaboration-issue-home.mjs'
 import { verifyCollaborationMemberSettings } from '../modules/collaboration-member-settings.mjs'
 import { verifyCollaborationSettingsUx } from '../modules/collaboration-settings-ux.mjs'
@@ -1250,9 +1251,10 @@ export function createDesktopScenario({
           { timeoutMs: uiTimeoutMs }
         )
         await control.command('waitFor', scoped('[data-testid="cloud-todo-tasks"]'), {
-          text: '关联任务',
+          text: '我的任务',
           timeoutMs: uiTimeoutMs,
         })
+        await openIssueLinkedTasks(control, scoped)
         await control.command('waitFor', scoped('[data-testid="cloud-todo-create-task"]'), {
           text: '创建任务',
           timeoutMs: uiTimeoutMs,

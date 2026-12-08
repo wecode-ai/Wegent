@@ -20,7 +20,11 @@ import {
   closeExitedProcessOutput,
   flushProcessOutput,
 } from '../process-output.mjs'
-import { processIsAlive } from '../process-lifecycle.mjs'
+import {
+  InvalidOwnedProcessSnapshotError,
+  processIsAlive,
+  validateOwnedProcessSnapshot,
+} from '../process-lifecycle.mjs'
 import { launchWindowsOwnedApplication } from '../windows-owned-process.mjs'
 import { simulatedDeviceApplicationId } from './simulated-device-identity.mjs'
 import { UPGRADE_DIAGNOSTIC_CHECKPOINTS } from '../upgrade-suite.mjs'
@@ -1390,6 +1394,7 @@ async function main() {
         modelCatalogOverrides: desktopScenario?.cloudModelCatalogOverrides ?? [],
         remoteExecutorType: desktopScenario?.remoteExecutorType,
         scenarioConfigToml: [
+          desktopScenario?.cloudCodexConfigToml ?? '',
           permissionModes
             ? mcpElicitationConfigToml(join(resultDir, 'mcp-elicitation-result.jsonl'))
             : '',
@@ -1783,14 +1788,33 @@ async function main() {
         'Wework did not persist a valid Electron device identity before restart'
       )
       const readyCountBeforeRestart = control.readyCount
-      const forceSnapshot = options?.forceStop
-        ? JSON.parse(await control.command('getOwnedProcessSnapshot', 'body'))
-        : null
-      if (forceSnapshot) {
-        await writeFile(
-          join(resultDir, 'forced-restart-process-tree.json'),
-          JSON.stringify(forceSnapshot, null, 2)
-        )
+      let forceSnapshot = null
+      if (options?.forceStop) {
+        for (let attempt = 0; ; attempt++) {
+          forceSnapshot = JSON.parse(
+            await control.command('getOwnedProcessSnapshot', 'body', {
+              value: JSON.stringify({ fresh: true }),
+            })
+          )
+          await writeFile(
+            join(resultDir, 'forced-restart-process-tree.json'),
+            JSON.stringify(forceSnapshot, null, 2)
+          )
+          try {
+            validateOwnedProcessSnapshot(app, forceSnapshot)
+            break
+          } catch (error) {
+            // A short-lived helper can vanish between Electron metrics and the OS table.
+            if (
+              process.platform !== 'win32' ||
+              attempt >= 2 ||
+              !(error instanceof InvalidOwnedProcessSnapshotError)
+            ) {
+              throw error
+            }
+            console.log('[desktop-e2e] Recapturing Windows crash process tree:', error.message)
+          }
+        }
       }
       await stopDesktopAppProcess(app, { forceSnapshot })
       await beforeStart?.()

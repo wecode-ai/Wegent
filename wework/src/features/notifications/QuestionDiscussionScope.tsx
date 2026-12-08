@@ -321,11 +321,6 @@ function QuestionDiscussionPanel({
               onChange: input => store.update(sessionKey, current => ({ ...current!, input })),
             }}
             active={open}
-            initialInput={
-              initialAddress
-                ? ''
-                : questionDiscussionPrompt(session.payload, t('question_discussion.prompt'))
-            }
             onAddressChange={onAddressChange}
             createTask={createTask}
             showExecutionTools={false}

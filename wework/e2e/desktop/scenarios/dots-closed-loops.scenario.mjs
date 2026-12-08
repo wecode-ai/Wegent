@@ -152,6 +152,7 @@ export function createDesktopScenario(options) {
   let story = 'CART'
   let phase = 1
   let originalThread
+  let lastApprovalCommand = null
   const rpc = (control, method, params) =>
     requestExecutor(control, method, params, options.uiTimeoutMs)
   const has = requestContainsToolOutput
@@ -161,10 +162,12 @@ export function createDesktopScenario(options) {
     const encoded = Buffer.from(verifiedSource).toString('base64')
     const cmd = `node -e "eval(Buffer.from('${encoded}','base64').toString('utf8'))"`
     if (WRITES_REQUIRING_APPROVAL.has(id)) {
-      return shellCommandResponse(body, id, `${cmd} ${id}`, undefined, {
+      const response = shellCommandResponse(body, id, `${cmd} ${id}`, undefined, {
         sandbox_permissions: 'require_escalated',
         justification: 'Write the requested revision inside the isolated story workspace.',
       })
+      lastApprovalCommand = id
+      return response
     }
     return shellCommandResponse(body, id, cmd, undefined, { yield_time_ms: 1000 })
   }
@@ -339,6 +342,7 @@ export function createDesktopScenario(options) {
     completions.push({
       story,
       phase,
+      lastApprovalCommand,
       taskId,
       threadId: evidence.threadId,
       lastTurnId: evidence.lastTurnId,

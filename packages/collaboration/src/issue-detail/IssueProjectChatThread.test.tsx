@@ -6,6 +6,7 @@ import type { ProjectChatClient, ProjectChatMessage } from "@wegent/chat-core";
 import { createCollaborationTranslator } from "../i18n";
 import {
   groupIssueActivityThreads,
+  IssueActivityThread,
   groupIssueTimelineThreads,
 } from "./IssueActivityThread";
 import { IssueProjectChatThread } from "./IssueProjectChatThread";
@@ -104,6 +105,37 @@ describe("shared Issue threads", () => {
       ).toBe(status !== "cancelled");
     },
   );
+
+  it("reopens collapsed replies for either disclosure request", () => {
+    const thread = {
+      root: message,
+      replies: [{ ...message, messageId: "reply", sequenceNumber: 2 }],
+    };
+    const render = (reveal: boolean, revealRevision: number) =>
+      act(() =>
+        root.render(
+          <IssueActivityThread
+            thread={thread}
+            renderMessage={(entry) => <span key={entry.messageId}>{entry.messageId}</span>}
+            replyDisclosure={{ label: "Replies", reveal, revealRevision }}
+          />,
+        ),
+      );
+    render(false, 1);
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="issue-thread-show-replies-root"]',
+    )!;
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    act(() => trigger.click());
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    render(true, 1);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    render(false, 1);
+    act(() => trigger.click());
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    render(false, 2);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  });
 
   it("groups shuffled events under the actual root and keeps replies chronological", () => {
     const reply = {

@@ -167,6 +167,15 @@ impl RuntimeWorkRpcHandler {
         args: Value,
         caller_command: Option<&str>,
     ) -> Result<Value, AppIpcError> {
+        if name == "list_models" {
+            if !args.as_object().is_some_and(|args| args.is_empty()) {
+                return Err(AppIpcError::new(
+                    "bad_request",
+                    "list_models takes no arguments",
+                ));
+            }
+            return self.list_stand_in_models(&identity, caller_command).await;
+        }
         let actor = self.local_task_link(&identity.task_id);
         let execution_tool = matches!(
             name,

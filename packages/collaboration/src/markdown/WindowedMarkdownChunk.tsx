@@ -84,6 +84,7 @@ export function WindowedMarkdownChunk({
   )
   const [retainedLayout, setRetainedLayout] = useState<PlaceholderLayout | null>(null)
   const renderedLayoutRef = useRef<ChunkLayout | null>(null)
+  const deferredIntersection = useRef(false)
   const previousEagerRef = useRef(effectiveEager)
   const diagnosticLayoutRef = useRef<{
     height: number
@@ -192,11 +193,27 @@ export function WindowedMarkdownChunk({
   const viewportRender = useCallback(
     (viewport: DOMRect): (() => void) | undefined => {
       const chunk = chunkRef.current
-      if (!chunk || currentRef.current.rendered || !viewportHasSize(viewport)) return
-      if (!isNearViewport(chunk.getBoundingClientRect(), viewport, fixedDistance)) return
-      return () => setNearViewport(true)
+      if (
+        !chunk ||
+        scope?.canReadViewport() === false ||
+        !viewportHasSize(viewport)
+      )
+        return
+      const rendered = currentRef.current.rendered
+      if (rendered && !deferredIntersection.current) return
+      deferredIntersection.current = false
+      const rect = chunk.getBoundingClientRect()
+      const near = isNearViewport(rect, viewport, fixedDistance)
+      if (near === rendered) return
+      return () => {
+        if (!near) {
+          saveRenderedLayout(rect)
+          retainPlaceholderLayout(rect)
+        }
+        setNearViewport(near)
+      }
     },
-    [fixedDistance]
+    [fixedDistance, retainPlaceholderLayout, saveRenderedLayout, scope]
   )
 
   // A virtual row can first mount inside the viewport. Complete that chunk and its
@@ -229,10 +246,15 @@ export function WindowedMarkdownChunk({
       )
         scope?.setHeight(layout.content, layout.width, layout.height)
       retainPlaceholderLayout(rect)
-      const root = getChunkRoot(scope, chunkRef.current)
-      const viewport = root?.getBoundingClientRect() ?? windowViewport()
-      if (viewportHasSize(viewport) && isNearViewport(rect, viewport, fixedDistance))
-        setNearViewport(true)
+      if (scope?.canReadViewport() !== false) {
+        const root = getChunkRoot(scope, chunk)
+        const resizingHost = root ? getSelfLayoutResizingHost(root) : findLayoutResizingHost(chunk)
+        if (!resizingHost) {
+          const viewport = root?.getBoundingClientRect() ?? windowViewport()
+          if (viewportHasSize(viewport) && isNearViewport(rect, viewport, fixedDistance))
+            setNearViewport(true)
+        }
+      }
     }
 
     if (!diagnosticsEnabled) return
@@ -292,6 +314,11 @@ export function WindowedMarkdownChunk({
     const root = getChunkRoot(scope, chunkRef.current)
     let cancelSettle: (() => void) | null = null
     const evaluateVisibility = (entry?: IntersectionObserverEntry) => {
+      if (scope?.canReadViewport() === false) {
+        deferredIntersection.current = true
+        return
+      }
+      deferredIntersection.current = false
       const rect = chunk.getBoundingClientRect()
       const viewport = root?.getBoundingClientRect() ?? windowViewport()
       // Entries describe an earlier layout. Recheck before a late callback demotes a visible chunk.

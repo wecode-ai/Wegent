@@ -77,8 +77,7 @@ impl RuntimeWorkRpcHandler {
             connection.authenticated_user_id = Some(owner.ok_or_else(denied)?);
             return Ok(Some(connection));
         }
-        let gate = self.task_send_gate("stand-in-owner:connection");
-        let _validation = gate.lock().await;
+        let _validation = self.connection_owner_initialization.lock().await;
         let Some(mut connection) = eligible_connection()? else {
             return Ok(None);
         };
@@ -358,6 +357,21 @@ impl RuntimeWorkRpcHandler {
         })
     }
 
+    pub(super) async fn resolve_or_initialize_runtime_owner(&self) -> Result<i64, AppIpcError> {
+        let connection = self.require_runtime_connection()?;
+        if connection.authenticated_user_id.is_some() {
+            return self.connected_runtime_user(&connection).await;
+        }
+        let initializing = self.connection_owner_initialization.lock().await;
+        let connection = self.require_runtime_connection()?;
+        if connection.authenticated_user_id.is_none() {
+            self.initialize_connection_service_owner().await
+        } else {
+            drop(initializing);
+            self.connected_runtime_user(&connection).await
+        }
+    }
+
     /// Standalone Runtimes resolve their account at service startup. Desktop
     /// Runtimes receive an authenticated identity in the connection snapshot.
     pub(super) async fn initialize_connection_service_owner(&self) -> Result<i64, AppIpcError> {
@@ -389,7 +403,12 @@ impl RuntimeWorkRpcHandler {
         })?;
         let current = snapshot
             .as_mut()
-            .filter(|current| **current == connection)
+            .filter(|current| {
+                current.backend_url == connection.backend_url
+                    && current.auth_token == connection.auth_token
+                    && (current.authenticated_user_id == connection.authenticated_user_id
+                        || current.authenticated_user_id == Some(owner))
+            })
             .ok_or_else(|| AppIpcError::new("cloud_unavailable", "Runtime connection changed"))?;
         let owner_changed = current.authenticated_user_id != Some(owner);
         current.authenticated_user_id = Some(owner);

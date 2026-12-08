@@ -1,6 +1,8 @@
 import i18n from '@/i18n'
 import { formatOperationError } from '@/lib/operation-error'
 import { createAsyncResource, getIdleResourceSnapshot } from '@wegent/chat-core/async-resource'
+import { AvatarMark } from '@wegent/collaboration'
+import { useClock } from '@wegent/collaboration/clock'
 import { Checkbox } from '@wegent/collaboration/controls/Checkbox'
 import {
   SelectContent,
@@ -11,13 +13,27 @@ import {
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { ChevronDown, ChevronRight, ExternalLink, Loader2, Pencil, Sparkles, X } from 'lucide-react'
+import {
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  FileText,
+  Loader2,
+  LockKeyhole,
+  Pencil,
+  RefreshCw,
+  Sparkles,
+  X,
+} from 'lucide-react'
 import { useMemo, useState, useSyncExternalStore } from 'react'
 
 import type { AITableApi, AITableField } from '@/api/aitable'
 import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
 import { cn } from '@/lib/utils'
 import { track } from '@/telemetry/client'
+import { useTranslation } from '@/hooks/useTranslation'
+import { AITableMemberEditor } from './AITableMemberEditor'
+import { aitableMemberLabels, isAITableMemberField } from './aitableMemberIdentity'
 
 const READONLY_TYPES = new Set([
   'formula',
@@ -71,10 +87,15 @@ function fieldOptions(field: AITableField): string[] {
 }
 
 function editableField(field: AITableField): boolean {
-  return EDITABLE_TYPES.has(field.type) && !READONLY_TYPES.has(field.type) && !field.ai_config
+  return (
+    (isAITableMemberField(field.type) || EDITABLE_TYPES.has(field.type)) &&
+    !READONLY_TYPES.has(field.type) &&
+    !field.ai_config
+  )
 }
 
 function contentField(field: AITableField, value: unknown, descriptionFieldId?: string): boolean {
+  if (isAITableMemberField(field.type)) return false
   const text = textValue(value)
   return (
     field.id === descriptionFieldId ||
@@ -95,19 +116,58 @@ function normalizeValue(field: AITableField, current: unknown, next: unknown): u
   return next
 }
 
-function FieldValue({ field, value }: { field: AITableField; value: unknown }) {
+function externalHttpUrl(value: unknown) {
+  if (typeof value !== 'string') return null
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null
+  } catch {
+    return null
+  }
+}
+
+function FieldValue({
+  field,
+  value,
+  emptyLabel = '—',
+}: {
+  field: AITableField
+  value: unknown
+  emptyLabel?: string
+}) {
+  if (isAITableMemberField(field.type)) {
+    const names = aitableMemberLabels(value)
+    if (!names.length) return <span className="text-text-secondary">{emptyLabel}</span>
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1.5">
+        {names.map((name, index) => (
+          <span key={index} className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true">
+              <AvatarMark name={name} index={index + 2} size="xs" />
+            </span>
+            {name}
+          </span>
+        ))}
+      </span>
+    )
+  }
   const text = textValue(value)
+  if (!text) return <span className="text-text-secondary">{emptyLabel}</span>
   if (field.type === 'checkbox')
     return <span>{value === true || value === 'true' ? '是' : '否'}</span>
-  if (field.type === 'url' && typeof value === 'object' && value !== null) {
+  const link =
+    field.type === 'url' && typeof value === 'object' && value !== null
+      ? externalHttpUrl((value as Record<string, unknown>).link)
+      : null
+  if (link) {
     return (
       <a
-        href={String((value as Record<string, unknown>).link ?? '')}
+        href={link}
         target="_blank"
         rel="noreferrer"
         className="inline-flex max-w-full items-center gap-1 break-all text-focus hover:underline"
       >
-        {text || '打开链接'} <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+        <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> {text || '打开链接'}
       </a>
     )
   }
@@ -127,15 +187,20 @@ function FieldEditor({
   onCancel: () => void
   onSave: (value: unknown) => Promise<void>
 }) {
+  const { t } = useTranslation('common')
   const [draft, setDraft] = useState(textValue(value))
+  const [saveFailed, setSaveFailed] = useState(false)
   const [saving, setSaving] = useState(false)
   const options = fieldOptions(field)
 
   async function save(next: unknown = draft) {
     setSaving(true)
+    setSaveFailed(false)
     try {
       await onSave(normalizeValue(field, value, next))
       onCancel()
+    } catch {
+      setSaveFailed(true)
     } finally {
       setSaving(false)
     }
@@ -184,6 +249,11 @@ function FieldEditor({
           rows={expanded ? 8 : 2}
           className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm leading-6 outline-none keyboard:focus:border-focus"
         />
+      )}
+      {saveFailed && (
+        <p role="alert" className="text-xs text-destructive">
+          {t('todo.aitable_save_failed')}
+        </p>
       )}
       <div className="flex justify-end gap-2">
         <ControlButton
@@ -302,39 +372,96 @@ function PropertyItem({
   onSave: (value: unknown) => Promise<void>
 }) {
   const [editing, setEditing] = useState(false)
+  const { t } = useTranslation('common')
+  const memberField = isAITableMemberField(field.type)
+  const editable = canEdit && editableField(field)
+  const isLink = field.type === 'url'
+  const valueContent = (
+    <FieldValue field={field} value={value} emptyLabel={t('todo.aitable_empty_value')} />
+  )
+  const editAction = (
+    <ControlButton
+      variant="unstyled"
+      type="button"
+      data-testid={`aitable-detail-edit-button-${field.id}`}
+      aria-label={t('todo.aitable_edit_field', { field: field.name })}
+      className="desktop-issue-inline-action max-w-full"
+      onClick={() => setEditing(true)}
+    >
+      {isLink ? <Pencil size={14} aria-hidden="true" /> : valueContent}
+      {!isLink && (memberField || ['singleSelect', 'date'].includes(field.type)) && (
+        <ChevronDown size={12} aria-hidden="true" />
+      )}
+    </ControlButton>
+  )
   return (
-    <div className="group min-w-0 border-t border-border py-2.5 first:border-t-0">
-      <div className="flex min-w-0 items-start gap-3">
-        <span className="w-24 shrink-0 truncate text-xs text-text-muted" title={field.name}>
-          {field.name}
-        </span>
-        <div className="min-w-0 flex-1 text-sm text-text-secondary">
-          {editing ? (
+    <div className="grid min-w-0 grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3">
+      <span className="flex min-h-8 items-center break-words text-sm text-text-secondary">
+        {field.name}
+      </span>
+      <div className="flex min-h-8 min-w-0 items-center gap-1 text-sm">
+        {editing ? (
+          memberField ? (
+            <AITableMemberEditor
+              value={value}
+              multiple={field.config?.multiple !== false}
+              onSave={onSave}
+              onCancel={() => setEditing(false)}
+            />
+          ) : (
             <FieldEditor
               field={field}
               value={value}
               onCancel={() => setEditing(false)}
               onSave={onSave}
             />
-          ) : (
-            <FieldValue field={field} value={value} />
-          )}
-        </div>
-        {canEdit && editableField(field) && !editing ? (
-          <ControlButton
-            variant="unstyled"
-            type="button"
-            data-testid={`aitable-detail-edit-button-${field.id}`}
-            onClick={() => setEditing(true)}
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-text-muted opacity-0 hover:bg-muted hover:text-text-primary focus-visible:opacity-100 group-hover:opacity-100"
-            aria-label={`编辑${field.name}`}
-          >
-            <Pencil className="h-3.5 w-3.5" />
-          </ControlButton>
-        ) : null}
+          )
+        ) : editable && !isLink ? (
+          editAction
+        ) : (
+          <>
+            {valueContent}
+            {editable && editAction}
+          </>
+        )}
       </div>
     </div>
   )
+}
+
+function AITableSyncTime({ syncedAt }: { syncedAt?: number }) {
+  const { t, i18n } = useTranslation('common')
+  const now = useClock(syncedAt !== undefined, { resolutionMs: 60_000 })
+  if (syncedAt === undefined) return null
+  const minutes = Math.floor(Math.max(0, now - syncedAt) / 60_000)
+  const relative = new Intl.RelativeTimeFormat(i18n.resolvedLanguage, { numeric: 'auto' }).format(
+    minutes >= 60 ? -Math.floor(minutes / 60) : -minutes,
+    minutes >= 60 ? 'hour' : 'minute'
+  )
+  return (
+    <time
+      dateTime={new Date(syncedAt).toISOString()}
+      title={new Date(syncedAt).toLocaleString(i18n.resolvedLanguage)}
+    >
+      {t('todo.aitable_loaded', '已同步')} {relative}
+    </time>
+  )
+}
+
+async function loadAITableIssue(
+  api: AITableApi,
+  projectId: string,
+  recordId: string,
+  signal: AbortSignal
+) {
+  await Promise.resolve()
+  signal.throwIfAborted()
+  if (!api.getRecord) throw new Error('字段加载失败')
+  const [description, record] = await Promise.all([
+    api.describe(projectId),
+    api.getRecord(projectId, recordId),
+  ])
+  return { fields: description.fields, record, syncedAt: Date.now() }
 }
 
 export function AITableTaskFields({
@@ -346,20 +473,14 @@ export function AITableTaskFields({
   project: CloudProject
   item: CloudLoopItem
 }) {
+  const { t } = useTranslation('common')
   const [moreOpen, setMoreOpen] = useState(false)
   const recordId = item.id.split(':').at(-1) ?? ''
   const resource = useMemo(
     () =>
-      createAsyncResource(JSON.stringify([project.id, recordId]), async signal => {
-        await Promise.resolve()
-        signal.throwIfAborted()
-        if (!api.getRecord) throw new Error('字段加载失败')
-        const [description, record] = await Promise.all([
-          api.describe(project.id),
-          api.getRecord(project.id, recordId),
-        ])
-        return { fields: description.fields, record }
-      }),
+      createAsyncResource(JSON.stringify([project.id, recordId]), signal =>
+        loadAITableIssue(api, project.id, recordId, signal)
+      ),
     [api, project.id, recordId]
   )
   const snapshot = useSyncExternalStore(
@@ -398,9 +519,7 @@ export function AITableTaskFields({
       if (leftMapped >= 0 || rightMapped >= 0) {
         return (leftMapped < 0 ? 999 : leftMapped) - (rightMapped < 0 ? 999 : rightMapped)
       }
-      const leftEmpty = textValue(record.cells[left.id]) ? 0 : 1
-      const rightEmpty = textValue(record.cells[right.id]) ? 0 : 1
-      return leftEmpty - rightEmpty
+      return 0
     })
     return {
       content,
@@ -430,7 +549,37 @@ export function AITableTaskFields({
     }
   }
 
-  if (error) return <p className="mt-5 text-sm text-destructive">{error}</p>
+  const sourceUrl = externalHttpUrl(project.provider_config?.source_url)
+  const refreshing = snapshot.status === 'loading'
+  const refreshLabel = t('todo.aitable_refresh_from_source', '从钉钉刷新')
+  const refresh = (
+    <ControlButton
+      variant="unstyled"
+      type="button"
+      data-testid="aitable-detail-refresh"
+      aria-label={refreshLabel}
+      title={refreshLabel}
+      disabled={refreshing}
+      onClick={() => void resource.reload()}
+      className="grid size-11 place-items-center rounded-md text-text-secondary hover:bg-muted md:size-7"
+    >
+      <RefreshCw
+        size={15}
+        aria-hidden="true"
+        className={cn(refreshing && 'motion-safe:animate-spin')}
+      />
+    </ControlButton>
+  )
+  if (error && !record) {
+    return (
+      <div className="mt-5 flex items-center justify-between gap-2 text-sm">
+        <p role="alert" className="text-destructive">
+          {error}
+        </p>
+        {refresh}
+      </div>
+    )
+  }
   if (!record) {
     return (
       <div className="mt-5 flex items-center gap-2 text-sm text-text-muted">
@@ -440,7 +589,38 @@ export function AITableTaskFields({
   }
 
   return (
-    <section className="mt-5" data-testid="aitable-task-fields">
+    <section className="mt-7" data-testid="aitable-task-fields">
+      <header className="flex flex-wrap items-center gap-x-2 gap-y-1 pb-2 text-xs text-text-secondary">
+        <h2 className="font-medium">{t('todo.aitable_fields', '表格字段')}</h2>
+        <span>
+          {t('todo.aitable_record_source', '来自钉钉 AI 表格')} ·
+          {refreshing ? (
+            t('todo.aitable_refreshing', '正在刷新')
+          ) : (
+            <AITableSyncTime syncedAt={snapshot.data?.syncedAt} />
+          )}
+        </span>
+        <span className="ml-auto inline-flex items-center gap-1">
+          {refresh}
+          {sourceUrl && (
+            <a
+              href={sourceUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="desktop-issue-inline-action"
+              data-testid="aitable-detail-open-source"
+            >
+              {t('todo.aitable_open_source')}
+              <ExternalLink size={14} aria-hidden="true" />
+            </a>
+          )}
+        </span>
+      </header>
+      {error ? (
+        <p role="alert" className="pb-2 text-sm text-destructive">
+          {error}
+        </p>
+      ) : null}
       {layout.content.length > 0 ? (
         <div data-testid="aitable-detail-content-blocks">
           {layout.content.map(field => (
@@ -457,11 +637,10 @@ export function AITableTaskFields({
 
       {layout.properties.length > 0 ? (
         <section
-          className="mt-6 border-t border-border pt-4"
           data-testid="aitable-detail-properties"
+          aria-label={t('todo.aitable_fields', '表格字段')}
         >
-          <h3 className="mb-1 text-sm font-medium">记录属性</h3>
-          <div className="grid gap-x-8 md:grid-cols-2">
+          <div className="grid gap-y-0.5 py-1">
             {layout.properties.map(field => (
               <PropertyItem
                 key={field.id}
@@ -503,6 +682,10 @@ export function AITableTaskFields({
           ) : null}
         </section>
       ) : null}
+      <p className="mt-2 flex items-center gap-1.5 text-xs text-text-secondary">
+        <LockKeyhole size={14} aria-hidden="true" />
+        {t('todo.aitable_source_notice')}
+      </p>
     </section>
   )
 }

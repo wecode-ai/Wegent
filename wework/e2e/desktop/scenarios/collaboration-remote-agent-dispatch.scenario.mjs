@@ -191,14 +191,14 @@ export async function createAutoTaggedIssue(
     'The newly created Issue detail was not opened',
     timeoutMs
   )
-  await control.command('waitFor', scoped('[data-testid="issue-primary-metadata"]'), {
+  await control.command('waitFor', scoped('[data-testid="issue-primary-metadata"] [data-testid="cloud-todo-collaborators"]'), {
     visible: true,
     timeoutMs,
   })
   await control.command('fill', '[data-testid="cloud-todo-detail-tag-input"]', { value: 'auto' })
   await control.command('press', '[data-testid="cloud-todo-detail-tag-input"]', { key: 'Enter' })
   await control.command('pointerClick', scoped('[data-testid="cloud-todo-detail-title"]'))
-  await control.command('waitFor', scoped('[data-testid="issue-primary-metadata"]'), {
+  await control.command('waitFor', scoped('[data-testid="issue-primary-metadata"] [data-testid="cloud-todo-collaborators"]'), {
     visible: true,
     timeoutMs,
   })
@@ -695,9 +695,14 @@ export function createDesktopScenario({
   let delegatedActivityEvidence
   const result = `${marker}_RESULT`
   const privateEvidence = `${marker}_PRIVATE`
+  const windowsSandboxConfig =
+    process.platform === 'win32' ? '[windows]\nsandbox = "unelevated"\n' : ''
 
   return {
     requiresCloudEnvironment: true,
+    // Both the desktop and its native peer run filesystem permission probes.
+    codexConfigToml: windowsSandboxConfig,
+    cloudCodexConfigToml: windowsSandboxConfig,
     backendEnv: { WEGENT_BACKEND_PUBLIC_URL: 'http://backend-public-unreachable.invalid:8000' },
     reviewApproval: body => assignmentReview.reviewApproval(body),
 
