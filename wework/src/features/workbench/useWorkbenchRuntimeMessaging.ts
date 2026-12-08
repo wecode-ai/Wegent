@@ -422,12 +422,14 @@ type RuntimeModelGuardRequest = Pick<
   'address' | 'modelId' | 'modelType' | 'modelOptions' | 'modelSelection'
 >
 
-const MODEL_IDENTITY_OPTION_KEYS = [
-  'codexProviderId',
-  'runnerModelProvider',
+const CLOUD_IDENTITY_OPTION_KEYS = [
   'weworkCloudModelNamespace',
   'weworkCloudModelResourceUserId',
 ] as const
+
+function selectionProviderId(options: ModelOptions | undefined): string | undefined {
+  return options?.codexProviderId?.trim() || options?.runnerModelProvider?.trim() || undefined
+}
 
 function explicitRequestModelSelection(
   request: RuntimeModelGuardRequest
@@ -460,7 +462,12 @@ function matchesTaskModelSelection(
     }
     const explicitOptions = explicitSelection.options ?? {}
     const savedOptions = saved.options ?? {}
-    return MODEL_IDENTITY_OPTION_KEYS.every(
+    const explicitProvider = selectionProviderId(explicitOptions)
+    const savedProvider = selectionProviderId(savedOptions)
+    if (explicitProvider && savedProvider && explicitProvider !== savedProvider) {
+      return false
+    }
+    return CLOUD_IDENTITY_OPTION_KEYS.every(
       key =>
         !explicitOptions[key] || !savedOptions[key] || explicitOptions[key] === savedOptions[key]
     )

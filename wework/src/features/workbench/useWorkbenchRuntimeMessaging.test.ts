@@ -1531,6 +1531,63 @@ test('blocks a current-task send that repeats the unavailable saved task model',
   }
 })
 
+test.each([
+  { label: 'different provider across keys', runnerModelProvider: 'provider-b', expected: true },
+  { label: 'same provider across keys', runnerModelProvider: 'provider-a', expected: false },
+])(
+  'resolves provider identity across keys when comparing an explicit model to an unavailable saved task model ($label)',
+  async ({ runnerModelProvider, expected }) => {
+    const savedUnavailable = {
+      name: 'gpt-5.4',
+      type: 'runtime' as const,
+      provider: 'local' as const,
+    }
+    const { address, store, send, prepare, messaging } = messagingFixture(
+      {
+        models: [],
+        isSelectionReady: false,
+        isConfiguredModelUnavailable: true,
+      },
+      {
+        selectionResolved: true,
+        selectionReady: false,
+        taskSelection: {
+          modelName: 'gpt-5.4',
+          modelType: 'runtime',
+          options: { codexProviderId: 'provider-a' },
+        },
+        selectedModel: savedUnavailable,
+        activeModel: savedUnavailable,
+      }
+    )
+    prepare.mockResolvedValue(true)
+    const onError = vi.fn()
+    try {
+      await expect(
+        messaging.sendRuntimePaneMessage(
+          {
+            address,
+            message: 'Continue',
+            modelId: 'gpt-5.4',
+            modelType: 'runtime',
+            modelOptions: { runnerModelProvider },
+          },
+          { onError }
+        )
+      ).resolves.toBe(expected)
+      if (expected) {
+        expect(send).toHaveBeenCalledOnce()
+        expect(onError).not.toHaveBeenCalled()
+      } else {
+        expect(send).not.toHaveBeenCalled()
+        expect(onError).toHaveBeenCalledWith(i18n.t('workbench.harness_model_required'))
+      }
+    } finally {
+      store.remove(address)
+    }
+  }
+)
+
 test('blocks a current-task send whose explicit request model is compatibility-disabled even when the pane selection is ready', async () => {
   const readyModel = {
     name: 'Huoshan-DS-V4.1-Flash',
