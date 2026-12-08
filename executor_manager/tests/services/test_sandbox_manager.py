@@ -1716,6 +1716,31 @@ class TestSandboxManager:
         assert sandbox.sandbox_id == "12345"
 
     @pytest.mark.asyncio
+    async def test_runtime_routes_hide_a_retained_restore_record(
+        self, sandbox_manager_with_mock_redis, sample_sandbox, mocker
+    ):
+        from fastapi import HTTPException
+
+        from executor_manager.routers import sandbox as routes
+
+        manager = sandbox_manager_with_mock_redis
+        sample_sandbox.set_terminated()
+        sample_sandbox.metadata["workspace_restore_pending"] = True
+        mocker.patch.object(
+            manager._repository, "load_sandbox", return_value=sample_sandbox
+        )
+        delete = mocker.patch.object(manager._repository, "delete_sandbox_if_current")
+        mocker.patch.object(routes, "get_sandbox_manager", return_value=manager)
+        request = mocker.Mock(client=None)
+
+        for route in (routes.get_sandbox, routes.terminate_sandbox):
+            with pytest.raises(HTTPException) as exc:
+                await route(sample_sandbox.sandbox_id, request)
+            assert exc.value.status_code == 404
+
+        delete.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_get_sandbox_not_found(
         self, sandbox_manager_with_mock_redis, mock_redis_client
     ):

@@ -1020,6 +1020,8 @@ class SandboxManager(metaclass=SingletonMeta):
             return False, SandboxRuntimeNotFound(f"Sandbox {sandbox_id} not found")
 
         if sandbox.status is SandboxStatus.TERMINATED:
+            if sandbox.is_restore_only_record and not retain_session:
+                return False, SandboxRuntimeNotFound(f"Sandbox {sandbox_id} not found")
             return True, f"Sandbox {sandbox_id} already terminated"
 
         logger.info(f"[SandboxManager] Terminating sandbox: {sandbox_id}")

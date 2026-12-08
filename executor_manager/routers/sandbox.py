@@ -209,7 +209,7 @@ async def get_sandbox(sandbox_id: str, http_request: Request):
     manager = get_sandbox_manager()
     sandbox = await manager.get_sandbox(sandbox_id)
 
-    if sandbox is None:
+    if sandbox is None or sandbox.is_restore_only_record:
         raise HTTPException(
             status_code=404,
             detail=f"Sandbox {sandbox_id} not found",

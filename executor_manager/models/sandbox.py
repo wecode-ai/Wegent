@@ -308,6 +308,12 @@ class Sandbox:
         """Mark sandbox as terminated."""
         self.status = SandboxStatus.TERMINATED
 
+    @property
+    def is_restore_only_record(self) -> bool:
+        return self.status is SandboxStatus.TERMINATED and bool(
+            self.metadata.get(WORKSPACE_RESTORE_PENDING)
+        )
+
     def touch(self) -> None:
         """Update last activity timestamp."""
         self.last_activity_at = time.time()
