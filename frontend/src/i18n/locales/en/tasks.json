@@ -252,6 +252,7 @@
       "tool": "Tool call",
       "subagent": "Subagent",
       "agent": "Agent self time",
+      "context_assembly": "Context assembly",
       "model": "Model call",
       "waiting_user": "Waiting for user",
       "queue": "Queue time",
@@ -273,6 +274,10 @@
       "agent": {
         "description": "Main-agent execution not covered by model calls, tool calls, or subagents",
         "example": "Main loop, state I/O, context assembly, event processing"
+      },
+      "context_assembly": {
+        "description": "Context preparation and assembly before agent execution",
+        "example": "Attachment sync, context loading, message building, agent construction"
       },
       "model": {
         "description": "The complete duration of one model API call",

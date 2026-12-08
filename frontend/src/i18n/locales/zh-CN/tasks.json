@@ -248,6 +248,7 @@
       "tool": "工具调用",
       "subagent": "子 Agent",
       "agent": "Agent 自身耗时",
+      "context_assembly": "上下文组装",
       "model": "模型调用",
       "waiting_user": "等待用户",
       "queue": "排队耗时",
@@ -269,6 +270,10 @@
       "agent": {
         "description": "主 Agent 执行区间中，未被模型调用、工具调用或子 Agent 覆盖的时间",
         "example": "主循环、状态读写、上下文组装、事件处理"
+      },
+      "context_assembly": {
+        "description": "Agent 开始执行前的上下文准备与组装",
+        "example": "附件同步、上下文加载、消息构建、Agent 构建"
       },
       "model": {
         "description": "一次模型 API 调用的完整耗时",

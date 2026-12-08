@@ -11,6 +11,7 @@ const COLLAPSED_MARKER_WIDTH_PX = 2
 
 const TIMELINE_CATEGORY_ORDER = [
   'agent',
+  'context_assembly',
   'model',
   'tool',
   'subagent',
@@ -211,6 +212,8 @@ export function timelineCategory(kind: string, actorType?: string | null): strin
     case 'tool':
     case 'waiting_user':
       return kind
+    case 'context_assembly':
+      return kind
     case 'queue':
     case 'provision':
       return kind === 'queue' ? 'queue' : 'environment_setup'
@@ -223,6 +226,8 @@ export function categoryBackground(kind: string): string {
   switch (kind) {
     case 'agent':
       return 'h-full bg-blue-500 dark:bg-blue-400'
+    case 'context_assembly':
+      return 'h-full bg-indigo-500 dark:bg-indigo-400'
     case 'model':
       return 'h-full bg-sky-500 dark:bg-sky-400'
     case 'subagent':

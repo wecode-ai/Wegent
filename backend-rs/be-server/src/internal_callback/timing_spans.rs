@@ -211,7 +211,9 @@ fn executor_source(executor_name: Option<&str>, executor_namespace: Option<&str>
 fn span_clock(kind: &str, default_clock: &str) -> String {
     match kind {
         "queue" | "provision" => "executor-manager".to_string(),
-        "tool" | "subagent" | "agent" | "waiting_user" => "executor".to_string(),
+        "tool" | "subagent" | "agent" | "waiting_user" | "context_assembly" => {
+            "executor".to_string()
+        }
         _ => default_clock.to_string(),
     }
 }
@@ -551,6 +553,16 @@ fn boundary_spans(event: &ExecutionEvent, timing: &Value) -> Vec<NewTimingSpan> 
         &mut spans,
         event,
         timing,
+        "context_assembly",
+        "Context assembly",
+        "contextAssemblyStartedAt",
+        "contextAssemblyFinishedAt",
+        "contextAssemblyDurationMs",
+    );
+    push_boundary_span(
+        &mut spans,
+        event,
+        timing,
         "agent",
         "Agent execution",
         "agentStartedAt",
@@ -751,6 +763,23 @@ mod tests {
         assert_eq!(spans[1].duration_ms(), Some(7));
         assert_eq!(spans[2].kind, "agent");
         assert_eq!(spans[2].duration_ms(), Some(2));
+    }
+
+    #[test]
+    fn extracts_context_assembly_boundaries() {
+        let timing = json!({
+            "contextAssemblyStartedAt": 10,
+            "contextAssemblyFinishedAt": 15,
+            "agentStartedAt": 16,
+            "agentFinishedAt": 20
+        });
+        let spans = boundary_spans(&event(), &timing);
+
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].kind, "context_assembly");
+        assert_eq!(spans[0].start_at_ms, Some(10));
+        assert_eq!(spans[0].end_at_ms, Some(15));
+        assert_eq!(spans[0].duration_ms(), Some(5));
     }
 
     #[test]

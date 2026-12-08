@@ -59,6 +59,7 @@ import {
 
 const LEGEND_CATEGORY_ORDER = [
   'agent',
+  'context_assembly',
   'model',
   'subagent',
   'tool',

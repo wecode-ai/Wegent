@@ -35,6 +35,12 @@ const timingResponse: TaskTimingResponse = {
   session_end_at_ms: 21_000,
   triage: [
     { kind: 'agent', duration_ms: 8_000, sample_count: 1, observed: true },
+    {
+      kind: 'context_assembly',
+      duration_ms: 2_000,
+      sample_count: 1,
+      observed: true,
+    },
     { kind: 'model', duration_ms: 10_000, sample_count: 1, observed: true },
     { kind: 'tool', duration_ms: 4_000, sample_count: 1, observed: true },
     { kind: 'queue', duration_ms: 2_000, sample_count: 1, observed: true },
@@ -118,6 +124,23 @@ const timingResponse: TaskTimingResponse = {
       duration_ms: 1_000,
       clock: 'executor-manager',
       source: 'executor',
+      metadata: {},
+    },
+    {
+      id: 7,
+      subtask_id: 11,
+      parent_span_id: '',
+      span_id: 'context-assembly-1',
+      kind: 'context_assembly',
+      actor_id: 'context assembly',
+      actor_type: 'runtime',
+      actor_label: 'Context assembly',
+      status: 'completed',
+      start_at_ms: 1_000,
+      end_at_ms: 3_000,
+      duration_ms: 2_000,
+      clock: 'executor',
+      source: 'chat_shell',
       metadata: {},
     },
   ],
@@ -339,17 +362,18 @@ describe('TaskTimingPanel', () => {
     expect(await screen.findByTestId('task-timing-attribution-bar')).toBeInTheDocument()
     expect(screen.getByTestId('task-timing-wall-time')).toHaveTextContent('17s')
     expect(screen.getByTestId('task-timing-status')).toHaveTextContent('timing.status.COMPLETED')
-    expect(screen.getAllByTestId('task-timing-legend-item')).toHaveLength(6)
-    expect(screen.getAllByTestId('task-timing-attribution-segment')).toHaveLength(6)
-    expect(screen.getAllByTestId('task-timing-span-row')).toHaveLength(4)
+    expect(screen.getAllByTestId('task-timing-legend-item')).toHaveLength(7)
+    expect(screen.getAllByTestId('task-timing-attribution-segment')).toHaveLength(7)
+    expect(screen.getAllByTestId('task-timing-span-row')).toHaveLength(5)
     expect(screen.getByTestId('task-timing-span-pagination')).toHaveTextContent(
-      'timing.spans.pagination_range:1,4,4'
+      'timing.spans.pagination_range:1,5,5'
     )
     expect(screen.queryByTestId('task-timing-prev-page')).not.toBeInTheDocument()
     expect(screen.getAllByText('Agent execution').length).toBeGreaterThan(0)
     expect(screen.getAllByText('pnpm test').length).toBeGreaterThan(0)
     expect(screen.getAllByText('Queue').length).toBeGreaterThan(0)
     expect(screen.getAllByText('Environment setup').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Context assembly').length).toBeGreaterThan(0)
     const agentRow = screen
       .getAllByTestId('task-timing-span-row')
       .find(row => row.textContent?.includes('Agent execution'))
@@ -427,10 +451,11 @@ describe('TaskTimingPanel', () => {
 
     await screen.findByTestId('task-timing-timeline-details')
     const bars = screen.getAllByTestId('task-timing-span-bar')
+    expect(bars).toHaveLength(5)
     expect(Number.parseFloat(bars[0].style.left)).toBeCloseTo((2 / 18) * 100, 10)
     expect(Number.parseFloat(bars[0].style.width)).toBeCloseTo((12 / 18) * 100, 10)
-    expect(Number.parseFloat(bars[1].style.left)).toBeCloseTo((2 / 18) * 100, 10)
-    expect(Number.parseFloat(bars[1].style.width)).toBeCloseTo((4 / 18) * 100, 10)
+    expect(Number.parseFloat(bars[2].style.left)).toBeCloseTo((2 / 18) * 100, 10)
+    expect(Number.parseFloat(bars[2].style.width)).toBeCloseTo((4 / 18) * 100, 10)
   })
 
   it('marks interior unobserved intervals on the shared timeline', async () => {

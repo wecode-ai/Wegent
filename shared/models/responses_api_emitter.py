@@ -94,6 +94,8 @@ class ResponsesAPIEmitter:
         self._tool_contexts: dict[str, dict[str, Any]] = {}
         self._completion_fields_provider: Optional[CompletionFieldsProvider] = None
         self._agent_started_at_ms: Optional[int] = None
+        self._context_assembly_started_at_ms: Optional[int] = None
+        self._context_assembly_finished_at_ms: Optional[int] = None
 
     def set_completion_fields_provider(
         self,
@@ -111,10 +113,17 @@ class ResponsesAPIEmitter:
         """Add agent boundaries to a terminal event without inventing a start."""
         if self._agent_started_at_ms is None:
             return
-        data["timing"] = {
+        timing = {
             "agentStartedAt": self._agent_started_at_ms,
             "agentFinishedAt": int(time.time() * 1000),
         }
+        if self._context_assembly_started_at_ms is not None:
+            timing["contextAssemblyStartedAt"] = self._context_assembly_started_at_ms
+            if self._context_assembly_finished_at_ms is not None:
+                timing["contextAssemblyFinishedAt"] = (
+                    self._context_assembly_finished_at_ms
+                )
+        data["timing"] = timing
 
     # ============================================================
     # Response Lifecycle Events
@@ -134,6 +143,30 @@ class ResponsesAPIEmitter:
         data = self.builder.response_created(shell_type)
         data["timing"] = {"agentStartedAt": started_at_ms}
         return await self._emit(ResponsesAPIStreamEvents.RESPONSE_CREATED.value, data)
+
+    def record_context_assembly(
+        self,
+        started_at_ms: Optional[int] = None,
+        *,
+        finished_at_ms: Optional[int] = None,
+    ) -> None:
+        """Record pre-agent context assembly boundaries."""
+        if started_at_ms is not None:
+            self._context_assembly_started_at_ms = started_at_ms
+        if finished_at_ms is not None:
+            self._context_assembly_finished_at_ms = finished_at_ms
+        elif started_at_ms is not None:
+            self._context_assembly_finished_at_ms = int(time.time() * 1000)
+
+    @property
+    def context_assembly_finished_at_ms(self) -> Optional[int]:
+        """Return the recorded end of context assembly, if available."""
+        return self._context_assembly_finished_at_ms
+
+    @property
+    def context_assembly_started_at_ms(self) -> Optional[int]:
+        """Return the recorded start of context assembly, if available."""
+        return self._context_assembly_started_at_ms
 
     async def in_progress(self) -> Any:
         """Emit response.in_progress event.

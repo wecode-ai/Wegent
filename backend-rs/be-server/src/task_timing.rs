@@ -466,6 +466,10 @@ fn triage_categories(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<Timi
         intervals_by_actor_types(spans, &["agent"], &["model"], window),
         window,
     );
+    let context_assembly_intervals = clip_intervals(
+        intervals_by_kinds(spans, &["context_assembly"], window),
+        window,
+    );
     let subagent_intervals =
         clip_intervals(intervals_by_kinds(spans, &["subagent"], window), window);
     let waiting_intervals =
@@ -473,6 +477,7 @@ fn triage_categories(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<Timi
     let exclusive_subagent_intervals = subtract_intervals(&subagent_intervals, &tool_intervals);
     let child_intervals = merge_intervals(&tool_intervals, &exclusive_subagent_intervals);
     let child_intervals = merge_intervals(&child_intervals, &model_intervals);
+    let child_intervals = merge_intervals(&child_intervals, &context_assembly_intervals);
     let agent_intervals = subtract_intervals(
         &clip_intervals(intervals_by_kinds(spans, &["agent"], window), window),
         &child_intervals,
@@ -510,6 +515,11 @@ fn triage_categories(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<Timi
             "subagent",
             union_ms(&exclusive_subagent_intervals),
             sample_count(spans, &["subagent"]),
+        ),
+        category_with_samples(
+            "context_assembly",
+            union_ms(&context_assembly_intervals),
+            sample_count(spans, &["context_assembly"]),
         ),
         category_with_samples(
             "agent",
@@ -555,6 +565,14 @@ fn coverage_categories(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<Ti
                 window,
             )),
             model_sample_count(spans),
+        ),
+        category_with_samples(
+            "context_assembly",
+            union_ms(&clip_intervals(
+                intervals_by_kinds(spans, &["context_assembly"], window),
+                window,
+            )),
+            sample_count(spans, &["context_assembly"]),
         ),
         category_with_samples(
             "agent",
@@ -631,7 +649,7 @@ fn other_intervals(spans: &[SpanView], window: Option<(i64, i64)>) -> Vec<(i64, 
 fn is_other_kind(kind: &str) -> bool {
     !matches!(
         kind,
-        "tool" | "subagent" | "agent" | "waiting_user" | "queue" | "provision"
+        "tool" | "subagent" | "agent" | "waiting_user" | "queue" | "provision" | "context_assembly"
     )
 }
 
@@ -1185,6 +1203,21 @@ mod tests {
         assert_eq!(get("tool"), 4);
         assert_eq!(get("agent"), 8);
         assert_eq!(get("gap"), 0);
+    }
+
+    #[test]
+    fn triage_separates_context_assembly_from_agent_self_time() {
+        let rows = vec![
+            span("agent", 0, 20),
+            span("context_assembly", 0, 6),
+            model_span(8, 12),
+        ];
+        let response = aggregate(1, 7, "RUNNING", session(None, None), rows, Vec::new(), 20);
+        let get = |kind: &str| category(&response.triage, kind).duration_ms;
+
+        assert_eq!(get("context_assembly"), 6);
+        assert_eq!(get("model"), 4);
+        assert_eq!(get("agent"), 10);
     }
 
     #[test]
