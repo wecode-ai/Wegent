@@ -71,6 +71,10 @@ export function useLocalConnectorAuthSession({
   const marketplaceId = target.marketplaceId
   const pluginRoot = target.pluginRoot ?? null
   const instance = target.instance ?? undefined
+  const purpose = target.purpose
+  const actionScope = target.actionScope
+  const accountId = target.accountId
+  const connectionId = target.connectionId
   const intervalMs = pollIntervalMs(target.localAuth)
   const targetUsesBrowser = isLocalBrowserConnector(target)
   const source = useMemo(
@@ -82,6 +86,10 @@ export function useLocalConnectorAuthSession({
           connectorSlug,
           marketplaceId,
           ...(pluginRoot ? { pluginRoot } : {}),
+          ...(purpose ? { purpose } : {}),
+          ...(actionScope ? { actionScope } : {}),
+          ...(accountId !== undefined ? { accountId } : {}),
+          ...(connectionId !== undefined ? { connectionId } : {}),
         },
         { start, poll, cancel },
         targetUsesBrowser,
@@ -93,6 +101,10 @@ export function useLocalConnectorAuthSession({
       connectorSlug,
       marketplaceId,
       pluginRoot,
+      purpose,
+      actionScope,
+      accountId,
+      connectionId,
       start,
       poll,
       cancel,

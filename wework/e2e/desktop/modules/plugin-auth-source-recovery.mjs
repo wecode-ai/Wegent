@@ -71,21 +71,26 @@ export async function verifyPluginAuthSourceRecovery({
       })
       observer.connect()
     })
+    // This authenticated observer has no task Runtime or remote-task consent.
     const registered = await observer.timeout(10_000).emitWithAck('device:register', {
       device_id: `auth-observer-${randomUUID()}`,
+      app_device_id: randomUUID(),
       runtime_instance_id: randomUUID(),
-      device_type: 'local',
+      device_type: 'app',
       name: 'Isolated auth recovery observer',
       executor_version: '1.8.7',
       bind_shell: 'claudecode',
-      runtime_features: {},
+      runtime_features: {
+        schemaVersion: 4,
+        remoteTaskAccess: { version: 1, enabled: false },
+      },
     })
     assert.equal(
       registered.success,
       true,
       `The unrelated device must register through the real Socket: ${JSON.stringify(registered)}`
     )
-    assert.equal(typeof registered.device_route_id, 'string')
+    assert.match(registered.device_route_id, /^app-record-\d+$/)
     await rm(inflight, { force: true })
     await writeFile(gate, ordinaryToken)
     await signalAutomaticRetry()
@@ -110,6 +115,7 @@ export async function verifyPluginAuthSourceRecovery({
       value => value?.state === 'pending',
       'Cloud authentication failure did not persist a source recovery request'
     )
+    assert.notEqual(registered.device_route_id, pending.source.id)
     await until(
       () => notificationLog.received(pending.request_id),
       Boolean,
