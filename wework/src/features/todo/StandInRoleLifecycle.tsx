@@ -1,0 +1,185 @@
+import {
+  assistantDefinitionInput,
+  assistantDefinitionName,
+  type PersonalAssistantAccount,
+  type PersonalAssistantDefinition,
+} from '@/api/personalAssistantAccount'
+import { ConfirmDialog } from '@/components/common/ConfirmDialog'
+import { Button } from '@/components/ui/button'
+import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import { useTranslation } from '@/hooks/useTranslation'
+import { getStandInErrorMessage, reportStandInError } from '@/lib/stand-in-error-message'
+import { createWorkbenchDeviceResolver, isLocalWorkbenchDeviceAlias } from '@/lib/workbench-device'
+import type { DeviceInfo } from '@/types/api'
+import { useRef, useState } from 'react'
+
+type Props = {
+  definition: PersonalAssistantDefinition
+  userId: number
+  localDeviceId: string
+  primaryDeviceId?: string
+  devices: DeviceInfo[]
+  services: WorkbenchServices
+  publishAccount(account: PersonalAssistantAccount): void
+}
+
+async function changeLifecycle(props: Props, stopping: boolean) {
+  const { definition, services, userId, localDeviceId, primaryDeviceId, publishAccount } = props
+  const cloud = services.personalAssistantAccountApi
+  const apply = services.standInApi?.assistantLifecycle
+  if (!cloud || !apply) throw new Error('Assistant lifecycle is unavailable')
+  const roleId = definition.roleId
+  let account = await cloud.get()
+  const current = account?.definitions.find(row => row.roleId === roleId)
+  if (
+    !account ||
+    !current ||
+    current.stopped !== definition.stopped ||
+    current.stopPending !== definition.stopPending ||
+    current.startPending !== definition.startPending
+  ) {
+    if (account) publishAccount(account)
+    throw Object.assign(new Error('Assistant changed'), { code: 'version_conflict' })
+  }
+
+  const save = async (change: {
+    stopped?: boolean
+    stopPending?: boolean
+    startPending?: boolean
+    stopDeviceIds?: string[]
+  }) => {
+    const snapshot = account!
+    const next = await cloud.updateDefinitions(
+      snapshot.revision,
+      snapshot.definitions.map(row => ({
+        ...assistantDefinitionInput(row),
+        ...(row.roleId === roleId && change),
+      }))
+    )
+    account = next
+    publishAccount(next)
+  }
+
+  // Older work stays on its original executor when an assistant changes devices.
+  const resolver = createWorkbenchDeviceResolver(props.devices)
+  const configured =
+    current.bot.spec?.execution_policy?.environment_id ?? primaryDeviceId ?? localDeviceId
+  const deviceIds = [
+    ...new Set(
+      [configured, ...(current.executionDeviceHistory ?? []), ...(current.stopDeviceIds ?? [])]
+        .filter(Boolean)
+        .map(id =>
+          isLocalWorkbenchDeviceAlias(id) && localDeviceId
+            ? localDeviceId
+            : (resolver.resolve(id)?.device_id ?? id)
+        )
+    ),
+  ]
+  if (!deviceIds.length) throw new Error('Assistant executor is unavailable')
+  if (stopping && !current.stopPending) {
+    await save({ stopped: true, stopPending: true, stopDeviceIds: deviceIds })
+  } else if (!stopping && !current.startPending) {
+    await save({ stopped: false, startPending: true, stopDeviceIds: deviceIds })
+  }
+  const revision = account.revision
+  let pending = false
+  for (let index = 0; index < deviceIds.length; index += 4) {
+    const results = await Promise.allSettled(
+      deviceIds.slice(index, index + 4).map(async deviceId => {
+        const result = await apply(
+          userId,
+          deviceId,
+          roleId,
+          stopping ? 'stopAssistant' : 'startAssistant',
+          revision
+        )
+        if (result.roleId !== roleId || result.stopped !== stopping) {
+          throw new Error('Assistant lifecycle response was not confirmed')
+        }
+      })
+    )
+    results.forEach((result, offset) => {
+      if (result.status === 'rejected') {
+        pending = true
+        reportStandInError(
+          stopping ? 'stop_assistant' : 'start_assistant',
+          result.reason,
+          deviceIds[index + offset]
+        )
+      }
+    })
+  }
+  if (pending)
+    throw Object.assign(new Error('Assistant executor did not confirm'), {
+      code: stopping ? 'stand_in_role_stop_pending' : 'stand_in_role_start_pending',
+    })
+  await save(stopping ? { stopPending: false } : { startPending: false })
+}
+
+export function StandInRoleLifecycle(props: Props) {
+  const { t } = useTranslation('common')
+  const { definition } = props
+  const [confirm, setConfirm] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string>()
+  const running = useRef(false)
+  const stopping =
+    (!definition.stopped && !definition.startPending) || Boolean(definition.stopPending)
+  const apply = async () => {
+    if (running.current) return
+    running.current = true
+    setConfirm(false)
+    setPending(true)
+    setError(undefined)
+    try {
+      await changeLifecycle(props, stopping)
+    } catch (cause) {
+      setError(getStandInErrorMessage(cause, 'save_settings_failed'))
+    } finally {
+      setPending(false)
+      running.current = false
+    }
+  }
+
+  const action = definition.stopPending
+    ? 'retry_stop'
+    : definition.startPending
+      ? 'retry_start'
+      : stopping
+        ? 'stop'
+        : 'start'
+  const name = assistantDefinitionName(definition) || t('standIn.personal.default_role')
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={pending}
+        data-testid={`stand-in-role-${action}`}
+        onClick={() => {
+          if (stopping && !definition.stopPending) setConfirm(true)
+          else void apply()
+        }}
+      >
+        {t(`standIn.roleLifecycle.${action}`)}
+      </Button>
+      {error && (
+        <p role="alert" className="text-xs text-error">
+          {error}
+        </p>
+      )}
+      <ConfirmDialog
+        open={confirm}
+        title={t('standIn.roleLifecycle.confirm', { name })}
+        description={t('standIn.roleLifecycle.description')}
+        cancelLabel={t('standIn.cancel')}
+        confirmLabel={t('standIn.roleLifecycle.stop')}
+        confirmTestId="stand-in-role-stop-confirm"
+        cancelTestId="stand-in-role-stop-cancel"
+        destructive
+        onClose={() => setConfirm(false)}
+        onConfirm={() => void apply()}
+      />
+    </div>
+  )
+}

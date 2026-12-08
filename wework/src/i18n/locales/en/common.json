@@ -6877,6 +6877,9 @@
       "invalid_assignment": "The assignment is invalid or has changed. Confirm the task is still assigned to you, then refresh and try again.",
       "stand_in_unavailable": "Stand-in is unavailable. Check that it is enabled and connected to this project.",
       "stand_in_start_failed": "The stand-in task could not start. Open its task for details and try again.",
+      "stand_in_role_stopped": "This assistant is stopped. Start it in assistant settings.",
+      "stand_in_role_stop_pending": "Some executors have not confirmed cancellation. Check that they are online and retry stopping.",
+      "stand_in_role_start_pending": "Some executors have not confirmed startup. Check that they are online and retry.",
       "stand_in_stopped": "The assistant is stopped on this device. Resume it before running tasks.",
       "stand_in_stop_incomplete": "Task cancellation is incomplete. Retry stopping the current stand-in before rebinding.",
       "role_removed": "This assistant was deleted. Select another assistant.",
@@ -7208,6 +7211,14 @@
       "initialize_replacement": "Set up on an available device",
       "choose_execution_device": "Choose an execution device for the cloud default assistant."
     },
+    "roleLifecycle": {
+      "stop": "Stop assistant",
+      "start": "Start assistant",
+      "retry_start": "Retry starting",
+      "retry_stop": "Retry stopping",
+      "confirm": "Stop {{name}}?",
+      "description": "This assistant will stop accepting new work. Its running and queued tasks will be canceled."
+    },
     "instance": {
       "stop": "Stop stand-in",
       "activating": "Preparing the destination assistant…",
@@ -7220,6 +7231,10 @@
       "resume": "Resume assistant",
       "confirm_resume": "Confirm and resume",
       "recovery_device_unavailable": "{{name}} (original device unavailable)",
+      "device_controls": "Assistants on this device",
+      "stop_device": "Stop all assistants on this device",
+      "stop_named_device": "Stop all assistants on {{device}}?",
+      "use_device": "Use {{device}}",
       "resume_device": "Resume assistant on this device",
       "stop_before_rebind": "Stop the stand-in on this device before continuing.",
       "owner_unavailable": "The current account has a different user ID from the requested assistant. Sign in to that account to continue."

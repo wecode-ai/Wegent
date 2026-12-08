@@ -29,6 +29,7 @@ import { useExperienceTeamState } from './useExperienceTeamState'
 
 export function AssistantHome({
   active,
+  primaryStopped,
   panel,
   onPanelChange,
   projects = [],
@@ -38,6 +39,7 @@ export function AssistantHome({
   composerOverride,
 }: AssistantHomeProps) {
   const { t } = useTranslation('collaborationExp')
+  const { t: common } = useTranslation('common')
   const { services, state, openRuntimeTask } = useWorkbench()
   const {
     source,
@@ -636,15 +638,21 @@ export function AssistantHome({
         </div>
       </div>
       <div className="assistant-chat-input-dock" data-testid="collaboration-exp-assistant-composer">
-        {composerOverride !== undefined
-          ? composerOverride
-          : source.settings && (
-              <AssistantComposer
-                active={active}
-                settings={source.settings}
-                onCreated={openCreatedConversation}
-              />
-            )}
+        {composerOverride !== undefined ? (
+          composerOverride
+        ) : primaryStopped ? (
+          <p role="status" className="px-4 py-3 text-sm text-text-secondary">
+            {common('standIn.errors.stand_in_role_stopped')}
+          </p>
+        ) : (
+          source.settings && (
+            <AssistantComposer
+              active={active}
+              settings={source.settings}
+              onCreated={openCreatedConversation}
+            />
+          )
+        )}
       </div>
     </div>
   )

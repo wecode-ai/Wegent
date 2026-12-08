@@ -36,6 +36,10 @@ pub(crate) async fn verify_concurrent_initialization(
                 prompt: prompt.into(),
                 task_permissions: Some(full_access),
                 settings: Some(serde_json::from_value(settings.clone()).unwrap()),
+                stopped: None,
+                stop_pending: None,
+                start_pending: None,
+                stop_device_ids: None,
             },
             Definition {
                 execution_device_id: None,
@@ -44,6 +48,10 @@ pub(crate) async fn verify_concurrent_initialization(
                 prompt: "Help".into(),
                 task_permissions: Some(full_access),
                 settings: None,
+                stopped: None,
+                stop_pending: None,
+                start_pending: None,
+                stop_device_ids: None,
             },
         ],
     };
@@ -439,6 +447,54 @@ pub(crate) async fn verify_concurrent_initialization(
         cleared["assistant"]["definitions"][0]["taskPermissions"],
         json!({"permissionMode":"read-only"})
     );
+    let mut stop_role = change_permissions(&cleared, read_only);
+    stop_role.desired.definitions[1].stopped = Some(true);
+    stop_role.desired.definitions[1].stop_pending = Some(true);
+    stop_role.desired.definitions[1].stop_device_ids = Some(vec!["device-2".into()]);
+    let stopped_role = replace_definitions(mysql, user, stop_role).await?.unwrap();
+    assert_eq!(
+        stopped_role["assistant"]["definitions"][0],
+        cleared["assistant"]["definitions"][0]
+    );
+    assert_eq!(stopped_role["assistant"]["definitions"][1]["stopped"], true);
+    let mut switch_device = change_permissions(&stopped_role, read_only);
+    switch_device.desired.definitions[1].execution_device_id = Some("device-3".into());
+    let switched = replace_definitions(mysql, user, switch_device)
+        .await?
+        .unwrap();
+    assert_eq!(switched["assistant"]["definitions"][1]["stopped"], true);
+    assert_eq!(switched["assistant"]["definitions"][1]["stopPending"], true);
+    assert_eq!(
+        switched["assistant"]["definitions"][1]["stopDeviceIds"],
+        json!(["device-2"])
+    );
+    assert_eq!(
+        switched["assistant"]["definitions"][1]["executionDeviceHistory"],
+        json!(["device-2"])
+    );
+    let mut start_role = change_permissions(&switched, read_only);
+    start_role.desired.definitions[1].stopped = Some(false);
+    start_role.desired.definitions[1].start_pending = Some(true);
+    let starting_role = replace_definitions(mysql, user, start_role).await?.unwrap();
+    assert_eq!(
+        starting_role["assistant"]["definitions"][1]["startPending"],
+        true
+    );
+    let mut finish_start = change_permissions(&starting_role, read_only);
+    finish_start.desired.definitions[1].start_pending = Some(false);
+    let started_role = replace_definitions(mysql, user, finish_start)
+        .await?
+        .unwrap();
+    assert!(
+        started_role["assistant"]["definitions"][1]
+            .get("stopDeviceIds")
+            .is_none()
+    );
+    assert!(
+        started_role["assistant"]["definitions"][1]
+            .get("stopped")
+            .is_none()
+    );
     verify_legacy_stop_intent_migrates_account(mysql, user + 2).await?;
     Ok(())
 }
@@ -463,6 +519,10 @@ async fn verify_legacy_stop_intent_migrates_account(
             prompt: "Keep my original prompt".into(),
             task_permissions: None,
             settings: None,
+            stopped: None,
+            stop_pending: None,
+            start_pending: None,
+            stop_device_ids: None,
         }],
     };
     let (_, [ghost, bot, _]) = definition_documents(request().definitions.remove(0));

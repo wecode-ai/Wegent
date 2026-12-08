@@ -19,41 +19,36 @@ export async function finishStandInOnboarding(control) {
   await control.command('waitFor', testId('stand-in-onboarding'), { visible: false })
 }
 
-export async function stopBoundStandIn(control, _timeoutMs) {
-  if ((await control.command('getElementCount', testId('stand-in-instance-stop'))) === '0') {
-    if (Number(await control.command('getElementCount', testId('stand-in-close'))) > 0)
-      await control.command('clickWhenEnabled', testId('stand-in-close'))
-    await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
-    await openStandInSettings(control)
-  }
-  await control.command('clickWhenEnabled', testId('stand-in-instance-stop'))
+export async function stopBoundStandIn(control, timeoutMs) {
+  await control.command('navigate', 'body', { value: '/cloud-work' })
+  await control.command('clickWhenEnabled', testId('stand-in-instance-stop'), { timeoutMs })
   await control.command('clickWhenEnabled', testId('stand-in-instance-stop-confirm'))
-  await control.command('waitFor', testId('stand-in-instance-stopped'))
+  await control.command('waitFor', testId('stand-in-device-stopped'), { timeoutMs })
+  await control.command('navigate', 'body', { value: '/stand-in' })
+  await control.command('waitFor', testId('stand-in-instance-stopped'), { timeoutMs })
 }
 
 export async function bindStoppedStandIn(control, userId, deviceId, timeoutMs, cloud) {
+  await control.command('navigate', 'body', { value: '/cloud-work' })
   await control.command('clickWhenEnabled', testId('stand-in-instance-resume'), { timeoutMs })
   await control.command('select', testId('stand-in-instance-recovery-device'), {
     value: deviceId,
     timeoutMs,
   })
-  await bindStandInDevice(control, userId, deviceId, timeoutMs, cloud)
+  return confirmStandInDevice(control, userId, deviceId, timeoutMs, cloud)
 }
 
 export async function bindStandInDevice(control, userId, deviceId, timeoutMs, cloud) {
-  await control.command(
-    'clickWhenEnabled',
-    testId(`stand-in-instance-bind-${userId}-${deviceId}`),
-    {
-      timeoutMs,
-    }
-  )
-  await control.command('waitFor', testId('stand-in-instance-stopped'), {
-    visible: false,
-    timeoutMs,
-  })
-  await control.command('waitFor', testId('stand-in-overview'), { timeoutMs })
+  await control.command('navigate', 'body', { value: '/cloud-work' })
+  return confirmStandInDevice(control, userId, deviceId, timeoutMs, cloud)
+}
+
+async function confirmStandInDevice(control, userId, deviceId, timeoutMs, cloud) {
+  const choice = `${testId('stand-in-device-controls')} ${testId(`stand-in-instance-bind-${userId}-${deviceId}`)}`
+  await control.command('clickWhenEnabled', choice, { timeoutMs })
   await assertStandInAccountDevice(userId, deviceId, timeoutMs, cloud)
+  await control.command('navigate', 'body', { value: '/stand-in' })
+  await control.command('waitFor', testId('stand-in-overview'), { timeoutMs })
   assert.equal(await control.command('getElementCount', testId('stand-in-workspace-location')), '0')
 }
 

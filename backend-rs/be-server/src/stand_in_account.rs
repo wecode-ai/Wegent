@@ -38,6 +38,10 @@ struct Definition {
     prompt: String,
     task_permissions: Option<StandInTaskPermissions>,
     settings: Option<DefinitionSettings>,
+    stopped: Option<bool>,
+    stop_pending: Option<bool>,
+    start_pending: Option<bool>,
+    stop_device_ids: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -165,6 +169,10 @@ impl Initialize {
                         .execution_device_id
                         .as_ref()
                         .is_none_or(|id| !id.is_empty() && id.len() <= 255)
+                    && definition
+                        .stop_device_ids
+                        .as_ref()
+                        .is_none_or(|ids| ids.iter().all(|id| !id.is_empty() && id.len() <= 255))
                     && definition.name.chars().count() <= 255
                     && definition.prompt.len() <= 256 * 1024
                     && definition
@@ -245,6 +253,11 @@ fn view(rows: &[Row]) -> MysqlResult<Value> {
             if let Some(value) = identity.get("taskPermissions") {
                 definition["taskPermissions"] = json!(stored_task_permissions(value)?);
             }
+            for key in ["stopped", "stopPending", "startPending", "stopDeviceIds", "executionDeviceHistory"] {
+                if let Some(value) = identity.get(key) {
+                    definition[key] = value.clone();
+                }
+            }
             if let Some(value) = identity.get("settings") {
                 let settings = DefinitionSettings::deserialize(value)
                     .ok()
@@ -316,6 +329,7 @@ fn definition_identity(
     team_ref: Value,
     permissions: Option<Value>,
     settings: Option<Value>,
+    lifecycle: Value,
 ) -> Value {
     let mut identity = json!({"roleId":role_id,"teamRef":team_ref});
     if let Some(permissions) = permissions {
@@ -324,10 +338,43 @@ fn definition_identity(
     if let Some(settings) = settings {
         identity["settings"] = settings;
     }
+    if let Value::Object(fields) = lifecycle {
+        identity.as_object_mut().unwrap().extend(fields);
+    }
     identity
 }
 
+fn definition_lifecycle(desired: &Definition, previous: &Value) -> Value {
+    let stopped = desired.stopped.unwrap_or(previous["stopped"] == true);
+    let starting = !stopped
+        && desired
+            .start_pending
+            .unwrap_or(previous["startPending"] == true);
+    if !stopped && !starting {
+        return Value::Null;
+    }
+    let mut lifecycle = json!({});
+    if stopped {
+        lifecycle["stopped"] = json!(true);
+        if desired
+            .stop_pending
+            .unwrap_or(previous["stopPending"] == true)
+        {
+            lifecycle["stopPending"] = json!(true);
+        }
+    } else {
+        lifecycle["startPending"] = json!(true);
+    }
+    if let Some(devices) = desired.stop_device_ids.as_ref() {
+        lifecycle["stopDeviceIds"] = json!(devices);
+    } else if let Some(devices) = previous.get("stopDeviceIds") {
+        lifecycle["stopDeviceIds"] = devices.clone();
+    }
+    lifecycle
+}
+
 fn definition_documents(definition: Definition) -> (Value, [Value; 3]) {
+    let lifecycle = definition_lifecycle(&definition, &Value::Null);
     let name = if definition.role_id == "@primary" {
         DEFAULT_NAME.to_string()
     } else {
@@ -362,6 +409,7 @@ fn definition_documents(definition: Definition) -> (Value, [Value; 3]) {
                 .task_permissions
                 .map(|permissions| json!(permissions)),
             definition.settings.map(|settings| json!(settings)),
+            lifecycle,
         ),
         [ghost, bot, team],
     )
@@ -811,9 +859,17 @@ async fn replace_definitions(
         let mut additions = Vec::new();
         let mut retired: BTreeSet<String> = current["assistant"]["retiredRoleIds"]
             .as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned)).collect();
+        let previous_primary = previous.get("@primary").copied().and_then(|entry| {
+            entry["bot"]["spec"]["execution_policy"]["environment_id"].as_str()
+        });
+        let next_primary = body.desired.definitions.iter()
+            .find(|definition| definition.role_id == "@primary")
+            .and_then(|definition| definition.execution_device_id.clone())
+            .or_else(|| previous_primary.map(str::to_owned));
         for desired in body.desired.definitions {
             retired.remove(&desired.role_id);
             if let Some(entry) = previous.remove(desired.role_id.as_str()) {
+                let lifecycle = definition_lifecycle(&desired, entry);
                 let mut team = entry["team"].clone();
                 let mut bot = entry["bot"].clone();
                 let mut ghost = entry["ghost"].clone();
@@ -837,12 +893,29 @@ async fn replace_definitions(
                     .or_else(|| entry.get("taskPermissions").cloned());
                 let settings = desired.settings.map(|settings| json!(settings))
                     .or_else(|| entry.get("settings").cloned());
-                identities.push(definition_identity(
+                let mut identity = definition_identity(
                     desired.role_id,
                     json!({"name":team["metadata"]["name"],"namespace":NAMESPACE}),
                     permissions,
                     settings,
-                ));
+                    lifecycle,
+                );
+                let mut history: BTreeSet<String> = entry["executionDeviceHistory"]
+                    .as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned))
+                    .collect();
+                if let Some(device) = entry["bot"]["spec"]["execution_policy"]["environment_id"]
+                    .as_str().or(previous_primary)
+                {
+                    let next = bot["spec"]["execution_policy"]["environment_id"].as_str()
+                        .or(next_primary.as_deref());
+                    if next != Some(device) {
+                        history.insert(device.to_owned());
+                    }
+                }
+                if !history.is_empty() {
+                    identity["executionDeviceHistory"] = json!(history);
+                }
+                identities.push(identity);
             } else {
                 let (identity, documents) = definition_documents(desired);
                 identities.push(identity);

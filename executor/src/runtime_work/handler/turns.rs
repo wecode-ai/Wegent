@@ -1005,6 +1005,7 @@ impl RuntimeWorkRpcHandler {
         queue_only: bool,
         delivery: Option<((String, String), Arc<platform_turns::Delivery>)>,
     ) -> Result<(Option<SpawnTurnRequest>, Option<Value>), AppIpcError> {
+        self.validate_assistant_role_lifecycle(&turn.request, &turn.local_task_id)?;
         let local_task_id = turn.local_task_id.clone();
         let scoped_owner = turn
             .scoped_followup
@@ -1607,7 +1608,7 @@ impl RuntimeWorkRpcHandler {
         if !setup && issue_grant_owner.is_none() {
             return;
         }
-        if setup {
+        if setup || issue_grant_owner.is_some() {
             self.store.update_task(&turn.local_task_id, |link| {
                 if quota {
                     // Checking quota does not start the deferred native turn.
