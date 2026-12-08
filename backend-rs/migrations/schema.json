@@ -1,5 +1,5 @@
 {
-  "revision": "52c41f8e9a6d",
+  "revision": "2ec9f147a5d8",
   "tables": [
     {
       "table": "background_executions",
@@ -222,6 +222,7 @@
         "CREATE INDEX idx_project_chat_client_message ON project_chat_messages (sender_type, sender_id, client_message_id)",
         "CREATE INDEX idx_project_chat_project_order ON project_chat_messages (project_id, id)",
         "CREATE INDEX idx_project_chat_runtime ON project_chat_messages (runtime_device_id, runtime_task_id, id)",
+        "CREATE INDEX idx_project_chat_scope_order ON project_chat_messages (project_id, task_id, id)",
         "CREATE INDEX idx_project_chat_task_order ON project_chat_messages (task_id, id)",
         "CREATE INDEX idx_project_chat_thread_order ON project_chat_messages (thread_root_message_id, id)",
         "CREATE INDEX idx_project_chat_trigger_agent ON project_chat_messages (trigger_message_id, agent_id)",

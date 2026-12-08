@@ -23,7 +23,7 @@ def test_cp01_no_new_database_columns_or_pending_migration(test_db):
         LoopNode.__table__.columns.keys()
     )
     scripts = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert scripts.get_heads() == ["52c41f8e9a6d"]
+    assert scripts.get_heads() == ["2ec9f147a5d8"]
 
 
 def test_cp01_new_project_preserves_v1_containment(test_db, scope):

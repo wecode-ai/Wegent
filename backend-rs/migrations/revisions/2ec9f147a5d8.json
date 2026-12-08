@@ -1,0 +1,29 @@
+{
+  "revision": "2ec9f147a5d8",
+  "parents": [
+    "52c41f8e9a6d"
+  ],
+  "source": "20261211_2ec9f147a5d8_index_project_chat_scope_order.py",
+  "upgrade": [
+    {
+      "sql": [
+        "ALTER TABLE project_chat_messages ALGORITHM=INPLACE, LOCK=NONE, ADD INDEX idx_project_chat_scope_order (project_id, task_id, id)"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='project_chat_messages' AND INDEX_NAME='idx_project_chat_scope_order'",
+        "nonzero": false
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "ALTER TABLE project_chat_messages ALGORITHM=INPLACE, LOCK=NONE, DROP INDEX idx_project_chat_scope_order"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='project_chat_messages' AND INDEX_NAME='idx_project_chat_scope_order'",
+        "nonzero": true
+      }
+    }
+  ]
+}
