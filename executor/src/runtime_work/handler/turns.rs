@@ -362,11 +362,11 @@ impl ControlConnectionReadiness {
             return false;
         }
         if matches!(self, Self::AwaitingRegistration) {
-            return request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true))
-                && request
-                    .extra
-                    .get(SAVED_TASK_GRANT_ACCOUNT)
-                    .is_some_and(|account| account["issueIdentity"].is_string());
+            return request
+                .extra
+                .get(SAVED_TASK_GRANT_ACCOUNT)
+                .is_some_and(|account| account["issueIdentity"].is_string())
+                && needs_restored_issue_credentials(request);
         }
         let StandInPermissionSource::ControlSavedTask(scope) =
             StandInPermissionSource::queued_account(request)
@@ -5365,6 +5365,7 @@ mod tests {
         let route = Arc::new(Mutex::new(None));
         scheduler.bind_backend_device_route(Some(route.clone()));
         let control = &mut scheduler.queued_turns[0];
+        control.request.auth_token = Some("saved-cloud-credential".into());
         control
             .request
             .extra
@@ -5387,6 +5388,12 @@ mod tests {
         assert!(scheduler.force_start("control").is_none());
         assert!(scheduler.take_available().is_empty());
         assert_eq!(scheduler.queued_position("control"), Some(0));
+        let mut compiled = scheduler.queued_turns[0].clone();
+        compiled.request.extra.insert(
+            super::super::runtime_rpc::COMPILED_CONTINUATION_ACCOUNT.into(),
+            json!({"controlUserId": 7, "taskId": "control"}),
+        );
+        assert!(scheduler.has_capacity(&compiled));
         *route.lock().unwrap() = Some("app-record-42".into());
         assert!(scheduler.take_device_registration_wait());
         assert!(!scheduler.take_device_registration_wait());
