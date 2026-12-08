@@ -124,6 +124,9 @@ class ResponsesAPIEmitter:
                     self._context_assembly_finished_at_ms
                 )
         data["timing"] = timing
+        response = data.get("response")
+        if isinstance(response, dict):
+            response["timing"] = dict(timing)
 
     # ============================================================
     # Response Lifecycle Events

@@ -32,6 +32,7 @@ from app.services.chat.trigger.lifecycle import (
 from app.services.execution.interactive_form_render import (
     build_interactive_form_render_payload,
 )
+from app.services.execution.timing_spans import persist_chat_shell_timing
 from shared.models import EventType, ExecutionEvent
 
 from .protocol import ResultEmitter
@@ -404,6 +405,7 @@ class StatusUpdatingEmitter(ResultEmitter):
 
         # Handle terminal events - update status before forwarding
         if event.type in STREAM_TERMINAL_EVENT_TYPES:
+            self._persist_timing_spans(event)
             await self._flush_stream_storage()
             await self._cancel_pending_storage_flush_task()
 
@@ -521,6 +523,35 @@ class StatusUpdatingEmitter(ResultEmitter):
             return event.result
 
         return await self._update_status_completed(event.result)
+
+    def _persist_timing_spans(self, event: ExecutionEvent) -> None:
+        """Persist diagnostic timing without blocking task completion on failure."""
+        try:
+            from app.db.session import SessionLocal
+
+            db = SessionLocal()
+            try:
+                persist_chat_shell_timing(
+                    db,
+                    event,
+                    executor_name=self._executor_name,
+                    executor_namespace=self._executor_namespace,
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+            finally:
+                db.close()
+        except Exception as exc:
+            logger.warning(
+                "[StatusUpdatingEmitter] Failed to persist timing spans for "
+                "task_id=%s subtask_id=%s: %s",
+                self._task_id,
+                self._subtask_id,
+                exc,
+                exc_info=True,
+            )
 
     async def _handle_error(self, event: ExecutionEvent) -> Optional[Dict[str, Any]]:
         """Handle ERROR event - update status to FAILED.

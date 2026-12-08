@@ -525,6 +525,27 @@ class TestResponsesAPIEmitter:
         }
 
     @pytest.mark.asyncio
+    async def test_terminal_timing_is_duplicated_into_response_extension(self):
+        transport = GeneratorTransport()
+        emitter = EmitterBuilder().with_task(1, 2).with_transport(transport).build()
+
+        with patch("shared.models.responses_api_emitter.time") as mock_time:
+            mock_time.time.side_effect = [1_000.000, 1_001.000]
+            await emitter.start()
+            emitter.record_context_assembly(999_000, finished_at_ms=999_500)
+            await emitter.done(content="done")
+
+        terminal = transport.get_events()[-1][1]
+        expected_timing = {
+            "agentStartedAt": 1_000_000,
+            "agentFinishedAt": 1_001_000,
+            "contextAssemblyStartedAt": 999_000,
+            "contextAssemblyFinishedAt": 999_500,
+        }
+        assert terminal["timing"] == expected_timing
+        assert terminal["response"]["timing"] == expected_timing
+
+    @pytest.mark.asyncio
     async def test_all_terminal_events_close_started_agent_timing(self):
         transport = GeneratorTransport()
         emitter = EmitterBuilder().with_task(1, 2).with_transport(transport).build()
