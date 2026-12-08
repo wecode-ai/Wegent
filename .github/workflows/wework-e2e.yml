@@ -997,7 +997,7 @@ jobs:
         run: bash .github/scripts/verify-native-sandbox-namespaces.sh
 
       - name: Verify the existing external browser runtime
-        if: contains(matrix.segments, 'cloud-http-authorization')
+        if: contains(matrix.segments, 'cloud-http-authorization') || contains(matrix.segments, 'connector-oauth')
         run: |
           /opt/google/chrome/chrome --version
           /opt/wegent-e2e/chromedriver/chromedriver --version

@@ -63,6 +63,8 @@ import {
   prepareCloudConnectionExecutor,
   verifyCloudDingTalkConnection,
 } from '../modules/stand-in-cloud-dingtalk.mjs'
+import { verifyRetirementFailureRecovery } from '../modules/stand-in-retirement-recovery.mjs'
+import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 
 const USER = 1
 const CLOUD_NAME = 'Cloud stand-in bound device'
@@ -98,6 +100,9 @@ export function createDesktopScenario({
   workspacePath,
 }) {
   let cloud
+  const appEnvironment = {}
+  let faultProxy
+  let electronUserDataDir
   const remoteClient = createCloudDeviceRpcClient({
     getCloud: () => cloud,
     deviceId: CLOUD_DEVICE_ID,
@@ -525,16 +530,25 @@ export function createDesktopScenario({
   }
   return {
     requiresCloudEnvironment: true,
+    appEnvironment,
     prepareRemoteExecutor: binary => prepareCloudConnectionExecutor(binary, resultDir),
+    async prepareCloud(environment) {
+      faultProxy = await new TransportFaultProxy(environment.backendUrl).start()
+      appEnvironment.WEWORK_E2E_CLOUD_BACKEND_URL = faultProxy.url
+    },
     setCloudEnvironment(value) {
       cloud = value
     },
     prepareRemoteEnvironment: support.prepareEnvironment,
-    prepareApp: peerClient.prepareApp,
+    async prepareApp(context) {
+      electronUserDataDir = context.appEnvironment.WEWORK_USER_DATA_DIR
+      return peerClient.prepareApp(context)
+    },
     async cleanup() {
       for (const { response } of heldTurns.values()) response.end()
       remoteClient.disconnect()
       await peerClient.cleanup()
+      await faultProxy?.stop()
     },
     async handleHttp(req, res, url) {
       if (activeModelStory) return activeModelStory.handleHttp(req, res, url)
@@ -1293,6 +1307,20 @@ export function createDesktopScenario({
         localDevice,
         'Inventory changes never switch the saved primary device'
       )
+      const retirementRecoveryEvidence = await verifyRetirementFailureRecovery({
+        control,
+        cloud,
+        faultProxy,
+        electronUserDataDir,
+        userId: USER,
+        localDevice,
+        keptRole: historyRole,
+        createRole,
+        rpc,
+        readCloudAssistant: readInitialAssistant,
+        uiTimeoutMs,
+        workbenchReadyTimeoutMs,
+      })
       await stop(control)
       await bind(control, USER, CLOUD_DEVICE_ID)
       await peerClient.verify(control, localDevice, {
@@ -1414,6 +1442,7 @@ export function createDesktopScenario({
           renamedOwnerRetained: true,
           notificationUserMismatchGuarded: true,
           conversationalDeviceSwitchVerified: true,
+          retirementRecoveryEvidence,
         })
       )
     },

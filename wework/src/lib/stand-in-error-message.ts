@@ -127,17 +127,35 @@ export function isStandInDeviceUnreachable(error: unknown): boolean {
   )
 }
 
+function extractErrorStatus(error: unknown): number | undefined {
+  const seen = new Set<unknown>()
+  let current: unknown = error
+  while (current && typeof current === 'object' && !seen.has(current) && seen.size < 8) {
+    seen.add(current)
+    if (
+      'status' in current &&
+      typeof current.status === 'number' &&
+      current.status >= 100 &&
+      current.status <= 599
+    ) {
+      return current.status
+    }
+    current = 'cause' in current ? current.cause : undefined
+  }
+  return undefined
+}
+
 /** Log routing and transport identity without request content or raw error messages. */
 export function reportStandInError(operation: string, error: unknown, deviceId?: string): void {
   const value = error && typeof error === 'object' ? error : {}
   const code = 'code' in value ? value.code : undefined
-  const status = 'status' in value ? value.status : undefined
+  const status = extractErrorStatus(error)
   const message = getErrorMessage(error, '').replace(/^Error: /, '')
   logRuntimeTaskCreateStage('stand-in-operation-failed', {
     operation,
     deviceId,
     code: typeof code === 'string' && /^[a-z_][a-z0-9_]{0,79}$/i.test(code) ? code : undefined,
-    status: typeof status === 'number' && status >= 100 && status <= 599 ? status : undefined,
+    status,
     routingReason: Object.hasOwn(DEVICE_ERROR_CODES, message.split(':')[0])
       ? message.split(':')[0]
       : undefined,

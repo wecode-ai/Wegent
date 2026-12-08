@@ -184,6 +184,18 @@ export async function prepareExternalBrowserFixture(resultDir, timeoutMs) {
   return {
     appEnvironment,
     dispose,
+    async navigate(url) {
+      await request(`/session/${sessionId}/url`, { url })
+    },
+    async click(selector) {
+      const element = await request(`/session/${sessionId}/element`, {
+        using: 'css selector',
+        value: selector,
+      })
+      const id = element['element-6066-11e4-a52e-4f735466cecf']
+      assert.ok(id, `External Chrome could not locate ${selector}`)
+      await request(`/session/${sessionId}/element/${id}/click`, {})
+    },
     async start() {
       let stopDiagnostics
       try {
