@@ -311,6 +311,25 @@ class BotKindsService(BaseService[Kind, BotCreate, BotUpdate]):
         allowed_keys = {"bind_model", "bind_model_type", "bind_model_namespace"}
         return "bind_model" in keys and keys.issubset(allowed_keys)
 
+    @staticmethod
+    def _validate_model_config(agent_config: Dict[str, Any]) -> None:
+        if not agent_config:
+            return
+        env = agent_config.get("env")
+        if isinstance(env, dict) and env:
+            return
+        binding = agent_config.get("bind_model")
+        if (
+            isinstance(binding, str)
+            and binding.strip()
+            and ("env" not in agent_config or isinstance(env, dict))
+        ):
+            return
+        raise HTTPException(
+            status_code=400,
+            detail="Select an existing model or provide a non-empty model env configuration",
+        )
+
     def _get_model_name_from_config(self, agent_config: Dict[str, Any]) -> str:
         """
         Get model name from agent_config's bind_model field
@@ -590,6 +609,9 @@ class BotKindsService(BaseService[Kind, BotCreate, BotUpdate]):
         # Use namespace from request, default to 'default'
         namespace = obj_in.namespace or "default"
 
+        if obj_in.execution_policy is None:
+            self._validate_model_config(obj_in.agent_config)
+
         # Check duplicate bot name under the same user and namespace (only active bots)
         existing = (
             db.query(Kind)
@@ -704,7 +726,7 @@ class BotKindsService(BaseService[Kind, BotCreate, BotUpdate]):
             raise HTTPException(
                 422, "Environment and model policies must be configured together"
             )
-        if obj_in.execution_policy is not None:
+        if obj_in.execution_policy is not None or not obj_in.agent_config:
             model_ref_name = None
         elif self._is_predefined_model(obj_in.agent_config):
             # Reference existing model by bind_model name
@@ -835,12 +857,12 @@ class BotKindsService(BaseService[Kind, BotCreate, BotUpdate]):
         db.refresh(bot)
 
         # Get the referenced model for response
-        if model is None:
+        if model is None and model_ref_name:
             # For predefined model, fetch from database
             model = self._get_model_by_name(
                 db, model_ref_name, model_ref_namespace, user_id
             )
-        else:
+        elif model is not None:
             db.refresh(model)
 
         # Get the shell for response using the same namespace written to shellRef.
@@ -1096,6 +1118,8 @@ class BotKindsService(BaseService[Kind, BotCreate, BotUpdate]):
         )
 
         update_data = obj_in.model_dump(exclude_unset=True)
+        if obj_in.execution_policy is None:
+            self._validate_model_config(update_data.get("agent_config") or {})
         logger.info(
             "Bot update: bot_id=%s editor_id=%s fields=%s",
             bot_id,
@@ -1279,9 +1303,12 @@ class BotKindsService(BaseService[Kind, BotCreate, BotUpdate]):
             bot_crd = Bot.model_validate(bot.json)
             new_agent_config = update_data["agent_config"]
 
-            if obj_in.execution_policy is not None:
+            if obj_in.execution_policy is not None or not new_agent_config:
                 bot_crd.spec.modelRef = None
-                return_agent_config = new_agent_config
+                bot.json = bot_crd.model_dump()
+                flag_modified(bot, "json")
+                model = None
+                return_agent_config = {}
             elif self._is_predefined_model(new_agent_config):
                 # For predefined model, update bot's modelRef to point to the selected model
                 model_name = self._get_model_name_from_config(new_agent_config)
@@ -1410,22 +1437,20 @@ class BotKindsService(BaseService[Kind, BotCreate, BotUpdate]):
                     k: v for k, v in new_agent_config.items() if k != "protocol"
                 }
 
+                bot_namespace = bot.namespace or "default"
                 dedicated_model_name = f"{bot.name}-model"
+                if (
+                    not isinstance(model, Kind)
+                    or model.name != dedicated_model_name
+                    or model.user_id != bot.user_id
+                    or model.namespace != bot_namespace
+                ):
+                    # An unbound Bot can still own its previous custom Model.
+                    model = self._get_model_by_name_and_type(
+                        db, dedicated_model_name, bot_namespace, bot.user_id, "user"
+                    )
 
-                # Check if we have an existing dedicated private model for this bot
-                is_dedicated_private_model = False
-                if model and isinstance(model, Kind):
-                    # Check if it's a dedicated model for this bot
-                    is_dedicated_model = model.name == dedicated_model_name
-                    # Check if it has isCustomConfig=True
-                    is_custom_config = False
-                    if model.json:
-                        model_crd = Model.model_validate(model.json)
-                        is_custom_config = model_crd.spec.isCustomConfig or False
-                    is_dedicated_private_model = is_dedicated_model and is_custom_config
-
-                if is_dedicated_private_model:
-                    # Update the existing dedicated private model
+                if model is not None:
                     logger.info(
                         f"[DEBUG] Custom config, updating existing dedicated private model: {model.name}"
                     )
@@ -1436,32 +1461,9 @@ class BotKindsService(BaseService[Kind, BotCreate, BotUpdate]):
                     model.json = model_crd.model_dump()
                     flag_modified(model, "json")
                     db.add(model)
-                elif (
-                    model
-                    and isinstance(model, Kind)
-                    and model.name == dedicated_model_name
-                ):
-                    # The model exists with the dedicated name but is not marked as custom config, update it
-                    logger.info(
-                        f"[DEBUG] Custom config, updating existing model (marking as custom): {model.name}"
-                    )
-                    model_crd = Model.model_validate(model.json)
-                    model_crd.spec.modelConfig = model_config
-                    model_crd.spec.isCustomConfig = True
-                    model_crd.spec.protocol = protocol
-                    model.json = model_crd.model_dump()
-                    flag_modified(model, "json")
-                    db.add(model)
                 else:
-                    # No existing dedicated private model, create a new one
-                    # This happens when:
-                    # 1. model is None (no model at all)
-                    # 2. model is a public model (user_id=0, can't be modified)
-                    # 3. model is a Kind but not dedicated to this bot (shared model)
                     logger.info("[DEBUG] Creating new private model for custom config")
 
-                    # Use the bot's namespace for the custom model
-                    bot_namespace = bot.namespace or "default"
                     model_json = {
                         "kind": "Model",
                         "spec": {
@@ -1487,20 +1489,13 @@ class BotKindsService(BaseService[Kind, BotCreate, BotUpdate]):
                     )
                     db.add(model)
 
-                    # Update bot's modelRef to point to the new dedicated model
-                    bot_crd = Bot.model_validate(bot.json)
-                    from app.schemas.kind import ModelRef
+                from app.schemas.kind import ModelRef
 
-                    if bot_crd.spec.modelRef:
-                        bot_crd.spec.modelRef.name = dedicated_model_name
-                        bot_crd.spec.modelRef.namespace = bot_namespace
-                    else:
-                        # Create new modelRef
-                        bot_crd.spec.modelRef = ModelRef(
-                            name=dedicated_model_name, namespace=bot_namespace
-                        )
-                    bot.json = bot_crd.model_dump()
-                    flag_modified(bot, "json")
+                bot_crd.spec.modelRef = ModelRef(
+                    name=dedicated_model_name, namespace=bot_namespace
+                )
+                bot.json = bot_crd.model_dump()
+                flag_modified(bot, "json")
 
         if "secondary_model_name" in update_data:
             from app.schemas.kind import ModelRef

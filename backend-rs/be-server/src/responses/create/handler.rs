@@ -291,6 +291,8 @@ async fn resolve_create_scope(
         team.user_id,
         &team.json.0,
         model.model_id.as_deref(),
+        // A continuation uses its persisted model override and pipeline stage.
+        continuation.is_none(),
     )
     .await?;
     let task_type = model_selection::model_task_type(model_type.as_deref());
