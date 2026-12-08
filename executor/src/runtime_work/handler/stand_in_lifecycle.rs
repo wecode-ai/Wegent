@@ -179,7 +179,7 @@ impl RuntimeWorkRpcHandler {
         role: &str,
         device: Option<&str>,
     ) -> Result<(), AppIpcError> {
-        let account = Self::cloud_assistant_account_on(connection, false).await?;
+        let account = Self::cloud_assistant_account_on(connection, true).await?;
         if self.backend_connection_snapshot()?.as_ref() != Some(connection) {
             return Err(AppIpcError::new(
                 "permission_denied",

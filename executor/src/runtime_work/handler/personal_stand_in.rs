@@ -131,9 +131,7 @@ impl RuntimeWorkRpcHandler {
         if !response.status().is_success() {
             let status = response.status();
             return Err(AppIpcError::new(
-                if !legacy_account_response
-                    && (status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT)
-                {
+                if status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT {
                     "cloud_unavailable"
                 } else {
                     "cloud_request_failed"
