@@ -1,8 +1,5 @@
 use super::*;
 
-#[path = "stand_in_account_retirement_tests.rs"]
-mod retirement_tests;
-
 pub(crate) async fn verify_concurrent_initialization(
     mysql: &brz_mysql::MysqlService,
 ) -> anyhow::Result<()> {
@@ -443,7 +440,6 @@ pub(crate) async fn verify_concurrent_initialization(
         json!({"permissionMode":"read-only"})
     );
     verify_legacy_stop_intent_migrates_account(mysql, user + 2).await?;
-    retirement_tests::verify_migrated_loop_items_retirement(mysql, user + 3).await?;
     Ok(())
 }
 

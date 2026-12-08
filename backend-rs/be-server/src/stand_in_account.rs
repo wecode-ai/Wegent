@@ -888,14 +888,6 @@ async fn replace_definitions(
     }).await
 }
 
-const RETIRE_PROJECT_ROSTER_UPDATE: &str =
-    "UPDATE /*+ INDEX(loop_items idx_loop_items_user_type_item) */ loop_items
-         SET status='disabled',version=version+1,updated_at=UTC_TIMESTAMP(6)
-         WHERE user_id=? AND resource_type='project_assistant_roster' AND status='active'
-         AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))
-         AND metadata->>'$.endpoint_kind' IN ('local_wework','cloud_device')
-         AND JSON_CONTAINS(?, JSON_EXTRACT(metadata,'$.role_id'))";
-
 async fn disable_retired_project_roster_entries(
     tx: &mut impl MysqlTransaction,
     user: i64,
@@ -904,8 +896,16 @@ async fn disable_retired_project_roster_entries(
     if roles.is_empty() {
         return Ok(());
     }
-    tx.execute(RETIRE_PROJECT_ROSTER_UPDATE, (user, Json(roles)))
-        .await?;
+    tx.execute(
+        "UPDATE loop_items
+         SET status='disabled',version=version+1,updated_at=UTC_TIMESTAMP(6)
+         WHERE user_id=? AND resource_type='project_assistant_roster' AND status='active'
+         AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))
+         AND metadata->>'$.endpoint_kind' IN ('local_wework','cloud_device')
+         AND JSON_CONTAINS(?, JSON_EXTRACT(metadata,'$.role_id'))",
+        (user, Json(roles)),
+    )
+    .await?;
     Ok(())
 }
 
