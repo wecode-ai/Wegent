@@ -464,12 +464,23 @@ export function createProjectChatClient(
                 }
               : applyAuthorizedMessageSource(previous, source)
           }
-          revisions.set(key, (revisions.get(key) ?? 0) + 1)
+          const revision = (revisions.get(key) ?? 0) + 1
+          revisions.set(key, revision)
           if (source.traceRef)
             resolvedSources.set(key, { source, connectionRevision: reconnectRevision })
           else resolvedSources.delete(key)
           latestMessages.set(key, current)
           if (notify) onMessage(current)
+          // An older page invalidates the in-flight access check, but cannot
+          // authorize the reply of a newer live revision. Read it after the page.
+          if (
+            !accepted &&
+            previous.status === 'completed' &&
+            previous.traceState === 'restricted' &&
+            typeof source.metadata.public_execution_reply !== 'string' &&
+            sourceReads.has(key)
+          )
+            resolveSource(previous, revision)
         }
       }
       const reconnectHandler = () => {
