@@ -552,6 +552,46 @@ describe('project sidebar behavior', () => {
     }
   })
 
+  test('spaces a manual retry after a rejected deletion request', async () => {
+    jest.useFakeTimers()
+    jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: 1 })
+    jest.spyOn(projectApis, 'getTaskDeletionScope').mockResolvedValue({
+      task_ids: ['1'],
+      count: 1,
+      next_cursor: null,
+    })
+    const bulkDelete = jest
+      .spyOn(taskApis, 'bulkDeleteProjectTasks')
+      .mockRejectedValueOnce(new Error('batch unavailable'))
+      .mockResolvedValueOnce({ deleted_task_ids: ['1'], failed_task_ids: [] })
+    try {
+      render(<ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />)
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('project-delete-include-tasks'))
+      })
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('project-delete-confirm'))
+      })
+      expect(screen.getByRole('status')).toHaveTextContent('delete.requestFailed')
+      expect(bulkDelete).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        fireEvent.click(screen.getByText('delete.retry'))
+        await jest.advanceTimersByTimeAsync(49)
+      })
+      expect(bulkDelete).toHaveBeenCalledTimes(1)
+      expect(deleteProjectMock).not.toHaveBeenCalled()
+
+      await act(async () => jest.advanceTimersByTimeAsync(1))
+      expect(bulkDelete).toHaveBeenCalledTimes(2)
+      expect(bulkDelete).toHaveBeenLastCalledWith(pathlessProject.id, ['1'])
+      expect(deleteProjectMock).toHaveBeenCalledWith(pathlessProject.id, true)
+    } finally {
+      jest.useRealTimers()
+      jest.restoreAllMocks()
+    }
+  })
+
   test('retries the task count without changing the delete option', async () => {
     jest
       .spyOn(projectApis, 'getTaskDeletionCount')
@@ -575,7 +615,13 @@ describe('project sidebar behavior', () => {
     }
   })
 
-  test.each(['unmount', 'account change'])('stops deletion batches after %s', async change => {
+  test.each([
+    ['unmount', 'the request'],
+    ['account change', 'the request'],
+    ['unmount', 'the batch delay'],
+    ['account change', 'the batch delay'],
+  ])('stops deletion batches after %s during %s', async (change, phase) => {
+    jest.useFakeTimers()
     const taskIds = Array.from({ length: 11 }, (_, index) => String(index + 1))
     const account = jest.spyOn(apiClient, 'getCacheScope').mockReturnValue('account-a')
     jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: taskIds.length })
@@ -594,17 +640,31 @@ describe('project sidebar behavior', () => {
       const { unmount } = render(
         <ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />
       )
-      fireEvent.click(screen.getByTestId('project-delete-include-tasks'))
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('project-delete-include-tasks'))
+      })
       const confirm = screen.getByTestId('project-delete-confirm')
-      await waitFor(() => expect(confirm).toBeEnabled())
-      fireEvent.click(confirm)
-      await waitFor(() => expect(bulkDelete).toHaveBeenCalledTimes(1))
+      expect(confirm).toBeEnabled()
+      await act(async () => {
+        fireEvent.click(confirm)
+      })
+      expect(bulkDelete).toHaveBeenCalledTimes(1)
 
+      const finishRequest = async () => {
+        await act(async () => {
+          finishBatch({ deleted_task_ids: taskIds.slice(0, 10), failed_task_ids: [] })
+        })
+      }
+
+      if (phase === 'the batch delay') {
+        await finishRequest()
+        await act(async () => jest.advanceTimersByTimeAsync(49))
+        expect(bulkDelete).toHaveBeenCalledTimes(1)
+      }
       if (change === 'unmount') unmount()
       else account.mockReturnValue('account-b')
-      await act(async () => {
-        finishBatch({ deleted_task_ids: taskIds.slice(0, 10), failed_task_ids: [] })
-      })
+      if (phase === 'the request') await finishRequest()
+      await act(async () => jest.advanceTimersByTimeAsync(50))
 
       expect(bulkDelete).toHaveBeenCalledTimes(1)
       expect(deleteProjectMock).not.toHaveBeenCalled()
@@ -614,6 +674,7 @@ describe('project sidebar behavior', () => {
         expect(reloadProjectTasksMock).not.toHaveBeenCalled()
       }
     } finally {
+      jest.useRealTimers()
       jest.restoreAllMocks()
     }
   })
