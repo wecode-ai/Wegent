@@ -1203,11 +1203,10 @@ mod model_selection_tests {
         assert_eq!(prepared["executionRequest"]["model_config"], config);
     }
 
-    #[tokio::test]
-    #[allow(clippy::await_holding_lock)] // Isolate native model discovery from the real desktop profile.
-    async fn account_conversation_keeps_team_and_bot_instructions_in_their_own_scope() {
+    #[test]
+    fn account_conversation_keeps_team_and_bot_instructions_in_their_own_scope() {
         let _lock = crate::test_env::lock();
-        let (mut handler, root) =
+        let (handler, root) =
             super::super::tests::isolated_runtime_work_handler("account-conversation");
         let _homes = [
             "WEGENT_EXECUTOR_HOME",
@@ -1215,9 +1214,24 @@ mod model_selection_tests {
             "WEGENT_STANDALONE_WORKSPACE_ROOT",
         ]
         .map(|key| super::super::tests::ScalarEnv::set(key, root.to_str().unwrap()));
+        // Drop the runtime before removing directories that background tasks can write.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(verify_account_conversation_instruction_scopes(
+                handler, &root,
+            ));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    async fn verify_account_conversation_instruction_scopes(
+        mut handler: RuntimeWorkRpcHandler,
+        root: &std::path::Path,
+    ) {
         super::super::tests::native_history_test_support::install_native_model_discovery(
             &mut handler,
-            &root,
+            root,
         );
         handler
             .turn_scheduler
@@ -1312,12 +1326,8 @@ mod model_selection_tests {
                 usize::from(mode == "solo")
             );
         }
-        handler
-            .codex_app_server
-            .request("test/stop", json!({}))
-            .await
-            .unwrap();
+        handler.codex_app_server.restart().await;
         server.abort();
-        fs::remove_dir_all(root).unwrap();
+        assert!(server.await.unwrap_err().is_cancelled());
     }
 }
