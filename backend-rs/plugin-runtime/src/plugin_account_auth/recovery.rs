@@ -526,11 +526,9 @@ pub(super) async fn claim(
         > slot["credential_generation"].as_i64().unwrap_or(0)
     {
         slot["state"] = json!("completed");
-    } else if slot["state"] == "claimed" && slot["claim_expires_at"].as_i64().unwrap_or(0) > now {
-        let mut response = summary(&slot);
-        response["owns_claim"] = json!(false);
-        return Ok((response, true));
-    } else if slot["state"] == "pending" && slot["next_attempt_at"].as_i64().unwrap_or(0) > now {
+    } else if (slot["state"] == "claimed" && slot["claim_expires_at"].as_i64().unwrap_or(0) > now)
+        || (slot["state"] == "pending" && slot["next_attempt_at"].as_i64().unwrap_or(0) > now)
+    {
         let mut response = summary(&slot);
         response["owns_claim"] = json!(false);
         return Ok((response, true));

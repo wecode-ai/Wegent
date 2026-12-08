@@ -509,12 +509,14 @@ pub async fn exchange(
                         lease,
                         user_id,
                         runtime_id,
-                        data["installed_plugin_id"]
-                            .as_i64()
-                            .expect("validated plugin id"),
-                        data["connector_slug"].as_str().expect("validated slug"),
-                        data["action"].as_str().expect("validated action"),
-                        data,
+                        local_lifecycle::LifecycleRequest {
+                            plugin_id: data["installed_plugin_id"]
+                                .as_i64()
+                                .expect("validated plugin id"),
+                            slug: data["connector_slug"].as_str().expect("validated slug"),
+                            action: data["action"].as_str().expect("validated action"),
+                            target: data,
+                        },
                     )
                     .await
                 };

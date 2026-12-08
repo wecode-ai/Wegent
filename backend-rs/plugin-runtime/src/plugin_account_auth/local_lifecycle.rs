@@ -257,18 +257,28 @@ pub(super) async fn finish_login<T: MysqlTransaction>(
     Ok(())
 }
 
+pub(super) struct LifecycleRequest<'a> {
+    pub plugin_id: i64,
+    pub slug: &'a str,
+    pub action: &'a str,
+    pub target: &'a Value,
+}
+
 pub(super) async fn exchange_on<T: MysqlTransaction>(
     transaction: &mut T,
     lease: &super::automation::Lease<'_>,
     user_id: i64,
     device_id: &str,
-    plugin_id: i64,
-    slug: &str,
-    action: &str,
-    target: &Value,
+    request: LifecycleRequest<'_>,
 ) -> Result<Value, AuthFailure> {
     use crate::device_identity::DeviceType;
 
+    let LifecycleRequest {
+        plugin_id,
+        slug,
+        action,
+        target,
+    } = request;
     connections::coordinate_owner(transaction, lease, user_id).await?;
     let local = super::route::identity_on(transaction, user_id, device_id)
         .await

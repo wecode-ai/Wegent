@@ -23,6 +23,7 @@ import tool  # noqa: E402 - load canonical source without installing the package
 from wegent_plugin_auth import (  # noqa: E402
     AccountAuthAdapter,
     AuthError,
+    SourceChanged,
 )
 from wegent_plugin_auth import adapter as adapter_module  # noqa: E402
 from wegent_plugin_auth import (  # noqa: E402
@@ -155,12 +156,16 @@ class SDKTests(unittest.TestCase):
         value = {
             "purpose": "managed_recovery",
             "attempt_id": "a" * 64,
-            "source_configuration": {"GLAB_CONFIG_DIR": "/isolated/source"},
+            "source_configuration": {},
             "use_keyring": False,
             "action_scope": "managed",
         }
-        with patch.dict(os.environ, {key: json.dumps(value)}, clear=True):
-            self.assertEqual(authorization_context(), value)
+        with tempfile.TemporaryDirectory() as source:
+            value["source_configuration"]["GLAB_CONFIG_DIR"] = str(
+                Path(source).resolve()
+            )
+            with patch.dict(os.environ, {key: json.dumps(value)}, clear=True):
+                self.assertEqual(authorization_context(), value)
         for raw in (
             '{"token":"' + SECRET + '"}',
             '{"purpose":"local","purpose":"managed_recovery"}',
@@ -258,6 +263,29 @@ class SDKTests(unittest.TestCase):
                     with contextlib.redirect_stdout(io.StringIO()):
                         self.assertEqual(make_adapter("oauth2").main([operation]), 1)
                     pipe.assert_not_called()
+
+    def test_detach_preserves_source_changed_with_or_without_a_message(self):
+        for arguments in ((), (SECRET,)):
+            with self.subTest(has_message=bool(arguments)):
+
+                def detach(migration_id, credential):
+                    self.assertEqual(migration_id, "a" * 64)
+                    self.assertEqual(credential, {"access_token": SECRET})
+                    raise SourceChanged(*arguments)
+
+                adapter = make_adapter("oauth2", detach=detach)
+                stream = frame(
+                    envelope({"access_token": SECRET}, credentialType="oauth2")
+                )
+                output = io.StringIO()
+                with patch.object(adapter_module, "open_pipe", return_value=stream):
+                    with contextlib.redirect_stdout(output):
+                        self.assertEqual(adapter.main(["detach", "a" * 64]), 0)
+                self.assertEqual(
+                    json.loads(output.getvalue()),
+                    {"status": "source_changed", "protocolVersion": 1},
+                )
+                self.assertNotIn(SECRET, output.getvalue())
 
     def test_credential_types_and_custom_validation(self):
         for kind, credential in (

@@ -84,8 +84,12 @@ async fn sdk_run_401_queues_used_generation_and_403_remains_a_permission_error()
             assert_eq!(calls.lock().unwrap().len(), 1);
         }
         assert_eq!(
-            fs::read_to_string(workspace.path().join("business-writes.txt")).unwrap(),
-            "executed\n"
+            fs::read_to_string(workspace.path().join("business-writes.txt"))
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+            vec!["executed"]
         );
     }
 }

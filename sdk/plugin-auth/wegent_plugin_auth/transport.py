@@ -19,7 +19,7 @@ class AuthError(RuntimeError):
 
     def __init__(
         self,
-        message: str,
+        message: str = "",
         *,
         stage: str | None = None,
         credential_effect: str | None = None,

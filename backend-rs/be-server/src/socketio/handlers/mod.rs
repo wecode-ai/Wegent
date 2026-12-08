@@ -94,7 +94,7 @@ mod tests {
             explicit,
             std::collections::BTreeMap::from([
                 ("/chat", 10),
-                ("/local-executor", 29),
+                ("/local-executor", 30),
                 ("/terminal", 5),
                 ("/wework-runtime", 8),
                 ("/wework-runtime-read", 1),
