@@ -13,8 +13,10 @@ import {
   responseCompleted,
   responseCreated,
 } from '../modules/response-protocol.mjs'
+import { withProjectRenderer } from '../modules/project-create-test-utils.mjs'
 import { createStandInDingTalkFixture } from '../modules/stand-in-dingtalk-fixture.mjs'
 import {
+  clickStandInProfile,
   openStandInDetails,
   openStandInMemory,
   openStandInSettings,
@@ -32,6 +34,44 @@ const USER = 9001
 const ROLE = 'triage-assistant'
 const PROVIDER = '@wegent/dsh-connection-dingtalk/dingtalk'
 const testId = name => `[data-testid="${name}"]`
+
+async function verifyLearningModelDismissal(control, timeoutMs) {
+  const panel = testId('stand-in-profile-panel')
+  const backdrop = testId('stand-in-profile-backdrop')
+  const menu = testId('model-selector-menu')
+  const selector = testId('stand-in-learning-model-select')
+  const discard = testId('stand-in-discard')
+  await control.command('waitFor', menu, { visible: true, timeoutMs })
+  const selectedModel = await control.command('getText', selector)
+  const [drawer] = JSON.parse(await control.command('getElementMetrics', panel))
+  const [outside] = JSON.parse(await control.command('getElementMetrics', backdrop))
+  assert.ok(drawer.left > outside.left, 'The settings drawer must expose its backdrop')
+  const point = {
+    x: Math.floor((outside.left + drawer.left) / 2),
+    y: Math.floor((outside.top + outside.bottom) / 2),
+  }
+
+  await withProjectRenderer(async (client, target) => {
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await client({
+        action: 'command',
+        target,
+        method: 'Input.dispatchMouseEvent',
+        params: { ...point, type, button: 'left', clickCount: 1 },
+      })
+    }
+  })
+  await control.command('waitFor', menu, { visible: false, timeoutMs })
+  await control.command('waitFor', panel, { visible: true, timeoutMs })
+  assert.equal(await control.command('getElementCount', discard, { visible: true }), '0')
+  assert.equal(await control.command('getText', selector), selectedModel)
+
+  await clickStandInProfile()
+  await control.command('waitFor', discard, { visible: true, timeoutMs })
+  await control.command('clickWhenEnabled', testId('stand-in-keep-editing'), { timeoutMs })
+  await control.command('waitFor', discard, { visible: false, timeoutMs })
+  assert.equal(await control.command('getText', selector), selectedModel)
+}
 
 async function verifyLearningReport(control, capture, stage, expected, options = {}) {
   if (options.refresh) {
@@ -240,6 +280,7 @@ export function createDesktopScenario(options) {
           )
         }
         await control.command('clickWhenEnabled', option, { timeoutMs: options.uiTimeoutMs })
+        await verifyLearningModelDismissal(control, options.uiTimeoutMs)
         const menu = testId('model-selector-menu')
         if ((await control.command('getElementCount', menu, { visible: true })) !== '0') {
           await control.command('press', menu, { key: 'Escape' })

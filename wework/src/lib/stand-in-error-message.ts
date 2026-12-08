@@ -170,6 +170,19 @@ export function getStandInErrorMessage(
     typeof value === 'string' && i18n.exists('common:standIn.errors.' + value)
   const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined
   const transportCode = typeof code === 'string' ? TRANSPORT_ERROR_CODES[code] : undefined
+  const loading = fallback.startsWith('load_')
+  if (
+    loading &&
+    (message === 'Failed to fetch' || (error instanceof TypeError && message === 'Load failed'))
+  )
+    return i18n.t('common:standIn.errors.load_network_failed')
+  if (
+    loading &&
+    (status === 408 ||
+      code === 'runtime_rpc_timeout' ||
+      (error instanceof DOMException && error.name === 'TimeoutError'))
+  )
+    return i18n.t('common:standIn.errors.load_timeout')
   const statusCode =
     typeof status === 'number' ? TRANSPORT_ERROR_CODES[`http_${status}`] : undefined
   const key = knownCode(code)
@@ -178,7 +191,15 @@ export function getStandInErrorMessage(
       statusCode ??
       DEVICE_ERROR_CODES[message.split(':')[0]] ??
       (knownCode(message) ? message : LEGACY_ERROR_CODES[message]))
-  if (key) return i18n.t('common:standIn.errors.' + (key === 'failed' ? fallback : key))
+  if (key)
+    return i18n.t(
+      'common:standIn.errors.' +
+        (key === 'failed'
+          ? fallback
+          : key === 'service_unavailable' && loading
+            ? 'load_service_unavailable'
+            : key)
+    )
   // Already localized validation messages must survive nested UI error boundaries.
   for (const language of ['en', 'zh-CN']) {
     const localized = i18n.getResource(language, 'common', 'standIn.errors')

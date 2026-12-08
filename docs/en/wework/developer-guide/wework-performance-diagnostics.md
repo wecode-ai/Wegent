@@ -78,7 +78,11 @@ Concurrent task reads in the hybrid workbench share an in-flight local device di
 
 `node wework/scripts/profile-renderer.mjs --check` measures process CPU while idle, during one task, and during ten concurrent tasks. The Renderer limits are 3%, 15%, and 20%. The Executor limits for the same phases are 1.5%, 5%, and 10%.
 
+The gate records a bounded renderer thread trace during the ten-task Pending Issues phase. The CI artifact `renderer-threshold-measurements.json` includes those thread CPU lower bounds and trace completeness in `pendingRendererTrace`, alongside the process peaks from the same run. A separate diagnostic capture provides full native stacks.
+
 Bound Issue refresh permits at most two SQLite statements for status projection. The gate measures the whole refresh by RPC request ID across store readiness, status projection, and board listing. The local baseline used 2,633 Issues, with 480 on the measured board. A refresh reconciled 10 running tasks and two completed tasks and executed 30 statements and 52,844 SQLite virtual machine instructions. The desktop gate explicitly binds the 10 concurrent tasks to the measured board. The warmup and single-task runs finish earlier and are automatically bound to the default work-item board by the Executor, so reconciliation also considers them. The limits are six statements and 10,568 instructions. SQLite reports executed instructions through its statement status counter. The measurements exclude transaction control and the Codex subprocess’s database.
+
+Both performance checks use the local workbench and a simulated model service. Before sampling idle CPU, the scenario verifies that the Executor has no Backend connection configured. This keeps the model service from triggering unrelated cloud polling and reconnection.
 
 `node wework/scripts/profile-renderer.mjs --check --executor-only` runs an isolated performance scenario with a built desktop app and Executor. Set `WEWORK_E2E_APP_BIN`, `WEWORK_E2E_EXECUTOR_BIN`, and `WEWORK_E2E_CODEX_BIN` to compare two Executor binaries on the same machine.
 

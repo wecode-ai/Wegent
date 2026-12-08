@@ -13,7 +13,7 @@ export function StandInRoleDeleteDialog({
   onClose,
   onDeleted,
 }: Pick<ReturnType<typeof usePersonalStandIn>, 'saving' | 'error' | 'save'> & {
-  role: StandInRole
+  role: Pick<StandInRole, 'id' | 'name'>
   name?: string
   saved: PersonalStandInSettings
   onClose(): void

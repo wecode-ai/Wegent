@@ -214,8 +214,10 @@ export function createDesktopScenario(options) {
           assert.equal(before.threadId, stopped.pane.goal.threadId)
           if (continuing) {
             await existing.overloadTerminalGate.release()
-            if (action === 'resume')
-              await rpc('runtime.tasks.goal.set', { address, status: 'active' })
+            if (action === 'resume') {
+              const resumed = await rpc('runtime.tasks.goal.set', { address, status: 'active' })
+              assert.equal(resumed.goal.status, 'active', 'Explicit Goal resume did not activate')
+            }
             await waitForWorkbenchDebugState(
               control,
               snapshot =>
@@ -288,8 +290,12 @@ export function createDesktopScenario(options) {
               .split('\n')
               .filter(line => line.includes(` thread_id=${before.threadId} `))
               .join('\n')
-            assert.ok(threadLog.includes('codex overloaded turn recovery'))
-            assertOverloadRetryTiming(threadLog)
+            // Explicit activation can win admission before the failed turn
+            // schedules its native retry. Only unattended continuation must
+            // prove the automatic backoff was used.
+            if (action === 'continue' || threadLog.includes('codex overloaded turn recovery')) {
+              assertOverloadRetryTiming(threadLog)
+            }
             assert.equal((await rpc('runtime.tasks.goal.get', { address })).goal.status, 'complete')
           }
           await rpc('runtime.tasks.goal.clear', { address })

@@ -223,3 +223,35 @@ it('reports loading failure while keeping known files and author visible', async
   expect(container.textContent).toContain('张三 交付')
   expect(container.textContent).not.toContain('无交付内容')
 })
+
+it('opens a desktop delivery summary without fetching details for the other deliveries', async () => {
+  const getDelivery = vi.fn()
+  const onOpen = vi.fn()
+  await act(async () =>
+    root.render(
+      <IssueDeliveries
+        compact={{ open: true, toggle: vi.fn() }}
+        deliveries={['batch-1', 'batch-2', 'batch-3'].map(id => ({
+          ...delivery,
+          id,
+          title: id,
+          markdown: undefined,
+          chat: undefined,
+        }))}
+        getDelivery={getDelivery}
+        memberName={() => '张三'}
+        onOpen={onOpen}
+        translate={translate}
+      />
+    )
+  )
+
+  const rows = container.querySelectorAll<HTMLButtonElement>(
+    '[data-testid^="todo-detail-open-delivery-"]'
+  )
+  expect(rows).toHaveLength(2)
+  expect(rows[0].textContent).toContain('1 个附件')
+  await act(async () => rows[0].click())
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith('batch-1')
+  expect(getDelivery).not.toHaveBeenCalled()
+})

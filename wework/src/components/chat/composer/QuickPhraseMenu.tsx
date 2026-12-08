@@ -14,7 +14,7 @@ import { desktopFileUrl } from '../assistantMarkdownLinks'
 export const QuickPhraseMenu = memo(function QuickPhraseMenu({
   onSelectGroup,
   ...props
-}: Pick<QuickPhraseMenuProps, 'disabled' | 'compact' | 'projectPhrases' | 'onSelect'> & {
+}: Pick<QuickPhraseMenuProps, 'disabled' | 'compact' | 'projectPhrases' | 'onSelect' | 'testId'> & {
   onSelectGroup?: (group: QuickPhraseGroup) => void
 }) {
   const { t } = useTranslation('common')

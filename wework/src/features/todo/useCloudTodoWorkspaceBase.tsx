@@ -471,6 +471,7 @@ export function useCloudTodoWorkspaceBase({
     services,
     workbenchDevices,
     selectedProject,
+    selectedIssueId: selectedItem?.id,
     selectedProjectRef,
     localProjectFilter,
     cloudWorkspace,

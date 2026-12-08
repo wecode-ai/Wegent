@@ -116,10 +116,11 @@ export function StandInOverviewPage({
   settingsRequestKey?: string
   onSettingsRequestOpened?(key: string): void
   active?: boolean
-  ref?: Ref<Pick<StandInSettingsHandle, 'requestLeave'>>
+  ref?: Ref<Pick<StandInSettingsHandle, 'requestLeave'> & { closeSettings(): void }>
   onSelectLocation?(deviceId: string, roleId?: string, openSettings?: boolean): void
   initialSelectedRoleId?: string
   headerActions?: ReactNode
+  stoppedContent?: ReactNode
   primarySettingsActions?: ReactNode
   directoryError?: string
   isKnownAssistantDevice?: (id: string) => boolean
@@ -209,6 +210,7 @@ export function StandInOverviewPage({
   const panelRef = useRef<StandInSettingsHandle>(null)
   useImperativeHandle(ref, () => ({
     requestLeave: action => (panelRef.current ? panelRef.current.requestLeave(action) : action()),
+    closeSettings: () => setProfile(null),
   }))
   const deviceId = state.loadedDeviceId ?? props.initialDeviceId ?? saved?.executionDeviceId
   const api = props.services.standInApi
@@ -236,13 +238,15 @@ export function StandInOverviewPage({
     setSelectedTeam({ owner: teamOwner, id: team.id })
     setDetailsTarget(null)
   }
+  const deviceStopped = Boolean(props.stoppedContent && deviceId === primaryDeviceId)
+  const live = active && !deviceStopped
   const processing = useStandInProcessingStatus(
     api,
     props.userId,
     deviceId ?? '',
-    active && !!deviceId
+    live && !!deviceId
   )
-  const inbox = useStandInInbox(api, props.userId, deviceId, active)
+  const inbox = useStandInInbox(api, props.userId, deviceId, live)
 
   const bindPrimaryDeviceForProposal = useStableEvent(async (device: string) => {
     if (onBindDevice) {
@@ -262,6 +266,7 @@ export function StandInOverviewPage({
       userId: props.userId,
       deviceId,
       active,
+      pollProposals: !deviceStopped,
       saved,
       settingsRequestKey,
       onSettingsRequestOpened,
@@ -298,6 +303,7 @@ export function StandInOverviewPage({
       props.userId,
       deviceId,
       active,
+      deviceStopped,
       saved,
       settingsRequestKey,
       onSettingsRequestOpened,
@@ -327,6 +333,7 @@ export function StandInOverviewPage({
   const conversationScope = sharedScope ?? teamScope
   const primaryDefinition = account?.definitions.find(entry => entry.roleId === '@primary')
   const definition = account?.definitions.find(entry => entry.roleId === (roleId ?? '@primary'))
+  const deviceManagedByRecovery = deviceStopped && (roleId ?? '@primary') === '@primary'
   const primaryBoundDevice =
     primaryDeviceId ?? primaryDefinition?.bot.spec?.execution_policy?.environment_id
   const boundDevice = roleId
@@ -403,6 +410,7 @@ export function StandInOverviewPage({
     else action()
   }
   const bindPrimaryDevice = useStableEvent(async (device: string) => {
+    if (deviceManagedByRecovery) return
     if (definition && onBindDevice) {
       setBindingPending(true)
       setBindingError('')
@@ -434,7 +442,7 @@ export function StandInOverviewPage({
     conversationScope,
     active,
   ])
-  const delegationPanelOpen = delegationPanelScope === detailsScope
+  const delegationPanelOpen = !deviceStopped && delegationPanelScope === detailsScope
   const detailsAnchor = detailsTarget?.scope === detailsScope ? detailsTarget.anchor : null
   const rolesById = new Map(state.draft?.roles.map(role => [role.id, role]))
   if (primaryDeviceId) {
@@ -862,7 +870,12 @@ export function StandInOverviewPage({
     deviceId &&
     linkedConversationAvailable &&
     (state.saved || (!state.loading && !state.error))
-  const chatAvailable = Boolean(conversationAvailable && activeConversationDevice)
+  const stoppedConversation = Boolean(
+    props.stoppedContent && activeConversationDevice === primaryDeviceId
+  )
+  const chatAvailable = Boolean(
+    conversationAvailable && activeConversationDevice && !stoppedConversation
+  )
   const transferredDraft =
     pendingStarter && !roleId && !team && !shared && conversationDevice === pendingStarter.deviceId
       ? pendingStarter
@@ -928,7 +941,7 @@ export function StandInOverviewPage({
               })
             }
           />
-          {!linkedRole && api && saved && (
+          {!deviceStopped && !linkedRole && api && saved && (
             <StandInTeamAndShareControls
               key={teamOwner}
               active={active}
@@ -947,7 +960,7 @@ export function StandInOverviewPage({
               }}
             />
           )}
-          {!shared && api && deviceId && saved && (
+          {!deviceStopped && !shared && api && deviceId && saved && (
             <Tooltip label={t('standIn.delegation.panel')} side="bottom" align="end">
               <ControlButton
                 variant="unstyled"
@@ -1030,6 +1043,7 @@ export function StandInOverviewPage({
             linkedConversationAvailable &&
             (team || shared || roleId || !resumeSetup) ? (
               <StandInConversation
+                readOnly={stoppedConversation}
                 delegationPanelOpen={delegationPanelOpen}
                 sidebarTasks={
                   team || shared
@@ -1164,6 +1178,7 @@ export function StandInOverviewPage({
         )}
         {(!conversationAvailable || (resumeSetup && !team && !shared && !roleId)) &&
           renderDetails?.([])}
+        {stoppedConversation && props.stoppedContent}
         <StandInReviewDialog
           open={active && review === 'work'}
           title={t('standIn.workspace.details_activity')}
@@ -1361,10 +1376,10 @@ export function StandInOverviewPage({
                         }
                         currentDeviceId={state.currentDeviceId}
                         devices={props.devices}
-                        disabled={bindingPending || !onBindDevice}
+                        disabled={deviceManagedByRecovery || bindingPending || !onBindDevice}
                         testId="personal-assistant-execution-device"
                         onChange={device => {
-                          if (!onBindDevice || bindingPending) return
+                          if (deviceManagedByRecovery || !onBindDevice || bindingPending) return
                           setBindingPending(true)
                           setBindingError('')
                           void onBindDevice(definition.roleId, device)
@@ -1419,7 +1434,10 @@ export function StandInOverviewPage({
                     services={props.services}
                     devices={props.devices}
                     executionDeviceId={conversationDevice}
-                    deviceReadOnly={!!primaryDeviceId && !(definition && onBindDevice)}
+                    deviceReadOnly={
+                      deviceManagedByRecovery ||
+                      (!!primaryDeviceId && !(definition && onBindDevice))
+                    }
                     onSelectDevice={device => leavePanel(() => void bindPrimaryDevice(device))}
                     onClose={() => {
                       setProfile(null)
@@ -1526,12 +1544,14 @@ export function StandInOverviewPage({
         devices: props.devices,
         services: props.services,
         executionDeviceId: onSelectAssistantDevice ? deviceId : undefined,
-        onSelectDevice: primaryDeviceId
-          ? onSelectAssistantDevice
-          : device => {
-              if (onSelectLocation) onSelectLocation(device)
-              else state.setDeviceId(device)
-            },
+        onSelectDevice: deviceStopped
+          ? undefined
+          : primaryDeviceId
+            ? onSelectAssistantDevice
+            : device => {
+                if (onSelectLocation) onSelectLocation(device)
+                else state.setDeviceId(device)
+              },
         onSave: value =>
           state.save(value, {
             kind: 'update',
@@ -1544,6 +1564,7 @@ export function StandInOverviewPage({
         onReload: state.reload,
       }}
       startOnDemand={starterHome}
+      managedRecovery={deviceStopped}
       guideOpen={guideOpen}
       onGuideClose={() => setGuideOpen(false)}
       onExampleSelect={text =>

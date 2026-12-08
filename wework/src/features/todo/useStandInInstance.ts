@@ -107,6 +107,7 @@ export function useStandInInstance(
       ? getStandInErrorMessage(snapshot.error.cause, snapshot.error.fallback)
       : null,
     errorCause: snapshot.error?.cause,
+    errorOperation: snapshot.error?.fallback,
     setup: source.setup,
     stop: source.stop,
     bind: source.bind,

@@ -1244,6 +1244,17 @@ impl CodexAppServerClient {
         })
     }
 
+    pub(crate) async fn has_loaded_catalog_inputs_revision(&self, revision: [u8; 32]) -> bool {
+        self.state
+            .lock()
+            .await
+            .process
+            .as_mut()
+            .is_some_and(|process| {
+                !process.has_exited() && process.child.has_catalog_inputs_revision(revision)
+            })
+    }
+
     async fn existing_process(&self) -> Result<CodexAppServerHandle, String> {
         let mut state = self.state.lock().await;
         if state
@@ -2147,6 +2158,9 @@ impl CodexAppServerHandle {
         let Some(request_id) = json_rpc_request_id(message) else {
             return;
         };
+        if native_approval {
+            elicitation::log_event("codex native approval received", message);
+        }
         let (settled, wait_for_settlement) = oneshot::channel();
         {
             let mut pending = self

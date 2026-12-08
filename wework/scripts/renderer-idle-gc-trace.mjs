@@ -4,7 +4,10 @@ import {
   readCompletedPerformanceTrace,
   waitForCompletedPerformanceTrace,
 } from './ai-verify-devtools.mjs'
-import { summarizeRendererPhaseTrace } from './renderer-profile-diagnostics.mjs'
+import {
+  rendererPhaseWindows,
+  summarizeRendererPhaseTrace,
+} from './renderer-profile-diagnostics.mjs'
 
 const maximumTraceBytes = 32 * 1024 * 1024
 const traceBufferSizeInKb = 8 * 1024
@@ -18,7 +21,7 @@ export function createRendererPhaseTrace({
   phase,
   rendererOrigin,
 }) {
-  assert.ok(phase === 'idle' || phase === 'single-task')
+  assert.ok(Object.hasOwn(rendererPhaseWindows, phase))
   const categories = [
     'toplevel',
     'v8',
@@ -123,7 +126,7 @@ export function createRendererPhaseTrace({
           formatTrace(trace, pids, undefined, rendererOrigin),
           phase
         )
-        const window = phase === 'idle' ? summary.idleWindowUs : summary.singleTaskWindowUs
+        const window = summary[rendererPhaseWindows[phase]]
         result = {
           ...summary,
           complete:
