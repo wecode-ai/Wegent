@@ -35,8 +35,6 @@ class Kind(Base):
     )
 
     __table_args__ = (
-        # Account name history lookups must retain inactive uninstall intent.
-        Index("idx_kinds_user_kind_ns_name", "user_id", "kind", "namespace", "name"),
         # Composite index for user's own resources query:
         # SELECT * FROM kinds WHERE user_id=? AND kind=? AND namespace=? AND is_active=1
         Index(
