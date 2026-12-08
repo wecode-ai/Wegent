@@ -121,6 +121,12 @@ def verify(engine, url):
                 "status VARCHAR(20) NOT NULL,"
                 "resource_id BIGINT NOT NULL)"
             )
+            db.exec_driver_sql(
+                "CREATE TABLE project_chat_messages ("
+                "id BIGINT NOT NULL PRIMARY KEY,"
+                "project_id VARCHAR(64) NOT NULL,"
+                "task_id VARCHAR(64) NOT NULL)"
+            )
         command.stamp(config, "f3a7c9e1b2d4")
         tables = set(inspect(engine).get_table_names())
         command.upgrade(config, "head")
