@@ -113,6 +113,19 @@ async fn verify_refresh_queue_failure(socket: &SocketAuth<'_>) -> anyhow::Result
         } else {
             assert_eq!(repaired["recovery"]["state"], "pending");
             let ticket = &repaired["recovery"];
+            let pending = socket
+                .call(RECOVERY, json!({"action":"pending"}), None)
+                .await;
+            assert!(
+                pending["requests"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|request| {
+                        request["request_id"] == ticket["request_id"]
+                            && request["connection_id"] == connection["id"]
+                    })
+            );
             let claim = socket.call(RECOVERY, json!({"action":"claim","connection_id":connection["id"],"request_id":ticket["request_id"]}), None).await;
             assert_eq!(claim["owns_claim"], true);
             socket.call(RECOVERY, json!({"action":"finish","connection_id":connection["id"],"request_id":ticket["request_id"],"claim_id":claim["claim_id"],"state":"unavailable","reason":"plugin_auth_invalid_package"}), None).await;

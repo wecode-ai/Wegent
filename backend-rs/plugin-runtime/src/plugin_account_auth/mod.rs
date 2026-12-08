@@ -586,7 +586,10 @@ pub async fn exchange(
                 }
                 recovery_socket(transaction, user_id, runtime_id, data)
                     .await
-                    .map(|result| result.0)
+                    .map(|(mut response, _)| {
+                        response["success"] = json!(true);
+                        response
+                    })
                     .map_err(auth_exchange_error)
             } else if operation == OAUTH_REVOCATIONS {
                 let after_id = revocations::parse_cursor(data).map_err(exchange_error)?;
