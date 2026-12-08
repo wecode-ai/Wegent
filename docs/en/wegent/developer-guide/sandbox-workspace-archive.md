@@ -79,7 +79,7 @@ Sandbox archive and restore are best effort:
 - Archive restoration is the only failure: log a warning and keep the new Sandbox available for the conversation.
 - Skill synchronization and archive restoration both fail: the create result is `failed`. A later create attempt retries restoration, and cleanup preserves the prior archive.
 - Sandbox has no `task_id`: skip archive and restore.
-- Archive is expired or missing from storage: Backend reports a restoration failure.
+- The archive has expired or storage confirms the object is missing: Backend acknowledges the skipped restore. Storage request failures remain retryable.
 
 ## Admin Cleanup API
 

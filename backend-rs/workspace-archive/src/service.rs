@@ -8,8 +8,8 @@
 //! `ArchiveService.restore_workspace`: read the task's stored archive
 //! descriptor, skip an expired or missing archive, confirm the object exists,
 //! presign a download URL, and hand it to the executor-manager restore
-//! endpoint. Every failure is reported as a missing restore result, like the
-//! source's broad `except Exception`.
+//! endpoint. Sandbox activation distinguishes an unavailable archive from a
+//! failed restore attempt.
 use serde_json::Value;
 use wegent_executor_manager::executor_manager::ExecutorManager;
 
@@ -20,8 +20,12 @@ const DEFAULT_ARCHIVE_TIMEZONE: &str = "Asia/Shanghai";
 /// The `runtime_type` the sandbox restore endpoints pass.
 pub(crate) const RUNTIME_TYPE_SANDBOX: &str = "sandbox";
 
-/// `ArchiveService.restore_workspace`: `True` when the archive was restored,
-/// `False` when no archive applies or any step failed.
+pub(crate) enum RestoreOutcome {
+    Restored(Value),
+    Unavailable,
+    NotRestored,
+}
+
 pub(crate) async fn restore_workspace(
     http: &brz_http::Client,
     executor_manager: &ExecutorManager,
@@ -29,8 +33,8 @@ pub(crate) async fn restore_workspace(
     task_json: &Value,
     executor_name: &str,
     executor_namespace: &str,
-) -> bool {
-    restore_workspace_for_runtime(
+) -> RestoreOutcome {
+    restore_outcome(
         http,
         executor_manager,
         task_id,
@@ -40,7 +44,6 @@ pub(crate) async fn restore_workspace(
         RUNTIME_TYPE_SANDBOX,
     )
     .await
-    .is_some()
 }
 
 pub async fn restore_workspace_for_runtime(
@@ -52,6 +55,31 @@ pub async fn restore_workspace_for_runtime(
     executor_namespace: &str,
     runtime_type: &str,
 ) -> Option<Value> {
+    match restore_outcome(
+        http,
+        executor_manager,
+        task_id,
+        task_json,
+        executor_name,
+        executor_namespace,
+        runtime_type,
+    )
+    .await
+    {
+        RestoreOutcome::Restored(result) => Some(result),
+        _ => None,
+    }
+}
+
+async fn restore_outcome(
+    http: &brz_http::Client,
+    executor_manager: &ExecutorManager,
+    task_id: i64,
+    task_json: &Value,
+    executor_name: &str,
+    executor_namespace: &str,
+    runtime_type: &str,
+) -> RestoreOutcome {
     match restore(
         http,
         executor_manager,
@@ -66,7 +94,7 @@ pub async fn restore_workspace_for_runtime(
         Ok(restored) => restored,
         Err(error) => {
             tracing::error!(task_id, %error, "workspace archive restore failed");
-            None
+            RestoreOutcome::NotRestored
         }
     }
 }
@@ -79,29 +107,29 @@ async fn restore(
     executor_name: &str,
     executor_namespace: &str,
     runtime_type: &str,
-) -> anyhow::Result<Option<Value>> {
+) -> anyhow::Result<RestoreOutcome> {
     // `Task.model_validate(task.json)` -> `task_crd.status.archive`.
     let Some(archive) = archive_status(task_json)? else {
         tracing::info!(task_id, "no archive found; git clone path applies");
-        return Ok(None);
+        return Ok(RestoreOutcome::NotRestored);
     };
     // `not archive_info or not archive_info.storageKey`.
     let Some(storage_key) = archive.get("storageKey").and_then(Value::as_str) else {
-        return Ok(None);
+        return Ok(RestoreOutcome::NotRestored);
     };
     if storage_key.is_empty() {
-        return Ok(None);
+        return Ok(RestoreOutcome::NotRestored);
     }
     if is_expired(archive.get("expiresAt"))? {
         tracing::info!(task_id, "archive expired");
-        return Ok(None);
+        return Ok(RestoreOutcome::Unavailable);
     }
 
     // `archive_storage_service.archive_exists` -> `generate_download_url`.
     let storage = ArchiveStorage::from_env()?;
     if !storage.archive_exists(http, storage_key).await? {
         tracing::warn!(task_id, "archive object not found in storage");
-        return Ok(None);
+        return Ok(RestoreOutcome::Unavailable);
     }
     let download_url = storage.generate_download_url(http, storage_key).await?;
 
@@ -116,7 +144,12 @@ async fn restore(
             runtime_type,
         )
         .await;
-    Ok(result.filter(|value| value.get("success").and_then(Value::as_bool) == Some(true)))
+    Ok(match result {
+        Some(value) if value.get("success").and_then(Value::as_bool) == Some(true) => {
+            RestoreOutcome::Restored(value)
+        }
+        _ => RestoreOutcome::NotRestored,
+    })
 }
 
 /// Pick the same preparation mode as Python's `check_archive_available`.
