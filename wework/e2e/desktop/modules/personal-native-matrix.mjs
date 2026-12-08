@@ -30,7 +30,7 @@ import {
 const sharedSkill = {
   name: 'personal-native-global-skill-probe',
   marker: 'Standalone Skill provided by the Wework device',
-  token: 'synthetic-device-mcp-token',
+  token: 'synthetic-mcp-secret-0',
 }
 
 export function personalNativeMatrix({
