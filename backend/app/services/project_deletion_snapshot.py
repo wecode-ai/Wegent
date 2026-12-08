@@ -13,9 +13,9 @@ from fastapi import HTTPException
 from redis.exceptions import RedisError
 from sqlalchemy.orm import Session
 
+import app.stores.tasks as task_stores
 from app.core.cache import cache_manager
 from app.schemas.project import ProjectTaskDeletionScope
-from app.stores.tasks import task_store
 
 PAGE_SIZE = 50
 PAGES_PER_WRITE = 16
@@ -42,7 +42,7 @@ def project_deletion_snapshot_page(
             raise HTTPException(410, "Task deletion scope expired")
         return ProjectTaskDeletionScope.model_validate(page)
 
-    ids = task_store.iter_project_task_ids_for_deletion(
+    ids = task_stores.task_store.iter_project_task_ids_for_deletion(
         db, project_id=project_id, user_id=user_id, client_origin=client_origin
     )
     with closing(ids):
