@@ -312,9 +312,8 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn report_remote_role_result_ready(&self, link: &RuntimeTaskLink) {
         let delegation = &link.runtime_handle["executionRequest"]["standInDelegation"];
-        let (Some(source_route), Some(backend), Some(user), Some(events)) = (
+        let (Some(source_route), Some(user), Some(events)) = (
             delegation["sourceRoute"].as_str(),
-            delegation["sourceBackendUrl"].as_str(),
             delegation["userId"].as_i64(),
             &self.event_tx,
         ) else {
@@ -341,7 +340,6 @@ impl RuntimeWorkRpcHandler {
         let delivery = events.send(json!({
             "type": "event",
             "event": "runtime.stand_in.role_task.result_ready",
-            "sourceBackendUrl":backend,
             "payload": {"sourceRoute":source_route,"userId":user,"taskId":link.local_task_id,"attempt":attempt}
         }));
         if diagnose_hint {

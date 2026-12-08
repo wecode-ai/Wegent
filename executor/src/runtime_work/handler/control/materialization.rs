@@ -65,8 +65,7 @@ impl RuntimeWorkRpcHandler {
         let denied = super::super::stand_in_role_delegation::denied;
         let scope = origin["userId"]
             .as_i64()
-            .zip(origin["backendUrl"].as_str())
-            .and_then(|(user, backend)| ControlAccountScope::new(user, backend))
+            .and_then(ControlAccountScope::new)
             .ok_or_else(denied)?;
         let connection = match pinned {
             Some(connection) => Some(connection.clone()),

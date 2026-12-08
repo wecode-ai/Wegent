@@ -308,7 +308,6 @@ impl LocalTaskStore {
                 "sourceDevice",
                 "sourceTaskId",
                 "sourceRoute",
-                "backendUrl",
                 "targetDevice",
                 "roleDelegation",
             ]
