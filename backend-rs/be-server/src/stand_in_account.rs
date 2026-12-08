@@ -42,6 +42,7 @@ struct Definition {
     stop_pending: Option<bool>,
     start_pending: Option<bool>,
     stopped_device_ids: Option<Vec<String>>,
+    activation_pending_device_ids: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -173,6 +174,10 @@ impl Initialize {
                         .stopped_device_ids
                         .as_ref()
                         .is_none_or(|ids| ids.iter().all(|id| !id.is_empty() && id.len() <= 255))
+                    && definition
+                        .activation_pending_device_ids
+                        .as_ref()
+                        .is_none_or(|ids| ids.iter().all(|id| !id.is_empty() && id.len() <= 255))
                     && definition.name.chars().count() <= 255
                     && definition.prompt.len() <= 256 * 1024
                     && definition
@@ -253,7 +258,7 @@ fn view(rows: &[Row]) -> MysqlResult<Value> {
             if let Some(value) = identity.get("taskPermissions") {
                 definition["taskPermissions"] = json!(stored_task_permissions(value)?);
             }
-            for key in ["stopped", "stopPending", "startPending", "stoppedDeviceIds", "executionDeviceHistory"] {
+            for key in ["stopped", "stopPending", "startPending", "stoppedDeviceIds", "activationPendingDeviceIds", "executionDeviceHistory"] {
                 if let Some(value) = identity.get(key) {
                     definition[key] = value.clone();
                 }
@@ -362,17 +367,24 @@ fn definition_lifecycle(desired: &Definition, previous: &Value) -> Value {
     } else if starting {
         lifecycle["startPending"] = json!(true);
     }
-    let devices = desired
-        .stopped_device_ids
-        .as_ref()
-        .map(|devices| json!(devices))
-        .or_else(|| previous.get("stoppedDeviceIds").cloned());
-    if let Some(devices) = devices.filter(|devices| {
-        devices
-            .as_array()
-            .is_some_and(|devices| !devices.is_empty())
-    }) {
-        lifecycle["stoppedDeviceIds"] = devices;
+    for (key, devices) in [
+        ("stoppedDeviceIds", &desired.stopped_device_ids),
+        (
+            "activationPendingDeviceIds",
+            &desired.activation_pending_device_ids,
+        ),
+    ] {
+        let devices = devices
+            .as_ref()
+            .map(|devices| json!(devices))
+            .or_else(|| previous.get(key).cloned());
+        if let Some(devices) = devices.filter(|devices| {
+            devices
+                .as_array()
+                .is_some_and(|devices| !devices.is_empty())
+        }) {
+            lifecycle[key] = devices;
+        }
     }
     lifecycle
 }
@@ -870,6 +882,7 @@ async fn replace_definitions(
             .find(|definition| definition.role_id == "@primary")
             .and_then(|definition| definition.execution_device_id.clone())
             .or_else(|| previous_primary.map(str::to_owned));
+        let mut previously_unbound_devices = None;
         for desired in body.desired.definitions {
             retired.remove(&desired.role_id);
             if let Some(entry) = previous.remove(desired.role_id.as_str()) {
@@ -907,19 +920,32 @@ async fn replace_definitions(
                 let mut history: BTreeSet<String> = entry["executionDeviceHistory"]
                     .as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned))
                     .collect();
-                if let Some(device) = entry["bot"]["spec"]["execution_policy"]["environment_id"]
-                    .as_str().or(previous_primary)
-                {
-                    let next = bot["spec"]["execution_policy"]["environment_id"].as_str()
-                        .or(next_primary.as_deref());
-                    if next != Some(device) {
-                        if identity["stopped"] != true && next.is_some_and(|next| {
-                            identity["stoppedDeviceIds"].as_array().is_some_and(|ids| ids.iter().any(|id| id == next))
-                        }) {
-                            identity["startPending"] = json!(true);
-                        }
+                let previous_device = entry["bot"]["spec"]["execution_policy"]["environment_id"]
+                    .as_str().or(previous_primary);
+                let next_device = bot["spec"]["execution_policy"]["environment_id"].as_str()
+                    .or(next_primary.as_deref());
+                if next_device != previous_device {
+                    if identity["stopped"] != true && next_device.is_some_and(|device| {
+                        ["stoppedDeviceIds", "activationPendingDeviceIds"].into_iter().any(|key| {
+                            identity[key].as_array().is_some_and(|ids| ids.iter().any(|id| id == device))
+                        })
+                    }) {
+                        identity["startPending"] = json!(true);
+                    }
+                    if let Some(device) = previous_device {
                         history.insert(device.to_owned());
                     }
+                }
+                // Until first binding, a cloud definition can execute on any owned Runtime.
+                if previous_device.is_none() && (next_device.is_some() || desired.stopped == Some(true)) {
+                    if previously_unbound_devices.is_none() {
+                        use crate::device_identity::{DeviceKindRow, KINDS_DEVICE_QUERY, is_app_device, record_route_id};
+                        let devices: Vec<DeviceKindRow> = tx.fetch_all(KINDS_DEVICE_QUERY, (user,)).await?;
+                        previously_unbound_devices = Some(devices.iter().filter(|device| !is_app_device(device))
+                            .map(record_route_id).collect::<Vec<_>>());
+                    }
+                    history.extend(previously_unbound_devices.iter().flatten()
+                        .filter(|device| Some(device.as_str()) != next_device).cloned());
                 }
                 if !history.is_empty() {
                     identity["executionDeviceHistory"] = json!(history);

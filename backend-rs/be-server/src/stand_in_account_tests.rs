@@ -40,6 +40,7 @@ pub(crate) async fn verify_concurrent_initialization(
                 stop_pending: None,
                 start_pending: None,
                 stopped_device_ids: None,
+                activation_pending_device_ids: None,
             },
             Definition {
                 execution_device_id: None,
@@ -52,6 +53,7 @@ pub(crate) async fn verify_concurrent_initialization(
                 stop_pending: None,
                 start_pending: None,
                 stopped_device_ids: None,
+                activation_pending_device_ids: None,
             },
         ],
     };
@@ -237,6 +239,11 @@ pub(crate) async fn verify_concurrent_initialization(
         }
     };
     let updated = replace_definitions(mysql, user, changes()).await?.unwrap();
+    assert_eq!(
+        updated["assistant"]["definitions"][0]["executionDeviceHistory"],
+        json!(["device-3"]),
+        "First binding must cover earlier owned execution routes without including foreign devices"
+    );
     assert_eq!(
         updated["assistant"]["definitions"][0]["bot"]["spec"]["execution_policy"],
         json!({"mode":"fixed","environment_id":"device-2"})
@@ -480,6 +487,7 @@ pub(crate) async fn verify_concurrent_initialization(
     let mut start_role = lifecycle_change(&switched);
     start_role.desired.definitions[1].stopped = Some(false);
     start_role.desired.definitions[1].start_pending = Some(true);
+    start_role.desired.definitions[1].activation_pending_device_ids = Some(vec!["device-3".into()]);
     let starting_role = replace_definitions(mysql, user, start_role).await?.unwrap();
     assert_eq!(
         starting_role["assistant"]["definitions"][1]["startPending"],
@@ -506,6 +514,16 @@ pub(crate) async fn verify_concurrent_initialization(
         .unwrap();
     assert_eq!(
         returned["assistant"]["definitions"][1]["startPending"],
+        true
+    );
+    let mut return_to_uncertain_device = lifecycle_change(&returned);
+    return_to_uncertain_device.desired.definitions[1].execution_device_id = Some("device-3".into());
+    return_to_uncertain_device.desired.definitions[1].start_pending = Some(false);
+    let uncertain = replace_definitions(mysql, user, return_to_uncertain_device)
+        .await?
+        .unwrap();
+    assert_eq!(
+        uncertain["assistant"]["definitions"][1]["startPending"],
         true
     );
     verify_legacy_stop_intent_migrates_account(mysql, user + 2).await?;
@@ -536,6 +554,7 @@ async fn verify_legacy_stop_intent_migrates_account(
             stop_pending: None,
             start_pending: None,
             stopped_device_ids: None,
+            activation_pending_device_ids: None,
         }],
     };
     let (_, [ghost, bot, _]) = definition_documents(request().definitions.remove(0));

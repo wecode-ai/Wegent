@@ -40,6 +40,7 @@ export interface PersonalAssistantDefinition {
   startPending?: boolean
   executionDeviceHistory?: string[]
   stoppedDeviceIds?: string[]
+  activationPendingDeviceIds?: string[]
   taskPermissions?: StandInTaskPermissions
   settings?: PersonalAssistantDefinitionSettings
   team?: {
@@ -64,6 +65,7 @@ export interface PersonalAssistantDefinitionInput {
   stopPending?: boolean
   startPending?: boolean
   stoppedDeviceIds?: string[]
+  activationPendingDeviceIds?: string[]
   name: string
   prompt: string
   executionDeviceId?: string

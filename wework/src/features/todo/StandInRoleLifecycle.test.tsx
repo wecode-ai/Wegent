@@ -14,6 +14,7 @@ it('retries only the executors that have not confirmed cancellation', async () =
     ...initial.definitions[0],
     executionDeviceHistory: ['previous', 'offline'],
     stoppedDeviceIds: ['offline'],
+    activationPendingDeviceIds: ['previous'],
   }
   let account: PersonalAssistantAccount = { ...initial, definitions: [definition] }
   const updateDefinitions = vi.fn(
@@ -54,11 +55,13 @@ it('retries only the executors that have not confirmed cancellation', async () =
     expect(account.definitions[0].stoppedDeviceIds).toEqual(['offline', 'current'])
   )
   expect(account.definitions[0].stopPending).toBe(true)
+  expect(account.definitions[0].activationPendingDeviceIds).toEqual(['previous'])
   view.rerender(surface())
   await waitFor(() => expect(screen.getByTestId('stand-in-role-retry_stop')).toBeEnabled())
   fireEvent.click(screen.getByTestId('stand-in-role-retry_stop'))
   await waitFor(() => expect(account.definitions[0].stopPending).toBe(false))
   expect(account.definitions[0].stoppedDeviceIds).toEqual(['offline', 'current', 'previous'])
+  expect(account.definitions[0].activationPendingDeviceIds).toEqual([])
   expect(assistantLifecycle.mock.calls.map(([, deviceId]) => deviceId)).toEqual([
     'current',
     'previous',

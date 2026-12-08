@@ -46,6 +46,7 @@ async function changeLifecycle(props: Props, stopping: boolean) {
     stopPending?: boolean
     startPending?: boolean
     stoppedDeviceIds?: string[]
+    activationPendingDeviceIds?: string[]
   }) => {
     const snapshot = account!
     const next = await cloud.updateDefinitions(
@@ -74,21 +75,31 @@ async function changeLifecycle(props: Props, stopping: boolean) {
   )
   // An executor remains stopped until it is explicitly started again.
   const confirmed = new Set((current.stoppedDeviceIds ?? []).map(canonicalDevice))
-  const candidates = [configured, ...(current.executionDeviceHistory ?? []).map(canonicalDevice)]
-  const deviceIds = stopping
-    ? [...new Set(candidates.filter(id => id && !confirmed.has(id)))]
-    : [configured]
-  if (!configured && (!stopping || !deviceIds.length)) {
+  const activationPending = new Set((current.activationPendingDeviceIds ?? []).map(canonicalDevice))
+  if (!configured && !stopping) {
     throw new Error('Assistant executor is unavailable')
   }
   if (stopping && !current.stopPending) {
     await save({ stopped: true, stopPending: true })
   } else if (!stopping) {
-    const couldBeActivated = confirmed.delete(configured)
-    if (!current.startPending || couldBeActivated) {
-      await save({ stopped: false, startPending: true, stoppedDeviceIds: [...confirmed] })
+    const requiresReceipt = !activationPending.has(configured)
+    confirmed.delete(configured)
+    activationPending.add(configured)
+    if (!current.startPending || requiresReceipt) {
+      await save({
+        stopped: false,
+        startPending: true,
+        stoppedDeviceIds: [...confirmed],
+        activationPendingDeviceIds: [...activationPending],
+      })
     }
   }
+  const history =
+    account.definitions.find(row => row.roleId === roleId)?.executionDeviceHistory ?? []
+  const candidates = [configured, ...history.map(canonicalDevice), ...activationPending]
+  const deviceIds = stopping
+    ? [...new Set(candidates.filter(id => id && !confirmed.has(id)))]
+    : [configured]
   const revision = account.revision
   let pending = false
   for (let index = 0; index < deviceIds.length; index += 4) {
@@ -109,7 +120,10 @@ async function changeLifecycle(props: Props, stopping: boolean) {
     results.forEach((result, offset) => {
       const deviceId = deviceIds[index + offset]
       if (result.status === 'fulfilled') {
-        if (stopping) confirmed.add(deviceId)
+        if (stopping) {
+          confirmed.add(deviceId)
+          activationPending.delete(deviceId)
+        }
       } else {
         pending = true
         reportStandInError(stopping ? 'stop_assistant' : 'start_assistant', result.reason, deviceId)
@@ -117,9 +131,14 @@ async function changeLifecycle(props: Props, stopping: boolean) {
     })
   }
   if (stopping) {
-    await save({ stopPending: pending, stoppedDeviceIds: [...confirmed] })
+    await save({
+      stopPending: pending,
+      stoppedDeviceIds: [...confirmed],
+      activationPendingDeviceIds: [...activationPending],
+    })
   } else if (!pending) {
-    await save({ startPending: false })
+    activationPending.delete(configured)
+    await save({ startPending: false, activationPendingDeviceIds: [...activationPending] })
   }
   if (pending)
     throw Object.assign(new Error('Assistant executor did not confirm'), {
