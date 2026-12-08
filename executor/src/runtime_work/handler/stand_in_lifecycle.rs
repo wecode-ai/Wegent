@@ -4,6 +4,32 @@ use super::*;
 
 use crate::runtime_work::store::assistant_task_owner;
 
+#[cfg(test)]
+pub(super) fn fixture_execution_placement_relay(
+    handler: &RuntimeWorkRpcHandler,
+    backend: String,
+    user: i64,
+    device: &'static str,
+    roles: &'static [&'static str],
+) -> Arc<wegent_execution_contracts::ipc::DeviceRoleRelay> {
+    let relay: Arc<wegent_execution_contracts::ipc::DeviceRoleRelay> =
+        Arc::new(move |request, _| {
+            assert_eq!(request["method"], "runtime.stand_in.execution_placement");
+            assert_eq!(request["device_id"], device);
+            assert_eq!(request["params"]["userId"], user);
+            assert!(roles.contains(&request["params"]["roleId"].as_str().unwrap()));
+            Box::pin(
+                async move { Ok(json!({"id":request["id"],"ok":true,"result":{"recorded":true}})) },
+            )
+        });
+    *handler.device_role_relay.lock().unwrap() =
+        Some(crate::runtime_work::reader::DeviceRoleConnection {
+            backend,
+            relay: Arc::downgrade(&relay),
+        });
+    relay
+}
+
 #[derive(Default)]
 pub(super) struct ExecutionPlacements {
     scope: Option<(String, i64, String)>,

@@ -1084,8 +1084,16 @@ mod model_selection_tests {
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend_url = format!("http://{}", listener.local_addr().unwrap());
+        let _relay = super::super::stand_in_lifecycle::fixture_execution_placement_relay(
+            &handler,
+            backend_url.clone(),
+            7,
+            "device-1",
+            &["solo", "pipeline"],
+        );
         handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
-            backend_url: format!("http://{}", listener.local_addr().unwrap()),
+            backend_url,
             auth_token: "test".into(),
             authenticated_user_id: Some(7),
             ..Default::default()
