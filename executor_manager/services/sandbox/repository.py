@@ -37,6 +37,7 @@ from executor_manager.common.distributed_lock import LOCK_KEY_PREFIX
 from executor_manager.common.redis_factory import RedisClientFactory
 from executor_manager.common.singleton import SingletonMeta
 from executor_manager.models.sandbox import (
+    WORKSPACE_RESTORE_PENDING,
     Execution,
     ExecutionStatus,
     Sandbox,
@@ -261,6 +262,9 @@ class SandboxRepository(metaclass=SingletonMeta):
 
             hash_key = f"{SESSION_HASH_PREFIX}{task_id}"
             data = json.dumps(sandbox_info)
+            session_ttl = self._config.timeout.session_hash_ttl
+            if sandbox.metadata.get(WORKSPACE_RESTORE_PENDING):
+                session_ttl = self._restore_record_ttl()
             e2b_sandbox_id = sandbox.metadata.get("e2b_sandbox_id")
             if lease_owner is not None:
                 lock_name, owner = lease_owner
@@ -280,7 +284,7 @@ class SandboxRepository(metaclass=SingletonMeta):
                         owner,
                         SANDBOX_FIELD_NAME,
                         data,
-                        self._config.timeout.session_hash_ttl,
+                        session_ttl,
                         str(task_id),
                         sandbox.last_activity_at,
                         "reserve" if reserve else "update",
@@ -294,7 +298,7 @@ class SandboxRepository(metaclass=SingletonMeta):
                 )
             self.redis_client.hset(hash_key, SANDBOX_FIELD_NAME, data)
             # Use session_hash_ttl (longer than redis_ttl) to ensure GC can load data
-            self.redis_client.expire(hash_key, self._config.timeout.session_hash_ttl)
+            self.redis_client.expire(hash_key, session_ttl)
 
             # Claim ownership in this deployment's active sandbox index.
             self._mark_sandbox_active(str(task_id), time.time())
@@ -507,7 +511,7 @@ class SandboxRepository(metaclass=SingletonMeta):
         *,
         lease_owner: tuple[str, str],
     ) -> bool:
-        """Remove the session and indexes if the expected runtime has not changed."""
+        """Remove runtime data while retaining any required workspace restore."""
         client = self.redis_client
         if client is None:
             return False
@@ -536,6 +540,22 @@ class SandboxRepository(metaclass=SingletonMeta):
                     return False
                 pipe.multi()
                 pipe.delete(hash_key)
+                if (current.get("metadata") or {}).get(WORKSPACE_RESTORE_PENDING):
+                    pending_restore = {
+                        "container_name": current["container_name"],
+                        "shell_type": current["shell_type"],
+                        "user_id": current["user_id"],
+                        "user_name": current["user_name"],
+                        "created_at": current["created_at"],
+                        "status": SandboxStatus.TERMINATED.value,
+                        "cleanup_container_removed": True,
+                        "metadata": {
+                            "task_id": int(task_id),
+                            WORKSPACE_RESTORE_PENDING: True,
+                        },
+                    }
+                    pipe.hset(hash_key, SANDBOX_FIELD_NAME, json.dumps(pending_restore))
+                    pipe.expire(hash_key, self._restore_record_ttl())
                 pipe.zrem(self._active_sandboxes_zset, task_id)
                 pipe.zrem(LEGACY_ACTIVE_SANDBOXES_ZSET, task_id)
                 e2b_id = (current.get("metadata") or {}).get("e2b_sandbox_id")
@@ -550,6 +570,12 @@ class SandboxRepository(metaclass=SingletonMeta):
                 "[SandboxRepository] Conditional sandbox deletion failed: %s", exc
             )
             return False
+
+    def _restore_record_ttl(self) -> int:
+        return max(
+            self._config.timeout.session_hash_ttl,
+            self._config.timeout.workspace_archive_retention_seconds,
+        )
 
     def get_active_sandbox_ids(
         self, *, require_definitive_result: bool = False

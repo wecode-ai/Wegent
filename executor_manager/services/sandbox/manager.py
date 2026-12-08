@@ -44,6 +44,7 @@ from executor_manager.config.config import EXECUTOR_DISPATCHER_MODE, TASK_API_DO
 from executor_manager.executors.dispatcher import ExecutorDispatcher
 from executor_manager.executors.docker.executor import DockerExecutor
 from executor_manager.models.sandbox import (
+    WORKSPACE_RESTORE_PENDING,
     Execution,
     ExecutionStatus,
     Sandbox,
@@ -85,7 +86,6 @@ SANDBOX_TASK_LOCK_RETRY_INTERVAL = float(
     os.getenv("SANDBOX_TASK_LOCK_RETRY_INTERVAL", "0.2")
 )
 EXECUTION_ADMISSION_TIMEOUT_SECONDS = 60
-WORKSPACE_RESTORE_PENDING = "workspace_restore_pending"
 
 
 @dataclass
@@ -1396,6 +1396,8 @@ class SandboxManager(metaclass=SingletonMeta):
             ):
                 return {**result, "skipped": True, "reason": "sandbox_replaced"}
             if current is not None:
+                if current.status is SandboxStatus.TERMINATED:
+                    return {**result, "deleted": True, "reason": "already_terminated"}
                 archive = None
                 if archive_before_delete and (
                     not current.cleanup_container_removed or current.cleanup_archive

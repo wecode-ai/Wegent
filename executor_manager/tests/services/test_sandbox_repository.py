@@ -166,6 +166,45 @@ def test_conditional_delete_preserves_a_replacement(
         pipe.zrem.assert_not_called()
 
 
+def test_conditional_cleanup_keeps_pending_restore_until_recreation(
+    monkeypatch, mocker, mock_redis_client, sample_sandbox
+):
+    monkeypatch.setenv("WORKSPACE_ARCHIVE_RETENTION_DAYS", "45")
+    repository = _create_repository(mocker, mock_redis_client)
+    sample_sandbox.set_terminating()
+    sample_sandbox.metadata.update(
+        {"workspace_restore_pending": True, "auth_token": "example"}
+    )
+    pipe = mock_redis_client.pipeline.return_value.__enter__.return_value
+    pipe.get.return_value = "owner"
+    pipe.hget.return_value = json.dumps(
+        {
+            "created_at": sample_sandbox.created_at,
+            "container_name": sample_sandbox.container_name,
+            "last_activity_at": sample_sandbox.last_activity_at,
+            "shell_type": sample_sandbox.shell_type,
+            "user_id": sample_sandbox.user_id,
+            "user_name": sample_sandbox.user_name,
+            "status": sample_sandbox.status.value,
+            "metadata": sample_sandbox.metadata,
+        }
+    )
+
+    assert repository.delete_sandbox_if_current(
+        "12345", sample_sandbox, lease_owner=("task-lifecycle:12345", "owner")
+    )
+
+    key, field, saved = pipe.hset.call_args.args
+    mock_redis_client.hget.return_value = saved
+    retained = repository.load_sandbox("12345", require_definitive_result=True)
+    assert retained.status.value == "terminated"
+    assert retained.cleanup_container_removed and retained.base_url is None
+    assert retained.metadata == {"task_id": 12345, "workspace_restore_pending": True}
+    assert field == "__sandbox__"
+    pipe.expire.assert_called_once_with(key, 45 * 86400)
+    pipe.zrem.assert_any_call(repository.active_sandboxes_zset, "12345")
+
+
 def test_get_active_sandbox_ids_reads_only_owned_index(
     monkeypatch, mocker, mock_redis_client
 ):

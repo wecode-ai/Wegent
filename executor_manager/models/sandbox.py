@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
+WORKSPACE_RESTORE_PENDING = "workspace_restore_pending"
+
 
 class SandboxStatus(str, Enum):
     """Sandbox lifecycle states (following K8s Pod status pattern).
