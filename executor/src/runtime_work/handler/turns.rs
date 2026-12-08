@@ -304,10 +304,12 @@ const USE_SAVED_STAND_IN_PERMISSIONS: &str = "useSavedStandInTaskPermissions";
 pub(super) const SAVED_TASK_GRANT_ACCOUNT: &str = "savedRoleGrantAccount";
 pub(super) const CONTROL_ACCOUNT_PENDING: &str = "control_account_pending";
 
+/// The authenticated account that owns a saved permission grant. The Backend
+/// URL only routes a connection and never identifies the account, so devices
+/// can reach one account system through different HTTP entry points.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct ControlAccountScope {
     pub(super) user: i64,
-    backend_url: String,
 }
 
 impl ControlAccountScope {
@@ -316,33 +318,20 @@ impl ControlAccountScope {
         if connection.auth_token.trim().is_empty() {
             return None;
         }
-        Self::new(user, &connection.backend_url)
+        Self::new(user)
     }
 
-    pub(super) fn new(user: i64, backend_url: &str) -> Option<Self> {
+    pub(super) fn new(user: i64) -> Option<Self> {
         Some(Self {
             user: (user > 0).then_some(user)?,
-            backend_url: Self::canonical_backend(backend_url)?,
         })
     }
-
-    fn canonical_backend(backend_url: &str) -> Option<String> {
-        let url = reqwest::Url::parse(backend_url.trim()).ok()?;
-        (matches!(url.scheme(), "http" | "https")
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none())
-        .then(|| url.as_str().trim_end_matches('/').to_owned())
-    }
 }
-
 #[derive(Default)]
 pub(super) enum ControlConnectionReadiness {
     #[default]
     Disconnected,
-    Authenticating(Option<String>),
+    Authenticating,
     Resolved,
 }
 
@@ -362,9 +351,7 @@ impl ControlConnectionReadiness {
             {
                 Self::Resolved
             }
-            Some(connection) => Self::Authenticating(ControlAccountScope::canonical_backend(
-                &connection.backend_url,
-            )),
+            Some(_) => Self::Authenticating,
         }
     }
 
@@ -380,10 +367,10 @@ impl ControlConnectionReadiness {
         self.waits_for_scope(&scope)
     }
 
-    pub(super) fn waits_for_scope(&self, scope: &ControlAccountScope) -> bool {
+    pub(super) fn waits_for_scope(&self, _scope: &ControlAccountScope) -> bool {
         match self {
             Self::Disconnected => true,
-            Self::Authenticating(backend) => backend.as_ref() == Some(&scope.backend_url),
+            Self::Authenticating => true,
             Self::Resolved => false,
         }
     }
@@ -424,8 +411,7 @@ impl StandInPermissionSource {
             Some(Value::String(scope)) if scope == "owner-turn" => Self::OwnerTurn,
             Some(scope @ Value::Object(_)) => scope["controlUserId"]
                 .as_i64()
-                .zip(scope["controlBackendUrl"].as_str())
-                .and_then(|(user, url)| ControlAccountScope::new(user, url))
+                .and_then(ControlAccountScope::new)
                 .map_or(Self::UnscopedControlSavedTask, Self::ControlSavedTask),
             _ => Self::SourcePolicy,
         }
@@ -435,10 +421,7 @@ impl StandInPermissionSource {
         match self {
             Self::SourcePolicy => None,
             Self::SavedTask => Some(Value::Bool(true)),
-            Self::ControlSavedTask(scope) => Some(json!({
-                "controlUserId": scope.user,
-                "controlBackendUrl": scope.backend_url,
-            })),
+            Self::ControlSavedTask(scope) => Some(json!({"controlUserId": scope.user})),
             Self::UnscopedControlSavedTask => Some(json!({})),
             Self::OwnerTurn => Some(json!("owner-turn")),
         }
@@ -2132,7 +2115,10 @@ impl RuntimeWorkRpcHandler {
             self.bind_saved_task_grant_account(&mut turn, false);
             if previous.as_ref().is_some_and(|account| {
                 account["issueIdentity"].is_string()
-                    && Some(account) != turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT)
+                    && !super::stand_in_task_permissions::same_saved_permission_account(
+                        Some(account),
+                        turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT),
+                    )
             }) {
                 self.fail_session_shell_preparation(
                     turn,
@@ -2689,7 +2675,10 @@ impl RuntimeWorkRpcHandler {
         self.bind_saved_task_grant_account(&mut turn, false);
         if queued_grant_account.as_ref().is_some_and(|account| {
             account.get("issueIdentity").is_some()
-                && Some(account) != turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT)
+                && !super::stand_in_task_permissions::same_saved_permission_account(
+                    Some(account),
+                    turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT),
+                )
         }) {
             self.fail_session_shell_preparation(turn, super::stand_in_role_delegation::denied());
             return None;
@@ -5287,7 +5276,7 @@ mod tests {
             ..Default::default()
         };
         let mut control = scheduled_turn("control");
-        let scope = ControlAccountScope::new(7, &connection.backend_url).unwrap();
+        let scope = ControlAccountScope::new(7).unwrap();
         control.request.extra.insert(
             USE_SAVED_STAND_IN_PERMISSIONS.into(),
             StandInPermissionSource::ControlSavedTask(scope)

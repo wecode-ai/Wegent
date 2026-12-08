@@ -1030,8 +1030,7 @@ async fn local_control_inherits_only_its_persisted_cloud_account() {
         .is_none());
 
     handler.store.update_task("caller", |link| {
-        link.runtime_handle["personalRuntimeControlScope"] =
-            json!({"controlUserId":7,"controlBackendUrl":"https://first.example"});
+        link.runtime_handle["personalRuntimeControlScope"] = json!({"controlUserId":7});
     });
     handler.store = RuntimeWorkStore::new(path);
     assert!(handler
@@ -1079,8 +1078,7 @@ async fn desktop_control_uses_the_verified_session_for_its_bound_root() {
     handler.store.update_task("caller", |link| {
         link.runtime_handle["executionRequest"]["user_id"] = json!(7);
         link.runtime_handle["personalRuntimeControl"] = json!(true);
-        link.runtime_handle["personalRuntimeControlScope"] =
-            json!({"controlUserId":7,"controlBackendUrl":backend_url});
+        link.runtime_handle["personalRuntimeControlScope"] = json!({"controlUserId":7});
     });
     let validated = handler
         .control_account_connection(&caller)

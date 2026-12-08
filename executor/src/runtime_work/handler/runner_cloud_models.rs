@@ -51,9 +51,7 @@ pub(super) fn restore_stand_in_gateway_credential(
     let rebind_gateway = config["base_url"] != gateway;
     if rebind_gateway {
         use super::turns::ControlAccountScope;
-        let origin_scope = origin["backendUrl"]
-            .as_str()
-            .and_then(|backend| ControlAccountScope::new(owner, backend));
+        let origin_scope = ControlAccountScope::new(owner);
         if !issue_origin
             || !super::stand_in_task_results::is_stand_in_result_command(
                 request
