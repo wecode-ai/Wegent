@@ -31,6 +31,7 @@ import {
   readStoredCloudConnection,
   saveStoredCloudConnection,
   type CloudConnectionSnapshot,
+  type StoredCloudConnection,
 } from './cloudConnectionStorage'
 import {
   DEFAULT_AUTH_POLL_INTERVAL_MS,
@@ -46,8 +47,6 @@ import {
   snapshotFromStored,
   connectionSnapshot,
   buildStoredCloudConnection,
-  persistDesktopCloudConnection,
-  persistSnapshot,
   getCloudErrorMessage,
 } from './cloudConnectionSessionHelpers'
 
@@ -69,8 +68,11 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
   let ownerGeneration = 0
   let candidateGeneration = 0
   let disconnectEpoch = 0
+  let desktopPreferenceEpoch = 0
+  let desktopPreferenceInFlight: Promise<void> | null = null
   const credentialCommits = new Set<symbol>()
   let commitSequence = 0
+  let committedRevision = 0
   let publishedCommit = 0
   let disconnectRequested = false
   let terminalCredentialExpiry = false
@@ -134,6 +136,49 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
     desktopRestoreSettled = settled
     publish()
   }
+  const enqueueDesktopPreferenceWrite = (stored: StoredCloudConnection | null): Promise<void> => {
+    const writeEpoch = ++desktopPreferenceEpoch
+    const payload = stored ? { ...stored } : null
+    const run = (): Promise<void> => {
+      if (writeEpoch !== desktopPreferenceEpoch) return Promise.resolve()
+      let request: Promise<unknown>
+      try {
+        request = updateAppPreferences({ cloudConnection: payload })
+      } catch (error) {
+        console.error(
+          payload
+            ? '[CloudConnection] Failed to persist desktop cloud connection'
+            : '[CloudConnection] Failed to clear desktop cloud connection',
+          error
+        )
+        return Promise.resolve()
+      }
+      return Promise.resolve(request)
+        .then(() => undefined)
+        .catch(error => {
+          console.error(
+            payload
+              ? '[CloudConnection] Failed to persist desktop cloud connection'
+              : '[CloudConnection] Failed to clear desktop cloud connection',
+            error
+          )
+        })
+    }
+    const previous = desktopPreferenceInFlight
+    const current = (previous ? previous.then(run, run) : run()).finally(() => {
+      if (desktopPreferenceInFlight === current) {
+        desktopPreferenceInFlight = null
+      }
+    })
+    desktopPreferenceInFlight = current
+    return current
+  }
+  const persistSessionSnapshot = (nextSnapshot: CloudConnectionSnapshot): void => {
+    const stored = buildStoredCloudConnection(nextSnapshot)
+    if (!stored) return
+    saveStoredCloudConnection(stored)
+    void enqueueDesktopPreferenceWrite(stored)
+  }
   const applyConnectedSnapshot = (
     nextSnapshot: CloudConnectionSnapshot,
     commitRevision: number,
@@ -148,7 +193,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
         const stored = buildStoredCloudConnection(nextSnapshot)
         if (stored) saveStoredCloudConnection(stored)
       } else {
-        void persistSnapshot(nextSnapshot)
+        persistSessionSnapshot(nextSnapshot)
       }
       return nextSnapshot
     })
@@ -242,9 +287,12 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
           if (disconnectEpoch !== disconnectRevision) {
             throw new Error('Cloud connection was cancelled')
           }
+          if (commitRevision > committedRevision) {
+            committedRevision = commitRevision
+          }
           // Native commit has linearized. A newer pending candidate cannot
           // revoke this active owner; a later successful commit replaces it.
-          if (commitRevision > publishedCommit) {
+          if (commitRevision >= committedRevision && commitRevision > publishedCommit) {
             const connectedSnapshot = connectionSnapshot(
               config,
               session.web_url,
@@ -257,24 +305,22 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
             // Wait for app-preferences.json persistence before publishing the
             // connected UI state so an immediate app restart or forced exit
             // after sign-in still restores the cloud session on launch.
-            await persistDesktopCloudConnection(stored)
+            // Writes are serialized with a monotonic epoch so a later
+            // disconnect or newer sign-in supersedes this write without a
+            // stale flow clobbering newer preferences.
+            const writePromise = stored ? enqueueDesktopPreferenceWrite(stored) : Promise.resolve()
+            const writeEpoch = desktopPreferenceEpoch
+            await writePromise
             if (disconnectEpoch !== disconnectRevision) {
-              if (stored) {
-                void updateAppPreferences({ cloudConnection: null }).catch(error => {
-                  console.error('[CloudConnection] Failed to clear desktop cloud connection', error)
-                })
-              }
               throw new Error('Cloud connection was cancelled')
             }
-            if (commitRevision > publishedCommit) {
+            if (commitRevision >= committedRevision && commitRevision > publishedCommit) {
               publishedCommit = commitRevision
               ownerGeneration += 1
               initialRefreshStarted = true
               applyConnectedSnapshot(connectedSnapshot, commitRevision, disconnectRevision, {
-                skipDesktopPreferences: true,
+                skipDesktopPreferences: desktopPreferenceEpoch === writeEpoch,
               })
-            } else {
-              void persistDesktopCloudConnection(buildStoredCloudConnection(snapshot))
             }
           }
         } finally {
@@ -359,7 +405,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
             user,
             error: null,
           }
-          persistSnapshot(nextSnapshot)
+          persistSessionSnapshot(nextSnapshot)
           return nextSnapshot
         })
         return user
@@ -416,9 +462,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
       clearStoredCloudConnection()
       setAuthorization(null)
       setSnapshot(DISCONNECTED_STATE)
-      void updateAppPreferences({ cloudConnection: null }).catch(error => {
-        console.error('[CloudConnection] Failed to clear desktop cloud connection', error)
-      })
+      void enqueueDesktopPreferenceWrite(null)
       void (async () => clearDesktopCloudCredentials())().catch(error => {
         console.error('[CloudConnection] Failed to clear desktop cloud credentials', error)
       })
@@ -467,6 +511,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
 
     if (
       !desktopRestoreSettled ||
+      credentialCommits.size > 0 ||
       requestSnapshot.status !== 'connected' ||
       !requestSnapshot.backendUrl
     )
@@ -482,7 +527,11 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
           metadata.socketUrl
         )
         setSnapshot(current => {
-          if (disconnectRequested || ownerGeneration !== configGeneration) {
+          if (
+            disconnectRequested ||
+            credentialCommits.size > 0 ||
+            ownerGeneration !== configGeneration
+          ) {
             return current
           }
           const nextSnapshot = {
@@ -490,7 +539,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
             ...resolvedConfig,
             webUrl: metadata.webUrl,
           }
-          persistSnapshot(nextSnapshot)
+          persistSessionSnapshot(nextSnapshot)
           return nextSnapshot
         })
       })
@@ -587,6 +636,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
       ownerGeneration += 1
       candidateGeneration += 1
       disconnectEpoch += 1
+      desktopPreferenceEpoch += 1
       refreshAttemptSequence += 1
       inFlightRefresh = null
       disconnectRequested = false

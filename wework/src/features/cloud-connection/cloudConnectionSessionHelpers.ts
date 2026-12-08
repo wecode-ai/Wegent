@@ -6,7 +6,6 @@ import {
   refreshDesktopCloudAccessToken,
 } from '@/desktop/cloudCredentials'
 import { raceWithTimeout } from '@/lib/promise-timeout'
-import { updateAppPreferences } from '@/desktop/appPreferences'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import type { User } from '@/types/api'
 import { DISCONNECTED_STATE, type CloudAuthorizationHandle } from './CloudConnectionContext'
@@ -265,22 +264,6 @@ export function buildStoredCloudConnection(
     user: snapshot.user,
     connectedAt: snapshot.connectedAt,
   }
-}
-
-export function persistDesktopCloudConnection(stored: StoredCloudConnection | null): Promise<void> {
-  if (!stored) return Promise.resolve()
-  return updateAppPreferences({ cloudConnection: { ...stored } })
-    .then(() => undefined)
-    .catch(error => {
-      console.error('[CloudConnection] Failed to persist desktop cloud connection', error)
-    })
-}
-
-export function persistSnapshot(snapshot: CloudConnectionSnapshot): Promise<void> {
-  const stored = buildStoredCloudConnection(snapshot)
-  if (!stored) return Promise.resolve()
-  saveStoredCloudConnection(stored)
-  return persistDesktopCloudConnection(stored)
 }
 
 export function getCloudErrorMessage(error: unknown, t: TFunction): string {

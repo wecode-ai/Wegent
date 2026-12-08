@@ -119,7 +119,7 @@ describe('createCloudConnectionSession', () => {
     updateAppPreferencesMock.mockReturnValueOnce(preferenceWrite.promise)
 
     const session = createCloudConnectionSession(translate)
-    const unsubscribe = session.subscribe(() => {})
+    const unsubscribe = session.subscribe(() => {}, translate)
     try {
       const loginPromise = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8000')
 
@@ -150,7 +150,7 @@ describe('createCloudConnectionSession', () => {
     updateAppPreferencesMock.mockReturnValueOnce(preferenceWrite.promise).mockResolvedValue({})
 
     const session = createCloudConnectionSession(translate)
-    const unsubscribe = session.subscribe(() => {})
+    const unsubscribe = session.subscribe(() => {}, translate)
     try {
       const loginPromise = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8000')
 
@@ -158,11 +158,252 @@ describe('createCloudConnectionSession', () => {
         expect(updateAppPreferencesMock).toHaveBeenCalledTimes(1)
       })
       session.getSnapshot().disconnect()
+      // Disconnect clear must wait behind the in-flight preference write rather than racing it.
+      expect(updateAppPreferencesMock).toHaveBeenCalledTimes(1)
       preferenceWrite.resolve({})
 
       await expect(loginPromise).rejects.toThrow('Cloud connection was cancelled')
       expect(session.getSnapshot().isConnected).toBe(false)
-      expect(updateAppPreferencesMock).toHaveBeenLastCalledWith({ cloudConnection: null })
+      await vi.waitFor(() => {
+        expect(updateAppPreferencesMock).toHaveBeenLastCalledWith({ cloudConnection: null })
+      })
+      expect(updateAppPreferencesMock).toHaveBeenCalledTimes(2)
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('does not let a cancelled login overwrite a newer sign-in after disconnect and reconnect', async () => {
+    const secondUser: User = {
+      ...TEST_USER,
+      id: 8,
+      user_name: 'second-user',
+      email: 'second@example.test',
+    }
+    const firstWrite = deferred<Record<string, unknown>>()
+    const secondWrite = deferred<Record<string, unknown>>()
+    const persistedWrites: Array<{ cloudConnection: unknown }> = []
+    updateAppPreferencesMock.mockImplementation((patch: { cloudConnection: unknown }) => {
+      persistedWrites.push(patch)
+      if (persistedWrites.length === 1) return firstWrite.promise
+      if (persistedWrites.length === 2) return secondWrite.promise
+      return Promise.resolve({})
+    })
+    prepareDesktopCloudAuthorizationMock
+      .mockResolvedValueOnce({
+        authorizationId: 'auth-1',
+        publicKey: { kty: 'OKP', crv: 'Ed25519', x: 'test-key-1' },
+      })
+      .mockResolvedValueOnce({
+        authorizationId: 'auth-2',
+        publicKey: { kty: 'OKP', crv: 'Ed25519', x: 'test-key-2' },
+      })
+    pollWeworkAuthSessionMock
+      .mockResolvedValueOnce({
+        status: 'approved',
+        accessToken: 'access-token-1',
+        credentialMode: 'desktop_refresh',
+      })
+      .mockResolvedValueOnce({
+        status: 'approved',
+        accessToken: 'access-token-2',
+        credentialMode: 'desktop_refresh',
+      })
+    fetchCloudUserMock.mockResolvedValueOnce(TEST_USER).mockResolvedValueOnce(secondUser)
+
+    const session = createCloudConnectionSession(translate)
+    const unsubscribe = session.subscribe(() => {}, translate)
+    try {
+      const firstLogin = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8000')
+      await vi.waitFor(() => {
+        expect(persistedWrites).toHaveLength(1)
+      })
+
+      // Disconnect while the first login's preference write is still in flight,
+      // then immediately start and commit a second login.
+      session.getSnapshot().disconnect()
+      const secondLogin = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8001')
+
+      await vi.waitFor(() => {
+        expect(commitDesktopCloudAuthorizationMock).toHaveBeenCalledTimes(2)
+      })
+      // Second login is waiting for its own serialized preference write.
+      expect(session.getSnapshot().isConnected).toBe(false)
+
+      firstWrite.resolve({})
+      await expect(firstLogin).rejects.toThrow('Cloud connection was cancelled')
+
+      await vi.waitFor(() => {
+        expect(persistedWrites).toHaveLength(2)
+      })
+      // Superseded disconnect clear is skipped and the stale login must never clear the new login.
+      expect(persistedWrites[1]).toEqual({
+        cloudConnection: expect.objectContaining({
+          backendUrl: 'http://127.0.0.1:8001',
+          user: secondUser,
+        }),
+      })
+      expect(session.getSnapshot().isConnected).toBe(false)
+
+      secondWrite.resolve({})
+      await expect(secondLogin).resolves.toEqual(secondUser)
+      await Promise.resolve()
+      expect(session.getSnapshot().isConnected).toBe(true)
+      expect(session.getSnapshot().backendUrl).toBe('http://127.0.0.1:8001')
+      expect(session.getSnapshot().user).toEqual(secondUser)
+      // Every preference write after the superseded first write belongs to the new sign-in;
+      // neither disconnect nor the stale login may clear or overwrite it with null.
+      expect(persistedWrites.length).toBeGreaterThanOrEqual(2)
+      for (const write of persistedWrites.slice(1)) {
+        expect(write).toEqual({
+          cloudConnection: expect.objectContaining({
+            backendUrl: 'http://127.0.0.1:8001',
+            user: secondUser,
+          }),
+        })
+      }
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('clears the old login while a reconnect is still polling, then persists the new login in order', async () => {
+    const secondUser: User = {
+      ...TEST_USER,
+      id: 9,
+      user_name: 'third-user',
+      email: 'third@example.test',
+    }
+    const firstWrite = deferred<Record<string, unknown>>()
+    const clearWrite = deferred<Record<string, unknown>>()
+    const secondPoll = deferred<{
+      status: 'approved'
+      accessToken: string
+      credentialMode: 'desktop_refresh'
+    }>()
+    const persistedWrites: Array<{ cloudConnection: unknown }> = []
+    updateAppPreferencesMock.mockImplementation((patch: { cloudConnection: unknown }) => {
+      persistedWrites.push(patch)
+      if (persistedWrites.length === 1) return firstWrite.promise
+      if (persistedWrites.length === 2) return clearWrite.promise
+      return Promise.resolve({})
+    })
+    pollWeworkAuthSessionMock
+      .mockResolvedValueOnce({
+        status: 'approved',
+        accessToken: 'access-token-1',
+        credentialMode: 'desktop_refresh',
+      })
+      .mockReturnValueOnce(secondPoll.promise)
+    fetchCloudUserMock.mockResolvedValueOnce(TEST_USER).mockResolvedValueOnce(secondUser)
+
+    const session = createCloudConnectionSession(translate)
+    const unsubscribe = session.subscribe(() => {}, translate)
+    try {
+      const firstLogin = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8000')
+      await vi.waitFor(() => {
+        expect(persistedWrites).toHaveLength(1)
+      })
+
+      session.getSnapshot().disconnect()
+      const secondLogin = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8002')
+      await vi.waitFor(() => {
+        expect(pollWeworkAuthSessionMock).toHaveBeenCalledTimes(2)
+      })
+
+      // Old write finishes before the second login commits: disconnect clear must land first.
+      firstWrite.resolve({})
+      await expect(firstLogin).rejects.toThrow('Cloud connection was cancelled')
+      await vi.waitFor(() => {
+        expect(persistedWrites).toHaveLength(2)
+      })
+      expect(persistedWrites[1]).toEqual({ cloudConnection: null })
+
+      // Second login commits while the disconnect clear is still in flight; its write runs after clear.
+      secondPoll.resolve({
+        status: 'approved',
+        accessToken: 'access-token-2',
+        credentialMode: 'desktop_refresh',
+      })
+      await vi.waitFor(() => {
+        expect(commitDesktopCloudAuthorizationMock).toHaveBeenCalledTimes(2)
+      })
+      expect(persistedWrites).toHaveLength(2)
+      expect(session.getSnapshot().isConnected).toBe(false)
+
+      clearWrite.resolve({})
+      await expect(secondLogin).resolves.toEqual(secondUser)
+      await Promise.resolve()
+      expect(session.getSnapshot().isConnected).toBe(true)
+      expect(session.getSnapshot().user).toEqual(secondUser)
+      expect(persistedWrites.length).toBeGreaterThanOrEqual(3)
+      for (const write of persistedWrites.slice(2)) {
+        expect(write).toEqual({
+          cloudConnection: expect.objectContaining({
+            backendUrl: 'http://127.0.0.1:8002',
+            user: secondUser,
+          }),
+        })
+      }
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('does not let a superseded login publish or overwrite preferences when a second login commits without disconnect', async () => {
+    const secondUser: User = {
+      ...TEST_USER,
+      id: 10,
+      user_name: 'replacement-user',
+      email: 'replacement@example.test',
+    }
+    const firstWrite = deferred<Record<string, unknown>>()
+    const secondWrite = deferred<Record<string, unknown>>()
+    const persistedWrites: Array<{ cloudConnection: unknown }> = []
+    updateAppPreferencesMock.mockImplementation((patch: { cloudConnection: unknown }) => {
+      persistedWrites.push(patch)
+      if (persistedWrites.length === 1) return firstWrite.promise
+      if (persistedWrites.length === 2) return secondWrite.promise
+      return Promise.resolve({})
+    })
+    fetchCloudUserMock.mockResolvedValueOnce(TEST_USER).mockResolvedValueOnce(secondUser)
+
+    const session = createCloudConnectionSession(translate)
+    const unsubscribe = session.subscribe(() => {}, translate)
+    try {
+      const firstLogin = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8000')
+      await vi.waitFor(() => {
+        expect(persistedWrites).toHaveLength(1)
+      })
+
+      // Start a second login directly (without disconnect) while the first write is in flight.
+      const secondLogin = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8003')
+      await vi.waitFor(() => {
+        expect(commitDesktopCloudAuthorizationMock).toHaveBeenCalledTimes(2)
+      })
+
+      // First write settles while second login's write is still pending: first login must NOT publish stale user.
+      firstWrite.resolve({})
+      await expect(firstLogin).resolves.toEqual(TEST_USER)
+      expect(session.getSnapshot().isConnected).toBe(false)
+      await vi.waitFor(() => {
+        expect(persistedWrites).toHaveLength(2)
+      })
+
+      secondWrite.resolve({})
+      await expect(secondLogin).resolves.toEqual(secondUser)
+      await Promise.resolve()
+      expect(session.getSnapshot().isConnected).toBe(true)
+      expect(session.getSnapshot().backendUrl).toBe('http://127.0.0.1:8003')
+      expect(session.getSnapshot().user).toEqual(secondUser)
+      for (const write of persistedWrites.slice(1)) {
+        expect(write).toEqual({
+          cloudConnection: expect.objectContaining({
+            backendUrl: 'http://127.0.0.1:8003',
+            user: secondUser,
+          }),
+        })
+      }
     } finally {
       unsubscribe()
     }
