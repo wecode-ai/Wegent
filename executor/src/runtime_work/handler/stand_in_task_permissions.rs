@@ -1078,7 +1078,7 @@ mod tests {
     use super::super::turns::TurnAdmission;
     use super::*;
 
-    fn task_with_saved_role_grant(device: &str, backend: &str) -> RuntimeTaskLink {
+    fn task_with_saved_role_grant(device: &str) -> RuntimeTaskLink {
         let mut link =
             RuntimeTaskLink::new_pending("task".into(), "/tmp/task".into(), "Task".into());
         link.runtime_handle = json!({
@@ -1095,7 +1095,7 @@ mod tests {
         let (handler, _root) =
             super::super::tests::isolated_runtime_work_handler("derived-task-grant");
         let backend = "https://original.example";
-        let mut parent = task_with_saved_role_grant(&handler.device_id, backend);
+        let mut parent = task_with_saved_role_grant(&handler.device_id);
         parent.runtime_handle["origin"]["standInId"] = json!("@primary");
         let expected = StandInTaskPermissions::deserialize(
             &json!({"permissionMode":"workspace-write","commandApproval":"ai"}),
@@ -1178,7 +1178,7 @@ mod tests {
         )
         .unwrap();
         for project_store in ["local", "cloud"] {
-            let mut parent = task_with_saved_role_grant(&handler.device_id, backend);
+            let mut parent = task_with_saved_role_grant(&handler.device_id);
             let branch =
                 json!({"root":"branch","ancestors":["parent"],"roles":["@owner","@primary"]});
             let origin = &mut parent.runtime_handle["origin"];
@@ -1236,10 +1236,9 @@ mod tests {
     async fn shared_role_admission_checks_the_grant_before_acknowledging_a_turn() {
         let (handler, root) =
             super::super::tests::isolated_runtime_work_handler("bound-role-grant");
-        handler.store.upsert_task(task_with_saved_role_grant(
-            &handler.device_id,
-            "https://original.example",
-        ));
+        handler
+            .store
+            .upsert_task(task_with_saved_role_grant(&handler.device_id));
         let turn = || {
             let mut request = ExecutionRequest::default();
             request.extra.insert(
@@ -1382,10 +1381,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
         handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
-        handler.store.upsert_task(task_with_saved_role_grant(
-            &handler.device_id,
-            "https://first.example",
-        ));
+        handler
+            .store
+            .upsert_task(task_with_saved_role_grant(&handler.device_id));
         let update = json!({"taskId":"task","userId":7,
             "taskPermissions":{"permissionMode":"read-only"}});
         let connection = |url: &str| ConnectionConfig {
