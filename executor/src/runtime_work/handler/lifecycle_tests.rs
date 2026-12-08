@@ -938,13 +938,11 @@ async fn queue_admission_and_cancellation_publish_new_versions_without_rewriting
         vec!["task-1".to_owned()],
         "Admission must index an idle assistant continuation before any task read"
     );
-    assert!(
-        handler
-            .store
-            .active_assistant_tasks(7, "@primary")
-            .unwrap()
-            .is_empty()
-    );
+    assert!(handler
+        .store
+        .active_assistant_tasks(7, "@primary")
+        .unwrap()
+        .is_empty());
     let queued = handler.get_task(&json!({"taskId":"task-1"})).unwrap();
     assert_eq!(queued["task"]["executionState"]["phase"], "queued");
     assert_eq!(queued["task"]["status"], "queued");
