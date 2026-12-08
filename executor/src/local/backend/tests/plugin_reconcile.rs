@@ -47,20 +47,17 @@ fn diagnostic_deadlines_share_the_timer_anchor_across_late_observation_and_runti
 }
 
 #[tokio::test]
-async fn builtin_plugin_reconcile_is_cloud_scoped_and_failure_preserves_account_sync() {
+async fn plugin_reconcile_uses_one_account_request_for_every_registered_device_type() {
     use axum::{extract::Query, http::HeaderMap, http::StatusCode, routing::post, Json};
     let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
     let builtin_requests = requests.clone();
     let app = Router::new()
         .route(
             "/api/plugins/builtin/reconcile",
-            post(move |headers: HeaderMap, Query(query): Query<std::collections::HashMap<String, String>>, Json(body): Json<Value>| {
+            post(move || {
                 let requests = builtin_requests.clone();
                 async move {
-                    assert_eq!(headers["authorization"], "Bearer token");
-                    assert_eq!(query["trigger"], "periodic");
-                    assert_eq!(body, json!({"deviceId":"record-route-42","deviceRecordId":42}));
-                    requests.send(("builtin", headers["x-request-id"].to_str().unwrap().to_owned())).unwrap();
+                    requests.send(("builtin", String::new())).unwrap();
                     StatusCode::SERVICE_UNAVAILABLE
                 }
             }),
@@ -114,109 +111,80 @@ async fn builtin_plugin_reconcile_is_cloud_scoped_and_failure_preserves_account_
             ),
         )
         .await
-        .expect("both plugin HTTP requests must finish promptly")
-        .expect("builtin failure must not fail ordinary account reconciliation");
+        .expect("the ordinary plugin HTTP request must finish promptly")
+        .expect("every registered device uses ordinary account reconciliation");
         worker.release();
-        let builtin =
-            if matches!(device_type, "cloud" | "remote") && record_id.is_some_and(|id| id > 0) {
-                let (kind, id) = received.try_recv().unwrap();
-                assert_eq!(kind, "builtin");
-                Some(id)
-            } else {
-                None
-            };
         let (kind, id) = received.try_recv().unwrap();
         assert_eq!(kind, "account");
         assert!(id.ends_with("-account"));
-        if let Some(builtin) = builtin {
-            assert_eq!(
-                builtin.strip_suffix("-builtin"),
-                id.strip_suffix("-account")
-            );
-            assert_ne!(
-                builtin, id,
-                "each HTTP phase needs its own request identity"
-            );
-        }
         assert!(received.try_recv().is_err());
     }
     server.abort();
 }
 
 #[tokio::test]
-async fn registration_starts_bounded_builtin_reconcile_without_waiting_for_http() {
+async fn registration_starts_bounded_plugin_reconcile_without_waiting_for_http() {
     use axum::{
         extract::Query,
         http::{HeaderMap, StatusCode},
         routing::post,
-        Json,
     };
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let completed = Arc::new(Notify::new());
     let calls = Arc::new(AtomicUsize::new(0));
-    let account_calls = Arc::new(AtomicUsize::new(0));
-    let app = Router::new()
-        .route(
-            "/api/plugins/builtin/reconcile",
-            post({
-                let (started, release, calls) = (started.clone(), release.clone(), calls.clone());
-                move |headers: HeaderMap,
-                      Query(query): Query<std::collections::HashMap<String, String>>,
-                      Json(body): Json<Value>| {
-                    let (started, release, calls) =
-                        (started.clone(), release.clone(), calls.clone());
-                    async move {
-                        assert_eq!(body["deviceId"], "registered-route-99");
-                        assert_eq!(body["deviceRecordId"], 99);
-                        let call = calls.fetch_add(1, AtomicOrdering::SeqCst);
-                        assert_eq!(headers["authorization"], if call == 0 { "Bearer token" } else { "Bearer replacement-token" });
-                        assert_eq!(
-                            query["trigger"],
-                            if call < 2 {
-                                "registration"
-                            } else {
-                                "periodic"
-                            }
-                        );
-                        started.notify_one();
+    let completed_calls = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/api/plugins/installed/sync-device",
+        post({
+            let (started, release, completed, calls, completed_calls) = (
+                started.clone(),
+                release.clone(),
+                completed.clone(),
+                calls.clone(),
+                completed_calls.clone(),
+            );
+            move |headers: HeaderMap,
+                  Query(query): Query<std::collections::HashMap<String, String>>| {
+                let (started, release, completed, calls, completed_calls) = (
+                    started.clone(),
+                    release.clone(),
+                    completed.clone(),
+                    calls.clone(),
+                    completed_calls.clone(),
+                );
+                async move {
+                    let call = calls.fetch_add(1, AtomicOrdering::SeqCst);
+                    assert_eq!(
+                        headers["authorization"],
                         if call == 0 {
-                            release.notified().await;
+                            "Bearer token"
+                        } else {
+                            "Bearer replacement-token"
                         }
-                        StatusCode::OK
-                    }
-                }
-            }),
-        )
-        .route(
-            "/api/plugins/installed/sync-device",
-            post({
-                let completed = completed.clone();
-                let calls = calls.clone();
-                let account_calls = account_calls.clone();
-                move |headers: HeaderMap, Query(query): Query<std::collections::HashMap<String, String>>| {
-                    let completed = completed.clone();
-                    let calls = calls.clone();
-                    let account_calls = account_calls.clone();
-                    async move {
-                        assert_eq!(headers["authorization"], "Bearer replacement-token");
-                        assert_eq!(query["reconcile"], "true");
-                        assert_eq!(query["device_id"], "registered-route-99");
-                        assert_eq!(
-                            query["trigger"],
-                            if calls.load(AtomicOrdering::SeqCst) == 2 {
-                                "registration"
-                            } else {
-                                "periodic"
-                            }
-                        );
-                        account_calls.fetch_add(1, AtomicOrdering::SeqCst);
+                    );
+                    assert!(headers["x-request-id"]
+                        .to_str()
+                        .unwrap()
+                        .ends_with("-account"));
+                    assert_eq!(query["reconcile"], "true");
+                    assert_eq!(query["device_id"], "registered-route-99");
+                    assert_eq!(
+                        query["trigger"],
+                        if call < 2 { "registration" } else { "periodic" }
+                    );
+                    started.notify_one();
+                    if call == 0 {
+                        release.notified().await;
+                    } else {
+                        completed_calls.fetch_add(1, AtomicOrdering::SeqCst);
                         completed.notify_one();
-                        StatusCode::OK
                     }
+                    StatusCode::OK
                 }
-            }),
-        );
+            }
+        }),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut config = backend_config("submitted-device-name");
     config.backend_url = format!("http://{}", listener.local_addr().unwrap());
@@ -229,11 +197,11 @@ async fn registration_starts_bounded_builtin_reconcile_without_waiting_for_http(
     let runner = LocalBackendRunner::new_for_app_sidecar(config.clone(), transport.clone());
     tokio::time::timeout(Duration::from_secs(2), runner.connect_and_register())
         .await
-        .expect("registration must not wait for builtin reconciliation")
+        .expect("registration must not wait for plugin reconciliation")
         .unwrap();
     tokio::time::timeout(Duration::from_secs(2), started.notified())
         .await
-        .expect("successful registration must start builtin reconciliation");
+        .expect("successful registration must start ordinary plugin reconciliation");
     assert!(runner.connection_status.load(Ordering::Acquire));
     runner.trigger_plugin_reconcile(client::PluginReconcileTrigger::Periodic);
     runner
@@ -254,9 +222,7 @@ async fn registration_starts_bounded_builtin_reconcile_without_waiting_for_http(
     drop(
         tokio::time::timeout(Duration::from_secs(2), old_admission.lock())
             .await
-            .expect(
-                "dropping the runner must cancel its pending HTTP request and release admission",
-            ),
+            .expect("dropping the runner must cancel pending HTTP and release admission"),
     );
     release.notify_one();
     config.auth_token = "replacement-token".to_owned();
@@ -267,11 +233,11 @@ async fn registration_starts_bounded_builtin_reconcile_without_waiting_for_http(
         .unwrap();
     tokio::time::timeout(Duration::from_secs(2), started.notified())
         .await
-        .expect("replacement registration must start its own builtin reconciliation");
+        .expect("replacement registration must start its own plugin reconciliation");
     tokio::time::timeout(Duration::from_secs(2), completed.notified())
         .await
-        .expect("ordinary account sync must follow builtin reconciliation");
-    assert_eq!(account_calls.load(AtomicOrdering::SeqCst), 1);
+        .expect("replacement account synchronization must complete");
+    assert_eq!(completed_calls.load(AtomicOrdering::SeqCst), 1);
     drop(
         tokio::time::timeout(Duration::from_secs(2), runner.plugin_reconcile_lock.lock())
             .await
@@ -282,13 +248,13 @@ async fn registration_starts_bounded_builtin_reconcile_without_waiting_for_http(
         .await
         .expect("periodic reconciliation must reuse the registration request sequence");
     assert_eq!(calls.load(AtomicOrdering::SeqCst), 3);
-    assert_eq!(account_calls.load(AtomicOrdering::SeqCst), 2);
+    assert_eq!(completed_calls.load(AtomicOrdering::SeqCst), 2);
     server.abort();
 }
 
 #[tokio::test]
 async fn reconnect_cancels_the_previous_plugin_sequence_before_registration() {
-    use axum::{extract::Query, http::StatusCode, routing::post, Json};
+    use axum::{extract::Query, http::StatusCode, routing::post};
 
     struct HandlerCompleted(Arc<Notify>);
     impl Drop for HandlerCompleted {
@@ -301,49 +267,35 @@ async fn reconnect_cancels_the_previous_plugin_sequence_before_registration() {
         let release = Arc::new(Notify::new());
         let held_handler_completed = Arc::new(Notify::new());
         let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
-        let builtin_requests = requests.clone();
-        let app = Router::new()
-            .route(
-                "/api/plugins/builtin/reconcile",
-                post({
-                    let release = release.clone();
-                    let held_handler_completed = held_handler_completed.clone();
-                    move |Json(body): Json<Value>| {
-                        let (requests, release, held_handler_completed) = (
-                            builtin_requests.clone(),
-                            release.clone(),
-                            held_handler_completed.clone(),
-                        );
-                        async move {
-                            let id = body["deviceRecordId"].as_i64().unwrap();
-                            let _completed = (id == 41)
-                                .then(|| HandlerCompleted(held_handler_completed.clone()));
-                            requests.send(("builtin", id)).unwrap();
-                            if id == 41 {
-                                release.notified().await;
-                            }
-                            StatusCode::OK
+        let app = Router::new().route(
+            "/api/plugins/installed/sync-device",
+            post({
+                let release = release.clone();
+                let held_handler_completed = held_handler_completed.clone();
+                move |Query(query): Query<std::collections::HashMap<String, String>>| {
+                    let (requests, release, held_handler_completed) = (
+                        requests.clone(),
+                        release.clone(),
+                        held_handler_completed.clone(),
+                    );
+                    async move {
+                        assert_eq!(query["reconcile"], "true");
+                        let id = query["device_id"]
+                            .strip_prefix("registered-route-")
+                            .unwrap()
+                            .parse::<i64>()
+                            .unwrap();
+                        let _completed =
+                            (id == 41).then(|| HandlerCompleted(held_handler_completed));
+                        requests.send(("account", id)).unwrap();
+                        if id == 41 {
+                            release.notified().await;
                         }
+                        StatusCode::OK
                     }
-                }),
-            )
-            .route(
-                "/api/plugins/installed/sync-device",
-                post(
-                    move |Query(query): Query<std::collections::HashMap<String, String>>| {
-                        let requests = requests.clone();
-                        async move {
-                            let id = query["device_id"]
-                                .strip_prefix("registered-route-")
-                                .unwrap()
-                                .parse::<i64>()
-                                .unwrap();
-                            requests.send(("account", id)).unwrap();
-                            StatusCode::OK
-                        }
-                    },
-                ),
-            );
+                }
+            }),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut config = backend_config("reported-device");
         config.backend_url = format!("http://{}", listener.local_addr().unwrap());
@@ -381,16 +333,9 @@ async fn reconnect_cancels_the_previous_plugin_sequence_before_registration() {
                         "new registration must acquire plugin admission before old HTTP releases"
                     )
                     .unwrap(),
-                ("builtin", id)
+                ("account", id)
             );
         }
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(2), received.recv())
-                .await
-                .expect("new registration must complete its ordinary account synchronization")
-                .unwrap(),
-            ("account", 42)
-        );
         drop(
             tokio::time::timeout(Duration::from_secs(2), runner.plugin_reconcile_lock.lock())
                 .await
@@ -398,17 +343,17 @@ async fn reconnect_cancels_the_previous_plugin_sequence_before_registration() {
         );
         assert!(
             received.try_recv().is_err(),
-            "old account synchronization must never start"
+            "each registration must issue exactly one request"
         );
         release.notify_one();
         tokio::time::timeout(Duration::from_secs(2), held_handler_completed.notified())
             .await
-            .expect("the released old builtin handler must finish before observing stale work");
+            .expect("the released old account handler must finish before observing stale work");
         assert!(
             tokio::time::timeout(Duration::from_millis(100), received.recv())
                 .await
                 .is_err(),
-            "old account synchronization must not start after its builtin response releases"
+            "retired registration must not issue follow-up requests after its response releases"
         );
         server.abort();
     }
@@ -416,53 +361,35 @@ async fn reconnect_cancels_the_previous_plugin_sequence_before_registration() {
 
 #[tokio::test]
 async fn busy_plugin_reconcile_keeps_only_the_latest_registration() {
-    use axum::{extract::Query, http::StatusCode, routing::post, Json};
+    use axum::{extract::Query, http::StatusCode, routing::post};
 
     let release = Arc::new(Notify::new());
     let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
-    let builtin_requests = requests.clone();
-    let app = Router::new()
-        .route(
-            "/api/plugins/builtin/reconcile",
-            post({
-                let release = release.clone();
-                move |Query(query): Query<std::collections::HashMap<String, String>>,
-                      Json(body): Json<Value>| {
-                    let (requests, release) = (builtin_requests.clone(), release.clone());
-                    async move {
-                        let record_id = body["deviceRecordId"].as_i64().unwrap();
-                        assert_eq!(body["deviceId"], format!("registered-route-{record_id}"));
-                        requests
-                            .send(("builtin", record_id, query["trigger"].clone()))
-                            .unwrap();
-                        if record_id == 41 {
-                            release.notified().await;
-                            return StatusCode::SERVICE_UNAVAILABLE;
-                        }
-                        StatusCode::OK
+    let app = Router::new().route(
+        "/api/plugins/installed/sync-device",
+        post({
+            let release = release.clone();
+            move |Query(query): Query<std::collections::HashMap<String, String>>| {
+                let (requests, release) = (requests.clone(), release.clone());
+                async move {
+                    assert_eq!(query["reconcile"], "true");
+                    let record_id = query["device_id"]
+                        .strip_prefix("registered-route-")
+                        .unwrap()
+                        .parse::<i64>()
+                        .unwrap();
+                    requests
+                        .send(("account", record_id, query["trigger"].clone()))
+                        .unwrap();
+                    if record_id == 41 {
+                        release.notified().await;
+                        return StatusCode::SERVICE_UNAVAILABLE;
                     }
+                    StatusCode::OK
                 }
-            }),
-        )
-        .route(
-            "/api/plugins/installed/sync-device",
-            post(
-                move |Query(query): Query<std::collections::HashMap<String, String>>| {
-                    let requests = requests.clone();
-                    async move {
-                        let record_id = query["device_id"]
-                            .strip_prefix("registered-route-")
-                            .unwrap()
-                            .parse::<i64>()
-                            .unwrap();
-                        requests
-                            .send(("account", record_id, query["trigger"].clone()))
-                            .unwrap();
-                        StatusCode::OK
-                    }
-                },
-            ),
-        );
+            }
+        }),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut config = backend_config("reported-local-device");
     config.device_type = "local".to_owned();
@@ -486,9 +413,9 @@ async fn busy_plugin_reconcile_keeps_only_the_latest_registration() {
             assert_eq!(
                 tokio::time::timeout(Duration::from_secs(2), received.recv())
                     .await
-                    .expect("first registration must start builtin reconciliation")
+                    .expect("first registration must start account reconciliation")
                     .unwrap(),
-                ("builtin", 41, "registration".to_owned())
+                ("account", 41, "registration".to_owned())
             );
         }
     }
@@ -504,13 +431,11 @@ async fn busy_plugin_reconcile_keeps_only_the_latest_registration() {
         Some(43)
     );
     release.notify_one();
-    for expected in [("account", 41), ("builtin", 43), ("account", 43)] {
-        let request = tokio::time::timeout(Duration::from_secs(2), received.recv())
-            .await
-            .expect("the active sequence must drain the latest pending registration")
-            .unwrap();
-        assert_eq!(request, (expected.0, expected.1, "registration".to_owned()));
-    }
+    let request = tokio::time::timeout(Duration::from_secs(2), received.recv())
+        .await
+        .expect("the failed active request must drain the latest pending registration")
+        .unwrap();
+    assert_eq!(request, ("account", 43, "registration".to_owned()));
     drop(
         tokio::time::timeout(Duration::from_secs(2), runner.plugin_reconcile_lock.lock())
             .await
