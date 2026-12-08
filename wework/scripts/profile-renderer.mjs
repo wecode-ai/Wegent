@@ -1780,6 +1780,9 @@ export function createDesktopScenario({
           isForegroundPresentation(before),
           `Measure the native foreground presentation path: ${JSON.stringify(before)}`
         )
+        // Reclaim detached warmup DOM and JS objects before idle sampling so V8's
+        // delayed MemoryReducer does not attribute warmup cleanup to steady-state idle CPU.
+        await command('HeapProfiler.collectGarbage')
         if (capture) {
           if (threadTiming) {
             await control.command('startComponentRenderDiagnosticCapture', 'body')
