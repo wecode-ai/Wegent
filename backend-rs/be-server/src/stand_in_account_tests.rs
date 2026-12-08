@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "stand_in_account_retirement_tests.rs"]
+mod retirement_tests;
+
 pub(crate) async fn verify_concurrent_initialization(
     mysql: &brz_mysql::MysqlService,
 ) -> anyhow::Result<()> {
@@ -440,152 +443,7 @@ pub(crate) async fn verify_concurrent_initialization(
         json!({"permissionMode":"read-only"})
     );
     verify_legacy_stop_intent_migrates_account(mysql, user + 2).await?;
-    verify_migrated_loop_items_retirement(mysql, user + 3).await?;
-    Ok(())
-}
-
-async fn has_loop_items_index(
-    mysql: &brz_mysql::MysqlService,
-    index_name: &str,
-) -> anyhow::Result<bool> {
-    let (count,): (i64,) = mysql
-        .fetch_one(
-            "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND INDEX_NAME=?",
-            (index_name,),
-        )
-        .await?;
-    Ok(count > 0)
-}
-
-fn minimal_definition(role_id: &str) -> Definition {
-    Definition {
-        execution_device_id: None,
-        role_id: role_id.into(),
-        name: role_id.into(),
-        prompt: role_id.into(),
-        task_permissions: None,
-        settings: None,
-    }
-}
-
-async fn verify_migrated_loop_items_retirement(
-    mysql: &brz_mysql::MysqlService,
-    user: i64,
-) -> anyhow::Result<()> {
-    mysql.execute(
-        "INSERT INTO users (id,user_name,password_hash,role,auth_source,preferences,is_active) VALUES (?,'personal-assistant-migrated','fixture','user','local','{}',true)",
-        (user,),
-    ).await?;
-    let initialized = initialize_for(
-        mysql,
-        user,
-        Initialize {
-            definitions: vec![
-                minimal_definition("@primary"),
-                minimal_definition("migrated-role"),
-                minimal_definition("fallback-role"),
-            ],
-        },
-    )
-    .await?;
-    mysql.execute(
-        "INSERT INTO loop_items (id,resource_type,user_id,status,metadata,description,created_at,updated_at) VALUES
-         ('migrated-roster-1','project_assistant_roster',?,'active',JSON_OBJECT('role_id','migrated-role','endpoint_kind','local_wework'),'',NOW(),NOW()),
-         ('migrated-roster-2','project_assistant_roster',?,'active',JSON_OBJECT('role_id','fallback-role','endpoint_kind','cloud_device'),'',NOW(),NOW()),
-         ('migrated-roster-agent','project_assistant_roster',?,'active',JSON_OBJECT('role_id','migrated-role','endpoint_kind','wegent_agent'),'',NOW(),NOW())",
-        (user, user, user),
-    ).await?;
-
-    let had_user_id_index = has_loop_items_index(mysql, "ix_loop_items_user_id").await?;
-    if had_user_id_index {
-        mysql
-            .execute("DROP INDEX ix_loop_items_user_id ON loop_items", ())
-            .await?;
-    }
-    assert!(has_loop_items_index(mysql, "idx_loop_items_user_type_item").await?);
-
-    let outcome = verify_migrated_loop_items_retirement_plans(mysql, user, &initialized).await;
-    if !has_loop_items_index(mysql, "idx_loop_items_user_type_item").await? {
-        mysql.execute(
-            "CREATE INDEX idx_loop_items_user_type_item ON loop_items (user_id, resource_type, loop_item_id)",
-            (),
-        ).await?;
-    }
-    if had_user_id_index && !has_loop_items_index(mysql, "ix_loop_items_user_id").await? {
-        mysql
-            .execute(
-                "CREATE INDEX ix_loop_items_user_id ON loop_items (user_id)",
-                (),
-            )
-            .await?;
-    }
-    outcome
-}
-
-async fn verify_migrated_loop_items_retirement_plans(
-    mysql: &brz_mysql::MysqlService,
-    user: i64,
-    initialized: &Value,
-) -> anyhow::Result<()> {
-    let (plan_raw,): (String,) = mysql
-        .fetch_one(
-            format!("EXPLAIN FORMAT=JSON {RETIRE_PROJECT_ROSTER_UPDATE}"),
-            (user, Json(HashSet::from(["migrated-role"]))),
-        )
-        .await?;
-    let plan: Value = serde_json::from_str(&plan_raw)?;
-    assert_eq!(
-        plan["query_block"]["table"]["key"],
-        json!("idx_loop_items_user_type_item"),
-        "retirement roster update should use idx_loop_items_user_type_item: {plan}"
-    );
-    let rev1 = initialized["assistant"]["revision"].as_str().unwrap();
-    let after_first = replace_definitions(
-        mysql,
-        user,
-        DefinitionChange {
-            revision: rev1.into(),
-            desired: Initialize {
-                definitions: vec![
-                    minimal_definition("@primary"),
-                    minimal_definition("fallback-role"),
-                ],
-            },
-            retire_role_id: None,
-        },
-    )
-    .await?
-    .unwrap();
-    // Soft optimizer hints degrade cleanly instead of failing with MySQL 1176 if the index is absent.
-    mysql
-        .execute("DROP INDEX idx_loop_items_user_type_item ON loop_items", ())
-        .await?;
-    let rev2 = after_first["assistant"]["revision"].as_str().unwrap();
-    replace_definitions(
-        mysql,
-        user,
-        DefinitionChange {
-            revision: rev2.into(),
-            desired: Initialize {
-                definitions: vec![minimal_definition("@primary")],
-            },
-            retire_role_id: None,
-        },
-    )
-    .await?
-    .unwrap();
-    let roster: Vec<(String, String, i64)> = mysql.fetch_all(
-        "SELECT id,status,version FROM loop_items WHERE id IN ('migrated-roster-1','migrated-roster-2','migrated-roster-agent') ORDER BY id",
-        (),
-    ).await?;
-    assert_eq!(
-        roster,
-        vec![
-            ("migrated-roster-1".into(), "disabled".into(), 2),
-            ("migrated-roster-2".into(), "disabled".into(), 2),
-            ("migrated-roster-agent".into(), "active".into(), 1),
-        ]
-    );
+    retirement_tests::verify_migrated_loop_items_retirement(mysql, user + 3).await?;
     Ok(())
 }
 
