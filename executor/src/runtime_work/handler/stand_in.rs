@@ -1,6 +1,6 @@
 //! Device-owned personal automation. Cloud APIs only synchronize existing Issue work.
 use super::stand_in_agent::apply_stand_in_agent;
-use super::stand_in_workspace::{apply_stand_in_workspace, restore_existing_task_workspace};
+use super::stand_in_workspace::{apply_stand_in_workspace_async, restore_existing_task_workspace};
 use super::*;
 use crate::agents::normalize_reasoning_effort_alias;
 use crate::runtime_work::response::local_task_json;
@@ -1253,7 +1253,7 @@ impl RuntimeWorkRpcHandler {
             .get("workspace")
             .is_some_and(|workspace| !workspace.is_null())
         {
-            apply_stand_in_workspace(&mut payload, config)?;
+            apply_stand_in_workspace_async(&mut payload, config).await?;
             return Ok(payload);
         }
         payload["executionRequest"]["standaloneChatWorkspace"] = json!(true);

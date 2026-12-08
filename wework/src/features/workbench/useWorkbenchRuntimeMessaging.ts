@@ -1521,7 +1521,16 @@ export function useWorkbenchRuntimeMessaging({
         ...(options?.deliveryId ? { deliveryId: options.deliveryId } : {}),
         ...(options?.cloudProjectId ? { cloudProjectId: options.cloudProjectId } : {}),
         ...(options?.origin ? { origin: options.origin } : {}),
-        ...(options?.additionalContext ? { additionalContext: options.additionalContext } : {}),
+        ...(sequence?.steps[0]?.additionalContext
+          ? {
+              additionalContext: {
+                ...options?.additionalContext,
+                ...sequence.steps[0].additionalContext,
+              },
+            }
+          : options?.additionalContext
+            ? { additionalContext: options.additionalContext }
+            : {}),
       }
       debugRuntimeCreateFlow('create-request-built', {
         taskId,
@@ -1629,6 +1638,12 @@ export function useWorkbenchRuntimeMessaging({
           createRequest.message = message
           createRequest.attachmentIds = first.attachmentIds
           createRequest.attachments = first.attachments
+          if (first.additionalContext) {
+            createRequest.additionalContext = {
+              ...createRequest.additionalContext,
+              ...first.additionalContext,
+            }
+          }
           createRequest.initialMessageSequence = {
             ...batch,
             steps: [{ ...first, content: message }, ...remaining],

@@ -1,14 +1,54 @@
-fn cleanup_task_files_preview(worktrees: &WorktreeManager, link: &RuntimeTaskLink) -> Value {
-    cleanup_task_files_response(worktrees, link, false, true, true)
+struct WorktreeCleanupAction {
+    path: String,
+    preserve_snapshot: bool,
 }
-fn cleanup_task_files_response(
+
+fn cleanup_task_files_preview_for_worktrees(
+    worktrees: &WorktreeManager,
+    link: &RuntimeTaskLink,
+    worktree_paths: &[String],
+) -> Value {
+    let actions: Vec<WorktreeCleanupAction> = worktree_paths
+        .iter()
+        .map(|path| WorktreeCleanupAction {
+            path: path.clone(),
+            preserve_snapshot: false,
+        })
+        .collect();
+    cleanup_task_files_response_for_worktree_actions(worktrees, link, false, true, &actions)
+}
+
+fn cleanup_task_files_response_for_worktrees(
     worktrees: &WorktreeManager,
     link: &RuntimeTaskLink,
     delete: bool,
     measure_bytes: bool,
-    include_worktree: bool,
+    worktree_paths: &[String],
 ) -> Value {
-    let targets = cleanup_targets_for_task(worktrees, link, include_worktree);
+    let actions: Vec<WorktreeCleanupAction> = worktree_paths
+        .iter()
+        .map(|path| WorktreeCleanupAction {
+            path: path.clone(),
+            preserve_snapshot: false,
+        })
+        .collect();
+    cleanup_task_files_response_for_worktree_actions(
+        worktrees,
+        link,
+        delete,
+        measure_bytes,
+        &actions,
+    )
+}
+
+fn cleanup_task_files_response_for_worktree_actions(
+    worktrees: &WorktreeManager,
+    link: &RuntimeTaskLink,
+    delete: bool,
+    measure_bytes: bool,
+    worktree_actions: &[WorktreeCleanupAction],
+) -> Value {
+    let targets = cleanup_targets_for_task_actions(worktrees, link, worktree_actions);
     let mut cleaned_count = 0_u64;
     let mut skipped_count = 0_u64;
     let mut error_count = 0_u64;
@@ -126,20 +166,62 @@ fn cleanup_summary_response(results: Vec<Value>, deleted: bool) -> Value {
 struct CleanupTarget {
     kind: &'static str,
     path: PathBuf,
+    preserve_snapshot: bool,
 }
 
+#[cfg(test)]
 fn cleanup_targets_for_task(
     worktrees: &WorktreeManager,
     link: &RuntimeTaskLink,
     include_worktree: bool,
 ) -> Vec<CleanupTarget> {
+    let actions: Vec<WorktreeCleanupAction> = if include_worktree {
+        link.associated_worktree_paths()
+            .into_iter()
+            .map(|path| WorktreeCleanupAction {
+                path,
+                preserve_snapshot: false,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    cleanup_targets_for_task_actions(worktrees, link, &actions)
+}
+
+fn cleanup_targets_for_task_actions(
+    worktrees: &WorktreeManager,
+    link: &RuntimeTaskLink,
+    worktree_actions: &[WorktreeCleanupAction],
+) -> Vec<CleanupTarget> {
     let mut targets = Vec::new();
     let mut seen = HashSet::new();
-    if include_worktree {
+    let mut normalized_worktree_paths = Vec::with_capacity(worktree_actions.len());
+    let mut preserve_snapshot_by_path = HashMap::with_capacity(worktree_actions.len());
+    for action in worktree_actions {
+        let normalized = normalize_workspace_path(&action.path);
+        if normalized.is_empty() {
+            continue;
+        }
+        let entry = preserve_snapshot_by_path
+            .entry(normalized.clone())
+            .or_insert(false);
+        *entry |= action.preserve_snapshot;
+        normalized_worktree_paths.push(normalized);
+    }
+    for path in worktrees.filter_managed_paths(&normalized_worktree_paths) {
+        let preserve_snapshot = preserve_snapshot_by_path
+            .get(&normalize_workspace_path(&path.to_string_lossy()))
+            .copied()
+            .unwrap_or(false);
         push_cleanup_target(
             &mut targets,
             &mut seen,
-            worktree_cleanup_target(worktrees, &link.workspace_path),
+            Some(CleanupTarget {
+                kind: "worktree",
+                path,
+                preserve_snapshot,
+            }),
         );
     }
     push_cleanup_target(
@@ -153,6 +235,7 @@ fn cleanup_targets_for_task(
         Some(CleanupTarget {
             kind: "runtime_attachment",
             path: device_runtime_attachment_task_dir(&link.local_task_id),
+            preserve_snapshot: false,
         }),
     );
     push_cleanup_target(
@@ -160,7 +243,10 @@ fn cleanup_targets_for_task(
         &mut seen,
         Some(CleanupTarget {
             kind: "runtime_attachment",
-            path: crate::attachments::legacy_device_runtime_attachment_task_dir(&link.local_task_id),
+            path: crate::attachments::legacy_device_runtime_attachment_task_dir(
+                &link.local_task_id,
+            ),
+            preserve_snapshot: false,
         }),
     );
     push_cleanup_target(
@@ -211,17 +297,6 @@ fn push_cleanup_target(
     }
 }
 
-fn worktree_cleanup_target(worktrees: &WorktreeManager, path: &str) -> Option<CleanupTarget> {
-    let normalized = normalize_workspace_path(path);
-    if !worktrees.is_managed_path(Path::new(&normalized)) {
-        return None;
-    }
-    Some(CleanupTarget {
-        kind: "worktree",
-        path: PathBuf::from(normalized),
-    })
-}
-
 fn standalone_chat_cleanup_target(local_task_id: &str, path: &str) -> Option<CleanupTarget> {
     let normalized = normalize_workspace_path(path);
     if !normalized.replace('\\', "/").contains("/Documents/Codex/") {
@@ -238,6 +313,7 @@ fn standalone_chat_cleanup_target(local_task_id: &str, path: &str) -> Option<Cle
     Some(CleanupTarget {
         kind: "standalone_workspace",
         path: PathBuf::from(normalized),
+        preserve_snapshot: false,
     })
 }
 
@@ -257,6 +333,7 @@ fn workspace_attachment_cleanup_target(
     Some(CleanupTarget {
         kind: "workspace_attachment",
         path,
+        preserve_snapshot: false,
     })
 }
 
@@ -268,6 +345,7 @@ fn local_attachment_cleanup_target(path: &str) -> Option<CleanupTarget> {
     Some(CleanupTarget {
         kind: "local_attachment",
         path: PathBuf::from(normalized),
+        preserve_snapshot: false,
     })
 }
 
@@ -310,7 +388,7 @@ fn remove_cleanup_target(
     target: &CleanupTarget,
 ) -> Result<(), String> {
     if target.kind == "worktree" {
-        worktrees.delete(&target.path, false)?;
+        worktrees.delete(&target.path, target.preserve_snapshot)?;
         return Ok(());
     }
     if target.path.is_dir() {

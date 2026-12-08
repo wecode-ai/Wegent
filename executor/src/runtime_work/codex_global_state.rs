@@ -201,6 +201,10 @@ impl CodexGlobalProjectIndex {
     }
 
     pub fn load() -> Arc<Self> {
+        Self::load_shared()
+    }
+
+    pub fn load_shared() -> Arc<Self> {
         let _stage = diagnostics::Stage::start("load");
         cached_codex_global_project_index()
     }

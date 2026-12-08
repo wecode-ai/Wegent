@@ -1,11 +1,13 @@
+import { appendConversationMentionContext } from '@/lib/conversation-mentions'
 import { getNativeFilePath } from '@/desktop/nativeFilePaths'
 import { useCallback, useId, useState, useSyncExternalStore } from 'react'
-import { ListOrdered, Plus } from 'lucide-react'
+import { ListOrdered } from 'lucide-react'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { TextInputDialog } from '@wegent/collaboration/controls/TextInputDialog'
 import { composerIconActionDensity } from '@wegent/collaboration/controls/recipes'
 import {
   normalizeQuickPhraseStep,
+  type QuickPhrase,
   type QuickPhraseGroup,
   type QuickPhraseMode,
 } from '@wegent/chat-core/composer-quick-phrases'
@@ -29,7 +31,12 @@ import { createComposerDocument } from './composerProseMirrorModel'
 import {
   ComposerMessageSequenceEditor,
   type ComposerMessageStep,
+  type ReadSequenceStep,
+  type SequenceEditorContext,
+  type SequenceStepEditors,
 } from './ComposerMessageSequenceEditor'
+import { resolveSequenceStepTransfers, SequenceTransferError } from './composerMessageSequenceStep'
+import { pickComposerWorkspacePaths } from './desktopComposerServices'
 
 export interface ComposerMessageSequenceTarget {
   scope: string
@@ -61,6 +68,7 @@ type DraftListener = () => void
 interface SequenceDraftEntry {
   draft: SequenceDraft | null
   listeners: Set<DraftListener>
+  editors: SequenceStepEditors
 }
 
 const sequenceDrafts = new WeakMap<ScopedDraftStore, Map<string, SequenceDraftEntry>>()
@@ -69,7 +77,7 @@ function sequenceDraftEntry(owner: ScopedDraftStore, scope: string) {
   let scopes = sequenceDrafts.get(owner)
   if (!scopes) sequenceDrafts.set(owner, (scopes = new Map()))
   let entry = scopes.get(scope)
-  if (!entry) scopes.set(scope, (entry = { draft: null, listeners: new Set() }))
+  if (!entry) scopes.set(scope, (entry = { draft: null, listeners: new Set(), editors: new Map() }))
   return entry
 }
 
@@ -103,7 +111,11 @@ function useSequenceDraft(owner: ScopedDraftStore | undefined, scope: string) {
     },
     [owner, scope]
   )
-  return [draft, update] as const
+  const getStepEditors = useCallback(
+    () => (owner ? sequenceDraftEntry(owner, scope).editors : undefined),
+    [owner, scope]
+  )
+  return [draft, update, read, getStepEditors] as const
 }
 
 function newMessage(content = '', mode: QuickPhraseMode = 'normal'): ComposerMessageStep {
@@ -133,6 +145,9 @@ export function useComposerMessageSequence({
   clearDraft,
   mode,
   attachments,
+  editorContext,
+  projectPhrases,
+  onReturn,
 }: {
   target?: ComposerMessageSequenceTarget
   disabled: boolean
@@ -140,10 +155,16 @@ export function useComposerMessageSequence({
   clearDraft: (scope: string, expected: string, attachmentIds: number[], revision: number) => void
   mode: QuickPhraseMode
   attachments: Attachment[]
+  editorContext: SequenceEditorContext
+  projectPhrases?: QuickPhrase[]
+  onReturn: () => void
 }) {
   const { t } = useTranslation('common')
   const panelId = useId()
-  const [draft, setDraft] = useSequenceDraft(target?.draftOwner, target?.scope ?? '')
+  const [draft, setDraft, readSequenceDraft, getStepEditors] = useSequenceDraft(
+    target?.draftOwner,
+    target?.scope ?? ''
+  )
   const owner = target?.draftOwner
   const admissionScope = target?.scope ?? ''
   const subscribeAdmission = useCallback(
@@ -158,20 +179,34 @@ export function useComposerMessageSequence({
   useSyncExternalStore(subscribeAdmission, readAdmission, readAdmission)
   const [saving, setSaving] = useState(false)
   const visible = target && draft?.scope === target.scope ? draft : null
+  const readStep = useCallback<ReadSequenceStep>(
+    id => {
+      const steps = readSequenceDraft()?.steps
+      if (!steps) return
+      const index = steps.findIndex(step => step.id === id)
+      if (index >= 0) return { step: steps[index], index }
+    },
+    [readSequenceDraft]
+  )
+  const updateSteps = useCallback(
+    (update: (steps: ComposerMessageStep[]) => ComposerMessageStep[]) => {
+      setDraft(current => {
+        if (!current || current.scope !== admissionScope) return current
+        const steps = update(current.steps)
+        return steps === current.steps ? current : { ...current, id: crypto.randomUUID(), steps }
+      })
+    },
+    [admissionScope, setDraft]
+  )
   if (!target) return null
   const { scope, draftOwner } = target
   const admission = readSequenceAdmission(draftOwner, scope)
   const busy = Boolean(admission)
 
-  function updateSteps(steps: ComposerMessageStep[]) {
-    setDraft(current =>
-      current?.scope === scope ? { ...current, id: crypto.randomUUID(), steps } : current
-    )
-  }
-
   function toggle() {
     if (visible?.open) {
       setDraft({ ...visible, open: false })
+      onReturn()
       return
     }
     if (visible?.steps.length) {
@@ -208,7 +243,12 @@ export function useComposerMessageSequence({
   }
 
   const hasUnsupportedMode = (steps: ComposerMessageStep[]) =>
-    target.normalOnly && steps.some(step => step.mode !== 'normal')
+    target.normalOnly === true && steps.some(step => step.mode !== 'normal')
+
+  const resolveDraftSteps = (steps: ComposerMessageStep[]) =>
+    Promise.all(steps.map(resolveSequenceStepTransfers)).catch(() => {
+      throw new Error(t('workbench.message_sequence_attachment_reselect'))
+    })
 
   function submit(next: SequenceDraft) {
     if (
@@ -224,9 +264,12 @@ export function useComposerMessageSequence({
         id,
         content: content.trim(),
         mode: stepMode,
+        additionalContext: appendConversationMentionContext(content, undefined),
         attachments: stepAttachments,
       })),
     }
+    let acceptedSteps = next.steps
+    let failedTransfer: SequenceTransferError | undefined
     let prepared: RuntimeMessageSequenceBatch | undefined
     let boundDeviceId: string | undefined
     const prepare = async (deviceId?: string) => {
@@ -234,7 +277,46 @@ export function useComposerMessageSequence({
         throw new Error(t('workbench.message_sequence_original_device_required'))
       }
       boundDeviceId = deviceId
-      prepared ??= target.prepare ? await target.prepare(batch, next.steps, deviceId) : batch
+      if (prepared) return prepared
+      if (!target.prepare) return batch
+      if (failedTransfer) {
+        const { stepId, transfer } = failedTransfer
+        const replacement = await pickComposerWorkspacePaths(editorContext.workspaceTarget?.path)
+        if (!replacement.attachmentFiles.length && !replacement.referenceEntries.length) {
+          throw new Error(t('workbench.message_sequence_attachment_reselect'))
+        }
+        acceptedSteps = acceptedSteps.map(step =>
+          step.id === stepId
+            ? {
+                ...step,
+                pendingTransfers: step.pendingTransfers?.map(pending =>
+                  pending === transfer
+                    ? { ...pending, result: Promise.resolve(replacement) }
+                    : pending
+                ),
+              }
+            : step
+        )
+        failedTransfer = undefined
+      }
+      const drafts = await Promise.all(acceptedSteps.map(resolveSequenceStepTransfers)).catch(
+        error => {
+          if (!(error instanceof SequenceTransferError)) throw error
+          failedTransfer = error
+          throw new Error(t('workbench.message_sequence_attachment_reselect'))
+        }
+      )
+      if (!drafts.every(hasMessage)) {
+        throw new Error(t('workbench.message_sequence_attachment_unavailable'))
+      }
+      const resolvedBatch = {
+        ...batch,
+        steps: batch.steps.map((step, index) => ({
+          ...step,
+          content: drafts[index].content.trim(),
+        })),
+      }
+      prepared = await target.prepare(resolvedBatch, drafts, deviceId)
       return prepared
     }
     const modelSnapshot: { selection?: ModelSelectionConfig | null } = {}
@@ -283,75 +365,30 @@ export function useComposerMessageSequence({
     </Button>
   )
   const panel = visible?.open ? (
-    <section
-      id={panelId}
-      className="w-full min-w-0 border-b border-border pb-2"
-      aria-label={label}
-      aria-busy={busy}
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold">
-          {t('workbench.message_sequence_group')}{' '}
-          <span className="ml-1 text-xs font-normal tabular-nums text-text-secondary">
-            {t('workbench.quick_phrase_message_count', { count: visible.steps.length })}
-          </span>
-        </h2>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-testid="sequence-return"
-          disabled={busy}
-          onClick={toggle}
-        >
-          {t('workbench.message_sequence_return')}
-        </Button>
-      </div>
+    <>
       <ComposerMessageSequenceEditor
+        id={panelId}
         steps={visible.steps}
+        readStep={readStep}
+        getStepEditors={getStepEditors}
         allowFiles={Boolean(target.prepare)}
         normalOnly={target.normalOnly}
-        disabled={disabled || busy}
+        hasUnsupportedMode={hasUnsupportedMode(visible.steps)}
+        disabled={disabled}
+        busy={busy}
+        valid={Boolean(valid)}
         onChange={updateSteps}
+        editorContext={editorContext}
+        projectPhrases={projectPhrases}
+        onReturn={toggle}
+        onAdd={() => {
+          const step = newMessage()
+          updateSteps(steps => [...steps, step])
+          return step.id
+        }}
+        onSave={() => setSaving(true)}
+        onSubmit={() => void submit(visible)}
       />
-      {hasUnsupportedMode(visible.steps) && (
-        <p role="status" className="pt-2 text-sm text-text-secondary">
-          {t('workbench.message_sequence_normal_only')}
-        </p>
-      )}
-      <div className="flex flex-wrap items-center gap-1.5 pt-2">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-testid="sequence-add"
-          disabled={disabled || busy}
-          onClick={() => updateSteps([...visible.steps, newMessage()])}
-        >
-          <Plus />
-          {t('workbench.message_sequence_add')}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-testid="sequence-save"
-          disabled={!valid || busy}
-          onClick={() => setSaving(true)}
-        >
-          {t('workbench.message_sequence_save')}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          className="ml-auto"
-          data-testid="sequence-submit"
-          disabled={!valid || disabled || busy || hasUnsupportedMode(visible.steps)}
-          onClick={() => void submit(visible)}
-        >
-          {t('workbench.message_sequence_submit')}
-        </Button>
-      </div>
       <TextInputDialog
         open={saving}
         title={t('workbench.message_sequence_save')}
@@ -364,7 +401,8 @@ export function useComposerMessageSequence({
         confirmTestId="sequence-dialog-submit"
         onClose={() => setSaving(false)}
         onSubmit={async title => {
-          const [first, ...rest] = visible.steps.map(step => {
+          const steps = await resolveDraftSteps(visible.steps)
+          const [first, ...rest] = steps.map(step => {
             const paths = step.attachments?.map(attachment => {
               if (!attachment.local_path) {
                 throw new Error(t('workbench.message_sequence_attachment_unavailable'))
@@ -396,7 +434,7 @@ export function useComposerMessageSequence({
           })
         }}
       />
-    </section>
+    </>
   ) : null
   const pending: LocalConversationQueueProps | undefined = admission
     ? {
@@ -432,9 +470,13 @@ export function useComposerMessageSequence({
 }
 
 function hasMessage(step: ComposerMessageStep) {
+  if (step.pathTransferFailed) return false
   return Boolean(
     step.content.trim() ||
     (step.mode !== 'goal' &&
-      (step.attachments?.length || step.attachmentPaths?.length || step.files?.length))
+      (step.attachments?.length ||
+        step.attachmentPaths?.length ||
+        step.files?.length ||
+        step.pendingTransfers?.length))
   )
 }

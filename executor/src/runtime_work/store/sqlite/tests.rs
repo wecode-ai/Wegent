@@ -85,6 +85,39 @@ fn worktree_reclaim_uses_sqlite_link_and_unlink_state_after_reopen() {
 }
 
 #[test]
+fn secondary_worktree_unlinks_survive_task_update_and_deletion() {
+    let directory = tempfile::tempdir().unwrap();
+    let legacy = directory.path().join("index.json");
+    let database = directory.path().join("tasks.sqlite");
+    let store = RuntimeWorkStore::open_device(legacy.clone(), &database, true);
+    let removed = "/tmp/removed-worktree";
+    let retained = "/tmp/retained-worktree";
+    let mut task =
+        RuntimeTaskLink::new_pending("task".into(), "/tmp/primary-worktree".into(), "Task".into());
+    task.managed_worktree_paths = vec![removed.into(), retained.into()];
+    store.try_upsert_task(task).unwrap();
+    store
+        .try_update_task("task", |task| {
+            task.managed_worktree_paths.retain(|path| path != removed);
+        })
+        .unwrap()
+        .unwrap();
+
+    let unlink = |store: &RuntimeWorkStore, workspace: &str| {
+        store
+            .with_reclaimable_worktree("worktree-owner", workspace, false, Ok)
+            .unwrap()
+    };
+    let removed_at = unlink(&store, removed).flatten().unwrap();
+    assert_eq!(unlink(&store, retained), None);
+
+    store.delete_task("task").unwrap();
+    let reopened = RuntimeWorkStore::open_device(legacy, &database, false);
+    assert_eq!(unlink(&reopened, removed), Some(Some(removed_at)));
+    assert!(unlink(&reopened, retained).flatten().is_some());
+}
+
+#[test]
 fn runtime_event_ownership_reader_observes_staged_snapshot_replacement() {
     let directory = tempfile::tempdir().unwrap();
     let legacy = directory.path().join("index.json");

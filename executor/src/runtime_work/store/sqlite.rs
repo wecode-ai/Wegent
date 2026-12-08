@@ -1499,9 +1499,14 @@ fn write_replaced_task(
     current: Option<&RuntimeTaskLink>,
 ) -> io::Result<bool> {
     if let Some(previous) = previous {
-        let old_path = workspace_task_key(&previous.workspace_path);
-        if current.is_none_or(|task| workspace_task_key(&task.workspace_path) != old_path) {
-            write_workspace_unlink(db, &old_path)?;
+        let next_keys: HashSet<_> = current
+            .into_iter()
+            .flat_map(|task| task_workspace(task).0)
+            .collect();
+        for key in task_workspace(previous).0 {
+            if !next_keys.contains(&key) {
+                write_workspace_unlink(db, &key)?;
+            }
         }
         if current.is_none_or(|task| task.local_task_id != previous.local_task_id) {
             write_workspace_unlink(db, &task_unlink_key(&previous.local_task_id))?;

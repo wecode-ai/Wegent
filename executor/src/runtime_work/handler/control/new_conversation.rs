@@ -257,7 +257,6 @@ impl RuntimeWorkRpcHandler {
             "runtimeDeviceId",
             "runtimeLocalTaskId",
             "deferred_project_environment",
-            "deferred_worktree_source_path",
             "workspace",
             "standalone_chat_workspace",
             "standaloneChatWorkspace",
@@ -270,6 +269,9 @@ impl RuntimeWorkRpcHandler {
             "creation_branch",
         ] {
             request.extra.remove(key);
+        }
+        for key in super::super::multi_worktree::DEFERRED_WORKTREE_EXTRA_KEYS {
+            request.extra.remove(*key);
         }
         let shell = match runtime.as_str() {
             "acp" => "Acp",

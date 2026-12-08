@@ -840,6 +840,20 @@ impl RuntimeWorkRpcHandler {
                 );
                 AppIpcError::new("bad_request", "workspacePath is required")
             })?;
+        if request.project_workspace_path.as_deref() != Some(source_workspace_path.as_str()) {
+            request.project_workspace_path = Some(source_workspace_path.clone());
+        }
+        // Only auto-attach sibling project roots for non-worktree tasks; git_worktree
+        // tasks create worktrees only for the primary root unless multiple roots are
+        // explicitly selected.
+        if request.workspace_source.as_deref() != Some("git_worktree") {
+            self.apply_project_workspace_roots(&mut request);
+        }
+        // Never inherit caller-supplied or stale internal deferred worktree keys into a new task.
+        for key in super::multi_worktree::DEFERRED_WORKTREE_EXTRA_KEYS {
+            request.extra.remove(*key);
+        }
+        let mut planned_managed_worktree_paths = Vec::new();
         let workspace_path = if !deferred_environment
             && side_source.is_none()
             && request.workspace_source.as_deref() == Some("git_worktree")
@@ -852,15 +866,38 @@ impl RuntimeWorkRpcHandler {
                 .map(str::trim)
                 .filter(|branch| !branch.is_empty())
                 .map(ToOwned::to_owned);
+            let repo_branches = super::multi_worktree::extract_repository_branches(&payload);
+            let origin = request.extra.get("origin");
+            let require_all_git = origin
+                .and_then(|origin| origin.get("initiatedBy"))
+                .and_then(Value::as_str)
+                == Some("stand_in")
+                || matches!(
+                    origin
+                        .and_then(|origin| origin.get("type"))
+                        .and_then(Value::as_str),
+                    Some("stand_in_identity" | "issue_dispatch" | "stand_in_task")
+                );
             let worktrees = self.worktrees.clone();
-            let plan_source_path = PathBuf::from(&source_workspace_path);
+            let plan_source_path = source_workspace_path.clone();
             let plan_worktree_id = local_task_id.clone();
-            let plan_git_ref = git_ref.clone();
-            let plan = tokio::task::spawn_blocking(move || {
-                worktrees.plan(
-                    &plan_source_path,
+            let selected_roots: Vec<String> =
+                repo_branches.iter().map(|(path, _)| path.clone()).collect();
+            let context_roots = if require_all_git {
+                Vec::new()
+            } else {
+                request.runtime_workspace_roots.clone()
+            };
+            let (planned, deferred_extra) = tokio::task::spawn_blocking(move || {
+                super::multi_worktree::plan_task_worktrees_with_context_blocking(
+                    &worktrees,
                     &plan_worktree_id,
-                    plan_git_ref.as_deref(),
+                    &plan_source_path,
+                    git_ref.as_deref(),
+                    &selected_roots,
+                    &context_roots,
+                    &repo_branches,
+                    require_all_git,
                 )
             })
             .await
@@ -869,26 +906,10 @@ impl RuntimeWorkRpcHandler {
                     "worktree_prepare_failed",
                     format!("Worktree planning task failed: {error}"),
                 )
-            })?
-            .map_err(|error| AppIpcError::new(worktree_error_code(&error), error))?;
-            request.extra.insert(
-                "deferred_worktree_source_path".to_owned(),
-                Value::String(plan.source_path.display().to_string()),
-            );
-            request.extra.insert(
-                "deferred_worktree_path".to_owned(),
-                Value::String(plan.path.display().to_string()),
-            );
-            request.extra.insert(
-                "deferred_worktree_repo_root_fingerprint".to_owned(),
-                Value::String(plan.repo_root_fingerprint),
-            );
-            if let Some(branch) = git_ref {
-                request
-                    .extra
-                    .insert("deferred_worktree_ref".to_owned(), Value::String(branch));
-            }
-            plan.path.display().to_string()
+            })??;
+            request.extra.extend(deferred_extra);
+            planned_managed_worktree_paths = planned.managed_worktree_paths;
+            planned.primary_scoped_path
         } else {
             source_workspace_path
         };
@@ -916,7 +937,6 @@ impl RuntimeWorkRpcHandler {
         if request.project_workspace_path.as_deref() != Some(workspace_path.as_str()) {
             request.project_workspace_path = Some(workspace_path.clone());
         }
-        self.apply_project_workspace_roots(&mut request);
 
         let initial_user_message =
             prepare_initial_user_message(&local_task_id, &mut request, &mut payload);
@@ -942,6 +962,7 @@ impl RuntimeWorkRpcHandler {
         }
         link.runtime_project_key = request.runtime_project_key.clone();
         link.runtime_workspace_roots = request.runtime_workspace_roots.clone();
+        link.managed_worktree_paths = planned_managed_worktree_paths;
         link.project_instructions = request.system_prompt.clone();
         link.project_plugin_ids = project_plugin_ids(&request);
         set_runtime_handle_model_selection(&mut link.runtime_handle, &payload);
@@ -4459,6 +4480,7 @@ pub(super) fn forked_task_link(
     link.parent = Some(parent);
     link.runtime_project_key = source.runtime_project_key.clone();
     link.runtime_workspace_roots = source.runtime_workspace_roots.clone();
+    link.managed_worktree_paths = source.managed_worktree_paths.clone();
     link.project_instructions = source.project_instructions.clone();
     link.project_plugin_ids = source.project_plugin_ids.clone();
     if let Some(execution_request) = source

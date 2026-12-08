@@ -169,6 +169,7 @@ pub(super) mod lifecycle;
 mod mcp_app_source;
 mod mcp_approval_context;
 mod mcp_apps;
+mod multi_worktree;
 mod notifications;
 mod orphan_archives;
 mod personal_pipeline;
@@ -367,9 +368,13 @@ fn worktree_error_code(error: &str) -> &'static str {
         "worktree_source_missing",
         "worktree_source_not_git",
         "worktree_source_changed",
+        "worktree_source_invalid",
         "worktree_root_unwritable",
         "worktree_git_common_dir_unwritable",
         "worktree_ref_not_found",
+        "worktree_invalid_ref",
+        "worktree_subpath_missing",
+        "worktree_subpath_invalid",
         "worktree_target_conflict",
         "worktree_persistent_storage_unverified",
     ]
@@ -599,6 +604,7 @@ pub struct RuntimeWorkRpcHandler {
     event_tx: Option<broadcast::Sender<Value>>,
     next_execution_id: Arc<AtomicU64>,
     task_send_gates: collection::TaskSendGates,
+    worktree_lifecycle_gates: Arc<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>>,
     goal_status_revisions:
         Arc<Mutex<HashMap<String, Weak<Mutex<goal_status::GoalStatusRevision>>>>>,
     cancelled_pending_sends: Arc<Mutex<HashMap<String, HashSet<String>>>>,
@@ -1228,6 +1234,7 @@ impl RuntimeWorkRpcHandler {
             event_tx,
             next_execution_id: Arc::new(AtomicU64::new(1)),
             task_send_gates: collection::TaskSendGates::default(),
+            worktree_lifecycle_gates: Arc::new(Mutex::new(HashMap::new())),
             goal_status_revisions: Arc::new(Mutex::new(HashMap::new())),
             cancelled_pending_sends: Arc::new(Mutex::new(HashMap::new())),
             stand_in_lifecycle_gate: Arc::new(Mutex::new(())),

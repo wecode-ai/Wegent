@@ -299,6 +299,7 @@ export interface RuntimeMessageSequenceStep {
   id: string
   content: string
   mode: QuickPhraseMode
+  additionalContext?: RuntimeAdditionalContext
   attachments?: Attachment[]
   attachmentIds?: number[]
 }

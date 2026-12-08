@@ -150,7 +150,7 @@ export const ComposerTextarea = forwardRef<ComposerInputHandle, ComposerTextarea
               source: 'slash',
             })
           }
-          Bindings={DesktopComposerBindings}
+          Bindings={props.bindDesktopComposer === false ? undefined : DesktopComposerBindings}
           debug={debugComposerEvent}
         />
       </DesktopToolServices>
