@@ -543,6 +543,14 @@ function conversationModelIdentity(
   return null
 }
 
+const SHARED_CONVERSATION_BEHAVIORAL_OPTIONS = [
+  'reasoning',
+  'speed',
+  'summary',
+  'collaborationMode',
+  'permissionMode',
+] as const
+
 function sharedConversationModelSettings(
   settings: Pick<WorkspaceStandInSettings, 'model' | 'modelOptions'> | undefined,
   selection?: ModelSelectionConfig | null
@@ -551,8 +559,9 @@ function sharedConversationModelSettings(
   if (!model) return settings
   const options = standInModelOptions(selection?.options ?? {})
   const modelOptions: ModelOptions = {}
-  if (options.reasoning) modelOptions.reasoning = options.reasoning
-  if (options.speed) modelOptions.speed = options.speed
+  for (const key of SHARED_CONVERSATION_BEHAVIORAL_OPTIONS) {
+    if (options[key]) modelOptions[key] = options[key]
+  }
   return { model, modelOptions }
 }
 

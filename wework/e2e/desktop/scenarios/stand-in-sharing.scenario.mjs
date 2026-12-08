@@ -5,6 +5,11 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { testId, until } from '../modules/plugin-regression-fixture.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
+  CLOUD_PUBLIC_MODEL_LABEL,
+  CLOUD_PUBLIC_MODEL_NAME,
+  selectE2EModel,
+} from '../modules/shared.mjs'
+import {
   assistantMessage,
   createSse,
   readRequestBody,
@@ -27,6 +32,12 @@ const FOLLOWUP_MESSAGE = '请重新确认更新后的周报流程。'
 const FOLLOWUP_REPLY = '已采用新版周报流程。'
 const DIALOG = testId('stand-in-shares-dialog')
 const CHAT = testId('stand-in-conversation')
+const PUBLIC_UPSTREAM_MODEL = 'desktop-e2e-public-upstream-model'
+const PUBLIC_MODEL_LABELS = [
+  CLOUD_PUBLIC_MODEL_LABEL,
+  CLOUD_PUBLIC_MODEL_NAME,
+  PUBLIC_UPSTREAM_MODEL,
+]
 
 function assistant(id, name, prompt) {
   return { kind: 'assistant', definition: { id, name, prompt } }
@@ -111,6 +122,11 @@ export function createDesktopScenario({
       const currentMessage = JSON.stringify(latest ?? '')
       const isFirst = currentMessage.includes(DIRECT_MESSAGE)
       if (!isFirst && !currentMessage.includes(FOLLOWUP_MESSAGE)) return false
+      assert.equal(
+        body.model,
+        PUBLIC_UPSTREAM_MODEL,
+        'The shared conversation must run on the selected cloud model'
+      )
       if (isFirst) {
         assert.ok(JSON.stringify(body).includes(ORIGINAL_PROMPT), 'Direct use must load the team')
       } else {
@@ -206,9 +222,10 @@ export function createDesktopScenario({
       assert.ok((await inbox()).items.some(item => item.kind === 'assistant_share'))
       await wait(`stand-in-share-copy-${WEEKLY}`, { enabled: true })
       await captureScreenshot(control, '01-direct-or-copy.png', DIALOG)
+      const modelButton = `${CHAT} ${testId('model-selector-button')}`
       await click(`stand-in-share-use-${WEEKLY}`)
       await wait('stand-in-role-help', { text: weekly.definition.name })
-      await control.command('waitFor', `${CHAT} ${testId('model-selector-button')}`, {
+      await control.command('waitFor', modelButton, {
         enabled: true,
         timeoutMs: uiTimeoutMs,
       })
@@ -216,10 +233,21 @@ export function createDesktopScenario({
       await openShares()
       await click(`stand-in-share-use-${WEEKLY}`)
       await wait('stand-in-role-help', { text: weekly.definition.name })
-      await control.command('waitFor', `${CHAT} ${testId('model-selector-button')}`, {
+      await control.command('waitFor', modelButton, {
         enabled: true,
         timeoutMs: uiTimeoutMs,
       })
+      const initialModelLabel = await until(
+        () => control.command('getText', modelButton),
+        text => text.trim().length > 0 && !text.includes('选择模型'),
+        'The shared conversation did not resolve an initial model',
+        uiTimeoutMs
+      )
+      assert.ok(
+        !PUBLIC_MODEL_LABELS.some(label => initialModelLabel.includes(label)),
+        `Expected a distinct model to switch to, but ${initialModelLabel} was already selected`
+      )
+      await selectE2EModel(control, CLOUD_PUBLIC_MODEL_NAME, PUBLIC_MODEL_LABELS, CHAT, null)
       await send(DIRECT_MESSAGE, DIRECT_REPLY)
       assert.ok(!(await read()).roles.some(role => role.name === data.definition.name))
       await captureScreenshot(control, '02-direct-conversation.png', testId('stand-in-overview'))
@@ -312,6 +340,12 @@ export function createDesktopScenario({
         text: DIRECT_REPLY,
         timeoutMs: uiTimeoutMs,
       })
+      await until(
+        () => control.command('getText', modelButton),
+        text => PUBLIC_MODEL_LABELS.some(label => text.includes(label)),
+        'Reopening the shared conversation must restore its selected model',
+        uiTimeoutMs
+      )
       await send(FOLLOWUP_MESSAGE, FOLLOWUP_REPLY)
       await captureScreenshot(
         control,

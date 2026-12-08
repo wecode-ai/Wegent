@@ -4189,7 +4189,7 @@ describe('TemporaryChatPanel', () => {
     expect(screen.getByTestId('mock-send')).toBeEnabled()
   })
 
-  it('enables sending and restores the selected model on reopen for directly used shared teams without a saved primary model', async () => {
+  it('enables sending under unready workbench state and preserves saved mode over an unavailable primary model on reopen', async () => {
     const user = userEvent.setup()
     mocks.realComposer = true
     mocks.useActualModelExecutionFields = true
@@ -4219,6 +4219,7 @@ describe('TemporaryChatPanel', () => {
           options: {
             weworkCloudModelNamespace: 'default',
             weworkCloudModelResourceUserId: '0',
+            collaborationMode: 'plan',
           },
         },
       },
@@ -4321,7 +4322,7 @@ describe('TemporaryChatPanel', () => {
 
     firstMount.unmount()
 
-    // Reopening the shared conversation restores its saved model even if primary's model is unavailable.
+    // Reopening restores the saved model and behavioral mode even if primary's model is unavailable.
     renderShared({
       model: { runtime: 'codex', provider: 'openai', model_id: 'removed-primary-model' },
     })
@@ -4331,6 +4332,23 @@ describe('TemporaryChatPanel', () => {
     setComposerValue(screen.getByTestId('chat-message-input'), '继续补充结论')
     await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
     expect(screen.queryByText(enCommon.standIn.errors.model_unavailable)).not.toBeInTheDocument()
+
+    await user.click(screen.getByTestId('send-message-button'))
+    await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledOnce())
+    expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        address: expect.objectContaining({ taskId: createdAddress.taskId }),
+        message: '继续补充结论',
+        modelId: 'Huoshan',
+        modelType: 'public',
+        modelOptions: expect.objectContaining({
+          collaborationMode: 'plan',
+          weworkCloudModelNamespace: 'default',
+          weworkCloudModelResourceUserId: '0',
+        }),
+      }),
+      expect.any(Object)
+    )
   })
 
   it('prompts and recovers in place when a directly used shared team has no available model yet', async () => {
