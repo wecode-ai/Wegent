@@ -2,12 +2,7 @@ import assert from 'node:assert/strict'
 import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
 import { waitForIssueDispatchResult } from './issue-execution-activity-order.mjs'
 import { readProjectChatMessages } from './project-chat-snapshot.mjs'
-import {
-  CLOUD_PUBLIC_MODEL_NAME,
-  fetchJson,
-  MODEL_REQUEST_TIMEOUT_MS,
-  REMOTE_DOCKER_DEVICE_ID,
-} from './shared.mjs'
+import { fetchJson, MODEL_REQUEST_TIMEOUT_MS, REMOTE_DOCKER_DEVICE_ID } from './shared.mjs'
 import { waitForValue } from './wait.mjs'
 import {
   createAndAssignCloudIssue,
@@ -21,10 +16,19 @@ import {
 } from './workspace-flows.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
-const MARKER = 'WEWORK_CLAUDE_REMOTE_ISSUE'
-const COMPLETION = 'Claude Code completed the remote Issue verification.'
 
-export function createClaudeRemoteIssue(writeText, captureScreenshot) {
+export function createRemoteIssueDispatch({
+  label,
+  runtime,
+  model,
+  providerId,
+  selectModel,
+  marker,
+  completion,
+  checkpoint,
+  writeText,
+  captureScreenshot,
+}) {
   const modelRequests = []
 
   return {
@@ -34,9 +38,9 @@ export function createClaudeRemoteIssue(writeText, captureScreenshot) {
 
     handleModel(body, response) {
       const input = JSON.stringify(body)
-      if (!input.includes(MARKER)) return false
+      if (!input.includes(marker)) return false
       modelRequests.push(input)
-      writeText(response, 'claude-remote-issue', COMPLETION)
+      writeText(response, checkpoint, completion)
       return true
     },
 
@@ -47,9 +51,11 @@ export function createClaudeRemoteIssue(writeText, captureScreenshot) {
       const catalog = await withCloudRuntimeRequest(cloud, request =>
         request('runtime.runner.catalog', { inventoryOnly: true }, device.device_id)
       )
-      const claude = catalog.provider_instances.find(instance => instance.runtime === 'claude_code')
+      const provider = catalog.provider_instances.find(
+        instance => instance.runtime === runtime && (!providerId || instance.id === providerId)
+      )
       const codex = catalog.provider_instances.find(instance => instance.runtime === 'codex')
-      assert.equal(claude?.available, true, 'The Issue Executor must provide Claude Code')
+      assert.equal(provider?.available, true, `The Issue Executor must provide ${label}`)
       assert.equal(codex?.available, false, 'The Issue Executor must lack usable Codex')
       await control.command(
         'clickWhenEnabled',
@@ -61,25 +67,26 @@ export function createClaudeRemoteIssue(writeText, captureScreenshot) {
       await selectCollaborationDomain(control, CONTENT, 'cloud')
       const project = await createWorkspaceAndProject(control, request, {
         contentSelector: CONTENT,
-        workspaceName: 'Claude Code Remote Issue Workspace',
-        projectName: 'Claude Code Remote Issue Project',
+        workspaceName: `${label} Remote Issue Workspace`,
+        projectName: `${label} Remote Issue Project`,
         timeoutMs: uiTimeoutMs,
       })
       await configureFirstProjectExecutionEnvironment(control, CONTENT, uiTimeoutMs, device.id)
       const agent = await createSharedWorkspaceAgent(control, request, {
         contentSelector: CONTENT,
         project,
-        name: 'Remote Claude Code Agent',
-        model: CLOUD_PUBLIC_MODEL_NAME,
+        name: `Remote ${label} Agent`,
+        model,
+        selectModel,
         environmentId: device.id,
-        runtime: 'claude_code',
-        systemPrompt: `${MARKER}: Complete the assigned Issue directly and report the result.`,
+        runtime,
+        systemPrompt: `${marker}: Complete the assigned Issue directly and report the result.`,
         timeoutMs: uiTimeoutMs,
       })
       const issue = await createAndAssignCloudIssue(control, request, {
         contentSelector: CONTENT,
         projectId: project.id,
-        title: 'Verify direct remote Claude Code assignment',
+        title: `Verify direct remote ${label} assignment`,
         description: 'Run once on the selected remote Executor and submit the result for review.',
         assigneeTarget: `resource:${agent.id}`,
         assignDuringCreate: true,
@@ -94,17 +101,29 @@ export function createClaudeRemoteIssue(writeText, captureScreenshot) {
       await waitForIssueDispatchResult(
         control,
         scoped,
-        COMPLETION,
+        completion,
         MODEL_REQUEST_TIMEOUT_MS,
         waitForStatus
       )
-      await verifyExecution({ request, cloud, project, issue, agent, uiTimeoutMs })
-      assert.equal(modelRequests.length, 1, 'The assigned Claude Code model must run exactly once')
+      await verifyExecution({
+        request,
+        cloud,
+        project,
+        issue,
+        agent,
+        uiTimeoutMs,
+        label,
+        runtime,
+        providerId,
+        model,
+        completion,
+      })
+      assert.equal(modelRequests.length, 1, `The assigned ${label} model must run exactly once`)
       assert.ok(
         modelRequests[0].includes(`cloud://projects/${project.id}/todos/${issue.id}`),
-        'Claude Code did not receive the reference to its assigned Issue'
+        `${label} did not receive the reference to its assigned Issue`
       )
-      await captureScreenshot(control, 'claude-remote-issue-completed.png', CONTENT)
+      await captureScreenshot(control, `${checkpoint}-completed.png`, CONTENT)
     },
   }
 }
@@ -117,7 +136,19 @@ function requestBackend(cloud, pathname, options) {
   })
 }
 
-async function verifyExecution({ request, cloud, project, issue, agent, uiTimeoutMs }) {
+async function verifyExecution({
+  request,
+  cloud,
+  project,
+  issue,
+  agent,
+  uiTimeoutMs,
+  label,
+  runtime,
+  providerId,
+  model,
+  completion,
+}) {
   const projectPath = `/api/v1/cloud-projects/${project.id}`
   const [persisted, executions, agents] = await Promise.all([
     request(`/api/v1/loop-items/${issue.id}`),
@@ -149,22 +180,29 @@ async function verifyExecution({ request, cloud, project, issue, agent, uiTimeou
       return findOwnedRuntimeTask(work, REMOTE_DOCKER_DEVICE_ID, run.runtimeTaskId)?.task
     },
     candidate => candidate,
-    'The remote Claude Code Issue task was not published',
+    `The remote ${label} Issue task was not published`,
     uiTimeoutMs
   )
-  assert.equal(task.runtime, 'claude_code')
+  assert.equal(task.runtime, runtime)
+  if (providerId) {
+    const { task: detail } = await withCloudRuntimeRequest(cloud, request =>
+      request('runtime.tasks.get', { taskId: run.runtimeTaskId }, REMOTE_DOCKER_DEVICE_ID)
+    )
+    assert.equal(detail?.modelSelection?.options?.providerInstanceId, providerId)
+    assert.equal(detail?.modelSelection?.modelName, model)
+  }
   const messages = await readProjectChatMessages(
     { backendUrl: cloud.backendUrl, authToken: cloud.authToken, projectId: project.id },
     issue.id,
     uiTimeoutMs
   )
-  const response = messages.find(message => message.content === COMPLETION)
+  const response = messages.find(message => message.content === completion)
   assert.equal(
     response?.runtimeAddress?.taskId,
     run.runtimeTaskId,
     'A fresh client must read the reply persisted by the same remote task'
   )
-  console.log('[desktop-e2e] Remote Claude Code Issue completed', {
+  console.log(`[desktop-e2e] Remote ${label} Issue completed`, {
     issueId: issue.id,
     taskId: run.runtimeTaskId,
     deviceId: REMOTE_DOCKER_DEVICE_ID,

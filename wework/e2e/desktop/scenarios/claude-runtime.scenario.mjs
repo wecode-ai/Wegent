@@ -11,10 +11,11 @@ import {
   localHarnessCliVersion,
 } from '../modules/local-harness-cli.mjs'
 import { createSharedSkillRuntime } from '../modules/shared-skill-runtime.mjs'
-import { CLOUD_DEVICE_ID } from '../modules/shared.mjs'
+import { CLOUD_DEVICE_ID, CLOUD_PUBLIC_MODEL_NAME } from '../modules/shared.mjs'
 import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import { createConcurrentClaudeHomes } from '../modules/concurrent-claude-homes.mjs'
-import { createClaudeRemoteIssue } from '../modules/claude-remote-issue.mjs'
+import { createRemoteIssueDispatch } from '../modules/remote-issue-dispatch.mjs'
+import { createRemoteOpenCodeIssue } from './remote-opencode-issue.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   responseCompleted,
@@ -356,9 +357,21 @@ export async function createDesktopScenario(
   await writeFile(join(remoteWorkspacePath, 'README.md'), '# Claude remote E2E\n', 'utf8')
 
   const requests = []
-  const remoteIssue = !includeCodexComparison
-    ? createClaudeRemoteIssue(writeText, captureScreenshot)
-    : null
+  const claudeRemoteIssue = createRemoteIssueDispatch({
+    label: 'Claude Code',
+    runtime: 'claude_code',
+    model: CLOUD_PUBLIC_MODEL_NAME,
+    marker: 'WEWORK_CLAUDE_REMOTE_ISSUE',
+    completion: 'Claude Code completed the remote Issue verification.',
+    checkpoint: 'claude-remote-issue',
+    writeText,
+    captureScreenshot,
+  })
+  const openCodeRemoteIssue = await createRemoteOpenCodeIssue({
+    executable: localHarnessCliPath(dirname(CLAUDE_BINARY), 'opencode'),
+    captureScreenshot,
+    resultDir,
+  })
   const concurrentHomes = createConcurrentClaudeHomes({
     resultDir,
     workspacePath: remoteWorkspacePath,
@@ -441,13 +454,16 @@ export async function createDesktopScenario(
     requiresCloudEnvironment: true,
     supportsWithoutCodex: !includeCodexComparison,
 
-    prepareCloud: remoteIssue?.prepareCloud,
+    prepareCloud: claudeRemoteIssue.prepareCloud,
+    prepareRemoteEnvironment: openCodeRemoteIssue.prepareRemoteEnvironment,
+    setExecutorBinary: openCodeRemoteIssue.setExecutorBinary,
 
     setCloudEnvironment(value) {
       cloudEnvironment = value
     },
 
     async handleHttp(request, response, url) {
+      if (await openCodeRemoteIssue.handleHttp(request, response, url)) return true
       if (!active || request.method !== 'POST') return false
       if (!['/v1/responses', '/responses'].includes(url.pathname)) return false
 
@@ -455,7 +471,7 @@ export async function createDesktopScenario(
       if (concurrentHomes.handleModel(body, response)) return true
       if (sharedSkills.handleModel(body, response)) return true
       if (codexSkills?.handleModel(body, response)) return true
-      if (remoteIssue?.handleModel(body, response)) return true
+      if (!includeCodexComparison && claudeRemoteIssue.handleModel(body, response)) return true
       const serialized = JSON.stringify(body)
       const prompt = [
         LOCAL_CANCELLATION_PROMPT,
@@ -684,7 +700,10 @@ export async function createDesktopScenario(
       await sharedSkills.verify(cloudEnvironment)
       await codexSkills?.verify(cloudEnvironment)
       await concurrentHomes.verify(cloudEnvironment)
-      await remoteIssue?.verify(control, cloudEnvironment, uiTimeoutMs)
+      if (!includeCodexComparison) {
+        await claudeRemoteIssue.verify(control, cloudEnvironment, uiTimeoutMs)
+      }
+      await openCodeRemoteIssue.verify(control, cloudEnvironment, uiTimeoutMs)
     },
 
     async cleanup() {

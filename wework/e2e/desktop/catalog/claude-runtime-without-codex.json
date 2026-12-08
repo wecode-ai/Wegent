@@ -19,6 +19,5 @@
   "ciHost": "claude-runtime",
   "scenario": "./scenarios/claude-runtime-without-codex.scenario.mjs",
   "scenarioOnly": true,
-  "codexFreeOnly": true,
-  "paths": ["wework/e2e/desktop/modules/claude-remote-issue.mjs"]
+  "codexFreeOnly": true
 }

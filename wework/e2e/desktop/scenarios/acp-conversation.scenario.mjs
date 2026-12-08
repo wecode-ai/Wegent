@@ -85,6 +85,20 @@ function finishModelStream(response, finishReason) {
   response.end('data: [DONE]\n\n')
 }
 
+export function writeOpenCodeText(response, _id, text) {
+  beginModelStream(response)
+  chunk(response, { content: text })
+  finishModelStream(response, 'stop')
+}
+
+export {
+  ACP_PROBE_SETTLE_MS,
+  LABEL as OPEN_CODE_PROVIDER_LABEL,
+  MODEL as OPEN_CODE_MODEL,
+  MODEL_LABEL as OPEN_CODE_MODEL_LABEL,
+  MODEL_PATH as OPEN_CODE_MODEL_PATH,
+}
+
 async function configureOpenCode(control, executablePath, resultDir, timeoutMs, capture) {
   await ensureExperimentalFeaturesEnabled(control)
   await control.command('clickWhenEnabled', testId('settings-button'))

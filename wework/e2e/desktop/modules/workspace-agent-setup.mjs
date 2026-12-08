@@ -97,7 +97,17 @@ export async function openWorkspaceAgentConfiguration(control, contentSelector, 
 export async function createSharedWorkspaceAgent(
   control,
   request,
-  { contentSelector, project, name, model, environmentId, systemPrompt, timeoutMs, runtime }
+  {
+    contentSelector,
+    project,
+    name,
+    model,
+    environmentId,
+    systemPrompt,
+    timeoutMs,
+    runtime,
+    selectModel,
+  }
 ) {
   const scoped = selector => `${contentSelector} ${selector}`
   const sidebar = selector => inCollaborationSidebar(selector, contentSelector)
@@ -109,7 +119,8 @@ export async function createSharedWorkspaceAgent(
     'wework-agent-resource-creator'
   )
   await control.command('fill', '[data-testid="wework-agent-display-name"]', { value: name })
-  await selectCloudAgentModel(control, request, model, timeoutMs, environmentId, runtime)
+  if (selectModel) await selectModel(control, environmentId, timeoutMs)
+  else await selectCloudAgentModel(control, request, model, timeoutMs, environmentId, runtime)
   await control.command('fill', '[data-testid="wework-agent-system-prompt"]', {
     value: systemPrompt,
   })
