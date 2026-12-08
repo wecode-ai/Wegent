@@ -314,7 +314,8 @@ export async function selectCloudAgentModel(
   request,
   modelName,
   timeoutMs,
-  environmentId = null
+  environmentId = null,
+  runtime = 'codex'
 ) {
   const dialog = 'wework-agent-resource-creator'
   await control.command('waitFor', `[data-testid="${dialog}-tab-runtime"][aria-expanded="false"]`, {
@@ -345,6 +346,14 @@ export async function selectCloudAgentModel(
     visible: false,
     timeoutMs,
   })
+  if (runtime === 'claude_code') {
+    await selectWhenOptionAvailable(
+      control,
+      '[data-testid="wework-agent-runtime"]',
+      'ClaudeCode',
+      timeoutMs
+    )
+  }
   await selectAgentEnvironment(
     control,
     'wework-agent-environment',
@@ -358,7 +367,7 @@ export async function selectCloudAgentModel(
   const model = models.data.find(item => item.name === modelName && item.type === 'public')
   assert.ok(model, `The cloud model ${modelName} must be available to the creating user`)
   const identity = JSON.stringify([
-    'codex',
+    runtime,
     'cloud',
     model.type,
     model.namespace,

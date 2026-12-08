@@ -14,6 +14,7 @@ import { createSharedSkillRuntime } from '../modules/shared-skill-runtime.mjs'
 import { CLOUD_DEVICE_ID } from '../modules/shared.mjs'
 import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import { createConcurrentClaudeHomes } from '../modules/concurrent-claude-homes.mjs'
+import { createClaudeRemoteIssue } from '../modules/claude-remote-issue.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   responseCompleted,
@@ -355,6 +356,9 @@ export async function createDesktopScenario(
   await writeFile(join(remoteWorkspacePath, 'README.md'), '# Claude remote E2E\n', 'utf8')
 
   const requests = []
+  const remoteIssue = !includeCodexComparison
+    ? createClaudeRemoteIssue(writeText, captureScreenshot)
+    : null
   const concurrentHomes = createConcurrentClaudeHomes({
     resultDir,
     workspacePath: remoteWorkspacePath,
@@ -437,6 +441,8 @@ export async function createDesktopScenario(
     requiresCloudEnvironment: true,
     supportsWithoutCodex: !includeCodexComparison,
 
+    prepareCloud: remoteIssue?.prepareCloud,
+
     setCloudEnvironment(value) {
       cloudEnvironment = value
     },
@@ -449,6 +455,7 @@ export async function createDesktopScenario(
       if (concurrentHomes.handleModel(body, response)) return true
       if (sharedSkills.handleModel(body, response)) return true
       if (codexSkills?.handleModel(body, response)) return true
+      if (remoteIssue?.handleModel(body, response)) return true
       const serialized = JSON.stringify(body)
       const prompt = [
         LOCAL_CANCELLATION_PROMPT,
@@ -677,6 +684,7 @@ export async function createDesktopScenario(
       await sharedSkills.verify(cloudEnvironment)
       await codexSkills?.verify(cloudEnvironment)
       await concurrentHomes.verify(cloudEnvironment)
+      await remoteIssue?.verify(control, cloudEnvironment, uiTimeoutMs)
     },
 
     async cleanup() {
