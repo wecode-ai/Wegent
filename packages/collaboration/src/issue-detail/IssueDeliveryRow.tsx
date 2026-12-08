@@ -16,12 +16,14 @@ import { formatIssueTimestamp } from './issueTimestamp'
 
 export function IssueDeliveryRow({
   delivery,
+  summaryOnly = false,
   getDelivery,
   memberName,
   onOpen,
   translate,
 }: {
   delivery: SharedIssueDetailDelivery
+  summaryOnly?: boolean
   getDelivery(id: string): Promise<SharedIssueDetailDeliveryDetail>
   memberName(id: number): string | null
   onOpen(id: string): void
@@ -30,10 +32,10 @@ export function IssueDeliveryRow({
   const { id, version, markdown } = delivery
   const resource = useMemo(
     () =>
-      markdown === undefined
+      !summaryOnly && markdown === undefined
         ? createAsyncResource(JSON.stringify([id, version]), () => getDelivery(id))
         : null,
-    [id, version, markdown, getDelivery]
+    [id, version, markdown, getDelivery, summaryOnly]
   )
   const state = useSyncExternalStore(
     resource?.subscribe ?? subscribeIdleResource,
@@ -65,13 +67,13 @@ export function IssueDeliveryRow({
         count: delivery.assets.length,
       })
     )
-  if (!snapshot)
+  if (!summaryOnly && !snapshot)
     contents.push(
       failed
         ? translate('todo.delivery_summary_failed', '内容加载失败，点击查看')
         : translate('todo.delivery_summary_loading', '正在加载内容…')
     )
-  if (snapshot && contents.length === 0)
+  if (!summaryOnly && snapshot && contents.length === 0 && !notePreview)
     contents.push(translate('todo.delivery_empty', '无交付内容'))
   const creatorId = delivery.created_by_user_id ?? detail?.created_by_user_id
   const creator =
@@ -82,7 +84,8 @@ export function IssueDeliveryRow({
   const at = delivery.delivered_at ?? delivery.created_at
 
   return (
-    <ControlButton variant="unstyled"
+    <ControlButton
+      variant="unstyled"
       type="button"
       data-testid={`todo-detail-open-delivery-${delivery.id}`}
       onClick={() => onOpen(delivery.id)}
@@ -98,8 +101,10 @@ export function IssueDeliveryRow({
             {notePreview}
           </span>
         )}
-        <span className="block text-sm text-text-primary">{contents.join(' · ')}</span>
-        {delivery.assets.length > 0 && (
+        {contents.length > 0 && (
+          <span className="block text-sm text-text-primary">{contents.join(' · ')}</span>
+        )}
+        {!summaryOnly && delivery.assets.length > 0 && (
           <span
             className="mt-0.5 block truncate text-xs text-text-secondary"
             title={delivery.assets.map(asset => asset.relative_path).join('\n')}

@@ -1,3 +1,4 @@
+import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { verifyLocalProjectMigration } from '../modules/local-project-migration.mjs'
 import {
   verifyIndependentIssueDraft,
@@ -324,6 +325,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         '[data-testid="personal-home-stand-in"] [role="tabpanel"]:not([inert]) [data-testid="cloud-todo-detail-content"]',
         { visible: true, text: homeProjectIssue.title }
       )
+      await openIssueLinkedTasks(control, selector => `${activeHome} ${selector}`)
       await expectTaskActions()
       await expectDiscussionActions({ canMove: true })
       await expectTaskComposer()
@@ -494,7 +496,8 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         control,
         selector => `[data-testid="independent-issue-dialog"] ${selector}`,
         owner.user_name,
-        uiTimeoutMs
+        uiTimeoutMs,
+        { expandedProperties: false }
       )
       const attachmentName = 'issue-discussion.txt'
       const attachmentContent = 'An attachment added from the shared Issue discussion.'

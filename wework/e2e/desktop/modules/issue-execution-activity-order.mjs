@@ -3,28 +3,44 @@ import { waitForValue } from './wait.mjs'
 
 export async function verifyExecutionActivityOrder(control, scope, phase, timeoutMs) {
   const list = scope('[data-testid="cloud-task-activity-list"]')
+  const history = scope('[data-testid="issue-history"]')
   const expectedStatus = phase === 'running' ? '进行中' : '待确认'
-  await control.command('waitFor', `${list} [data-testid^="cloud-task-status-event-"]`, {
+  await control.command('waitFor', `${history} [data-testid^="cloud-task-status-event-"]`, {
     text: expectedStatus,
     timeoutMs,
   })
   await control.command('waitFor', `${list} [data-testid^="cloud-task-activity-card-"]`, {
     timeoutMs,
   })
-  const order = JSON.parse(await control.command('getTestIdOrder', list))
-  const statusIds = order.filter(id => id.startsWith('cloud-task-status-event-'))
-  const cardId = order.find(id => id.startsWith('cloud-task-activity-card-'))
-  assert.ok(statusIds.length >= 2, `Missing ${phase} Issue status history: ${order}`)
-  const lastStatus = statusIds.at(-1)
+  const historyOrder = JSON.parse(await control.command('getTestIdOrder', history))
+  const statusIds = historyOrder.filter(id => id.startsWith('cloud-task-status-event-'))
+  assert.ok(statusIds.length >= 2, `Missing ${phase} Issue status history: ${historyOrder}`)
+  const [lastStatus] = statusIds
+  const status = `${history} [data-testid="${lastStatus}"]`
   assert.ok(
-    (await control.command('getText', scope(`[data-testid="${lastStatus}"]`))).includes(
-      expectedStatus
-    ),
+    (await control.command('getText', status)).includes(expectedStatus),
     `The last status event does not describe the ${phase} execution`
   )
+  const order = JSON.parse(await control.command('getTestIdOrder', list))
+  const cardId = order.find(id => id.startsWith('cloud-task-activity-card-'))
+  assert.ok(cardId, `Missing ${phase} execution activity`)
+  const activity = `${list} [data-testid="${cardId}"]`
+  const timestamp = async (selector, attribute) => {
+    const at = await control.command('getAttribute', selector, { value: attribute })
+    assert.ok(at, `Missing timeline timestamp for ${selector}`)
+    const time = Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(at) ? at : `${at}Z`)
+    assert.ok(Number.isFinite(time), `Invalid timeline timestamp: ${at}`)
+    const fraction = /\.\d{3}(\d+)/.exec(at)?.[1] ?? ''
+    return { time, fraction }
+  }
+  const statusAt = await timestamp(`${status} time[datetime]`, 'datetime')
+  const activityAt = await timestamp(activity, 'data-activity-at')
+  const precision = Math.max(statusAt.fraction.length, activityAt.fraction.length)
   assert.ok(
-    order.indexOf(lastStatus) < order.indexOf(cardId),
-    `The ${phase} execution activity appeared before its status transition: ${order}`
+    statusAt.time < activityAt.time ||
+      (statusAt.time === activityAt.time &&
+        statusAt.fraction.padEnd(precision, '0') <= activityAt.fraction.padEnd(precision, '0')),
+    `The ${phase} execution activity appeared before its status transition`
   )
 }
 

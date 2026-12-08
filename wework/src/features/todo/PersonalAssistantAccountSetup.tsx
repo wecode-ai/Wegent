@@ -5,6 +5,7 @@ import type { PersonalStandInSettings } from '@/api/personalStandIn'
 import type { StandInExecutorApi } from '@/api/standIn'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { TransientNotice } from '@/components/common/TransientNotice'
+import { StandInRouteFailure } from './StandInRouteState'
 import { Button } from '@/components/ui/button'
 import { invalidatesExperienceRead } from '@/lib/invalidatesExperienceRead'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
@@ -112,7 +113,7 @@ async function loadSetup(
     reportStandInError('load_cloud_assistant', cause)
     if (cause instanceof ApiError && cause.status === 404)
       throw new Error('cloud_assistant_api_unavailable', { cause })
-    throw new Error(getStandInErrorMessage(cause, 'load_cloud_assistant_failed'), { cause })
+    throw cause
   })
   if (account) return { account, local: undefined }
   signal.throwIfAborted()
@@ -291,32 +292,21 @@ export function PersonalAssistantAccountSetup({
   const data = snapshot.data
   const failure = snapshot.error ?? error
   const retry = failure ? (
-    <>
-      <p role="alert" className="text-sm text-error">
-        {getStandInErrorMessage(failure, 'load_settings_failed')}
-      </p>
-      <Button
-        data-testid="personal-assistant-account-retry"
-        onClick={() => {
-          setError(undefined)
-          reloadAccount()
-        }}
-      >
-        {t('standIn.reload')}
-      </Button>
-    </>
+    <StandInRouteFailure
+      inline={Boolean(data?.account && !invalidatesExperienceRead(snapshot.error))}
+      title={t('standIn.account.load_failed_title')}
+      description={getStandInErrorMessage(failure, 'load_cloud_assistant_failed')}
+      retryTestId="personal-assistant-account-retry"
+      onRetry={() => {
+        setError(undefined)
+        reloadAccount()
+      }}
+    />
   ) : null
   if (data?.account && !invalidatesExperienceRead(snapshot.error)) {
     return (
       <>
-        {retry && (
-          <section
-            className="flex flex-wrap items-center gap-2 border-b border-border px-5 py-2"
-            data-testid="personal-assistant-account-refresh-error"
-          >
-            {retry}
-          </section>
-        )}
+        {retry && <section data-testid="personal-assistant-account-refresh-error">{retry}</section>}
         {children(data.account, publish, readAccount, reloadAccount)}
         <TransientNotice
           message={migrationNotice ? t('standIn.account.migration_complete') : null}
@@ -381,7 +371,9 @@ export function PersonalAssistantAccountSetup({
         className={
           data?.local && !failure
             ? 'flex flex-wrap items-center gap-2 border-b border-border px-5 py-2'
-            : 'space-y-3 p-5'
+            : failure
+              ? 'flex min-h-0 flex-1'
+              : 'space-y-3 p-5'
         }
         data-testid="personal-assistant-account-setup"
       >

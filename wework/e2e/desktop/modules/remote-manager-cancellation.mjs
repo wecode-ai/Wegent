@@ -1,3 +1,4 @@
+import { openIssueLinkedTasks } from './issue-linked-tasks.mjs'
 import assert from 'node:assert/strict'
 import { issueExecution, runtimeDeviceId } from './collaboration-cloud-story-checks.mjs'
 import {
@@ -38,13 +39,16 @@ export function createRemoteManagerCancellation(title = 'Stop the remote manager
         'The cancellation Issue did not bind its running manager task',
         timeoutMs
       )
+      await openIssueLinkedTasks(control, scoped)
       await verifyIssueManagerCancellation({
         control,
         scoped,
         model,
         timeoutMs,
         activityTitle: title,
-        conversationEntry: scoped(`[data-testid="cloud-todo-open-task-conversation-${binding.id}"]`),
+        conversationEntry: scoped(
+          `[data-testid="cloud-todo-open-task-conversation-${binding.id}"]`
+        ),
         verifyPersisted: () =>
           waitForValue(
             executions,
