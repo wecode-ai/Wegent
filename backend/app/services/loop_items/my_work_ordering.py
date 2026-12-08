@@ -51,14 +51,6 @@ def attention_order(
         request,
         and_(mine, LoopItem.status == "in_review"),
     )
-    latest_id = (
-        select(func.max(LoopItemExecution.id))
-        .where(
-            LoopItemExecution.loop_item_id == LoopItem.id,
-        )
-        .correlate(LoopItem)
-        .scalar_subquery()
-    )
     agent = LoopItem.__table__.alias("attention_agent")
     owns_agent = (
         select(agent.c.id)
@@ -69,18 +61,9 @@ def attention_order(
         )
         .exists()
     )
-    approval = (
-        select(LoopItemExecution.id)
-        .where(
-            LoopItemExecution.loop_item_id == LoopItem.id,
-            LoopItemExecution.id == latest_id,
-            LoopItemExecution.status == "pending_approval",
-        )
-        .exists()
-    )
     rank = case(
         (LoopItem.status.in_(["completed", "cancelled", "archived"]), 4),
-        (or_(needs_me, and_(approval, owns_agent)), 0),
+        (or_(needs_me, and_(owns_agent, execution == "pending_approval")), 0),
         *(
             [
                 (

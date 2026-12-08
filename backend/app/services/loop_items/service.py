@@ -3949,12 +3949,10 @@ class LoopItemService:
                 ]
             )
         else:
-            my_work_filters.extend(
-                [
-                    LoopItem.cloud_project_id.in_(project_by_id),
-                    related_item_filter(user_id),
-                ]
-            )
+            my_work_filters.append(LoopItem.cloud_project_id.in_(project_by_id))
+            # A personal assignment already satisfies the related-item filter.
+            if not assigned_only:
+                my_work_filters.append(related_item_filter(user_id))
         if created_only:
             my_work_filters.append(LoopItem.created_by_user_id == user_id)
         if assigned_only:
