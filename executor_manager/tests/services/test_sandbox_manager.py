@@ -1717,7 +1717,7 @@ class TestSandboxManager:
 
     @pytest.mark.asyncio
     async def test_runtime_routes_hide_a_retained_restore_record(
-        self, sandbox_manager_with_mock_redis, sample_sandbox, mocker
+        self, sandbox_manager_with_mock_redis, mock_redis_client, sample_sandbox, mocker
     ):
         from fastapi import HTTPException
 
@@ -1729,11 +1729,23 @@ class TestSandboxManager:
         mocker.patch.object(
             manager._repository, "load_sandbox", return_value=sample_sandbox
         )
+        mock_redis_client.hgetall.return_value = {
+            "__sandbox__": json.dumps(
+                {
+                    "status": sample_sandbox.status.value,
+                    "metadata": sample_sandbox.metadata,
+                }
+            )
+        }
         delete = mocker.patch.object(manager._repository, "delete_sandbox_if_current")
         mocker.patch.object(routes, "get_sandbox_manager", return_value=manager)
         request = mocker.Mock(client=None)
 
-        for route in (routes.get_sandbox, routes.terminate_sandbox):
+        for route in (
+            routes.get_sandbox,
+            routes.terminate_sandbox,
+            routes.list_executions,
+        ):
             with pytest.raises(HTTPException) as exc:
                 await route(sample_sandbox.sandbox_id, request)
             assert exc.value.status_code == 404
@@ -1748,6 +1760,7 @@ class TestSandboxManager:
             f"Sandbox {sandbox_id} not found",
         )
         delete.assert_not_called()
+        mock_redis_client.zrange.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_get_sandbox_not_found(

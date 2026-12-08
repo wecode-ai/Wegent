@@ -2274,17 +2274,15 @@ class SandboxManager(metaclass=SingletonMeta):
         Returns:
             Tuple of (list of Executions, error_message or None)
         """
-        # First try direct lookup assuming sandbox_id is task_id
         try:
-            int(sandbox_id)  # Validate it's numeric
-            executions, error = self._repository.list_executions(sandbox_id)
-            # If found data or explicit error, return it
-            if executions or error != f"Sandbox {sandbox_id} not found":
-                return [
-                    self._reconcile_pending_admission(item) for item in executions
-                ], error
+            int(sandbox_id)
         except ValueError:
             pass
+        else:
+            executions, error = self._repository.list_executions(sandbox_id)
+            return [
+                self._reconcile_pending_admission(item) for item in executions
+            ], error
 
         # Fallback: search by e2b_sandbox_id in metadata
         sandbox_ids = self._repository.get_active_sandbox_ids()

@@ -27,6 +27,7 @@ import hashlib
 import json
 import re
 import time
+from contextlib import suppress
 from typing import Any, Dict, List, Optional, Tuple
 
 import redis
@@ -855,6 +856,15 @@ class SandboxRepository(metaclass=SingletonMeta):
             all_fields = self.redis_client.hgetall(hash_key)
             if not all_fields:
                 return [], f"Sandbox {sandbox_id} not found"
+
+            with suppress(ValueError):
+                record = json.loads(all_fields.get(SANDBOX_FIELD_NAME) or "{}")
+                if (
+                    isinstance(record, dict)
+                    and record.get("status") == SandboxStatus.TERMINATED.value
+                    and (record.get("metadata") or {}).get(WORKSPACE_RESTORE_PENDING)
+                ):
+                    return [], f"Sandbox {sandbox_id} not found"
 
             executions = []
             for field, data_str in all_fields.items():
