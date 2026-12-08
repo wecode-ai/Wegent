@@ -4,7 +4,7 @@ import { LinkToolbar, useBlockNoteEditor, useExtension } from '@blocknote/react'
 import { hoverCard } from '@ui-sdk/core/hover-card'
 import { usePart, usePrimitive } from '@ui-sdk/react/primitive'
 import { HoverCardContent } from '@wegent/collaboration/controls/HoverCard'
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 
 type Link = {
   url: string
@@ -17,6 +17,47 @@ type HoverCardInstance = ReturnType<typeof usePrimitive<typeof hoverCard>>['inst
 type LinkExtension = ReturnType<typeof useExtension<typeof LinkToolbarExtension>>
 
 const EMPTY_SLOT_PROPS = {}
+
+function createLinkAnchorBox() {
+  let element: HTMLAnchorElement | undefined
+  let rect: DOMRect | undefined
+  let lastRect: DOMRect | undefined
+  const read = () => {
+    if (element?.isConnected && element.getClientRects().length > 0) {
+      lastRect = element.getBoundingClientRect()
+      return lastRect
+    }
+    return lastRect ?? new DOMRect()
+  }
+  // Expose a plain coordinate anchor (no nodeType or getBoundingClientRect) so
+  // @ui-sdk neither writes CSS anchor-name onto ProseMirror <a> nodes nor keeps
+  // a per-frame rAF loop running once layout settles, while still re-reading on
+  // scroll/resize/mutation wakes and explicit link switches.
+  const anchor = {
+    get x() {
+      rect = read()
+      return rect.x
+    },
+    get y() {
+      return (rect ?? read()).y
+    },
+    get width() {
+      return (rect ?? read()).width
+    },
+    get height() {
+      const value = (rect ?? read()).height
+      rect = undefined
+      return value
+    },
+  }
+  return {
+    anchor,
+    setElement(next: HTMLAnchorElement | undefined) {
+      element = next
+      rect = undefined
+    },
+  }
+}
 
 function sameLink(current: Link | undefined, next: Link | undefined): boolean {
   if (current === next) return true
@@ -148,7 +189,9 @@ function bindEditorAnchorTriggers(
 export function BlockNoteSdkLinkToolbar() {
   const editor = useBlockNoteEditor()
   const extension = useExtension(LinkToolbarExtension)
+  const [anchorBox] = useState(createLinkAnchorBox)
   const [link, setLink] = useState<Link>()
+  const linkRef = useRef<Link | undefined>(undefined)
   const [open, setOpen] = useState(false)
   const selectionOpenRef = useRef(false)
   const frozenRef = useRef(false)
@@ -156,9 +199,16 @@ export function BlockNoteSdkLinkToolbar() {
   const freeze = useCallback((value: boolean) => {
     frozenRef.current = value
   }, [])
-  const setLinkIfChanged = useCallback((next: Link | undefined) => {
-    setLink(current => (sameLink(current, next) ? current : next))
-  }, [])
+  const updateLinkState = useCallback(
+    (next: Link | undefined) => {
+      const previousElement = linkRef.current?.element
+      linkRef.current = next
+      anchorBox.setElement(next?.element)
+      setLink(current => (sameLink(current, next) ? current : next))
+      return previousElement
+    },
+    [anchorBox]
+  )
   const setToolbarOpen = useCallback((next: boolean) => {
     if (!next) selectionOpenRef.current = false
     setOpen(next)
@@ -172,13 +222,39 @@ export function BlockNoteSdkLinkToolbar() {
         details.cancel()
         return
       }
-      if (!next) {
+      if (next) {
+        const target = linkRef.current
+        const liveLink =
+          target && target.element.isConnected
+            ? extension.getLinkAtElement(target.element)
+            : undefined
+        if (!target || !liveLink) {
+          updateLinkState(undefined)
+          details.cancel()
+          return
+        }
+        updateLinkState({
+          url: liveLink.mark.attrs.href,
+          text: liveLink.text,
+          range: liveLink.range,
+          element: target.element,
+        })
+      } else {
         selectionOpenRef.current = false
         if (details.reason === 'escape-key') editor.focus()
       }
       setOpen(next)
     },
   })
+  const setLinkIfChanged = useCallback(
+    (next: Link | undefined) => {
+      const previousElement = updateLinkState(next)
+      if (next && next.element !== previousElement) {
+        handle.instance.api.internal.popup.place()
+      }
+    },
+    [handle.instance, updateLinkState]
+  )
   const bindSelection = useCallback(
     (node: HTMLSpanElement | null) => {
       if (!node) return
@@ -192,6 +268,8 @@ export function BlockNoteSdkLinkToolbar() {
         const anchor = selected && extension.getLinkElementAtPos(selected.range.from)
         const isSelected = Boolean(selected && anchor)
         selectionOpenRef.current = isSelected
+        handle.instance.api.internal.hover?.clear()
+        handle.instance.api.internal.focus?.clear()
         setOpen(isSelected)
         setLinkIfChanged(
           selected && anchor
@@ -211,7 +289,7 @@ export function BlockNoteSdkLinkToolbar() {
         offSelection()
       }
     },
-    [editor, extension, setLinkIfChanged]
+    [editor, extension, handle.instance, setLinkIfChanged]
   )
   const bindAnchors = useCallback(
     (node: HTMLSpanElement | null) => {
@@ -222,6 +300,8 @@ export function BlockNoteSdkLinkToolbar() {
         unbind?.()
         unbind = undefined
         boundRoot = null
+        linkRef.current = undefined
+        anchorBox.setElement(undefined)
       }
       const sync = () => {
         const nextRoot = editor.domElement ?? null
@@ -247,14 +327,7 @@ export function BlockNoteSdkLinkToolbar() {
         detach()
       }
     },
-    [editor, extension, handle.instance, setLinkIfChanged]
-  )
-  // Use a virtual anchor so CSS Anchor Positioning never writes anchor-name onto
-  // ProseMirror-owned <a> elements (which would wake ProseMirror's DOMObserver).
-  const anchor = useMemo(
-    () =>
-      link ? { getBoundingClientRect: () => link.element.getBoundingClientRect() } : undefined,
-    [link]
+    [anchorBox, editor, extension, handle.instance, setLinkIfChanged]
   )
   // Share this SDK instance with its content; delegated listeners above own link triggers.
   const content = usePart(handle, 'trigger', EMPTY_SLOT_PROPS, {
@@ -262,7 +335,7 @@ export function BlockNoteSdkLinkToolbar() {
       <HoverCardContent
         ref={popupRef}
         container={editor.portalElement}
-        anchor={anchor}
+        anchor={anchorBox.anchor}
         side="top"
         align="start"
         sideOffset={10}

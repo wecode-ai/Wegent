@@ -53,6 +53,10 @@ function mount(editor: BlockNoteEditor) {
 
 beforeEach(() => {
   vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
+  vi.stubGlobal('CSS', {
+    ...(globalThis.CSS ?? {}),
+    supports: vi.fn(() => true),
+  })
   if (typeof PointerEvent === 'undefined')
     vi.stubGlobal(
       'PointerEvent',
@@ -313,6 +317,161 @@ test('entering edit mode with multiple links preserves anchor DOM without loopin
   )
   fireEvent.pointerEnter(editableSecond, { pointerType: 'mouse', clientX: 40, clientY: 60 })
   await screen.findByTestId('task-description-link-toolbar')
+})
+
+test('moving selection out of a link during hover delay cancels the pending open instead of showing an empty toolbar', async () => {
+  const editor = BlockNoteEditor.create({
+    ...blockNoteSdkEditorOptions,
+    initialContent: [
+      {
+        type: 'paragraph',
+        content: [
+          { type: 'text', text: 'Plain prefix ', styles: {} },
+          { type: 'link', href: 'https://example.com/delayed', content: 'Delayed link' },
+        ],
+      },
+    ],
+  })
+  mount(editor)
+  const anchor = screen.getByRole('link', { name: 'Delayed link' })
+
+  // Start inside plain text, hover the link to arm the 250ms open delay, then
+  // move selection while still outside the link before the timer fires.
+  fireEvent.pointerEnter(anchor, { pointerType: 'mouse', clientX: 40, clientY: 40 })
+  act(() => {
+    editor.focus()
+    editor.prosemirrorView.dispatch(
+      editor.prosemirrorState.tr.setSelection(TextSelection.create(editor.prosemirrorState.doc, 4))
+    )
+  })
+
+  await new Promise(resolve => setTimeout(resolve, 350))
+  expect(screen.queryByTestId('task-description-link-toolbar')).not.toBeInTheDocument()
+
+  // Hovering the link again afterward still opens the populated toolbar.
+  fireEvent.pointerLeave(anchor, { pointerType: 'mouse', clientX: 10, clientY: 10 })
+  fireEvent.pointerEnter(anchor, { pointerType: 'mouse', clientX: 40, clientY: 40 })
+  const toolbar = await screen.findByTestId('task-description-link-toolbar')
+  expect(toolbar.querySelector('button')).not.toBeNull()
+})
+
+test('link toolbar stops per-frame layout reads when settled and repositions on scroll and link handoff without mutating anchors', async () => {
+  const editor = BlockNoteEditor.create({
+    ...blockNoteSdkEditorOptions,
+    initialContent: [
+      {
+        type: 'paragraph',
+        content: [
+          { type: 'link', href: 'https://example.com/first', content: 'First anchor' },
+          { type: 'text', text: ' ', styles: {} },
+          { type: 'link', href: 'https://example.com/second', content: 'Second anchor' },
+        ],
+      },
+    ],
+  })
+
+  let firstRect = new DOMRect(40, 140, 100, 20)
+  const secondRect = new DOMRect(200, 260, 120, 20)
+  const originalClientWidth = Object.getOwnPropertyDescriptor(
+    document.documentElement,
+    'clientWidth'
+  )
+  const originalClientHeight = Object.getOwnPropertyDescriptor(
+    document.documentElement,
+    'clientHeight'
+  )
+  Object.defineProperty(document.documentElement, 'clientWidth', {
+    configurable: true,
+    value: 1024,
+  })
+  Object.defineProperty(document.documentElement, 'clientHeight', {
+    configurable: true,
+    value: 768,
+  })
+
+  const frames = new Map<number, FrameRequestCallback>()
+  let nextFrameId = 1
+  const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+    const id = nextFrameId++
+    frames.set(id, callback)
+    return id
+  })
+  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => {
+    frames.delete(id)
+  })
+  const drainFrames = (limit = 10) => {
+    let ran = 0
+    while (frames.size > 0 && ran < limit) {
+      const batch = [...frames.entries()]
+      frames.clear()
+      for (const [, callback] of batch) callback(performance.now())
+      ran++
+    }
+    return ran
+  }
+
+  try {
+    mount(editor)
+    const firstAnchor = screen.getByRole('link', { name: 'First anchor' })
+    const secondAnchor = screen.getByRole('link', { name: 'Second anchor' })
+    const firstRectSpy = vi.fn(() => firstRect)
+    const secondRectSpy = vi.fn(() => secondRect)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement
+    ) {
+      if (this === firstAnchor) return firstRectSpy()
+      if (this === secondAnchor) return secondRectSpy()
+      if (this.dataset.testid === 'task-description-link-toolbar') {
+        return new DOMRect(0, 0, 120, 32)
+      }
+      return new DOMRect(30, 30, 400, 40)
+    })
+
+    fireEvent.pointerEnter(firstAnchor, { pointerType: 'mouse', clientX: 50, clientY: 150 })
+    const toolbar = await screen.findByTestId('task-description-link-toolbar')
+
+    const initialFrames = drainFrames(10)
+    expect(initialFrames).toBeLessThan(10)
+    expect(frames.size).toBe(0)
+    expect(toolbar.style.left).toBe('40px')
+    expect(toolbar.style.top).toBe('130px')
+    expect(firstAnchor).not.toHaveAttribute('style')
+    expect(secondAnchor).not.toHaveAttribute('style')
+
+    const rafCountAtRest = rafSpy.mock.calls.length
+    const firstReadsAtRest = firstRectSpy.mock.calls.length
+    expect(drainFrames(5)).toBe(0)
+    expect(rafSpy.mock.calls.length).toBe(rafCountAtRest)
+    expect(firstRectSpy.mock.calls.length).toBe(firstReadsAtRest)
+
+    // Scrolling wakes positioning, updates the toolbar coordinates, and settles again.
+    firstRect = new DOMRect(40, 220, 100, 20)
+    fireEvent.scroll(document)
+    expect(drainFrames(10)).toBeLessThan(10)
+    expect(frames.size).toBe(0)
+    expect(toolbar.style.top).toBe('210px')
+
+    // Handing off directly to the second link repositions to the second link and settles.
+    fireEvent.pointerLeave(firstAnchor, { pointerType: 'mouse', clientX: 210, clientY: 270 })
+    fireEvent.pointerEnter(secondAnchor, { pointerType: 'mouse', clientX: 210, clientY: 270 })
+    expect(drainFrames(10)).toBeLessThan(10)
+    expect(frames.size).toBe(0)
+    expect(toolbar.style.left).toBe('200px')
+    expect(toolbar.style.top).toBe('250px')
+    expect(firstAnchor).not.toHaveAttribute('style')
+    expect(secondAnchor).not.toHaveAttribute('style')
+  } finally {
+    if (originalClientWidth) {
+      Object.defineProperty(document.documentElement, 'clientWidth', originalClientWidth)
+    } else {
+      Reflect.deleteProperty(document.documentElement, 'clientWidth')
+    }
+    if (originalClientHeight) {
+      Object.defineProperty(document.documentElement, 'clientHeight', originalClientHeight)
+    } else {
+      Reflect.deleteProperty(document.documentElement, 'clientHeight')
+    }
+  }
 })
 
 test('SDK nested block color menu applies the existing editor command', async () => {
