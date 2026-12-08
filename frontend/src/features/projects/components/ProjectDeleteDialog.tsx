@@ -87,7 +87,8 @@ function ProjectDeleteConfirmation({
   }, [deleteTasks, project.id])
 
   const handleDelete = async () => {
-    const isCurrent = () => mounted.current && apiClient.getCacheScope() === requestScope
+    const isSameScope = () => apiClient.getCacheScope() === requestScope
+    const isCurrent = () => mounted.current && isSameScope()
     if (!isCurrent()) {
       onOpenChange(false)
       return
@@ -154,10 +155,11 @@ function ProjectDeleteConfirmation({
         setIsDeleting(false)
         if (!isCurrent()) {
           onOpenChange(false)
-        } else if (batchStarted && !folderDeleted) {
-          dispatchProjectTasksChangedEvent()
-          void reloadProjectTasks(project.id)
         }
+      }
+      if (batchStarted && !folderDeleted && isSameScope()) {
+        dispatchProjectTasksChangedEvent()
+        void reloadProjectTasks(project.id)
       }
     }
   }

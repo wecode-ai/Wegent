@@ -512,6 +512,11 @@ describe('project sidebar behavior', () => {
 
       expect(bulkDelete).toHaveBeenCalledTimes(1)
       expect(deleteProjectMock).not.toHaveBeenCalled()
+      if (change === 'unmount') {
+        expect(reloadProjectTasksMock).toHaveBeenCalledWith(pathlessProject.id)
+      } else {
+        expect(reloadProjectTasksMock).not.toHaveBeenCalled()
+      }
     } finally {
       jest.restoreAllMocks()
     }
