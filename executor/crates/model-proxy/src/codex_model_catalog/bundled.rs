@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use std::future::Future;
 
 pub(super) async fn load_bundled_catalog(binary: &str, home: &Path) -> Result<Arc<Value>, String> {
     load(binary, home, None).await
@@ -21,22 +22,25 @@ async fn load(
     default_home: Option<&Path>,
 ) -> Result<Arc<Value>, String> {
     static CACHE: BundledCatalogCache = Mutex::const_new(None);
-    cached_catalog(&CACHE, Path::new(binary), default_home, async |binary| {
-        export_bundled_catalog(binary, home).await
-    })
+    cached_catalog(
+        &CACHE,
+        Path::new(binary),
+        default_home,
+        |binary| async move { export_bundled_catalog(&binary, home).await },
+    )
     .await
 }
 
 type BundledCatalogCache = Mutex<Option<(CatalogSource, Arc<Value>)>>;
 
-async fn cached_catalog(
+async fn cached_catalog<F: Future<Output = Result<Value, String>> + Send>(
     cache: &BundledCatalogCache,
     binary: &Path,
     default_home: Option<&Path>,
-    export: impl AsyncFn(&Path) -> Result<Value, String>,
+    export: impl Fn(PathBuf) -> F + Send + Sync,
 ) -> Result<Arc<Value>, String> {
     if default_home.is_none() && CatalogSource::read(binary, None).is_none() {
-        return export(binary).await.map(Arc::new);
+        return export(binary.to_path_buf()).await.map(Arc::new);
     }
     let mut cache = cache.lock().await;
     // Recheck after waiting and after exporting in case an update switched the binary.
@@ -44,13 +48,13 @@ async fn cached_catalog(
     for _ in 0..2 {
         let Some(current) = source else {
             drop(cache);
-            return export(binary).await.map(Arc::new);
+            return export(binary.to_path_buf()).await.map(Arc::new);
         };
         if let Some((_, catalog)) = cache.as_ref().filter(|(cached, _)| *cached == current) {
             return Ok(Arc::clone(catalog));
         }
 
-        let catalog = Arc::new(export(current.program()).await?);
+        let catalog = Arc::new(export(current.program().to_path_buf()).await?);
         source = CatalogSource::read(binary, default_home);
         if source.as_ref() == Some(&current) {
             *cache = Some((current, Arc::clone(&catalog)));
