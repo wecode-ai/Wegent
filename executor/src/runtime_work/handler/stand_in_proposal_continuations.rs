@@ -139,7 +139,42 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
-        let current = self.current_stand_in_owner_request(task);
+        let native_completion = activity
+            && request
+                .extra
+                .get("runtime_command_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with(super::stand_in_subagents::COMMAND_PREFIX));
+        let current = if native_completion {
+            self.store
+                .read_loaded_task(task, |link| {
+                    let persisted = &link.runtime_handle[OWNER];
+                    let profile = &link.runtime_handle["executionRequest"][OWNER];
+                    let mut owner = project_owner_state(persisted, profile)
+                        .or_else(|| persisted.is_object().then(|| persisted.clone()))?;
+                    let revision = owner["revision"].as_u64()?;
+                    if !owner_revision_is_after_last_stop(link, revision) {
+                        owner["cancelled"] = json!(true);
+                    }
+                    Some(owner)
+                })
+                .flatten()
+                .filter(|owner| {
+                    owner["taskId"] == task
+                        && owner["userId"] == user
+                        && owner["deviceId"] == self.device_id
+                        && owner["roleId"].as_str() == role
+                })
+        } else {
+            self.current_stand_in_owner_request(task)
+        };
+        if native_completion
+            && current
+                .as_ref()
+                .is_some_and(|owner| owner["cancelled"] == true)
+        {
+            return Err(denied());
+        }
         if activity {
             if let Some(expected) = expected.filter(|value| !value.is_null()) {
                 if current.as_ref() != Some(&expected) || expected["cancelled"] == true {

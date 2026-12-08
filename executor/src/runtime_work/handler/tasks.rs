@@ -1352,20 +1352,52 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn send_stand_in_subagent_result(
         &self,
         task: &str,
-        completion: super::stand_in_subagents::NativeSubagentCompletion,
+        completion: &super::stand_in_subagents::NativeSubagentCompletion,
     ) -> Result<(), AppIpcError> {
         let gate = self.task_send_gate(task);
         let _guard = gate.lock().await;
+        let Some(link) = self.local_task_link(task) else {
+            return Ok(());
+        };
+        let Some(user) = completion.eligible_owner(&link, &self.device_id) else {
+            return Ok(());
+        };
+        if self
+            .parent_role_result_receipt(task, user, &completion.command_id())
+            .await?
+            .is_some()
+        {
+            return Ok(());
+        }
+        // Admission can unload the parent thread when its MCP context changes.
+        // Preserve the final answer independently of Codex's in-memory mailbox.
+        let child = self
+            .call_codex_thread_method(
+                "thread/turns/list",
+                json!({
+                    "threadId": completion.child_thread,
+                    "limit": 1,
+                    "sortDirection": "desc",
+                    "itemsView": "summary",
+                }),
+            )
+            .await
+            .map_err(|error| AppIpcError::new("native_subagent_history_unavailable", error))?;
+        let evidence = completion.completed_evidence(&child).ok_or_else(|| {
+            AppIpcError::new(
+                "native_subagent_result_missing",
+                "The completed subagent has no final answer",
+            )
+        })?;
         let Some(payload) = self
             .local_task_link(task)
-            .and_then(|link| completion.activity(&link, &self.device_id))
+            .and_then(|link| completion.activity(&link, &self.device_id, evidence))
         else {
             return Ok(());
         };
-        let user = payload["userId"]
-            .as_i64()
-            .expect("validated stand-in owner");
-        let result = Box::pin(self.send_stand_in_result_under_gate(task, user, payload)).await?;
+        let result =
+            Box::pin(self.send_message_with_activity_checks(payload, true, None, true, None, None))
+                .await?;
         if !super::stand_in_role_results::role_result_was_accepted(&result) {
             return Err(AppIpcError::new(
                 result["code"].as_str().unwrap_or("not_accepted"),
@@ -2317,7 +2349,9 @@ impl RuntimeWorkRpcHandler {
                         .extra
                         .get("runtime_command_id")
                         .and_then(Value::as_str)
-                        .is_some_and(|id| id.starts_with("stand-in-result:native-subagent:"))),
+                        .is_some_and(|id| {
+                            id.starts_with(super::stand_in_subagents::COMMAND_PREFIX)
+                        })),
         };
         let turn = SpawnTurnRequest {
             // A verified retry already restored its origin and advanced only the attempt.

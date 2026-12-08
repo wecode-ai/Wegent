@@ -6,12 +6,8 @@ import {
   modelMessageText,
   requestContainsToolOutput,
   selectTool,
-  toolOutputText,
 } from './response-protocol.mjs'
-import {
-  isCollaborationSubagentRequest,
-  nativeSubagentCompletionPayload,
-} from './subagent-request.mjs'
+import { isCollaborationSubagentRequest } from './subagent-request.mjs'
 
 const CHILD = 'late_check'
 const EARLY = '已委派检查，结果还没返回。'
@@ -45,28 +41,17 @@ export function createNativeSubagentResumeStory() {
         return true
       }
 
-      const spawn = toolOutputText(body, 'resume-spawn')
-      if (spawn) run.childName = JSON.parse(spawn).task_name
       const input = (body.input ?? []).filter(item => item.role === 'user').map(modelMessageText)
-      if (!input.some(message => message.includes('from the original request has completed'))) {
+      const continuation = input.findLast(message =>
+        message.includes('from the original request has completed')
+      )
+      if (!continuation) {
         reply(response, [assistantMessage(EARLY)])
         return true
       }
 
-      const evidence = nativeSubagentCompletionPayload(body, run.childName)
-      if (evidence === undefined) {
-        reply(
-          response,
-          selectedToolCall(
-            `resume-wait-${++run.waits}`,
-            selectTool(body, 'wait_agent', {
-              timeout_ms: 60000,
-            })
-          )
-        )
-        return true
-      }
-      assert.equal(evidence, run.marker)
+      const evidence = continuation.trimEnd().split('\n').at(-1)
+      assert.equal(evidence, `Native subagent evidence: ${JSON.stringify(run.marker)}`)
       assert.ok(run.released, 'The native result must come from the released child')
       if (run.issue && !requestContainsToolOutput(body, 'resume-assign')) {
         reply(
@@ -117,7 +102,7 @@ export function createNativeSubagentResumeStory() {
       }
 
       try {
-        run = { marker: `late-native-manual-${process.pid}`, waits: 0 }
+        run = { marker: `late-native-manual-${process.pid}` }
         const chat = await rpc('runtime.stand_in.conversation', {
           userId: user.id,
           roleId,
@@ -134,7 +119,6 @@ export function createNativeSubagentResumeStory() {
           marker: `late-native-assignment-${process.pid}`,
           projectId: project.id,
           senderId: participant.id,
-          waits: 0,
         }
         const issue = await request(
           `/v1/cloud-projects/${project.id}/loop-items`,
