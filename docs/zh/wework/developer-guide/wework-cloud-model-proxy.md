@@ -79,7 +79,7 @@ OpenAI Responses 上游在 `auto` 和 `standard` 模式下会收到 `type: "mess
 
 完整兼容 Codex 请求的 Responses 服务可将该字段改为 `"passthrough"`。模式配置优先于 `native_tool_search`、`native_namespace_tools` 等单项工具设置；不合法的模式或非 Responses 透传配置会在执行前报错。
 
-转换到 Anthropic Messages 且模型为 GLM 系列时，代理把 Codex 的 `reasoning.effort` 映射为上游的 `thinking: {"type": "adaptive"}` 和 `output_config.effort`。GLM 系列按上游支持的 `low`、`high`、`max` 归一化（`medium`/`high` 为 `high`，`xhigh`/`max`/`ultra` 为 `max`）；`none`、`off` 或 `disabled` 不发送思考字段。历史中的 `reasoning_content` 会作为 assistant `thinking` 块回传；GLM 端点接受无 Claude 签名的摘要。Codex 只在模型目录声明推理支持时才发送 `reasoning.effort`，该声明同时作为 Anthropic adaptive thinking 的能力开关。
+转换到 Anthropic Messages 且模型为 GLM-5.3 及更新版本时，代理把 Codex 的 `reasoning.effort` 映射为上游的 `thinking: {"type": "adaptive"}` 和 `output_config.effort`。GLM 系列按上游支持的 `low`、`high`、`max` 归一化（`medium`/`high` 为 `high`，`xhigh`/`max`/`ultra` 为 `max`）；`none`、`off` 或 `disabled` 不发送思考字段。历史中的 `reasoning_content` 会作为 assistant `thinking` 块回传；GLM 端点接受无 Claude 签名的摘要。Codex 只在模型目录声明推理支持时才发送 `reasoning.effort`，该声明同时作为 Anthropic adaptive thinking 的能力开关。
 
 模型目录遇到不合法的 `codex_request_mode` 时会忽略该字段，保留模型的其他有效信息，避免一个错误配置导致整个模型列表不可用。目录读取不会修改存储的 Model CRD；实际调用仍校验原始配置，本机和云端执行都会在请求发送至模型服务前返回 HTTP 400。
 

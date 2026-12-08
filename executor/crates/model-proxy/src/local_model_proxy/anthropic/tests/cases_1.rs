@@ -88,6 +88,19 @@ fn maps_glm_reasoning_efforts() {
 }
 
 #[test]
+fn does_not_enable_adaptive_thinking_for_glm_5_2() {
+    let input = json!({
+        "model": "weibo-glm-5.2",
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": "Hi"}]}],
+        "reasoning": {"effort": "high"}
+    });
+
+    let (converted, _) = responses_to_anthropic(&input).expect("request should convert");
+    assert!(converted.get("thinking").is_none());
+    assert!(converted.get("output_config").is_none());
+}
+
+#[test]
 fn omits_thinking_when_reasoning_is_disabled() {
     let input = json!({
         "model": "weibo-glm-5.3",

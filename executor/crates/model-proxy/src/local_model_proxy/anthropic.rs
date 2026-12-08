@@ -107,7 +107,7 @@ fn apply_anthropic_reasoning(chat_body: &Value, result: &mut Map<String, Value>)
         .get("model")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if !model.to_ascii_lowercase().contains("glm") {
+    if !supports_glm_adaptive_thinking(model) {
         return false;
     }
     result.insert("thinking".to_owned(), json!({"type": "adaptive"}));
@@ -116,6 +116,13 @@ fn apply_anthropic_reasoning(chat_body: &Value, result: &mut Map<String, Value>)
         json!({"effort": glm_reasoning_effort(&normalized)}),
     );
     true
+}
+
+fn supports_glm_adaptive_thinking(model: &str) -> bool {
+    let model = model.to_ascii_lowercase();
+    ["glm-5.3", "glm-5.4", "glm-6"]
+        .iter()
+        .any(|version| model.contains(version))
 }
 
 fn glm_reasoning_effort(effort: &str) -> &'static str {
