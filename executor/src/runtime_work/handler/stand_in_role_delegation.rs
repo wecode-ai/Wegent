@@ -962,6 +962,8 @@ impl RuntimeWorkRpcHandler {
                 "This attempt is no longer eligible for retry",
             ));
         }
+        self.remote_role_retry_revision
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(json!({"accepted":true}))
     }
 
@@ -1992,6 +1994,74 @@ pub(super) fn delegation_metadata(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stand_in_role_relay_checks_owner_only_for_due_periodic_work() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (handler, path) = super::super::tests::isolated_runtime_work_handler("idle-role-relay");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = format!("http://{}", listener.local_addr().unwrap());
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let server_calls = calls.clone();
+        let retry_gate = handler.task_send_gate("stand-in-role-relay:7");
+        let server = tokio::spawn(async move {
+            let router = axum::Router::new().route(
+                "/api/devices/runtime-owner",
+                axum::routing::get(move || {
+                    let retry_gate = retry_gate.clone();
+                    let calls = server_calls.clone();
+                    async move {
+                        assert!(retry_gate.try_lock().is_ok());
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        axum::http::StatusCode::UNAUTHORIZED
+                    }
+                }),
+            );
+            axum::serve(listener, router).await.unwrap();
+        });
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: backend.clone(),
+            auth_token: "wg-fixture".into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        });
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        let intent = json!({
+            "sourceDevice": handler.device_id,
+            "sourceRoute": "source-route",
+            "targetDevice": "cloud",
+            "backendUrl": backend,
+        });
+        store
+            .reserve_stand_in_role_request("foreign", 8, "root", &intent, MAX_ROLE_TASKS)
+            .unwrap();
+
+        handler
+            .flush_remote_stand_in_role_requests(true)
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+        store
+            .reserve_stand_in_role_request("due", 7, "root", &intent, MAX_ROLE_TASKS)
+            .unwrap();
+        assert!(handler
+            .flush_remote_stand_in_role_requests(true)
+            .await
+            .is_err());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        let queue = store
+            .pending_remote_stand_in_role_requests(7, &handler.device_id, &backend)
+            .unwrap();
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].0, "due");
+
+        server.abort();
+        drop(store);
+        drop(handler);
+        let _ = std::fs::remove_dir_all(path);
+    }
 
     #[test]
     fn nested_grant_requires_the_parent_admission_and_matching_account() {

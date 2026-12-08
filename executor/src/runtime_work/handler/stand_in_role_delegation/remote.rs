@@ -10,6 +10,7 @@ use super::super::stand_in_task_permissions::{
 };
 use super::super::stand_in_tasks::required;
 use super::*;
+use std::sync::atomic::Ordering;
 
 // Snapshot the admission fields so checking the command journal does not hold
 // the task index lock or project conversation history.
@@ -66,9 +67,21 @@ impl RuntimeWorkRpcHandler {
         if connection.auth_token.is_empty() || connection.backend_url.is_empty() {
             return Ok(());
         }
-        let user = self.connected_runtime_user(&connection).await?;
+        // The connection owner scopes the local read. A periodic pass with no due
+        // work does not need cloud authorization. Verify it live before processing
+        // any queued work or mutating a receipt.
+        let local_queue_owner = if periodic && hints.is_empty() {
+            connection.authenticated_user_id.filter(|user| *user > 0)
+        } else {
+            None
+        };
+        let user = match local_queue_owner {
+            Some(user) => user,
+            None => self.connected_runtime_user(&connection).await?,
+        };
         let gate = self.task_send_gate(&format!("stand-in-role-relay:{user}"));
-        let _guard = gate.lock().await;
+        let mut guard = gate.lock().await;
+        let retry_revision = self.remote_role_retry_revision.load(Ordering::Relaxed);
         if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
             return Ok(());
         }
@@ -84,6 +97,38 @@ impl RuntimeWorkRpcHandler {
         } else {
             Vec::new()
         };
+        let pending = if periodic {
+            store
+                .pending_remote_stand_in_role_requests(
+                    user,
+                    &self.device_id,
+                    &connection.backend_url,
+                )
+                .map_err(settings_error)?
+        } else {
+            Vec::new()
+        };
+        if local_queue_owner.is_some() {
+            if pending.is_empty() && due.is_empty() {
+                return Ok(());
+            }
+            // Keep the live lookup outside the local retry gate. If a retry
+            // changed a queued attempt, let the next pass load it again.
+            drop(guard);
+            if self.connected_runtime_user(&connection).await? != user {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "The requested owner must match the connected account",
+                ));
+            }
+            guard = gate.lock().await;
+            if self.remote_role_retry_revision.load(Ordering::Relaxed) != retry_revision
+                || self.backend_connection_snapshot()?.as_ref() != Some(&connection)
+            {
+                return Ok(());
+            }
+        }
+        let _guard = guard;
         let mut due = due.into_iter();
         let mut results: Vec<_> = due.next().into_iter().collect();
         for hint in hints
@@ -117,17 +162,6 @@ impl RuntimeWorkRpcHandler {
                 results.push((id, row));
             }
         }
-        let pending = if periodic {
-            store
-                .pending_remote_stand_in_role_requests(
-                    user,
-                    &self.device_id,
-                    &connection.backend_url,
-                )
-                .map_err(settings_error)?
-        } else {
-            Vec::new()
-        };
         if pending.is_empty() && results.is_empty() {
             return Ok(());
         }
