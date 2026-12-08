@@ -908,11 +908,17 @@ async function verifyLocalModelRouting({
   })
   // The compact panel requires a model whose catalog declares reasoning levels.
   await selectE2EModel(control, REMEMBERED_TASK_MODEL_ID, REMEMBERED_TASK_MODEL_LABEL)
-  const selectedModelLabel = await control.command('getText', modelSelector)
-  assert.ok(
-    selectedModelLabel,
-    'The model selector did not expose its selected model before refresh'
+  await waitForSnapshot(
+    control,
+    snapshot =>
+      snapshot.text.includes(REMEMBERED_TASK_MODEL_LABEL) && !/下一轮|Next/.test(snapshot.text),
+    'The selected model did not apply before catalog refresh',
+    WORKBENCH_READY_TIMEOUT_MS,
+    modelSelector
   )
+  const selectedModelLabel = await control.command('getText', modelSelector)
+  assert.ok(selectedModelLabel.includes(REMEMBERED_TASK_MODEL_LABEL))
+  assert.doesNotMatch(selectedModelLabel, /下一轮|Next/)
 
   setPhase('model-catalog-chatgpt-picker')
   await control.command('clickWhenEnabled', modelSelector, {

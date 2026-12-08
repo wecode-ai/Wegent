@@ -710,6 +710,11 @@ impl CodexAppServerClient {
             if !may_restart_active_thread && !state.active_threads.is_empty() {
                 return Ok(false);
             }
+            // A background RPC must not stop the process while a turn is
+            // preparing its thread, before it has registered active ownership.
+            if launch_config.is_none() && state.preparing_turns.count() != 0 {
+                return Ok(false);
+            }
             let pending_request_count = match state.process.as_ref() {
                 Some(process) => process.pending.lock().await.len(),
                 None => 0,
