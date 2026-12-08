@@ -135,7 +135,9 @@ impl RuntimeWorkRpcHandler {
             .personal_stand_in(user, &self.device_id)
             .map_err(settings_error)?;
         let stopped = !settings["lifecycle"]["status"].is_null();
-        let relay = connect_role_relay(&connection).await?;
+        let relay = self
+            .open_role_relay(&connection, role_issue_budget(None))
+            .await?;
         for (id, row) in pending.into_iter().filter(|_| !stopped) {
             let intent = &row["intent"];
             let attempt = row["attempt"].as_u64().unwrap_or(0);
@@ -289,7 +291,9 @@ impl RuntimeWorkRpcHandler {
         } else {
             Ok(None)
         };
-        let relay = connect_role_relay(&connection).await?;
+        let relay = self
+            .open_role_relay(&connection, role_issue_budget(None))
+            .await?;
         let mut verification = json!({"userId":user,"taskId":id,"intent":intent,"attempt":attempt});
         if needs_new_grant && primary_task {
             verification["resolveTaskPermissions"] = json!(true);

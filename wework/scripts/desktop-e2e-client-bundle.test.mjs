@@ -64,10 +64,9 @@ async function isolatedConsumer(name) {
   const chatCore = join(consumer, 'packages/chat-core')
   await mkdir(join(chatCore, 'src'), { recursive: true })
   await cp(join(wework, '../packages/chat-core/package.json'), join(chatCore, 'package.json'))
-  await cp(
-    join(wework, '../packages/chat-core/src/runtime-user-message.js'),
-    join(chatCore, 'src/runtime-user-message.js')
-  )
+  for (const file of ['runtime-project.ts', 'runtime-user-message.js']) {
+    await cp(join(wework, '../packages/chat-core/src', file), join(chatCore, 'src', file))
+  }
   const client = join(consumer, '.ci-artifacts/e2e-client')
   await cp(bundle, client, { recursive: true })
   return {

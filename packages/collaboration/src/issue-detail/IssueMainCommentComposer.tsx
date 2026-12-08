@@ -182,8 +182,16 @@ export function IssueMainCommentComposer({
     transfer.mode === 'child' ? 'todo.create_child_issue' : 'todo.assign_current_issue'
   )
   const ModeIcon = transfer.mode === 'child' ? GitBranch : ListTodo
+  const hasSendOptions = Boolean(issueActions?.canToggle && !issueActions.closed)
   const modeControl = assignment?.createChild ? (
-    <span className="inline-flex min-w-0" title={modeLabel}>
+    <span
+      className={
+        hasSendOptions
+          ? 'issue-composer-overflow-control inline-flex min-w-0'
+          : 'inline-flex min-w-0'
+      }
+      title={modeLabel}
+    >
       <SelectRoot
         value={normalizeSelectValue(transfer.mode)}
         onValueChange={selectedValue => {
@@ -313,7 +321,7 @@ export function IssueMainCommentComposer({
         ) : undefined
       }
       sendActions={
-        issueActions?.canToggle && !issueActions.closed ? (
+        hasSendOptions ? (
           <ActionMenu
             density="dense"
             testId={`${testIds.form}-send-actions`}
@@ -322,13 +330,49 @@ export function IssueMainCommentComposer({
             triggerClassName={composerSendMenuClassName}
             placement="bottom-end"
             showTriggerTooltip={false}
-            disabled={blocked || uploading || Boolean(transfer.pendingChild)}
+            disabled={blocked}
             items={[
+              ...(settings
+                ? [
+                    {
+                      testId: `${testIds.form}-mobile-settings`,
+                      label: labels.settings,
+                      icon: SlidersHorizontal,
+                      checked: settingsOpen,
+                      className: 'md:hidden',
+                      onSelect: () => setSettingsOpen(open => !open),
+                    },
+                  ]
+                : []),
+              ...(assignment?.createChild
+                ? [
+                    {
+                      testId: `${testIds.form}-mobile-assign-current`,
+                      label: translate('todo.assign_current_issue'),
+                      icon: ListTodo,
+                      checked: transfer.mode === 'current',
+                      disabled:
+                        assignment.canAssignCurrent === false || Boolean(transfer.pendingChild),
+                      className: 'md:hidden',
+                      onSelect: () => transfer.setMode('current'),
+                    },
+                    {
+                      testId: `${testIds.form}-mobile-create-child`,
+                      label: translate('todo.create_child_issue'),
+                      icon: GitBranch,
+                      checked: transfer.mode === 'child',
+                      disabled: Boolean(transfer.pendingChild),
+                      className: 'md:hidden',
+                      onSelect: () => transfer.setMode('child'),
+                    },
+                  ]
+                : []),
               {
                 testId: `${testIds.form}-send-option`,
                 label: translate('todo.comment_send_mode'),
                 icon: ArrowUp,
                 checked: !transfer.closeWithComment,
+                disabled: uploading || Boolean(transfer.pendingChild),
                 onSelect: () => transfer.selectCloseWithComment(false),
               },
               {
@@ -336,6 +380,7 @@ export function IssueMainCommentComposer({
                 label: translate('todo.comment_and_close_issue'),
                 icon: CircleCheck,
                 checked: transfer.closeWithComment,
+                disabled: uploading || Boolean(transfer.pendingChild),
                 onSelect: () => transfer.selectCloseWithComment(true),
               },
             ]}
@@ -374,6 +419,7 @@ export function IssueMainCommentComposer({
               variant="unstyled"
               type="button"
               data-testid={testIds.settings}
+              className={hasSendOptions ? 'issue-composer-overflow-control' : undefined}
               aria-label={labels.settings}
               title={labels.settings}
               disabled={blocked}

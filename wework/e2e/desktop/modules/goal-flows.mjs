@@ -822,6 +822,10 @@ async function verifyTaskSupervisorLifecycle({
     value: SUPERVISOR_PRINCIPLES,
   })
   await control.command('click', '[data-testid="task-supervisor-save-button"]')
+  await control.command('waitFor', '[data-testid="task-supervisor-dialog-overlay"]', {
+    visible: false,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await control.command('waitFor', '[data-testid="pending-supervisor-indicator"]', {
     text: '监督将在任务开始后生效',
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,

@@ -188,14 +188,17 @@ export function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       await waitForArchivedTasks(rpc, [chain[0].taskId], true, uiTimeoutMs)
-      // Cleanup can report its failure before the cloud archive refresh restores the row.
-      await control.command('waitFor', parentDelete, {
-        visible: true,
-        enabled: true,
-        timeoutMs: uiTimeoutMs,
-      })
+      // Read the matching row in the same DOM observation that confirms its visibility.
+      const parentRows = JSON.parse(
+        await control.command('getElementMetrics', parentDelete, {
+          value: JSON.stringify({ waitForMatch: true }),
+          visible: true,
+          enabled: true,
+          timeoutMs: uiTimeoutMs,
+        })
+      )
       assert.equal(
-        Number(await control.command('getElementCount', parentDelete)),
+        parentRows.length,
         1,
         'An archive still referenced by an undeleted fork must remain visible'
       )

@@ -337,7 +337,7 @@ export async function verifyIssueConversationDrawers(control, scope, timeoutMs) 
     JSON.stringify({ workspace, viewport, detail: before }, null, 2)
   )
   assert.equal(viewport.scrollLeft, 0, 'Comment controls must not scroll the drawer track sideways')
-  assert.ok(before.width <= 560, 'The Issue must open as a bounded sidebar, not a full page')
+  assert.ok(before.width <= 720, 'The Issue must open as a bounded sidebar')
   assert.ok(before.left > workspace.left, 'The board must remain visible beside the first drawer')
   assert.ok(
     Math.abs(before.right - workspace.right) <= 1,

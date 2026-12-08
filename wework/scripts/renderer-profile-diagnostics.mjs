@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readFile, realpath, writeFile } from 'node:fs/promises'
+import { SourceMap } from 'node:module'
 import { availableParallelism, loadavg } from 'node:os'
 import { execFile } from 'node:child_process'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -10,7 +11,7 @@ import { withTimeout } from '../e2e/desktop/modules/shared.mjs'
 export function sampleNativeProcess(pid, seconds, directory, name) {
   assert.ok(Number.isSafeInteger(pid) && pid > 0, 'Native sampling requires an owned PID')
   assert.ok(Number.isSafeInteger(seconds) && seconds > 0 && seconds <= 30)
-  assert.ok(['renderer-single', 'executor-pending'].includes(name))
+  assert.ok(['renderer-single', 'executor-pending', 'renderer-pending'].includes(name))
   let markReady
   const ready = new Promise(resolve => (markReady = resolve))
   let child
@@ -57,6 +58,11 @@ const nativeCpuFrameCategories = new Map([
 const rendererAssetPath = /^\/wework\/app\/assets\/([A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.js)$/
 
 const maximumPhaseEvents = 20_000
+export const rendererPhaseWindows = {
+  idle: 'idleWindowUs',
+  'single-task': 'singleTaskWindowUs',
+  'concurrent-pending': 'concurrentPendingWindowUs',
+}
 const phaseMarkerName =
   /^wework-profile:(?:(?:idle|single-task|concurrent-conversation|concurrent-pending)-(?:start|end)|turn-(?:started|settled))$/
 export const rendererTaskEventNames = new Set([
@@ -159,7 +165,7 @@ export function summarizeRendererPhaseTrace(formatted, phase) {
       }),
     }
   })
-  const window = phase === 'idle' ? formatted.idleWindowUs : formatted.singleTaskWindowUs
+  const window = formatted[rendererPhaseWindows[phase]]
   const retained = timingEvents.slice(-maximumPhaseEvents)
   return {
     ...formatted,
@@ -329,4 +335,117 @@ export function readRendererCatalogActivity() {
     failed: counters?.failed ?? 0,
     pending: counters?.pending ?? 0,
   }
+}
+
+/** Resolve frame scripts against the exact assets served by the isolated renderer. */
+export async function resolveRendererLongFrames(log, origin, samples) {
+  const frames = []
+  const prefix = '[Wework] Runtime task create diagnostic '
+  for (const line of log.split('\n')) {
+    const index = line.indexOf(prefix)
+    if (index < 0 || !line.includes('"stage":"browser-long-frame"')) continue
+    try {
+      const frame = JSON.parse(line.slice(index + prefix.length))
+      const start = frame.startedAtUnixMs
+      if (
+        Number.isFinite(start) &&
+        Number.isFinite(frame.duration) &&
+        start <= samples.at(-1).atUnixMs &&
+        start + frame.duration >= samples[0].atUnixMs
+      )
+        frames.push(frame)
+    } catch {
+      // A truncated log line must not discard the other samples.
+    }
+  }
+  const asset = rendererAssets(origin)
+  const longest = frames.sort((a, b) => b.duration - a.duration).slice(0, 8)
+  return Promise.all(
+    longest.map(async frame => ({
+      ...frame,
+      scripts: await Promise.all(
+        frame.scripts.map(async script => {
+          if (!Number.isSafeInteger(script.position) || script.position < 0) return script
+          const files = await asset(script.source)
+          if (!files || script.position >= files.bundle.length) return script
+          const lines = files.bundle.slice(0, script.position).split('\n')
+          const entry = files.map.findEntry(lines.length - 1, lines.at(-1).length)
+          return {
+            ...script,
+            originalSource: entry.originalSource,
+            originalLine: entry.originalLine,
+            originalColumn: entry.originalColumn,
+          }
+        })
+      ),
+    }))
+  )
+}
+
+function rendererAssets(origin) {
+  const assets = new Map()
+  return async source => {
+    if (!/^[\w.-]+\.js$/.test(source)) return null
+    const read = async suffix => {
+      const url = new URL('/wework/app/assets/' + source + suffix, origin)
+      const result = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(2000) })
+      if (!result.ok) throw new Error('Renderer asset unavailable')
+      return result.text()
+    }
+    if (!assets.has(source))
+      assets.set(
+        source,
+        Promise.all([read(''), read('.map')])
+          .then(([bundle, map]) => ({ bundle, map: new SourceMap(JSON.parse(map)) }))
+          .catch(() => null)
+      )
+    return assets.get(source)
+  }
+}
+
+export function resolveRendererSingleTaskHotspots(report, bundleMaps) {
+  const { singleTaskWindowUs: window, traceEvents } = report
+  if (!window) return []
+  const rendererThreads = new Set(
+    traceEvents
+      .filter(event => event.name === 'thread_name' && event.args.name === 'CrRendererMain')
+      .map(event => event.tid)
+  )
+  const locations = new Map()
+  for (const event of traceEvents) {
+    if (
+      event.name !== 'FunctionCall' ||
+      !event.bundle ||
+      !event.tdur ||
+      !rendererThreads.has(event.tid) ||
+      event.ts < window.start ||
+      event.ts + event.dur > window.end
+    )
+      continue
+    const key = JSON.stringify([event.bundle, event.line, event.column])
+    const location = locations.get(key) ?? {
+      bundle: event.bundle,
+      line: event.line,
+      column: event.column,
+      cpuUs: 0,
+      calls: 0,
+    }
+    location.cpuUs += event.tdur
+    location.calls++
+    locations.set(key, location)
+  }
+  return [...locations.values()]
+    .sort((a, b) => b.cpuUs - a.cpuUs)
+    .slice(0, 8)
+    .map(location => {
+      const entry = bundleMaps
+        .get(location.bundle)
+        ?.findEntry(location.line - 1, location.column - 1)
+      return {
+        ...location,
+        originalSource: entry?.originalSource || undefined,
+        originalLine: entry?.originalLine,
+        originalColumn: entry?.originalColumn,
+      }
+    })
 }

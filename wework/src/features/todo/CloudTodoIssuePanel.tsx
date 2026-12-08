@@ -3,7 +3,15 @@ import type { LocatedLoopItem } from './cloudTodoWorkspaceTypes'
 import { formatCompactFileSize, selectedTaskBindingAddress } from './cloudTodoWorkspaceSupport'
 import { IssueResourceSection } from './CloudTodoWorkspaceControls'
 import { issueRuntimePort } from './issueRuntimePort'
-import { ArrowLeft, ChevronRight, File, ListTodo, MessageSquare, X } from 'lucide-react'
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  ChevronRight,
+  File,
+  ListTodo,
+  MessageSquare,
+  X,
+} from 'lucide-react'
 import type { CloudLoopItem } from '@/api/deliveries'
 import { mergeIssueReadConfirmation, type CollaborationIssue } from '@wegent/collaboration'
 import { humanTaskDispatchInput, resolveHumanTaskDispatch } from './humanTaskDispatch'
@@ -15,6 +23,7 @@ import {
   projectSpaceRef,
   sameProjectSpace,
 } from './projectSpaceSelection'
+import { issueExecutionAddress } from './weworkCollaborationRuntime'
 import { TodoEditor } from './TodoEditor'
 import { columnDotClasses } from './todoShared'
 import { AiChatModal } from './AiChatModal'
@@ -37,6 +46,8 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
     advanceTaskPanelSession,
     openTaskComposer,
     selectedProject,
+    selectProject,
+    setProjectView,
     openTaskBinding,
     activeItemTaskBindings,
     taskExecutionStatesByBindingId,
@@ -78,15 +89,28 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
     prepareSelectedItemTask,
     handleSelectedItemTaskCreated,
   } = model
+  const showIssueDetail =
+    selectedItem &&
+    backgroundTaskItemId !== selectedItem.id &&
+    selectedItem.can_view_detail !== false &&
+    selectedItem.detail_loaded !== false &&
+    (selectedItemProject?.location === 'cloud' ? cloudWorkspaceApi : selectedItemApi)
+  const showDetailBesideConversation = Boolean(taskPanelOpen && showIssueDetail && aiChatProject)
   return (
     <>
       {selectedItem && !taskStartingInBackground ? (
         <div
           data-testid="cloud-todo-panel-stack"
           data-conversation-open={taskPanelOpen ? 'true' : 'false'}
-          className={cn('todo-panel-stack', taskPanelOpen && 'has-conversation')}
+          className={cn(
+            'todo-panel-stack',
+            taskPanelOpen && 'has-conversation',
+            showDetailBesideConversation && 'has-issue-detail'
+          )}
         >
-          {taskPanelOpen && backgroundTaskItemId !== selectedItem.id ? (
+          {taskPanelOpen &&
+          !showDetailBesideConversation &&
+          backgroundTaskItemId !== selectedItem.id ? (
             <aside
               data-testid="cloud-todo-compact-issue"
               className="task-conversation-issue-context flex min-h-0 flex-col bg-background"
@@ -227,10 +251,7 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
               </div>
             </aside>
           ) : null}
-          {backgroundTaskItemId !== selectedItem.id &&
-          selectedItem.can_view_detail !== false &&
-          selectedItem.detail_loaded !== false &&
-          (selectedItemProject?.location === 'cloud' ? cloudWorkspaceApi : selectedItemApi) ? (
+          {showIssueDetail ? (
             <TodoEditor
               key={selectedItem.id}
               commentBoard={
@@ -247,6 +268,32 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
               mode="edit"
               presentation="workspace-panel"
               readFirst
+              workspacePanelFill={showDetailBesideConversation}
+              headerActions={
+                selectedItemProject && (
+                  <ControlButton
+                    variant="unstyled"
+                    type="button"
+                    data-testid="work-item-open-board"
+                    onClick={() => {
+                      if (
+                        !sameProjectSpace(projectSpaceRef(selectedItemProject), selectedProjectRef)
+                      ) {
+                        selectProject(selectedItemProject)
+                      }
+                      setProjectView('board')
+                      closeIssuePanelStack()
+                    }}
+                    className="desktop-issue-open-workspace inline-flex shrink-0 items-center gap-1 rounded-lg px-2 text-sm text-text-secondary hover:bg-muted hover:text-text-primary"
+                    aria-label={t('workbench.open_workspace')}
+                  >
+                    <span className="desktop-issue-open-workspace-label">
+                      {t('workbench.open_workspace')}
+                    </span>
+                    <ArrowUpRight size={14} aria-hidden="true" />
+                  </ControlButton>
+                )
+              }
               selectedTaskId={
                 selectedTaskBinding?.work_item_id === selectedItem.id
                   ? selectedTaskBinding.task_id
@@ -349,6 +396,20 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
                   false
                 )
               }}
+              onReviewTaskApproval={
+                selectedItemProject && onOpenRuntimeTask
+                  ? task =>
+                      void onOpenRuntimeTask(
+                        issueExecutionAddress(
+                          task,
+                          runtimeWork,
+                          String(selectedItemProject.id),
+                          selectedItem.id,
+                          selectedItemProject.project_store
+                        )
+                      )
+                  : undefined
+              }
               onOpenTaskConversation={task => {
                 openTaskBinding({
                   ...task,
@@ -450,7 +511,7 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
                   ? taskComposerRequest.initialInput
                   : ''
               }
-              onClose={closeIssuePanelStack}
+              onClose={showDetailBesideConversation ? closeTaskPanel : closeIssuePanelStack}
               onBack={closeTaskPanel}
               onAddressChange={address => {
                 if (taskPanelSessionId !== workspaceSource.getSnapshot().taskPanelSessionId) return

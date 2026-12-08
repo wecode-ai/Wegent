@@ -35,6 +35,7 @@ export function AssistantHome({
   conversations = [],
   onOpenIssue,
   onOpenConversation,
+  composerOverride,
 }: AssistantHomeProps) {
   const { t } = useTranslation('collaborationExp')
   const { services, state, openRuntimeTask } = useWorkbench()
@@ -49,6 +50,7 @@ export function AssistantHome({
   } = useExperienceTeamState(active, projects)
   const [localPanel, setLocalPanel] = useState<AssistantHomePanel>(null)
   const currentPanel = panel === undefined ? localPanel : panel
+  const recovering = composerOverride !== undefined
   const setPanel = (next: AssistantHomePanel) => {
     setLocalPanel(next)
     onPanelChange?.(next)
@@ -337,7 +339,7 @@ export function AssistantHome({
                   : t('assistant.introduction')}
               </p>
             </div>
-            {(source.settings || work.length > 0) && (
+            {!recovering && (source.settings || work.length > 0) && (
               <AssistantWorkSnapshot
                 snapshot={homeSnapshot}
                 ready={ready}
@@ -355,15 +357,17 @@ export function AssistantHome({
               />
             </div>
           )}
-          <TeamRelay
-            nodes={snapshot.team}
-            announceCounts={false}
-            ready={ready}
-            managementAvailable={Boolean(active && source.settings && source.deviceId)}
-            onManage={() => setPanel(teamOpen ? null : 'team')}
-            manageTestId="collaboration-exp-assistant-team-toggle"
-            expanded={teamOpen}
-          />
+          {!recovering && (
+            <TeamRelay
+              nodes={snapshot.team}
+              announceCounts={false}
+              ready={ready}
+              managementAvailable={Boolean(active && source.settings && source.deviceId)}
+              onManage={() => setPanel(teamOpen ? null : 'team')}
+              manageTestId="collaboration-exp-assistant-team-toggle"
+              expanded={teamOpen}
+            />
+          )}
           {source.loading && (
             <p role="status" className="px-4 py-3 text-sm text-text-muted">
               {t('assistant.loading')}
@@ -632,13 +636,15 @@ export function AssistantHome({
         </div>
       </div>
       <div className="assistant-chat-input-dock" data-testid="collaboration-exp-assistant-composer">
-        {source.settings && (
-          <AssistantComposer
-            active={active}
-            settings={source.settings}
-            onCreated={openCreatedConversation}
-          />
-        )}
+        {composerOverride !== undefined
+          ? composerOverride
+          : source.settings && (
+              <AssistantComposer
+                active={active}
+                settings={source.settings}
+                onCreated={openCreatedConversation}
+              />
+            )}
       </div>
     </div>
   )

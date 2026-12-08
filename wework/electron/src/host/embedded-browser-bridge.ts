@@ -323,7 +323,7 @@ export class EmbeddedBrowserBridge {
     deadline?: number
   ): Promise<unknown> {
     const mutating = isMutatingAction(request.action)
-    if (mutating && (await this.readFullControlEnabled(signal, request.timeoutMs))) {
+    if (mutating && (await this.readFullControlEnabled(signal, request.timeoutMs, deadline))) {
       if (signal.aborted) throw new Error('Browser operation cancelled')
       if (this.browser.isAgentControlPaused(label)) return agentControlPausedResult(request.action)
       return this.dispatchAction(
@@ -800,7 +800,11 @@ export class EmbeddedBrowserBridge {
     return { ok: true }
   }
 
-  private readFullControlEnabled(signal: AbortSignal, timeoutMs?: number): Promise<boolean> {
+  private readFullControlEnabled(
+    signal: AbortSignal,
+    timeoutMs?: number,
+    deadline?: number
+  ): Promise<boolean> {
     if (signal.aborted) return Promise.reject(new Error('Browser operation cancelled'))
     const effectiveTimeoutMs =
       typeof timeoutMs === 'number' && Number.isFinite(timeoutMs)
@@ -809,11 +813,14 @@ export class EmbeddedBrowserBridge {
     if (effectiveTimeoutMs <= 0) {
       return Promise.reject(new Error('Timed out reading browser control settings'))
     }
-    const read = this.fullControlEnabled()
-    void read.catch(() => undefined)
+    // Let the batch or step timer classify its deadline without racing a second timer.
+    const settingsTimeoutMs =
+      deadline !== undefined && deadline - performance.now() <= effectiveTimeoutMs
+        ? undefined
+        : effectiveTimeoutMs
     return withTimeout(
-      read,
-      effectiveTimeoutMs,
+      this.fullControlEnabled(),
+      settingsTimeoutMs,
       'Timed out reading browser control settings',
       signal
     )

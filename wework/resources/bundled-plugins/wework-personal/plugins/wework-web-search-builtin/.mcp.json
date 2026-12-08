@@ -3,6 +3,7 @@
     "wework-web-search-builtin": {
       "command": "node",
       "args": ["./mcp/server.mjs"],
+      "env_vars": ["WEWORK_SEARCH_CONFIG"],
       "cwd": "."
     }
   }

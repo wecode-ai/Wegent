@@ -115,6 +115,7 @@ export const IssueAssignmentReceiptStatus = memo(function IssueAssignmentReceipt
                 {row.human_read_at ? (
                   <ReceiptIcon
                     label={t('todo.assignment_human_read')}
+                    badge={t('todo.assignment_read_short')}
                     value={row.human_read_at}
                     figure="human"
                     checked
@@ -135,6 +136,7 @@ export const IssueAssignmentReceiptStatus = memo(function IssueAssignmentReceipt
                         ? 'todo.assignment_unread'
                         : 'todo.assignment_receipt_unknown'
                     )}
+                    badge={row.receipt_tracking ? t('todo.assignment_unread') : undefined}
                     icon={row.receipt_tracking ? CircleDashed : CircleHelp}
                   />
                 ) : null}
@@ -184,12 +186,14 @@ function DispatchReceipt({
 
 const ReceiptIcon = memo(function ReceiptIcon({
   label,
+  badge,
   value,
   icon: Icon,
   checked = false,
   figure,
 }: {
   label: string
+  badge?: string
   value?: string
   icon?: typeof Check
   figure?: 'human' | 'stand-in'
@@ -200,7 +204,11 @@ const ReceiptIcon = memo(function ReceiptIcon({
   return (
     <Tooltip label={description}>
       <span className="inline-flex shrink-0 items-center" title={description}>
-        <span className="relative inline-flex">
+        <span
+          className={
+            badge ? 'issue-assignment-receipt-icon relative inline-flex' : 'relative inline-flex'
+          }
+        >
           {figure ? (
             <StandInIcon figure={figure} className="h-4 w-4 text-text-primary" />
           ) : Icon ? (
@@ -213,6 +221,11 @@ const ReceiptIcon = memo(function ReceiptIcon({
             />
           ) : null}
         </span>
+        {badge ? (
+          <span className="issue-assignment-receipt-badge" aria-hidden="true">
+            {badge}
+          </span>
+        ) : null}
         <span className="sr-only">
           {label}
           {date ? (

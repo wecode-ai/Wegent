@@ -23,6 +23,58 @@ use crate::socketio::session::{DeviceSession, SessionSnapshot};
 use crate::socketio::terminal_transport::SocketTerminalTransport;
 use crate::state::AppState;
 
+#[brz_socket_io::event("runtime:request", namespace = "/local-executor")]
+async fn role_request(
+    #[payload] data: (Box<serde_json::value::RawValue>,),
+    #[session] session: &DeviceSession,
+    #[context] context: &ConnectionContext,
+    #[inject(app)] app: &Arc<AppState>,
+) -> Result<Reply<Value>, ClientError> {
+    let session = session.snapshot();
+    if !matches!(session.auth_type, "jwt" | "api_key") {
+        return Err(ClientError::new(
+            "PERMISSION_DENIED",
+            "Assistant task relay requires a personal device connection",
+        ));
+    }
+    let Some(device) = session
+        .device
+        .device_id
+        .as_deref()
+        .filter(|_| session.device.registered)
+    else {
+        return Err(ClientError::new(
+            "PERMISSION_DENIED",
+            "Device registration is required",
+        ));
+    };
+    let data = serde_json::from_str(data.0.get())
+        .map_err(|_| ClientError::new("INVALID_PAYLOAD", "Invalid event payload"))?;
+    let identity = wegent_runtime_work::RuntimeRequestIdentity {
+        user_id: session.user_id,
+        user_name: &session.user_name,
+        email: None,
+        credential_expires_at: None,
+        personal_device_read: false,
+    };
+    let result = wegent_runtime_work::handle_device_role_request(
+        &crate::runtime_work::request_services(app),
+        identity,
+        [
+            device,
+            session
+                .device
+                .logical_device_id
+                .as_deref()
+                .unwrap_or(device),
+        ],
+        context.id(),
+        data,
+    )
+    .await?;
+    Ok(Reply::payload(result))
+}
+
 /// `on_device_register` -> `_register_device_session`.
 #[brz_socket_io::event("device:register", namespace = "/local-executor")]
 async fn register(
