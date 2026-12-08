@@ -8,28 +8,20 @@ Do not repeat the command solely because its output is missing.";
 
 fn code_mode_output_missing(text: &str) -> bool {
     text.starts_with("Script completed\n")
-        && text
-            .rsplit_once("Output:")
-            .is_some_and(|(_, output)| output.trim().is_empty())
+        && (text.ends_with("Output:\n") || text.ends_with("Output:"))
 }
 
-fn add_code_mode_output_notice(output: &mut ToolOutput, tool_name: Option<&str>) {
+fn add_code_mode_output_notice(output: &mut ToolOutput, tool_name: Option<&str>) -> Option<usize> {
     if tool_name != Some("exec")
         || !output.images.is_empty()
         || !code_mode_output_missing(&output.text)
     {
-        return;
+        return None;
     }
     let output_bytes = output.text.len();
     output.text.push_str("\n\n");
     output.text.push_str(CODE_MODE_EMPTY_OUTPUT_NOTICE);
-    log_executor_event(
-        "local model proxy empty code mode output",
-        &[
-            ("tool_name", "exec".to_owned()),
-            ("output_bytes", output_bytes.to_string()),
-        ],
-    );
+    Some(output_bytes)
 }
 
 pub(super) fn append_input(
@@ -46,6 +38,8 @@ pub(super) fn append_input(
     let mut call_names = BTreeMap::new();
     let mut pending_tool_image_content = Vec::new();
     let mut last_assistant_index = None;
+    let mut empty_code_mode_outputs = 0usize;
+    let mut empty_code_mode_output_bytes = 0usize;
 
     for item in items {
         if is_unlinked_server_tool_search(item) {
@@ -105,12 +99,15 @@ pub(super) fn append_input(
                 {
                     last_assistant_index = Some(index);
                 }
-                append_chat_tool_output(
+                if let Some(bytes) = append_chat_tool_output(
                     item,
                     &call_names,
                     messages,
                     &mut pending_tool_image_content,
-                );
+                ) {
+                    empty_code_mode_outputs += 1;
+                    empty_code_mode_output_bytes += bytes;
+                }
             }
             _ => {
                 if let Some(index) =
@@ -166,6 +163,15 @@ pub(super) fn append_input(
         last_assistant_index,
         &mut pending_reasoning,
     );
+    if empty_code_mode_outputs > 0 {
+        log_executor_event(
+            "local model proxy empty code mode output",
+            &[
+                ("empty_exec_outputs", empty_code_mode_outputs.to_string()),
+                ("output_bytes", empty_code_mode_output_bytes.to_string()),
+            ],
+        );
+    }
     Ok(())
 }
 
@@ -223,7 +229,7 @@ pub(super) fn append_chat_tool_output(
     call_names: &BTreeMap<String, String>,
     messages: &mut Vec<Value>,
     pending_tool_image_content: &mut Vec<Value>,
-) {
+) -> Option<usize> {
     let call_id = item
         .get("call_id")
         .and_then(Value::as_str)
@@ -245,7 +251,7 @@ pub(super) fn append_chat_tool_output(
     if tool_name == Some("apply_patch") {
         output.text = friendly_apply_patch_output(&output.text);
     }
-    add_code_mode_output_notice(&mut output, tool_name);
+    let empty_code_mode_output_bytes = add_code_mode_output_notice(&mut output, tool_name);
     let has_images = !output.images.is_empty();
     if has_images {
         append_tool_image_content(pending_tool_image_content, tool_name, output.images);
@@ -254,6 +260,7 @@ pub(super) fn append_chat_tool_output(
         output.text = tool_image_output_notice().to_owned();
     }
     messages.push(json!({"role": "tool", "tool_call_id": call_id, "content": output.text}));
+    empty_code_mode_output_bytes
 }
 
 pub(crate) fn friendly_apply_patch_output(output: &str) -> String {
