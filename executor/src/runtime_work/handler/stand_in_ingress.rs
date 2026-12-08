@@ -141,7 +141,9 @@ impl RuntimeWorkRpcHandler {
             .map_err(settings_error)?
         {
             let user = settings["userId"].as_i64().unwrap_or_default();
-            let identities = stand_in_identities(&settings);
+            let stopped = store.stopped_assistant_ids(user).map_err(settings_error)?;
+            let mut identities = stand_in_identities(&settings);
+            identities.retain(|role| !role["id"].as_str().is_some_and(|id| stopped.contains(id)));
             let receiving: Vec<Value> = identities
                 .iter()
                 .filter(|role| self.stand_in_role_runs_here(role))

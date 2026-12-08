@@ -317,19 +317,6 @@ function definitionInputs(account: PersonalAssistantAccount) {
   )
 }
 
-export async function initializePersonalAssistantOnDevice(
-  api: NonNullable<WorkbenchServices['personalAssistantAccountApi']>,
-  name: string,
-  deviceId: string
-) {
-  const account = (await api.get()) ?? (await api.initialize(name, undefined, deviceId))
-  const definitions = definitionInputs(account)
-  const primary = definitions.get('@primary')
-  if (!primary || primary.executionDeviceId === deviceId) return account
-  primary.executionDeviceId = deviceId
-  return api.updateDefinitions(account.revision, cloudDefinitionUpdates(definitions))
-}
-
 function cloudDefinitionUpdates(
   definitions: ReturnType<typeof definitionInputs>,
   permissionRoleId?: string,

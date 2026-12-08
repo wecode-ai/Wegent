@@ -577,6 +577,15 @@ impl RuntimeWorkRpcHandler {
         })?;
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
+        if store
+            .assistant_is_stopped(user, role_id)
+            .map_err(super::stand_in::settings_error)?
+        {
+            return Err(AppIpcError::new(
+                "stand_in_role_stopped",
+                "This assistant is stopped",
+            ));
+        }
         if role_id == "@primary" {
             store
                 .materialize_implicit_primary(user, &self.device_id)

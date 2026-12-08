@@ -755,6 +755,8 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(bool, crate::protocol::TaskStatus), AppIpcError> {
         use crate::protocol::TaskStatus;
         let local_task_id = turn.local_task_id.clone();
+        self.record_assistant_execution_placement(&turn.request, &local_task_id)
+            .await?;
         let operation = self.turn_queue_operation.lock().await;
         let command = turn.platform_command.clone();
         let starting: Vec<SpawnTurnRequest> = if let Some((key, binding)) = delivery {
@@ -1013,6 +1015,7 @@ impl RuntimeWorkRpcHandler {
         queue_only: bool,
         delivery: Option<((String, String), Arc<platform_turns::Delivery>)>,
     ) -> Result<(Option<SpawnTurnRequest>, Option<Value>), AppIpcError> {
+        self.validate_assistant_role_lifecycle(&turn.request, &turn.local_task_id)?;
         let local_task_id = turn.local_task_id.clone();
         let scoped_owner = turn
             .scoped_followup
@@ -1614,7 +1617,7 @@ impl RuntimeWorkRpcHandler {
         if !setup && issue_grant_owner.is_none() {
             return;
         }
-        if setup {
+        if setup || issue_grant_owner.is_some() {
             self.store.update_task(&turn.local_task_id, |link| {
                 if quota {
                     // Checking quota does not start the deferred native turn.
@@ -1942,6 +1945,10 @@ impl RuntimeWorkRpcHandler {
         &self,
         turn: SpawnTurnRequest,
     ) -> Result<(), AppIpcError> {
+        if turn.request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true)) {
+            self.start_queued_turn(turn);
+            return Ok(());
+        }
         if project_preparation::needs_preparation(&turn)
             && !turn
                 .request
@@ -1956,6 +1963,37 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn start_queued_turn(&self, turn: SpawnTurnRequest) {
+        if turn.request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true)) {
+            let handler = self.clone();
+            tokio::spawn(async move {
+                if let Err(error) = handler
+                    .record_assistant_execution_placement(&turn.request, &turn.local_task_id)
+                    .await
+                {
+                    if error.code == "stand_in_role_stopped"
+                        && handler
+                            .cancel_task_with_stop_policy(
+                                json!({"taskId": turn.local_task_id}),
+                                Duration::from_secs(10),
+                                true,
+                                None,
+                            )
+                            .await
+                            .is_ok()
+                    {
+                        return;
+                    }
+                    handler.fail_session_shell_preparation(turn, error);
+                    return;
+                }
+                handler.start_registered_queued_turn(turn);
+            });
+            return;
+        }
+        self.start_registered_queued_turn(turn);
+    }
+
+    fn start_registered_queued_turn(&self, turn: SpawnTurnRequest) {
         if turn.request.extra.contains_key(quota_recovery::MARKER) {
             let handler = self.clone();
             tokio::spawn(async move { handler.start_quota_turn(turn).await });

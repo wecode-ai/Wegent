@@ -504,6 +504,17 @@ impl RuntimeWorkRpcHandler {
         let gate = self.task_send_gate(&format!("dingtalk-dispatch:{work_id}"));
         let _guard = gate.lock().await;
         let work = store.stand_in_work(user, work_id).map_err(settings_error)?;
+        if let Some(role) = work["roleId"].as_str() {
+            if store
+                .assistant_is_stopped(user, role)
+                .map_err(settings_error)?
+            {
+                return Err(AppIpcError::new(
+                    "stand_in_role_stopped",
+                    "This assistant is stopped",
+                ));
+            }
+        }
         let settings = store
             .personal_stand_in(user, &self.device_id)
             .map_err(settings_error)?;

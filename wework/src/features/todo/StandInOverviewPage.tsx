@@ -47,6 +47,7 @@ import type { activeStandInBranchRows } from './standInDelegatedBranches'
 import {
   assistantDefinitionName,
   type PersonalAssistantAccount,
+  type PersonalAssistantDefinition,
 } from '@/api/personalAssistantAccount'
 import { StandInGhostRevisionPanel } from './StandInGhostRevisionPanel'
 import { StandInMemoryPanel } from './StandInMemoryPanel'
@@ -93,6 +94,7 @@ export function StandInOverviewPage({
   initialSelectedRoleId,
   headerActions,
   primarySettingsActions,
+  roleLifecycleActions,
   directoryError,
   isKnownAssistantDevice,
   localDeviceId,
@@ -122,6 +124,7 @@ export function StandInOverviewPage({
   headerActions?: ReactNode
   stoppedContent?: ReactNode
   primarySettingsActions?: ReactNode
+  roleLifecycleActions?(definition: PersonalAssistantDefinition): ReactNode
   directoryError?: string
   isKnownAssistantDevice?: (id: string) => boolean
   localDeviceId?: string
@@ -1125,6 +1128,14 @@ export function StandInOverviewPage({
                 deviceId={activeConversationDevice}
                 roleId={activeConversationRole}
                 scope={activeConversationScope}
+                roleStopped={
+                  conversationUser === props.userId &&
+                  account?.definitions.some(
+                    item =>
+                      item.roleId === (activeConversationRole ?? '@primary') &&
+                      (item.stopped || item.startPending)
+                  )
+                }
                 definition={
                   activeConversationScope
                     ? undefined
@@ -1360,6 +1371,7 @@ export function StandInOverviewPage({
                     <p className="text-sm text-text-secondary">
                       {t('standIn.workspace.execution_device_help')}
                     </p>
+                    {roleLifecycleActions?.(definition)}
                     <StandInSettingsError error={bindingError || null} />
                   </section>
                 ) : profile === 'memory' && api && saved ? (
@@ -1392,6 +1404,7 @@ export function StandInOverviewPage({
                     footerLeading={
                       <>
                         {(!primaryDeviceId || deviceId === primaryDeviceId) && headerActions}
+                        {definition && roleLifecycleActions?.(definition)}
                         {primarySettingsActions}
                       </>
                     }
@@ -1457,7 +1470,9 @@ export function StandInOverviewPage({
                         : undefined
                     }
                     footerLeading={
-                      !primaryDeviceId || deviceId === primaryDeviceId ? headerActions : undefined
+                      profile !== 'create' && definition
+                        ? roleLifecycleActions?.(definition)
+                        : undefined
                     }
                     ref={panelRef}
                     initialProfileId={roleId}

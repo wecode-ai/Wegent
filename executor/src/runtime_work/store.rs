@@ -179,6 +179,8 @@ struct RuntimeWorkIndex {
     #[serde(skip)]
     background_commands: BackgroundCommands,
     #[serde(skip)]
+    active_assistants: BTreeMap<(i64, String), BTreeSet<String>>,
+    #[serde(skip)]
     legacy_presentation_ids: Option<BTreeMap<String, HashSet<String>>>,
     workspaces: HashMap<String, RuntimeWorkspaceLink>,
     issue_conversations: HashMap<String, String>,
@@ -248,6 +250,35 @@ fn presentation_ids(task: &RuntimeTaskLink) -> HashSet<String> {
         .filter_map(|presentation| presentation["clientUserMessageId"].as_str())
         .map(str::to_owned)
         .collect()
+}
+
+pub(super) fn assistant_task_owner(origin: &Value) -> Option<(i64, &str)> {
+    if origin["initiatedBy"] != "stand_in"
+        && !matches!(
+            origin["type"].as_str(),
+            Some("stand_in_identity" | "stand_in_coordinator" | "stand_in_schedule")
+        )
+    {
+        return None;
+    }
+    Some((
+        origin["userId"].as_i64()?,
+        origin["standInId"].as_str().unwrap_or("@primary"),
+    ))
+}
+
+fn active_assistant(task: &RuntimeTaskLink) -> Option<(i64, String)> {
+    if !task.running
+        && !matches!(
+            task.status.as_str(),
+            "active" | "running" | "pending" | "queued"
+        )
+        && task.interaction_status.is_none()
+    {
+        return None;
+    }
+    let (user, role) = assistant_task_owner(&task.runtime_handle["origin"])?;
+    Some((user, role.to_owned()))
 }
 
 pub(super) fn workspace_task_key(path: &str) -> String {
@@ -352,7 +383,9 @@ impl RuntimeWorkIndex {
             task.runtime_handle.get(SESSIONS_KEY),
         );
         let history_position = history_tasks::position(&task);
+        let assistant = active_assistant(&task);
         let previous = self.tasks.insert(id.clone(), task);
+        self.update_active_assistant(&id, previous.as_ref().and_then(active_assistant), assistant);
         self.history_tasks.update(
             &id,
             previous.as_ref().and_then(history_tasks::position),
@@ -395,6 +428,7 @@ impl RuntimeWorkIndex {
 
     fn remove_task(&mut self, id: &str) -> Option<RuntimeTaskLink> {
         let task = self.tasks.remove(id)?;
+        self.update_active_assistant(id, active_assistant(&task), None);
         self.history_tasks
             .update(id, history_tasks::position(&task), None);
         self.background_commands.forget(id);
@@ -512,10 +546,17 @@ impl RuntimeWorkIndex {
         self.collaboration_rounds.clear();
         self.personal_pipeline_handoffs.clear();
         self.background_commands = BackgroundCommands::default();
+        self.active_assistants.clear();
         if let Some(presentations) = self.legacy_presentation_ids.as_mut() {
             presentations.clear();
         }
         for (id, task) in self.tasks.iter_mut() {
+            if let Some(assistant) = active_assistant(task) {
+                self.active_assistants
+                    .entry(assistant)
+                    .or_default()
+                    .insert(id.clone());
+            }
             self.history_tasks
                 .update(id, None, history_tasks::position(task));
             let (workspaces, blocker) = task_workspace(task);
@@ -589,6 +630,31 @@ impl RuntimeWorkIndex {
             } else {
                 presentations.insert(task_id.to_owned(), ids);
             }
+        }
+    }
+
+    fn update_active_assistant(
+        &mut self,
+        id: &str,
+        previous: Option<(i64, String)>,
+        next: Option<(i64, String)>,
+    ) {
+        if previous == next {
+            return;
+        }
+        if let Some(previous) = previous {
+            if let Entry::Occupied(mut entry) = self.active_assistants.entry(previous) {
+                entry.get_mut().remove(id);
+                if entry.get().is_empty() {
+                    entry.remove();
+                }
+            }
+        }
+        if let Some(next) = next {
+            self.active_assistants
+                .entry(next)
+                .or_default()
+                .insert(id.to_owned());
         }
     }
 
@@ -1420,6 +1486,34 @@ impl RuntimeWorkStore {
             database.replace_task(generation, previous, current)?;
         }
         Ok(())
+    }
+
+    pub(super) fn active_assistant_tasks(
+        &self,
+        user: i64,
+        role: &str,
+    ) -> Result<Vec<String>, String> {
+        let missing_legacy_index = || {
+            self.sqlite.is_none()
+                && !self.persistence_unavailable
+                && fs::metadata(&self.index_path)
+                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        };
+        if !self.task_index_is_readable() && !missing_legacy_index() {
+            return Err("Runtime task index is unavailable".into());
+        }
+        self.index
+            .lock()
+            .map(|index| {
+                index
+                    .active_assistants
+                    .get(&(user, role.to_owned()))
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .collect()
+            })
+            .map_err(|_| "Runtime task index lock is unavailable".into())
     }
 
     pub fn list_task_summaries(&self, include_archived: bool) -> Vec<RuntimeTaskLink> {
@@ -3212,6 +3306,7 @@ impl RuntimeWorkStore {
         let previous = self.sqlite.is_some().then(|| task.clone());
         let previous_workspace = task_workspace(task);
         let previous_history_position = history_tasks::position(task);
+        let previous_assistant = active_assistant(task);
         let previous_role_child = RoleChildKey::position(task);
         let previous_assignment = AssignmentTaskKey::from_task(task);
         let previous_pending = assignment_tasks::pending_scope(task);
@@ -3256,6 +3351,7 @@ impl RuntimeWorkStore {
         let updated = snapshot(task);
         let workspace = task_workspace(task);
         let history_position = history_tasks::position(task);
+        let assistant = active_assistant(task);
         let role_child = RoleChildKey::position(task);
         let assignment = AssignmentTaskKey::from_task(task);
         let native_ids = native_task_ids(task);
@@ -3277,6 +3373,7 @@ impl RuntimeWorkStore {
             let ids = presentation_ids(task);
             index.replace_legacy_presentation_ids(local_task_id, ids);
         }
+        index.update_active_assistant(local_task_id, previous_assistant, assistant);
         index.update_supervised_task(local_task_id, supervised);
         index.update_issue_publications(local_task_id, pending_publication);
         index.update_stand_in_result(local_task_id, previous_result, pending_result);
@@ -3709,6 +3806,59 @@ fn executor_home() -> PathBuf {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod active_assistant_index_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn assistant_stop_index_tracks_reloaded_tasks_and_lifecycle_changes() {
+        for use_sqlite in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let json = root.path().join("index.json");
+            let sqlite = root.path().join("tasks.sqlite");
+            let open = || {
+                if use_sqlite {
+                    RuntimeWorkStore::open_device(json.clone(), &sqlite, true)
+                } else {
+                    RuntimeWorkStore::new(json.clone())
+                }
+            };
+            let writer = open();
+            writer.upsert_task(RuntimeTaskLink {
+                local_task_id: "legacy-schedule".into(),
+                status: "queued".into(),
+                runtime: "codex".into(),
+                runtime_handle: json!({"origin":{"type":"stand_in_schedule","userId":7}}),
+                ..Default::default()
+            });
+
+            let reader = open();
+            let active = |user, role| reader.active_assistant_tasks(user, role).unwrap();
+            assert_eq!(active(7, "@primary"), ["legacy-schedule"]);
+            assert!(active(8, "@primary").is_empty());
+
+            writer
+                .update_task("legacy-schedule", |task| {
+                    task.runtime_handle["origin"]["standInId"] = json!("review");
+                })
+                .unwrap();
+            assert!(active(7, "@primary").is_empty());
+            assert_eq!(active(7, "review"), ["legacy-schedule"]);
+
+            writer
+                .update_task("legacy-schedule", |task| {
+                    task.status = "done".into();
+                    task.turn_status = Some("completed".into());
+                    task.completed_at = Some(1234);
+                    task.runtime_handle["lastTurnId"] = json!("completed-turn");
+                })
+                .unwrap();
+            assert!(active(7, "review").is_empty());
+        }
+    }
+}
 
 mod assignment_tasks;
 use assignment_tasks::AssignmentTaskKey;
