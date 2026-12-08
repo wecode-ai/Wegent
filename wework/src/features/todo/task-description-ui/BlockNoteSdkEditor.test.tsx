@@ -194,7 +194,7 @@ test('SDK link hover opens the same editor toolbar without changing selection', 
   })
   mount(editor)
   const anchor = screen.getByRole('link', { name: 'Example' })
-  await waitFor(() => expect(anchor).toHaveAttribute('data-closed'))
+  expect(anchor).not.toHaveAttribute('data-closed')
   const before = editor.prosemirrorState.selection.from
   fireEvent.pointerEnter(anchor, { pointerType: 'mouse', clientX: 40, clientY: 40 })
   await screen.findByTestId('task-description-link-toolbar')
@@ -203,6 +203,116 @@ test('SDK link hover opens the same editor toolbar without changing selection', 
   await waitFor(() =>
     expect(screen.queryByTestId('task-description-link-toolbar')).not.toBeInTheDocument()
   )
+})
+
+test('entering edit mode with multiple links preserves anchor DOM without looping ProseMirror and hands off hover between links', async () => {
+  const editor = BlockNoteEditor.create({
+    ...blockNoteSdkEditorOptions,
+    initialContent: [
+      {
+        type: 'paragraph',
+        content: [
+          { type: 'link', href: 'https://example.com/first', content: 'First link' },
+          { type: 'text', text: '\n', styles: {} },
+          { type: 'link', href: 'https://example.com/second', content: 'Second link' },
+        ],
+      },
+      {
+        type: 'paragraph',
+        content: [{ type: 'link', href: 'https://example.com/third', content: 'Third link' }],
+      },
+    ],
+  })
+
+  const { rerender } = render(
+    <I18nextProvider i18n={testI18n}>
+      <BlockNoteSdkProvider>
+        <BlockNoteViewRaw
+          editor={editor}
+          editable={false}
+          formattingToolbar={false}
+          linkToolbar={false}
+          slashMenu={false}
+          sideMenu={false}
+          filePanel={false}
+          tableHandles={false}
+          emojiPicker={false}
+          comments={false}
+        />
+      </BlockNoteSdkProvider>
+    </I18nextProvider>
+  )
+
+  rerender(
+    <I18nextProvider i18n={testI18n}>
+      <BlockNoteSdkProvider>
+        <BlockNoteViewRaw
+          editor={editor}
+          editable={true}
+          formattingToolbar={false}
+          linkToolbar={false}
+          slashMenu={false}
+          sideMenu={false}
+          filePanel={false}
+          tableHandles={false}
+          emojiPicker={false}
+          comments={false}
+        >
+          <BlockNoteSdkLinkToolbar />
+        </BlockNoteViewRaw>
+      </BlockNoteSdkProvider>
+    </I18nextProvider>
+  )
+
+  const editableFirst = screen.getByRole('link', { name: 'First link' })
+  const editableSecond = screen.getByRole('link', { name: 'Second link' })
+  const updateStateSpy = vi.spyOn(editor.prosemirrorView, 'updateState')
+
+  // Hover immediately after entering edit mode (before any async create macrotask)
+  // to verify listeners bind directly to the live editable root without mutating DOM.
+  fireEvent.pointerEnter(editableFirst, { pointerType: 'mouse', clientX: 40, clientY: 40 })
+  await screen.findByTestId('task-description-link-toolbar')
+
+  expect(updateStateSpy).not.toHaveBeenCalled()
+  expect(screen.getByRole('link', { name: 'First link' })).toBe(editableFirst)
+  expect(screen.getByRole('link', { name: 'Second link' })).toBe(editableSecond)
+  expect(editableFirst).not.toHaveAttribute('data-closed')
+  expect(editableSecond).not.toHaveAttribute('data-closed')
+  expect(editableFirst).not.toHaveAttribute('style')
+  expect(editableSecond).not.toHaveAttribute('style')
+
+  fireEvent.pointerLeave(editableFirst, { pointerType: 'mouse', clientX: 40, clientY: 60 })
+  fireEvent.pointerEnter(editableSecond, { pointerType: 'mouse', clientX: 40, clientY: 60 })
+  expect(updateStateSpy).not.toHaveBeenCalled()
+  expect(editableFirst).not.toHaveAttribute('style')
+  expect(editableSecond).not.toHaveAttribute('style')
+
+  fireEvent.click(screen.getByRole('button', { name: editor.dictionary.link_toolbar.edit.tooltip }))
+  const urlField = await screen.findByPlaceholderText(
+    editor.dictionary.link_toolbar.form.url_placeholder
+  )
+  expect(urlField).toHaveValue('https://example.com/second')
+  fireEvent.keyDown(urlField, { key: 'Escape' })
+  await waitFor(() => expect(urlField).not.toBeInTheDocument())
+  fireEvent.keyDown(editableSecond, { key: 'Escape' })
+  await waitFor(() =>
+    expect(screen.queryByTestId('task-description-link-toolbar')).not.toBeInTheDocument()
+  )
+
+  // Selection-opened toolbar dismissed with Escape must not block subsequent link hover.
+  act(() => {
+    editor.focus()
+    editor.prosemirrorView.dispatch(
+      editor.prosemirrorState.tr.setSelection(TextSelection.create(editor.prosemirrorState.doc, 4))
+    )
+  })
+  await screen.findByTestId('task-description-link-toolbar')
+  fireEvent.keyDown(editableFirst, { key: 'Escape' })
+  await waitFor(() =>
+    expect(screen.queryByTestId('task-description-link-toolbar')).not.toBeInTheDocument()
+  )
+  fireEvent.pointerEnter(editableSecond, { pointerType: 'mouse', clientX: 40, clientY: 60 })
+  await screen.findByTestId('task-description-link-toolbar')
 })
 
 test('SDK nested block color menu applies the existing editor command', async () => {
