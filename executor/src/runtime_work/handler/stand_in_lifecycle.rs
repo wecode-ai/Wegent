@@ -4,6 +4,12 @@ use super::*;
 
 use crate::runtime_work::store::assistant_task_owner;
 
+#[derive(Default)]
+pub(super) struct ExecutionPlacements {
+    scope: Option<(String, i64, String)>,
+    roles: std::collections::BTreeSet<String>,
+}
+
 pub(super) fn stand_in_owner(origin: &Value) -> Option<i64> {
     assistant_task_owner(origin).map(|(user, _)| user)
 }
@@ -62,6 +68,72 @@ impl RuntimeWorkRpcHandler {
             .read_loaded_task(task_id, |task| project(&task.runtime_handle["origin"]))
             .flatten()
             .or_else(|| request.extra.get("origin").and_then(project))
+    }
+
+    pub(super) async fn record_assistant_execution_placement(
+        &self,
+        request: &ExecutionRequest,
+        task_id: &str,
+    ) -> Result<(), AppIpcError> {
+        let Some((user, role)) = self.assistant_turn_owner(request, task_id) else {
+            return Ok(());
+        };
+        let Some(connection) = self
+            .backend_connection_snapshot()?
+            .filter(|connection| user > 0 && connection.authenticated_user_id == Some(user))
+        else {
+            return Ok(());
+        };
+        let device = self.cloud_device_id()?;
+        let scope = (connection.backend_url.clone(), user, device.clone());
+        {
+            let mut cache = self.assistant_execution_placements.lock().unwrap();
+            if cache.scope.as_ref() != Some(&scope) {
+                cache.scope = Some(scope.clone());
+                cache.roles.clear();
+            } else if cache.roles.contains(&role) {
+                return Ok(());
+            }
+        }
+        let relay = self
+            .device_role_relay
+            .lock()
+            .expect("device role relay lock")
+            .clone()
+            .filter(|relay| relay.backend == connection.backend_url)
+            .ok_or_else(|| {
+                AppIpcError::new(
+                    "cloud_unavailable",
+                    "The device relay connection is unavailable",
+                )
+            })?;
+        let budget =
+            crate::workbench_control::read_budget::ReadBudget::new(Duration::from_secs(10));
+        let placement = crate::runtime_work::reader::RuntimeReader::on_device(relay, budget)
+            .record_assistant_placement(&device, user, &role)
+            .await?;
+        let recorded = placement["recorded"].as_bool().ok_or_else(|| {
+            AppIpcError::new(
+                "cloud_response_invalid",
+                "Assistant placement receipt is missing",
+            )
+        })?;
+        if self.backend_connection_snapshot()?.as_ref() != Some(&connection)
+            || self.cloud_device_id()? != device
+        {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Assistant execution account or device changed",
+            ));
+        }
+        // Local-only roles may be imported later and need to be registered at that point.
+        if recorded {
+            let mut cache = self.assistant_execution_placements.lock().unwrap();
+            if cache.scope.as_ref() == Some(&scope) {
+                cache.roles.insert(role);
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn validate_assistant_role_lifecycle(

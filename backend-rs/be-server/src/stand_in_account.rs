@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use wegent_protocol::StandInTaskPermissions;
 
 mod definition_settings;
+pub(crate) mod execution_placement;
 use definition_settings::DefinitionSettings;
 
 use crate::{
@@ -127,7 +128,7 @@ fn valid_stop_request_id(request_id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
-fn valid_role_id(id: &str) -> bool {
+pub(crate) fn valid_role_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id
@@ -236,7 +237,7 @@ fn view(rows: &[Row]) -> MysqlResult<Value> {
     let identities = spec["identities"]
         .as_array()
         .ok_or(MysqlError::RowNotFound)?;
-    let definitions = identities
+    let mut definitions = identities
         .iter()
         .map(|identity| {
             let resolve = |kind, reference: &Value| {
@@ -258,7 +259,7 @@ fn view(rows: &[Row]) -> MysqlResult<Value> {
             if let Some(value) = identity.get("taskPermissions") {
                 definition["taskPermissions"] = json!(stored_task_permissions(value)?);
             }
-            for key in ["stopped", "stopPending", "startPending", "stoppedDeviceIds", "activationPendingDeviceIds", "executionDeviceHistory"] {
+            for key in ["stopped", "stopPending", "startPending", "stoppedDeviceIds", "activationPendingDeviceIds"] {
                 if let Some(value) = identity.get(key) {
                     definition[key] = value.clone();
                 }
@@ -284,6 +285,13 @@ fn view(rows: &[Row]) -> MysqlResult<Value> {
         None => json!([definitions, retired]),
     };
     let revision = crate::hex_sha256(revision_document.to_string().as_bytes());
+    // Placement receipts and stop intents share the account lock. A new receipt
+    // must appear in the next stop response without invalidating unrelated edits.
+    for (definition, identity) in definitions.iter_mut().zip(identities) {
+        if let Some(history) = identity.get("executionDeviceHistory") {
+            definition["executionDeviceHistory"] = history.clone();
+        }
+    }
     let mut result = json!({"assistant":{"defaultTeamRef":spec["defaultTeamRef"],"revision":revision,"definitions":definitions,"retiredRoleIds":retired}});
     let states = stop_intent_states(spec)?;
     if !states.is_empty() {
@@ -882,7 +890,6 @@ async fn replace_definitions(
             .find(|definition| definition.role_id == "@primary")
             .and_then(|definition| definition.execution_device_id.clone())
             .or_else(|| previous_primary.map(str::to_owned));
-        let mut previously_unbound_devices = None;
         for desired in body.desired.definitions {
             retired.remove(&desired.role_id);
             if let Some(entry) = previous.remove(desired.role_id.as_str()) {
@@ -935,17 +942,6 @@ async fn replace_definitions(
                     if let Some(device) = previous_device {
                         history.insert(device.to_owned());
                     }
-                }
-                // Until first binding, a cloud definition can execute on any owned Runtime.
-                if previous_device.is_none() && (next_device.is_some() || desired.stopped == Some(true)) {
-                    if previously_unbound_devices.is_none() {
-                        use crate::device_identity::{DeviceKindRow, KINDS_DEVICE_QUERY, is_app_device, record_route_id};
-                        let devices: Vec<DeviceKindRow> = tx.fetch_all(KINDS_DEVICE_QUERY, (user,)).await?;
-                        previously_unbound_devices = Some(devices.iter().filter(|device| !is_app_device(device))
-                            .map(record_route_id).collect::<Vec<_>>());
-                    }
-                    history.extend(previously_unbound_devices.iter().flatten()
-                        .filter(|device| Some(device.as_str()) != next_device).cloned());
                 }
                 if !history.is_empty() {
                     identity["executionDeviceHistory"] = json!(history);

@@ -313,6 +313,14 @@ export function createDesktopScenario({
       'The second conversation must wait for the occupied assistant slot',
       uiTimeoutMs
     )
+    const placed = (await readCloudAssistant()).assistant.definitions.find(
+      definition => definition.roleId === roleId
+    )
+    assert.equal(
+      placed.executionDeviceHistory?.length,
+      1,
+      'Account should record the executor that accepted work for this assistant'
+    )
     await openStandInSettings(control)
     await control.command('waitFor', testId('stand-in-role-stop'), { timeoutMs: uiTimeoutMs })
     await captureScreenshot(control, 'assistant-flow-01-settings.png')

@@ -67,12 +67,8 @@ async function changeLifecycle(props: Props, stopping: boolean) {
       : (resolver.resolve(id)?.device_id ?? id)
   const accountPrimaryDevice = account.definitions.find(row => row.roleId === '@primary')?.bot.spec
     ?.execution_policy?.environment_id
-  const configured = canonicalDevice(
-    current.bot.spec?.execution_policy?.environment_id ??
-      accountPrimaryDevice ??
-      primaryDeviceId ??
-      localDeviceId
-  )
+  const assignedDevice = current.bot.spec?.execution_policy?.environment_id ?? accountPrimaryDevice
+  const configured = canonicalDevice(assignedDevice ?? primaryDeviceId ?? localDeviceId)
   // An executor remains stopped until it is explicitly started again.
   const confirmed = new Set((current.stoppedDeviceIds ?? []).map(canonicalDevice))
   const activationPending = new Set((current.activationPendingDeviceIds ?? []).map(canonicalDevice))
@@ -96,7 +92,11 @@ async function changeLifecycle(props: Props, stopping: boolean) {
   }
   const history =
     account.definitions.find(row => row.roleId === roleId)?.executionDeviceHistory ?? []
-  const candidates = [configured, ...history.map(canonicalDevice), ...activationPending]
+  const candidates = [
+    ...(assignedDevice ? [canonicalDevice(assignedDevice)] : []),
+    ...history.map(canonicalDevice),
+    ...activationPending,
+  ]
   const deviceIds = stopping
     ? [...new Set(candidates.filter(id => id && !confirmed.has(id)))]
     : [configured]
