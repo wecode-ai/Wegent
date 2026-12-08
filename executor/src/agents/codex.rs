@@ -2482,6 +2482,7 @@ async fn read_persistent_codex_app_server_stdout(
         notifications,
         ..
     } = &transport;
+    let mut slow_notification_log: Option<(Instant, tokio::task::JoinHandle<()>)> = None;
     loop {
         let mut line = String::new();
         let message = match stdout.read_line(&mut line).await {
@@ -2549,7 +2550,30 @@ async fn read_persistent_codex_app_server_stdout(
 
         let message = external_work::project_review_notification(message);
         transport.track_server_interaction(&message);
+        let routing = cfg!(windows).then(Instant::now);
         notifications.send(message).await;
+        if let Some(started) = routing {
+            let elapsed = started.elapsed();
+            if elapsed >= Duration::from_millis(250)
+                && slow_notification_log.as_ref().is_none_or(|(last, log)| {
+                    log.is_finished() && last.elapsed() >= Duration::from_secs(5)
+                })
+            {
+                let process_generation = notifications.process_generation;
+                let completed_at_ms = current_epoch_millis();
+                let log = tokio::task::spawn_blocking(move || {
+                    log_executor_event(
+                        "codex slow stdout notification routing",
+                        &[
+                            ("process_generation", process_generation.to_string()),
+                            ("completed_at_ms", completed_at_ms.to_string()),
+                            ("elapsed_ms", elapsed.as_millis().to_string()),
+                        ],
+                    );
+                });
+                slow_notification_log = Some((Instant::now(), log));
+            }
+        }
     }
     notifications.thread_activity_changed.notify_waiters();
 }
