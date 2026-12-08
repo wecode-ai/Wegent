@@ -709,6 +709,7 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
                 | "modelSelection"
                 | "model_selection"
                 | "origin"
+                | "personalPipelineTurn"
                 | "persist_runtime_thread"
                 | "preload_skills"
                 | "projectId"

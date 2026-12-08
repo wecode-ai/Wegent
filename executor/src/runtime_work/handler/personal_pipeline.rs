@@ -677,6 +677,17 @@ mod tests {
         handler.begin_personal_pipeline(&mut first).unwrap();
         assert_eq!(first.request.bot.as_array().unwrap().len(), 1);
         assert_eq!(first.request.system_prompt, "shared\n\nprepare\n\ndraft");
+        let mut saved_stage = handler.local_task_link("personal").unwrap();
+        store_runtime_execution_request(&mut saved_stage.runtime_handle, &first.request);
+        let mut resumed = runtime_event_request_from_link(&saved_stage);
+        handler
+            .restore_personal_bot_grants("personal", &mut resumed)
+            .unwrap();
+        assert_eq!(resumed.bot[0]["id"], first.request.bot[0]["id"]);
+        assert_eq!(
+            resumed.bot[0]["mcp_servers"]["probe"]["headers"]["X-Test-Token"],
+            "first"
+        );
         handler
             .restore_personal_bot_grants("personal", &mut first.request)
             .unwrap();
