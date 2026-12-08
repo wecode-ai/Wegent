@@ -936,8 +936,8 @@ async fn local_app_ipc_server(config: DeviceConfig) -> Result<AppIpcServer, Stri
 pub async fn serve_remote_local_backend(config: DeviceConfig) -> Result<(), String> {
     let backend_config = LocalBackendConfig::from_device_config(config);
     let runner = LocalBackendRunner::new(backend_config, SocketIoTransport::default());
-    let service = connection_service::supervise(&runner);
-    tokio::pin!(service);
+    // Keep the connection supervisor out of the nested startup futures.
+    let mut service = Box::pin(connection_service::supervise(&runner));
     tokio::select! {
         result = runner.run_forever() => result,
         _ = &mut service => unreachable!("connection supervision stays available for retries"),
