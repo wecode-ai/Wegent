@@ -768,6 +768,110 @@ test('a shared role save requires the account to confirm the Executor model iden
   )
 })
 
+test('failed retirement recovery does not block reading settings and preserves HTTP status in diagnostics', async () => {
+  const kept = { ...newStandInRole('mac', 'kept'), name: 'Kept' }
+  const doomed = { ...newStandInRole('mac', 'doomed'), name: 'Doomed' }
+  let device: PersonalStandInSettings = { ...blank, roles: [kept, doomed] }
+  let current: PersonalAssistantAccount = {
+    ...account,
+    definitions: [
+      {
+        roleId: '@primary',
+        team: makeTeam('Primary'),
+        bot: { metadata: account.defaultTeamRef },
+        ghost: { spec: { systemPrompt: 'Primary' } },
+      },
+      {
+        roleId: doomed.id,
+        team: makeTeam('Doomed'),
+        bot: {
+          metadata: { name: 'doomed', namespace: 'personal-assistant' },
+          spec: { execution_policy: { mode: 'fixed', environment_id: 'mac' } },
+        },
+        ghost: { spec: { systemPrompt: 'Doomed' } },
+      },
+    ],
+  }
+  const serverFailure = new ApiError('Internal Server Error', 500)
+  const updateDefinitions = vi
+    .fn()
+    .mockRejectedValueOnce(serverFailure)
+    .mockRejectedValueOnce(serverFailure)
+    .mockResolvedValue({
+      ...current,
+      revision: 'retired',
+      definitions: current.definitions.filter(definition => definition.roleId !== doomed.id),
+      retiredRoleIds: [doomed.id],
+    })
+  const personalSave = vi.fn(async () => {
+    device = { ...device, version: device.version + 1, roles: [kept] }
+    return device
+  })
+  const services = {
+    personalAssistantAccountApi: { updateDefinitions, get: async () => current },
+    standInApi: { personalGet: async () => device, personalSave },
+  } as unknown as WorkbenchServices
+  const backend = 'https://retirement-500.example'
+  const reopen = () =>
+    personalAssistantDeviceSettings(
+      services,
+      () => current,
+      updated => {
+        current = updated
+      },
+      backend
+    ).standInApi!
+
+  const initial = await reopen().personalGet(7, 'mac')
+  const corruptKey = `wework.assistant-retirement.${JSON.stringify([backend, 7, 'mac'])}.corrupt`
+  localStorage.setItem(corruptKey, '{not-json')
+  await expect(
+    reopen().personalSave(7, { ...initial, roles: [kept] }, 'mac', undefined, {
+      kind: 'delete',
+      roleId: doomed.id,
+    })
+  ).rejects.toMatchObject({ code: 'cloud_definition_save_unconfirmed' })
+
+  const secondKey = `wework.assistant-retirement.${JSON.stringify([backend, 7, 'mac'])}.second-pending`
+  localStorage.setItem(
+    secondKey,
+    JSON.stringify({
+      requestId: 'second-req',
+      version: initial.version,
+      cloudRevision: current.revision,
+      hadCloudDefinition: false,
+    })
+  )
+  const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {})
+  try {
+    const degraded = await reopen().personalGet(7, 'mac')
+    expect(degraded.roles.map(role => role.id)).toEqual([kept.id, doomed.id])
+    expect(localStorage.getItem(corruptKey)).toBeNull()
+    expect(updateDefinitions).toHaveBeenCalledTimes(2)
+    const logged = infoSpy.mock.calls
+      .filter(([prefix]) => prefix === '[Wework] Runtime task create diagnostic')
+      .map(([, payload]) => JSON.parse(String(payload)) as Record<string, unknown>)
+    expect(logged).toContainEqual(
+      expect.objectContaining({
+        stage: 'stand-in-operation-failed',
+        operation: 'recover-assistant-retirement',
+        deviceId: 'mac',
+        code: 'cloud_definition_save_unconfirmed',
+        status: 500,
+      })
+    )
+  } finally {
+    infoSpy.mockRestore()
+  }
+
+  localStorage.removeItem(secondKey)
+  const recovered = await reopen().personalGet(7, 'mac')
+  expect(recovered.roles.map(role => role.id)).toEqual([kept.id])
+  expect(recovered.cloudDefinitionRevision).toBe('retired')
+  await reopen().personalGet(7, 'mac')
+  expect(updateDefinitions).toHaveBeenCalledTimes(3)
+})
+
 test('applying a conversation proposal publishes only the changed shared definition', async () => {
   const local = newStandInRole('mac', 'local')
   const shared = { ...newStandInRole('mac', 'shared'), name: 'Device name', prompt: 'Old duties' }

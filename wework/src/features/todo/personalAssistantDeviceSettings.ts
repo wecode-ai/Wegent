@@ -574,20 +574,56 @@ export function personalAssistantDeviceSettings(
   }
   const retirementPrefix = (userId: number, deviceId: string) =>
     `wework.assistant-retirement.${JSON.stringify([backendUrl, userId, deviceId])}.`
+  const parseRetirementIntent = (raw: string) => {
+    const parsed: unknown = JSON.parse(raw)
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !('version' in parsed) ||
+      typeof parsed.version !== 'number' ||
+      !('cloudRevision' in parsed) ||
+      typeof parsed.cloudRevision !== 'string' ||
+      !('hadCloudDefinition' in parsed) ||
+      typeof parsed.hadCloudDefinition !== 'boolean'
+    ) {
+      return null
+    }
+    return parsed as {
+      version: number
+      cloudRevision: string
+      hadCloudDefinition: boolean
+    }
+  }
   const recoverRetirements = async (
     settings: PersonalStandInSettings,
     account: PersonalAssistantAccount,
-    prefix: string
+    prefix: string,
+    deviceId: string
   ) => {
-    for (const [key, raw] of Object.entries(await readRetirements(prefix))) {
+    let entries: Record<string, string>
+    try {
+      entries = await readRetirements(prefix)
+    } catch (cause) {
+      reportStandInError('recover-assistant-retirement', cause, deviceId)
+      return readAccount() ?? account
+    }
+    account = readAccount() ?? account
+    for (const [key, raw] of Object.entries(entries)) {
       const roleId = key.slice(prefix.length)
       if (!account.retiredRoleIds.includes(roleId)) {
         if (settings.roles.some(role => role.id === roleId)) continue
-        const intent: {
-          version: number
-          cloudRevision: string
-          hadCloudDefinition: boolean
-        } = JSON.parse(raw)
+        let intent: ReturnType<typeof parseRetirementIntent>
+        try {
+          intent = parseRetirementIntent(raw)
+        } catch (cause) {
+          reportStandInError('recover-assistant-retirement', cause, deviceId)
+          await acknowledgeRetirement(key, raw).catch(() => {})
+          continue
+        }
+        if (!intent) {
+          await acknowledgeRetirement(key, raw).catch(() => {})
+          continue
+        }
         const definitions = definitionInputs(account)
         // A concurrent edit to this role requires a fresh deletion confirmation.
         if (
@@ -597,12 +633,24 @@ export function personalAssistantDeviceSettings(
         )
           continue
         definitions.delete(roleId)
-        await syncDefinitions(account, settings, definitions, roleId)
-        account = readAccount() ?? account
+        try {
+          await syncDefinitions(account, settings, definitions, roleId)
+          account = readAccount() ?? account
+        } catch (cause) {
+          reportStandInError('recover-assistant-retirement', cause, deviceId)
+          account = readAccount() ?? account
+          // Stop further cloud mutations so a later role cannot advance the revision
+          // and invalidate this pending intent before the next retry.
+          break
+        }
       }
-      if (account.retiredRoleIds.includes(roleId)) await acknowledgeRetirement(key, raw)
+      if (account.retiredRoleIds.includes(roleId)) {
+        await acknowledgeRetirement(key, raw).catch(cause =>
+          reportStandInError('recover-assistant-retirement', cause, deviceId)
+        )
+      }
     }
-    return account
+    return readAccount() ?? account
   }
   return {
     ...services,
@@ -661,7 +709,12 @@ export function personalAssistantDeviceSettings(
         }
         if (!account) return settings
         if (!options?.deviceSettingsOnly && !options?.roleDirectory)
-          account = await recoverRetirements(settings, account, retirementPrefix(userId, deviceId))
+          account = await recoverRetirements(
+            settings,
+            account,
+            retirementPrefix(userId, deviceId),
+            deviceId
+          )
         await preserveConflictingDefinitions(
           settings,
           account,
