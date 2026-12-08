@@ -32,6 +32,7 @@ async function selectOpenCodeModel(control, environmentId, timeoutMs, providerId
     timeoutMs
   )
   const identity = JSON.stringify(['acp', providerId, OPEN_CODE_MODEL])
+  await control.command('scrollIntoView', model, { visible: true, timeoutMs })
   await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
   await control.command(
     'waitFor',

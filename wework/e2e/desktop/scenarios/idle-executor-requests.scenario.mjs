@@ -30,7 +30,7 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
       VITE_WEWORK_E2E_CLOUD_TOKEN: '',
       WEWORK_E2E_SEED_LOCAL_MODELS: 'false',
     },
-    async verify(control) {
+    async verify(control, { sampleCpuPhase } = {}) {
       const empty = snapshot =>
         snapshot.workbench?.isBootstrapping === false &&
         snapshot.workbench.runtimeWorkSummary?.totalTasks === 0 &&
@@ -80,6 +80,7 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
           rows = summarizeExecutorTraffic(batch.events)
           return rows
         }
+        await sampleCpuPhase?.('before-idle-reload')
         await reloadMainWindow(control, 'The empty workbench did not reconnect after reload')
         await control.command('waitFor', '[data-testid="runtime-chat-empty"]', { visible: true })
         await waitForWorkbenchDebugState(control, empty, 'Reload created unexpected task state')
@@ -153,6 +154,7 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
             windows,
           })
         }
+        await sampleCpuPhase?.('idle-observation-start')
         await observe('foreground')
         await control.command('closeMainWindowToTray', 'body')
         await waitForWindowState(
@@ -162,6 +164,7 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
           uiTimeoutMs
         )
         await observe('background')
+        await sampleCpuPhase?.('idle-observation-end')
         await waitForWorkbenchDebugState(control, empty, 'Idle observation changed task membership')
         assertIdleExecutorTraffic(rows, windows)
         await verifyRuntimeWorkRefreshBurst(control, read)
