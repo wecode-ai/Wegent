@@ -107,6 +107,33 @@ function stopWatchingDetachedWidget(mount: HTMLElement) {
   }
 }
 
+function blinkEmptyCaret(editor: HTMLElement, caret: HTMLElement): () => void {
+  const focusAttribute = 'data-composer-focus-visible'
+  const visibleAttribute = 'data-composer-caret-visible'
+  let timer: number | undefined
+  const stop = () => {
+    window.clearInterval(timer)
+    timer = undefined
+    caret.removeAttribute(visibleAttribute)
+  }
+  const sync = () => {
+    if (!editor.hasAttribute(focusAttribute)) {
+      stop()
+    } else if (timer === undefined) {
+      caret.setAttribute(visibleAttribute, '')
+      // A repeating compositor animation submits frames between the two visible phases.
+      timer = window.setInterval(() => caret.toggleAttribute(visibleAttribute), 500)
+    }
+  }
+  const observer = new MutationObserver(sync)
+  observer.observe(editor, { attributes: true, attributeFilter: [focusAttribute] })
+  sync()
+  return () => {
+    observer.disconnect()
+    stop()
+  }
+}
+
 function mapReplacedValue(before: string, after: string): MapComposerPosition {
   let start = 0
   const commonLength = Math.min(before.length, after.length)
@@ -229,16 +256,18 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
                 ) {
                   return null
                 }
+                let stopBlinking: (() => void) | undefined
                 return DecorationSet.create(state.doc, [
                   Decoration.widget(
                     state.selection.head,
-                    () => {
+                    editor => {
                       const caret = document.createElement('span')
                       caret.className = 'composer-empty-caret'
                       caret.setAttribute('aria-hidden', 'true')
+                      stopBlinking = blinkEmptyCaret(editor.dom, caret)
                       return caret
                     },
-                    { key: 'composer-empty-caret', side: -1 }
+                    { key: 'composer-empty-caret', side: -1, destroy: () => stopBlinking?.() }
                   ),
                 ])
               },
@@ -852,6 +881,7 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
       return () => {
         if (lease !== ticket) return
         attached = false
+        currentView?.dom.removeAttribute('data-composer-focus-visible')
         releaseWindowFocus?.()
         releaseWindowFocus = undefined
         if (currentProps.textareaRef.current === currentView?.dom)
