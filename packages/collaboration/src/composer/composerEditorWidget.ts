@@ -186,6 +186,51 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
         view.focus()
       }
     })
+  let caretBlinkTimer: number | null = null
+  let caretHidden = false
+  const showsEmptyCaret = (state: EditorState) =>
+    state.selection.empty &&
+    state.selection.$head.parent.isTextblock &&
+    state.selection.$head.parent.content.size === 0 &&
+    // WKWebView and explicitly native composers need the only
+    // empty text position to remain native so programmatic focus
+    // can start a platform text input session.
+    !(
+      (currentProps.services.preserveNativeEmptyCaret || currentProps.nativeEmptyCaret) &&
+      state.doc.childCount === 1 &&
+      state.doc.firstChild?.content.size === 0
+    )
+  const stopCaretBlink = (dom?: HTMLElement) => {
+    if (caretBlinkTimer !== null) {
+      window.clearInterval(caretBlinkTimer)
+      caretBlinkTimer = null
+    }
+    caretHidden = false
+    dom?.removeAttribute('data-composer-caret-hidden')
+  }
+  const syncCaretBlink = (view: EditorView, reset = false) => {
+    const focusVisible = view.dom.hasAttribute('data-composer-focus-visible')
+    if (!isActive(view) || currentProps.disabled || !focusVisible || !showsEmptyCaret(view.state)) {
+      stopCaretBlink(view.dom)
+      return
+    }
+    if (reset) stopCaretBlink(view.dom)
+    if (caretBlinkTimer === null) {
+      caretBlinkTimer = window.setInterval(() => {
+        if (
+          !isActive(view) ||
+          currentProps.disabled ||
+          !view.dom.hasAttribute('data-composer-focus-visible') ||
+          !showsEmptyCaret(view.state)
+        ) {
+          stopCaretBlink(view.dom)
+          return
+        }
+        caretHidden = !caretHidden
+        view.dom.toggleAttribute('data-composer-caret-hidden', caretHidden)
+      }, 500)
+    }
+  }
   const create = (mount: HTMLElement) => {
     live = true
 
@@ -215,18 +260,7 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
           new Plugin({
             props: {
               decorations(state) {
-                if (
-                  !state.selection.empty ||
-                  !state.selection.$head.parent.isTextblock ||
-                  state.selection.$head.parent.content.size > 0 ||
-                  // WKWebView and explicitly native composers need the only
-                  // empty text position to remain native so programmatic focus
-                  // can start a platform text input session.
-                  ((currentProps.services.preserveNativeEmptyCaret ||
-                    currentProps.nativeEmptyCaret) &&
-                    state.doc.childCount === 1 &&
-                    state.doc.firstChild?.content.size === 0)
-                ) {
+                if (!showsEmptyCaret(state)) {
                   return null
                 }
                 return DecorationSet.create(state.doc, [
@@ -305,6 +339,7 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
         const nextState = applied?.state ?? view.state.apply(transaction)
         if (nextState.doc !== view.state.doc) documentRevision++
         view.updateState(nextState)
+        syncCaretBlink(view, true)
 
         const mapPosition: MapComposerPosition | undefined = applied && ((anchor, bias = -1) => {
           let position = positionInDocument(previousDoc, anchor)
@@ -446,12 +481,14 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
             'data-composer-focus-visible',
             currentProps.services.isWindowFocused()
           )
+          syncCaretBlink(view, true)
           currentProps.onFocus()
           return false
         },
         blur() {
           if (!isCurrent(view)) return false
           view.dom.removeAttribute('data-composer-focus-visible')
+          stopCaretBlink(view.dom)
           currentProps.onBlur?.()
           return false
         },
@@ -460,11 +497,13 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
     releaseWindowFocus = initialProps.services.subscribeWindowFocus(focused => {
       if (!isActive(view)) return
       view.dom.toggleAttribute('data-composer-focus-visible', focused && view.hasFocus())
+      syncCaretBlink(view, true)
     })
     view.dom.toggleAttribute(
       'data-composer-focus-visible',
       currentProps.services.isWindowFocused() && view.hasFocus()
     )
+    syncCaretBlink(view, true)
 
     /** Lets focused mention nodes handle Enter and Space before composer submit. */
     const handleKeyDownCapture = (event: KeyboardEvent) => {
@@ -637,6 +676,7 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
 
     return () => {
       live = false
+      stopCaretBlink(view.dom)
       if (inputFrameRequest !== null) window.cancelAnimationFrame(inputFrameRequest)
       recordComposerDiagnostic('editor-unmounted', {
         composerId,
@@ -672,13 +712,16 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
     const view = currentView
     if (!view) return
     releaseWindowFocus = currentProps.services.subscribeWindowFocus(focused => {
-      if (isActive(view))
+      if (isActive(view)) {
         view.dom.toggleAttribute('data-composer-focus-visible', focused && view.hasFocus())
+        syncCaretBlink(view, true)
+      }
     })
     view.dom.toggleAttribute(
       'data-composer-focus-visible',
       currentProps.services.isWindowFocused() && view.hasFocus()
     )
+    syncCaretBlink(view, true)
   }
   const bindFade = () => {
     releaseFade?.()
@@ -815,6 +858,11 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
           editable: () => !currentProps.disabled,
         })
       if (previous.services !== currentProps.services) bindWindowFocus()
+      else if (
+        previous.nativeEmptyCaret !== currentProps.nativeEmptyCaret ||
+        previous.disabled !== currentProps.disabled
+      )
+        syncCaretBlink(view, true)
       if (previous.scrollContainerClassName !== currentProps.scrollContainerClassName) bindFade()
       if (previous.value !== props.value && props.value !== snapshot.value) {
         const selectionOffset = view.hasFocus() ? props.value.length : undefined
@@ -853,6 +901,7 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
       return () => {
         if (lease !== ticket) return
         attached = false
+        stopCaretBlink(currentView?.dom)
         releaseWindowFocus?.()
         releaseWindowFocus = undefined
         if (currentProps.textareaRef.current === currentView?.dom)
