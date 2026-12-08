@@ -483,6 +483,29 @@ describe('project sidebar behavior', () => {
     }
   })
 
+  test('retries the task count without changing the delete option', async () => {
+    jest
+      .spyOn(projectApis, 'getTaskDeletionCount')
+      .mockRejectedValueOnce(new Error('request failed'))
+      .mockResolvedValueOnce({ count: 1 })
+    try {
+      render(<ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />)
+      const includeTasks = screen.getByTestId('project-delete-include-tasks')
+      const confirm = screen.getByTestId('project-delete-confirm')
+      fireEvent.click(includeTasks)
+
+      expect(await screen.findByText('delete.previewFailed')).toBeInTheDocument()
+      expect(confirm).toBeDisabled()
+      fireEvent.click(screen.getByTestId('project-delete-preview-retry'))
+      expect(confirm).toBeDisabled()
+
+      await waitFor(() => expect(confirm).toBeEnabled())
+      expect(includeTasks).toBeChecked()
+    } finally {
+      jest.restoreAllMocks()
+    }
+  })
+
   test.each(['unmount', 'account change'])('stops deletion batches after %s', async change => {
     const taskIds = Array.from({ length: 11 }, (_, index) => String(index + 1))
     const account = jest.spyOn(apiClient, 'getCacheScope').mockReturnValue('account-a')

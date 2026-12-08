@@ -58,6 +58,7 @@ function ProjectDeleteConfirmation({
   const [deleteTasks, setDeleteTasks] = useState(false)
   const [taskCount, setTaskCount] = useState<number | null>(null)
   const [previewError, setPreviewError] = useState(false)
+  const [previewAttempt, setPreviewAttempt] = useState(0)
   const [isDeleting, setIsDeleting] = useState(false)
   const [deletedCount, setDeletedCount] = useState(0)
   const [remaining, setRemaining] = useState<string[] | null>(null)
@@ -84,7 +85,7 @@ function ProjectDeleteConfirmation({
       }
     )
     return () => controller.abort()
-  }, [deleteTasks, project.id])
+  }, [deleteTasks, previewAttempt, project.id])
 
   const handleDelete = async () => {
     const isSameScope = () => apiClient.getCacheScope() === requestScope
@@ -205,6 +206,19 @@ function ProjectDeleteConfirmation({
           </div>
         )}
         <AlertDialogFooter>
+          {deleteTasks && previewError && (
+            <Button
+              data-testid="project-delete-preview-retry"
+              variant="outline"
+              className="min-h-11"
+              onClick={() => {
+                setPreviewError(false)
+                setPreviewAttempt(attempt => attempt + 1)
+              }}
+            >
+              {t('delete.retryPreview')}
+            </Button>
+          )}
           <AlertDialogCancel disabled={isDeleting}>
             {t(hasNewTasks ? 'common:actions.close' : 'delete.cancel')}
           </AlertDialogCancel>
