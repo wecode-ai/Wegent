@@ -35,22 +35,25 @@ export function completedBuiltinRegistration(observation, registration, windowMs
       value.at < epochEnd
   )
   if (!request?.completedAt) return null
-  const builtin = observation.writes.find(
-    value =>
-      value.path === '/api/plugins/builtin/reconcile' &&
-      value.trigger === 'registration' &&
-      value.at >= registration.acknowledgedAt &&
-      value.at < epochEnd
-  )
-  assert.equal(builtin?.statusCode, 200, 'Automatic builtin registration reconciliation failed')
-  assert.ok(
-    builtin.completedAt <= request.at,
-    'Account sync preceded committed builtin desired state'
+  // Builtin intent is committed inside the ordinary reconcile, including for
+  // deployed Runtimes that never called the separate builtin endpoint.
+  assert.equal(request.path, '/api/plugins/installed/sync-device')
+  assert.equal(request.reconcile, true, 'Registration omitted automatic desired-state repair')
+  assert.equal(
+    observation.writes.some(
+      value =>
+        value.path === '/api/plugins/builtin/reconcile' &&
+        value.trigger === 'registration' &&
+        value.at >= registration.acknowledgedAt &&
+        value.at < epochEnd
+    ),
+    false,
+    'Registration duplicated builtin coordination through a second HTTP request'
   )
   assert.equal(request.statusCode, 200, 'Automatic registration package sync failed')
   assert.ok(request.completedAt < epochEnd, 'Builtin delivery crossed into another registration')
   assert.ok(request.completedAt < deadline, 'Builtin registration waited for a periodic timer')
-  return { registration, builtin, request, deadline }
+  return { registration, builtin: { entryPoint: request.path }, request, deadline }
 }
 
 export function registrationPluginAcknowledgement(observation, request, expected) {
@@ -512,7 +515,7 @@ function pausePluginRequests(proxy) {
     entry =>
       entry.path.startsWith('/api/plugins/') &&
       !entry.responseCompleted &&
-      (!entry.cancelled || (entry.forwarded && entry.path === '/api/plugins/builtin/reconcile'))
+      (!entry.cancelled || (entry.forwarded && isBuiltinWrite(entry)))
   )
   const held = []
   proxy.rule = (entry, request) => {
@@ -532,7 +535,7 @@ function pausePluginRequests(proxy) {
 export function pluginRequestDrained(entry, completion, deviceRecordId) {
   if (entry.responseCompleted) return true
   if (!entry.forwarded) return Boolean(entry.cancelled)
-  if (entry.path !== '/api/plugins/builtin/reconcile') return Boolean(entry.cancelled)
+  if (!isBuiltinWrite(entry)) return Boolean(entry.cancelled)
   const finished = completion.finished.get(entry.requestIdFingerprint)
   if (!finished) return false
   assert.equal(finished.userId, 1, 'A Backend completion belonged to another account')
@@ -542,6 +545,13 @@ export function pluginRequestDrained(entry, completion, deviceRecordId) {
     'A Backend completion belonged to another Device'
   )
   return true
+}
+
+function isBuiltinWrite(entry) {
+  return (
+    entry.path === '/api/plugins/builtin/reconcile' ||
+    entry.path === '/api/plugins/installed/sync-device'
+  )
 }
 
 export async function retireBuiltinRuntime(target, completion, stop) {

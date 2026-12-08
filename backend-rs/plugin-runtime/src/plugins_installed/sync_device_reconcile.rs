@@ -40,6 +40,7 @@ pub(super) async fn reconcile_device_plugins(
     state: &PluginState,
     actor: &auth::SyncDeviceUser,
     device_id: Result<&str, FastApiError>,
+    correlation_id: Option<&str>,
 ) -> Result<Value, FastApiError> {
     // `current_user` is the auth dependency's row, read on the same request
     // session the endpoint receives. A device key resolves through
@@ -139,6 +140,19 @@ pub(super) async fn reconcile_device_plugins(
         ));
     };
     let device_id = binding.canonical_id().to_owned();
+    // Reconcile builtin intent before any installation lease or payload snapshot.
+    // Older Runtimes already call this entry on their ordinary periodic timer.
+    if let Err(error) = crate::plugins_installed::builtin_cloud::reconcile_bound(
+        state.mysql.clone(),
+        state.redis.clone(),
+        user_id,
+        &binding,
+        correlation_id.unwrap_or_default(),
+    )
+    .await
+    {
+        tracing::warn!(user_id, %error, "automatic builtin reconciliation failed; continuing account plugin sync");
+    }
     let versioned = supports_plugin_delta(state, user_id, &request_id).await;
     // Repair catalog references before taking the ordered complete snapshot.
     if versioned {

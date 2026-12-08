@@ -1,6 +1,6 @@
 {
   "name": "wework-docs",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Answers Wework usage, setup, settings, and troubleshooting questions from bundled documentation.",
   "interface": {
     "composerIcon": "./assets/icon.png",

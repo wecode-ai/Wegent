@@ -117,24 +117,27 @@ function timerFixture(periodMs = 90_000, start = 0) {
   }
 }
 
-test('a cancelled forwarded builtin request stays undrained until its actual Backend task finishes', () => {
-  const entry = {
-    path: '/api/plugins/builtin/reconcile',
-    forwarded: true,
-    cancelled: true,
-    requestIdFingerprint: 'opaque-request',
+test.each(['/api/plugins/builtin/reconcile', '/api/plugins/installed/sync-device'])(
+  'a cancelled forwarded request at %s stays undrained until its actual Backend task finishes',
+  path => {
+    const entry = {
+      path,
+      forwarded: true,
+      cancelled: true,
+      requestIdFingerprint: 'opaque-request',
+    }
+    const completion = { started: new Map(), finished: new Map() }
+    expect(pluginRequestDrained(entry, completion, 42)).toBe(false)
+    completion.started.set(entry.requestIdFingerprint, { userId: 1, deviceRecordId: 42 })
+    expect(pluginRequestDrained(entry, completion, 42)).toBe(false)
+    completion.finished.set(entry.requestIdFingerprint, { userId: 1, deviceRecordId: 42 })
+    expect(pluginRequestDrained(entry, completion, 42)).toBe(true)
+    expect(pluginRequestDrained({ ...entry, forwarded: false }, { finished: new Map() }, 42)).toBe(
+      true
+    )
+    expect(() => pluginRequestDrained(entry, completion, 43)).toThrow('another Device')
   }
-  const completion = { started: new Map(), finished: new Map() }
-  expect(pluginRequestDrained(entry, completion, 42)).toBe(false)
-  completion.started.set(entry.requestIdFingerprint, { userId: 1, deviceRecordId: 42 })
-  expect(pluginRequestDrained(entry, completion, 42)).toBe(false)
-  completion.finished.set(entry.requestIdFingerprint, { userId: 1, deviceRecordId: 42 })
-  expect(pluginRequestDrained(entry, completion, 42)).toBe(true)
-  expect(pluginRequestDrained({ ...entry, forwarded: false }, { finished: new Map() }, 42)).toBe(
-    true
-  )
-  expect(() => pluginRequestDrained(entry, completion, 43)).toThrow('another Device')
-})
+)
 
 test('requires the restarted cloud registration ACK and a heartbeat from that connection', () => {
   const baseline = {
@@ -173,40 +176,37 @@ test('requires the restarted cloud registration ACK and a heartbeat from that co
   expect(cloudRegistrationReadiness(observation, baseline)).toBeNull()
 })
 
-test.each([
-  'builtin-failed',
-  'account-failed',
-  'builtin-pending',
-  'account-before-builtin',
-  'late',
-])('rejects an incomplete registration delivery chain: %s', fault => {
-  const registration = { at: 100, acknowledgedAt: 120 }
-  const builtin = {
-    path: '/api/plugins/builtin/reconcile',
-    trigger: 'registration',
-    at: 121,
-    completedAt: 130,
-    statusCode: 200,
+test.each(['account-failed', 'missing-repair', 'duplicate-builtin', 'late'])(
+  'rejects an incomplete registration delivery chain: %s',
+  fault => {
+    const registration = { at: 100, acknowledgedAt: 120 }
+    const request = {
+      path: '/api/plugins/installed/sync-device',
+      reconcile: true,
+      trigger: 'registration',
+      at: 121,
+      completedAt: 150,
+      statusCode: 200,
+    }
+    const observation = { registrations: [registration], writes: [], reconciliations: [request] }
+    expect(completedBuiltinRegistration(observation, registration, 90_000)).toEqual({
+      registration,
+      builtin: { entryPoint: request.path },
+      request,
+      deadline: 90_120,
+    })
+    if (fault === 'account-failed') request.statusCode = 503
+    if (fault === 'missing-repair') request.reconcile = false
+    if (fault === 'duplicate-builtin')
+      observation.writes.push({
+        path: '/api/plugins/builtin/reconcile',
+        trigger: 'registration',
+        at: 122,
+      })
+    if (fault === 'late') request.completedAt = 90_120
+    expect(() => completedBuiltinRegistration(observation, registration, 90_000)).toThrow()
   }
-  const request = { trigger: 'registration', at: 131, completedAt: 150, statusCode: 200 }
-  const observation = {
-    registrations: [registration],
-    writes: [builtin],
-    reconciliations: [request],
-  }
-  expect(completedBuiltinRegistration(observation, registration, 90_000)).toEqual({
-    registration,
-    builtin,
-    request,
-    deadline: 90_120,
-  })
-  if (fault === 'builtin-failed') builtin.statusCode = 503
-  if (fault === 'account-failed') request.statusCode = 503
-  if (fault === 'builtin-pending') delete builtin.completedAt
-  if (fault === 'account-before-builtin') request.at = 129
-  if (fault === 'late') request.completedAt = 90_120
-  expect(() => completedBuiltinRegistration(observation, registration, 90_000)).toThrow()
-})
+)
 
 test('uses actual Runtime ticks despite variable HTTP arrival latency', () => {
   const target = timerFixture()
@@ -240,25 +240,27 @@ test('does not substitute a reconnect for the first successful builtin registrat
   const next = { at: 200, acknowledgedAt: 220 }
   const observation = {
     registrations: [registration, next],
-    writes: [
+    writes: [],
+    reconciliations: [
       {
-        path: '/api/plugins/builtin/reconcile',
+        path: '/api/plugins/installed/sync-device',
+        reconcile: true,
         trigger: 'registration',
-        at: 221,
-        completedAt: 230,
+        at: 231,
+        completedAt: 250,
         statusCode: 200,
       },
     ],
-    reconciliations: [{ trigger: 'registration', at: 231, completedAt: 250, statusCode: 200 }],
   }
   expect(completedBuiltinRegistration(observation, registration, 90_000)).toBeNull()
   observation.reconciliations.unshift({
+    path: '/api/plugins/installed/sync-device',
+    reconcile: true,
     trigger: 'registration',
     at: 151,
     completedAt: 201,
     statusCode: 200,
   })
-  observation.writes.unshift({ ...observation.writes[0], at: 121, completedAt: 130 })
   expect(() => completedBuiltinRegistration(observation, registration, 90_000)).toThrow(
     'another registration'
   )

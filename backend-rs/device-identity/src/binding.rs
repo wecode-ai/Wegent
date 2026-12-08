@@ -28,6 +28,10 @@ impl DeviceBinding {
         &self.identity.logical_device_id
     }
 
+    pub fn record_id(&self) -> i64 {
+        self.record_id
+    }
+
     pub fn is_cloud(&self) -> bool {
         matches!(
             self.identity.device_type,

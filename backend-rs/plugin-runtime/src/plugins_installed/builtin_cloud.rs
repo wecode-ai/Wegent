@@ -55,7 +55,7 @@ struct ReconcileRequest {
 
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ReconcileResponse {
+pub(crate) struct ReconcileResponse {
     created_count: usize,
     updated_count: usize,
     skipped_count: usize,
@@ -74,12 +74,61 @@ async fn reconcile_builtin_plugins(
             "INVALID_DEVICE_ID",
         ));
     }
-    let mysql = state.mysql.clone();
-    let redis = state.redis.clone();
     let user_id = i64::from(user.id);
-    let request_id_hash = request_id
-        .map(|id| format!("{:x}", Sha256::digest(id.as_bytes())))
-        .unwrap_or_default();
+    reconcile_owned(
+        state.mysql.clone(),
+        state.redis.clone(),
+        user_id,
+        body,
+        request_id.unwrap_or_default().to_owned(),
+    )
+    .await
+    .map_err(|error| match &error {
+        brz_mysql::MysqlError::InvalidQuery { reason }
+            if reason == "BUILTIN_CLOUD_DEVICE_REQUIRED" =>
+        {
+            FastApiError::detail(brz_http_server::StatusCode::FORBIDDEN, reason)
+        }
+        _ => super::write_coordination::http_error(error),
+    })
+}
+
+/// The ordinary device reconcile is also used by already deployed cloud Runtimes.
+pub(crate) async fn reconcile_bound(
+    mysql: brz_mysql::MysqlService,
+    redis: Option<brz_redis::RedisService>,
+    user_id: i64,
+    binding: &crate::device_identity::DeviceBinding,
+    request_id: &str,
+) -> MysqlResult<ReconcileResponse> {
+    if !binding.is_cloud() {
+        return Ok(ReconcileResponse::default());
+    }
+    reconcile_owned(
+        mysql,
+        redis,
+        user_id,
+        ReconcileRequest {
+            device_id: binding.canonical_id().to_owned(),
+            device_record_id: binding.record_id(),
+        },
+        request_id.to_owned(),
+    )
+    .await
+}
+
+async fn reconcile_owned(
+    mysql: brz_mysql::MysqlService,
+    redis: Option<brz_redis::RedisService>,
+    user_id: i64,
+    body: ReconcileRequest,
+    request_id: String,
+) -> MysqlResult<ReconcileResponse> {
+    let request_id_hash = if request_id.is_empty() {
+        String::new()
+    } else {
+        format!("{:x}", Sha256::digest(request_id.as_bytes()))
+    };
     super::write_coordination::complete_plugin_write(async move {
         let started = Instant::now();
         tracing::info!(
@@ -110,20 +159,15 @@ async fn reconcile_builtin_plugins(
         tracing::info!(
             %request_id_hash, user_id, device_record_id = body.device_record_id,
             success = result.is_ok(), error_code,
+            created_count = result.as_ref().map_or(0, |value| value.created_count),
+            updated_count = result.as_ref().map_or(0, |value| value.updated_count),
+            skipped_count = result.as_ref().map_or(0, |value| value.skipped_count),
             elapsed_ms = started.elapsed().as_millis() as u64,
             "builtin_cloud_reconcile_finish"
         );
         result
     })
     .await
-    .map_err(|error| match &error {
-        brz_mysql::MysqlError::InvalidQuery { reason }
-            if reason == "BUILTIN_CLOUD_DEVICE_REQUIRED" =>
-        {
-            FastApiError::detail(brz_http_server::StatusCode::FORBIDDEN, reason)
-        }
-        _ => super::write_coordination::http_error(error),
-    })
 }
 
 fn valid_device_target(body: &ReconcileRequest) -> bool {

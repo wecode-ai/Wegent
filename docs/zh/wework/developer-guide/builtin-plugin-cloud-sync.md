@@ -20,7 +20,7 @@ Backend 和 standalone 镜像构建会运行 `scripts/stage-cloud-builtin-plugin
 
 ## 自动安装与更新
 
-云或远程 Runtime 注册成功后，以及原有约 10～12 分钟核对周期，调用 `POST /api/plugins/builtin/reconcile`，随后复用设备同步接口。请求包含注册 ACK 的 `device_record_id` 和路由身份；后端按账号、Device 主键、kind 和 namespace 校验归属及云设备类型。设备凭据通过既有 Runtime 鉴权验证，不接受请求自报的设备类型。
+云或远程 Runtime 注册成功后，以及原有约 10～12 分钟核对周期，调用既有 `POST /api/plugins/installed/sync-device?reconcile=true`。后端认证并解析精确的 Device 绑定后，先协调内置插件的账号安装意图，再生成并发送本轮插件快照。已部署的旧 Runtime 只要具有这个周期同步机制，也会自动安装和更新，无需重建设备或单独调用内置插件接口。后端复用已解析的 Device 主键和路由身份，按账号、主键、kind 和 namespace 校验归属及云设备类型；设备凭据通过既有 Runtime 鉴权验证，不接受请求自报的设备类型。`POST /api/plugins/builtin/reconcile` 保留用于显式诊断和幂等检查。
 
 默认协调只处理精确的官方内置身份：平台拥有、官方 namespace、名称出自默认市场声明。没有历史安装记录时创建账号安装；已有 inactive 或 uninstalled 记录视为用户卸载，绝不自动复活。仅 `updatePolicy=auto` 的有效安装推进版本，保留 `enabled`、组件状态和其他设置。手动更新选择保持不变；多设备并发通过现有安装写锁与版本栅栏协调。
 

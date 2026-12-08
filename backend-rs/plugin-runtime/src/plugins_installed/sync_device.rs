@@ -92,13 +92,14 @@ struct DesiredInstalledKind {
 async fn sync_installed_plugins_to_device(
     #[inject(state)] state: &PluginState,
     #[auth] actor: auth::SyncDeviceUser,
+    #[header("x-request-id")] request_id: Option<&str>,
     device_id: Option<String>,
     reconcile: Option<String>,
 ) -> Result<Value, FastApiError> {
     let flag = auth::reconcile_flag(reconcile.as_deref());
     let device_id = sync_query(device_id.as_deref(), flag);
     match flag {
-        Ok(true) => reconcile_device_plugins(state, &actor, device_id).await,
+        Ok(true) => reconcile_device_plugins(state, &actor, device_id, request_id).await,
         Ok(false) => {
             let user_id = request_session_user(state, &actor.user_name).await?;
             sync_device(state, user_id, device_id?).await

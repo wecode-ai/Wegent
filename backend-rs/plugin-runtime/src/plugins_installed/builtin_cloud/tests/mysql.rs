@@ -33,9 +33,19 @@ pub(crate) async fn mysql_contract() {
         assert!(!owned_cloud_record(&mut &mysql,8,"runtime-route",9001).await.unwrap(),"another account cannot use this record");
         assert!(!owned_cloud_record(&mut &mysql,7,"wrong-route",9001).await.unwrap(),"record ID does not authorize a different route");
         device_removal_lock_contract(&mysql).await;
-        let created = reconcile(&mysql,Some(&redis),7,"runtime-route",9001).await.unwrap();
+        let binding = crate::device_identity::DeviceBinding::from_owned_record(7, &crate::device_identity::DeviceKindRow {
+            id: 9001, name: "cloud-fixture".into(), json: json!({"spec":{"deviceType":"cloud","deviceId":"runtime-route"}}),
+        }).unwrap();
+        let desktop_binding = crate::device_identity::DeviceBinding::from_owned_record(7, &crate::device_identity::DeviceKindRow {
+            id: 8999, name: "desktop-fixture".into(), json: json!({"spec":{"deviceType":"app","appDeviceId":"desktop-runtime"}}),
+        }).unwrap();
+        let unchanged = reconcile_bound(mysql.clone(), None, 7, &desktop_binding, "desktop-noop").await.unwrap();
+        assert_eq!(unchanged.created_count + unchanged.updated_count, 0, "desktop sync must not create cloud defaults or require Redis");
+        assert!(load_snapshot(&mut &mysql,7).await.unwrap().installations.is_empty());
+        assert!(reconcile_bound(mysql.clone(),Some(redis.clone()),8,&binding,"wrong-owner").await.is_err(), "an owned binding never authorizes another account");
+        let created = reconcile_bound(mysql.clone(),Some(redis.clone()),7,&binding,"ordinary-device-reconcile").await.unwrap();
         assert_eq!(created.created_count,1);
-        assert_eq!(reconcile(&mysql,Some(&redis),7,"runtime-route",9001).await.unwrap().created_count,0);
+        assert_eq!(reconcile_bound(mysql.clone(),Some(redis.clone()),7,&binding,"ordinary-device-repeat").await.unwrap().created_count,0);
         let (desktop,_) = super::super::super::desired_capabilities::build_local_plugins(&mut &mysql,7).await.unwrap();
         assert!(desktop["plugins"].as_array().unwrap().is_empty(),"cloud defaults do not create a second desktop installation");
         for count in [0,1,100] {
@@ -90,7 +100,7 @@ pub(crate) async fn mysql_contract() {
         mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.writeRevision',99) WHERE id=?",(installed_id,)).await.unwrap();
         let rejected = mysql.with_transaction(async |tx| write_mutations(tx,7,&stale).await).await;
         assert!(rejected.is_err(),"the batched CAS rejects a changed installation fence");
-        let (first,second) = tokio::join!(reconcile(&mysql,Some(&redis),7,"runtime-route",9001),reconcile(&mysql,Some(&redis),7,"runtime-route",9001));
+        let (first,second) = tokio::join!(reconcile_bound(mysql.clone(),Some(redis.clone()),7,&binding,"automatic-update-1"),reconcile_bound(mysql.clone(),Some(redis.clone()),7,&binding,"automatic-update-2"));
         assert_eq!(first.unwrap().updated_count+second.unwrap().updated_count,1);
         let snapshot = load_snapshot(&mut &mysql,7).await.unwrap();
         let document = snapshot.installations.values().next().unwrap().json.0.to_value();
@@ -99,7 +109,7 @@ pub(crate) async fn mysql_contract() {
         assert_eq!(document["spec"]["sourcePayload"]["builtinCloud"],true);
         assert_eq!(document["spec"]["releaseId"],9002);
         mysql.execute("UPDATE kinds SET is_active=false,json=JSON_SET(json,'$.spec.installState','uninstalled') WHERE id=?",(installed_id,)).await.unwrap();
-        let skipped = reconcile(&mysql,Some(&redis),7,"runtime-route",9001).await.unwrap();
+        let skipped = reconcile_bound(mysql.clone(),Some(redis.clone()),7,&binding,"automatic-uninstall").await.unwrap();
         assert_eq!(skipped.created_count+skipped.updated_count,0,"registration must preserve uninstall intent");
         legacy_manual_history_contract(&mysql,&redis,installed_id).await;
         large_batch_documents_preserve_json_and_fences(&mysql).await;

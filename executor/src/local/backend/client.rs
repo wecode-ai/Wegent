@@ -580,30 +580,6 @@ pub(super) async fn reconcile_device_plugins(
     sequence: &super::reconcile_diagnostics::Sequence,
 ) -> Result<(), String> {
     let device_id = registration.route_id.as_str();
-    if matches!(registration.device_type.as_str(), "cloud" | "remote") {
-        let started = std::time::Instant::now();
-        if let Some(record_id) = registration.record_id.filter(|id| *id > 0) {
-            let request_id = sequence.phase_started("builtin", 30_000);
-            let result =
-                reconcile_builtin_plugins(config, device_id, record_id, trigger, &request_id).await;
-            sequence.phase_finished("builtin", result.is_ok());
-            crate::logging::log_executor_event(
-                "builtin plugin reconcile finished",
-                &[
-                    ("device_id", device_id.to_owned()),
-                    ("trigger", trigger.as_str().to_owned()),
-                    ("elapsed_ms", started.elapsed().as_millis().to_string()),
-                    ("ok", result.is_ok().to_string()),
-                    ("error", result.err().unwrap_or_default()),
-                ],
-            );
-        } else {
-            crate::logging::log_executor_event(
-                "builtin plugin reconcile skipped",
-                &[("reason", "registration_missing_device_record_id".to_owned())],
-            );
-        }
-    }
     let request_id = sequence.phase_started("account", 130_000);
     let result = reconcile_account_plugins(
         &config.backend_url,
@@ -615,38 +591,6 @@ pub(super) async fn reconcile_device_plugins(
     .await;
     sequence.phase_finished("account", result.is_ok());
     result
-}
-
-async fn reconcile_builtin_plugins(
-    config: &LocalBackendConfig,
-    device_id: &str,
-    device_record_id: i64,
-    trigger: PluginReconcileTrigger,
-    request_id: &str,
-) -> Result<(), String> {
-    let base = config.backend_url.trim().trim_end_matches('/');
-    let token = config.auth_token.trim();
-    let device_id = device_id.trim();
-    if base.is_empty() || token.is_empty() || device_id.is_empty() {
-        return Ok(());
-    }
-    let response = crate::agents::backend_url::backend_http_client()?
-        .post(format!("{base}/api/plugins/builtin/reconcile"))
-        .header("x-request-id", request_id)
-        .query(&[("trigger", trigger.as_str())])
-        .bearer_auth(token)
-        .json(&json!({"deviceId": device_id, "deviceRecordId": device_record_id}))
-        .timeout(Duration::from_secs(30))
-        .send()
-        .await
-        .map_err(|error| format!("builtin plugin reconcile request failed: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "builtin plugin reconcile failed with HTTP {}",
-            response.status()
-        ));
-    }
-    Ok(())
 }
 
 /// Ask the backend to reconcile one device's account plugins.
