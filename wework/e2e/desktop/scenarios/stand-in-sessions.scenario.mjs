@@ -4,7 +4,11 @@ import { join } from 'node:path'
 import { setTimeout as poll } from 'node:timers/promises'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
-import { ACTIVE_WORKBENCH_SELECTOR, DEFAULT_MODEL_ID } from '../modules/shared.mjs'
+import {
+  ACTIVE_WORKBENCH_SELECTOR,
+  DEFAULT_MODEL_ID,
+  WORKBENCH_READY_TIMEOUT_MS,
+} from '../modules/shared.mjs'
 import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import {
   assistantMessage,
@@ -120,8 +124,17 @@ export function createDesktopScenario({
   }
 
   async function bundledRuntime(control) {
+    const readUpdates = async () =>
+      JSON.parse(await control.command('getBundledPluginUpdates', 'body'))
+    // The desktop control socket reconnects before the local Executor initializes its marketplace.
+    await storyUntil(
+      readUpdates,
+      value => Boolean(value.marketplace?.path),
+      WORKBENCH_READY_TIMEOUT_MS,
+      'The bundled plugin marketplace did not initialize'
+    )
     const result = await storyUntil(
-      async () => JSON.parse(await control.command('getBundledPluginUpdates', 'body')),
+      readUpdates,
       value => value.states?.['wework-runtime']?.status === 'ready',
       uiTimeoutMs,
       'The default runtime plugin must be ready'
