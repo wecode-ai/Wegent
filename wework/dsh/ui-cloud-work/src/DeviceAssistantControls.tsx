@@ -161,6 +161,11 @@ function AccountDeviceAssistantControls({
         description={
           <>
             {target && <div>{deviceName(target.deviceId)}</div>}
+            {binding.status === 'active' && target && !busy && (
+              <p role="status" data-testid={`stand-in-device-active-${target.deviceId}`}>
+                {t('standIn.instance.device_active')}
+              </p>
+            )}
             {binding.status === 'stopping' && (
               <p role="status" data-testid="stand-in-device-stopping">
                 {t(busy ? 'standIn.instance.stopping' : 'standIn.instance.stop_pending')}

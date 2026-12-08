@@ -7212,6 +7212,7 @@
       "resume": "恢复助理",
       "confirm_resume": "确认恢复",
       "recovery_device_unavailable": "{{name}}（原设备不可用）",
+      "device_active": "设备上的助理已启用",
       "device_controls": "设备上的助理",
       "stop_device": "停止此设备上的所有助理",
       "stop_named_device": "停止「{{device}}」上的所有助理？",

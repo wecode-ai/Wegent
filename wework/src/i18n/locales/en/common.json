@@ -7231,6 +7231,7 @@
       "resume": "Resume assistant",
       "confirm_resume": "Confirm and resume",
       "recovery_device_unavailable": "{{name}} (original device unavailable)",
+      "device_active": "Assistants are active on this device",
       "device_controls": "Assistants on this device",
       "stop_device": "Stop all assistants on this device",
       "stop_named_device": "Stop all assistants on {{device}}?",

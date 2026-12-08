@@ -46,6 +46,7 @@ export async function bindStandInDevice(control, userId, deviceId, timeoutMs, cl
 async function confirmStandInDevice(control, userId, deviceId, timeoutMs, cloud) {
   const choice = `${testId('stand-in-device-controls')} ${testId(`stand-in-instance-bind-${userId}-${deviceId}`)}`
   await control.command('clickWhenEnabled', choice, { timeoutMs })
+  await control.command('waitFor', testId(`stand-in-device-active-${deviceId}`), { timeoutMs })
   await assertStandInAccountDevice(userId, deviceId, timeoutMs, cloud)
   await control.command('navigate', 'body', { value: '/stand-in' })
   await control.command('waitFor', testId('stand-in-overview'), { timeoutMs })
