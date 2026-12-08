@@ -781,7 +781,12 @@ export function createDesktopScenario({
             timeoutMs: uiTimeoutMs,
           })
           await control.command('clickWhenEnabled', reverseRole, { timeoutMs: uiTimeoutMs })
-          await control.command('waitFor', `${reverseRole}[aria-current="page"]`, {
+          const selectedRole = `${reverseRole}[aria-current="page"]`
+          await control.command('scrollIntoView', selectedRole, {
+            visible: true,
+            timeoutMs: uiTimeoutMs,
+          })
+          await control.command('waitFor', selectedRole, {
             visible: true,
             timeoutMs: uiTimeoutMs,
           })
