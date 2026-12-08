@@ -136,7 +136,13 @@ export async function verifyPluginAuthSourceRecovery({
     )
     const health = JSON.parse(
       await control.command('localConnectorAuth', 'body', {
-        value: JSON.stringify({ pluginKey: slug, connectorSlug: 'mail', action: 'health' }),
+        value: JSON.stringify({
+          pluginKey: slug,
+          connectorSlug: 'mail',
+          action: 'health',
+          purpose: 'managed_recovery',
+          actionScope: 'managed',
+        }),
       })
     )
     assert.equal(health.managedState, 'recovering')

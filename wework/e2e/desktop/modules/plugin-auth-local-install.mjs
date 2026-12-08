@@ -11,7 +11,7 @@ export async function verifyLocalPluginLogin({ control, homePath, resultDir }) {
   const archivePath = join(resultDir, `${name}.zip`)
   const marker = join(homePath, 'auth-local-install.json')
   const localAuth = {
-    kind: 'browser_cli',
+    kind: 'browser_oauth',
     health: ['node', 'scripts/login.mjs', 'health'],
     start: ['node', 'scripts/login.mjs', 'start'],
     logout: ['node', 'scripts/login.mjs', 'logout'],
