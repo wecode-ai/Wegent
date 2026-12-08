@@ -9,6 +9,7 @@ export async function startNativeAppServer({
   workspace,
   config = [],
   timeoutMs = 10_000,
+  traceCompression = false,
 }) {
   const child = spawn(binary, [...config.flatMap(value => ['-c', value]), 'app-server'], {
     cwd: workspace,
@@ -21,11 +22,17 @@ export async function startNativeAppServer({
       CODEX_HOME: home,
       TMPDIR: process.env.TMPDIR,
       TEMP: process.env.TEMP,
+      RUST_LOG: traceCompression ? 'codex_rollout::compression=debug' : undefined,
     },
     detached: process.platform !== 'win32',
     stdio: ['pipe', 'pipe', 'pipe'],
   })
-  child.stderr.resume()
+  const diagnostics = traceCompression ? createInterface({ input: child.stderr }) : undefined
+  diagnostics?.on('line', line => {
+    if (line.includes('codex_rollout::compression'))
+      console.info('[upgrade-native-compression]', line.slice(0, 4096))
+  })
+  if (!diagnostics) child.stderr.resume()
   const lines = createInterface({ input: child.stdout })
   let sequence = 0
   const pending = new Map()
@@ -93,6 +100,7 @@ export async function startNativeAppServer({
   const stop = async () => {
     await stopProcessGroup(child)
     lines.close()
+    diagnostics?.close()
   }
   try {
     await rpc('initialize', {

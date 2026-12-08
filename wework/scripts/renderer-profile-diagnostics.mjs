@@ -134,6 +134,64 @@ export function threadCpuLowerBounds(events, window, possibleWindow = window) {
   return { threads: summarized, omittedThreads: Math.max(0, threads.size - summarized.length) }
 }
 
+/** Export only bounded native GC metadata, never arbitrary trace arguments. */
+export function summarizeRendererGcMetadata(trace, rendererPids) {
+  const pids = new Set(rendererPids)
+  const reasons = new Set([
+    'allocation failure',
+    'allocation limit',
+    'context disposal',
+    'idle task',
+    'memory pressure',
+    'memory reducer',
+    'memoryreducer',
+    'testing',
+    'finalize incremental marking via task',
+    'finalize incremental marking via stack guard',
+  ])
+  const result = {
+    events: 0,
+    reasons: {},
+    flags: {},
+    forcedEvents: 0,
+    maximumHeapBeforeBytes: 0,
+    maximumHeapAfterBytes: 0,
+  }
+  for (const event of trace.traceEvents) {
+    if (
+      !pids.has(event.pid) ||
+      !/^(?:MajorGC|MinorGC|V8\.GC)/.test(event.name) ||
+      typeof event.cat !== 'string' ||
+      !event.cat
+        .split(',')
+        .some(category =>
+          ['v8', 'disabled-by-default-v8.gc', 'devtools.timeline'].includes(category)
+        )
+    )
+      continue
+    const args = event.args?.data ?? event.args
+    if (!args || typeof args !== 'object') continue
+    result.events++
+    const reason =
+      typeof args.reason === 'string' && reasons.has(args.reason.toLowerCase())
+        ? args.reason.toLowerCase()
+        : Number.isInteger(args.reason) && args.reason >= 0 && args.reason <= 255
+          ? `code:${args.reason}`
+          : 'other'
+    result.reasons[reason] = (result.reasons[reason] ?? 0) + 1
+    if (Number.isInteger(args.flags) && args.flags >= 0 && args.flags <= 255)
+      result.flags[args.flags] = (result.flags[args.flags] ?? 0) + 1
+    if (args.forced === true) result.forcedEvents++
+    for (const [field, key] of [
+      ['usedHeapSizeBefore', 'maximumHeapBeforeBytes'],
+      ['usedHeapSizeAfter', 'maximumHeapAfterBytes'],
+    ])
+      if (Number.isSafeInteger(args[field]) && args[field] >= 0)
+        result[key] = Math.max(result[key], args[field])
+  }
+  return result
+}
+
 /** Summarize sanitized phase events only after measurement, without summing nested CPU slices. */
 export function summarizeRendererPhaseTrace(formatted, phase) {
   const events = formatted.traceEvents

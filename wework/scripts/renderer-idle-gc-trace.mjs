@@ -6,6 +6,7 @@ import {
 } from './ai-verify-devtools.mjs'
 import {
   rendererPhaseWindowKeys,
+  summarizeRendererGcMetadata,
   summarizeRendererPhaseTrace,
 } from './renderer-profile-diagnostics.mjs'
 
@@ -132,6 +133,7 @@ export function createRendererPhaseTrace({
             : [{ window: summary[rendererPhaseWindowKeys[phase]], threadCpu: summary.threadCpu }]
         result = {
           ...summary,
+          gcMetadata: summarizeRendererGcMetadata(trace, pids),
           complete:
             windows.every(
               ({ window, threadCpu }) =>

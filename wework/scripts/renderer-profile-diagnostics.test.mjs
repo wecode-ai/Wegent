@@ -12,11 +12,48 @@ import {
   readRendererCatalogActivity,
   summarizeIdleIpcMethods,
   summarizeRendererPhaseTrace,
+  summarizeRendererGcMetadata,
 } from './renderer-profile-diagnostics.mjs'
 import {
   createConcurrentMarkerClock,
   summarizeConcurrentCpuTrace,
 } from './renderer-profile-concurrent-trace.mjs'
+
+test('retains bounded native GC reasons and heap sizes without exporting private arguments', () => {
+  const event = {
+    pid: 10,
+    cat: 'v8',
+    name: 'MajorGC',
+    args: {
+      data: {
+        reason: 'memory reducer',
+        flags: 32,
+        forced: true,
+        usedHeapSizeBefore: 100,
+        usedHeapSizeAfter: 60,
+        authorization: 'private-canary',
+      },
+    },
+  }
+  const trace = {
+    traceEvents: [
+      event,
+      { ...event, pid: 11 },
+      { ...event, cat: 'blink.user_timing' },
+      { ...event, args: { reason: 'private-canary', flags: Infinity, usedHeapSizeBefore: -1 } },
+    ],
+  }
+  const result = summarizeRendererGcMetadata(trace, [10])
+  expect(result).toEqual({
+    events: 2,
+    reasons: { 'memory reducer': 1, other: 1 },
+    flags: { 32: 1 },
+    forcedEvents: 1,
+    maximumHeapBeforeBytes: 100,
+    maximumHeapAfterBytes: 60,
+  })
+  expect(JSON.stringify(result)).not.toMatch(/private-canary|authorization|args/)
+})
 
 test('bounds existing concurrent marker calls and isolates a diagnostic marker failure', async () => {
   const calls = []
