@@ -20,8 +20,8 @@ use std::{
 use tokio::{sync::Semaphore, task::JoinSet};
 
 mod pending_logins;
+pub(super) use pending_logins::{ActionGate, ActionGuard, PendingLoginBatch, PendingLogins};
 use pending_logins::{LoginOutcome, Target};
-pub(super) use pending_logins::{PendingLoginBatch, PendingLogins};
 
 const DISCOVERY_BATCH_SIZE: usize = 16;
 const ORDINARY_CONCURRENCY: usize = 4;

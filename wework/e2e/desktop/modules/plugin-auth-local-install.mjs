@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { refreshPluginInventory } from './plugin-inventory-state.mjs'
 import { createZipFixture } from './zip-fixtures.mjs'
 
 /** A local import can declare accountAuth without being a cloud installation. */
@@ -68,9 +69,13 @@ console.log(JSON.stringify({ status: existsSync(marker) || action === 'logout' ?
     })
   )
   assert.equal(preview.valid, true, JSON.stringify(preview.issues))
-  await control.command('importPluginPackage', 'body', {
-    value: JSON.stringify({ preview, overwrite: false }),
-  })
+  const imported = JSON.parse(
+    await control.command('importPluginPackage', 'body', {
+      value: JSON.stringify({ preview, overwrite: false }),
+    })
+  )
+  assert.equal(imported.pluginName, name)
+  await refreshPluginInventory(control)
   await control.command(
     'clickWhenEnabled',
     `[data-testid="plugins-installed-strip-item-${name}@wework-personal"]`

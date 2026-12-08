@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{watch, Mutex as AsyncMutex, Notify},
+    sync::{futures::Notified, watch, Mutex as AsyncMutex, MutexGuard, Notify, TryLockError},
     time::Instant,
 };
 
@@ -36,13 +36,65 @@ impl Default for PendingLogins {
 pub(in crate::plugin_account_auth) struct ActionGate {
     owner: Weak<PendingLogins>,
     id: u64,
-    mutex: Arc<AsyncMutex<()>>,
+    inner: Arc<ActionState>,
 }
 
-impl std::ops::Deref for ActionGate {
-    type Target = AsyncMutex<()>;
-    fn deref(&self) -> &Self::Target {
-        &self.mutex
+#[derive(Default)]
+struct ActionState {
+    mutex: AsyncMutex<()>,
+    released: Notify,
+}
+
+pub(in crate::plugin_account_auth) struct ActionGuard<'a> {
+    guard: Option<MutexGuard<'a, ()>>,
+    released: &'a Notify,
+}
+
+struct LockCancellation<'a> {
+    released: Option<&'a Notify>,
+}
+
+impl Drop for LockCancellation<'_> {
+    fn drop(&mut self) {
+        if let Some(released) = self.released {
+            released.notify_waiters();
+        }
+    }
+}
+
+impl Drop for ActionGuard<'_> {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        self.released.notify_waiters();
+    }
+}
+
+impl ActionGate {
+    pub(in crate::plugin_account_auth) async fn lock(&self) -> ActionGuard<'_> {
+        let mut cancellation = LockCancellation {
+            released: Some(&self.inner.released),
+        };
+        // Drop the queued lock future before notifying on cancellation: it may
+        // already own a handoff permit without having returned an ActionGuard.
+        let waiting = self.inner.mutex.lock();
+        tokio::pin!(waiting);
+        let guard = waiting.await;
+        cancellation.released = None;
+        ActionGuard {
+            guard: Some(guard),
+            released: &self.inner.released,
+        }
+    }
+
+    pub(in crate::plugin_account_auth) fn try_lock(&self) -> Result<ActionGuard<'_>, TryLockError> {
+        Ok(ActionGuard {
+            guard: Some(self.inner.mutex.try_lock()?),
+            released: &self.inner.released,
+        })
+    }
+
+    pub(in crate::plugin_account_auth) fn released(&self) -> Notified<'_> {
+        self.inner.released.notified()
     }
 }
 
@@ -50,11 +102,11 @@ impl Drop for ActionGate {
     fn drop(&mut self) {
         if let Some(owner) = self.owner.upgrade() {
             let mut state = owner.state.lock().expect("pending plugin logins");
-            if Arc::strong_count(&self.mutex) == 1
+            if Arc::strong_count(&self.inner) == 1
                 && state
                     .actions
                     .get(&self.id)
-                    .is_some_and(|gate| Weak::ptr_eq(gate, &Arc::downgrade(&self.mutex)))
+                    .is_some_and(|gate| Weak::ptr_eq(gate, &Arc::downgrade(&self.inner)))
             {
                 state.actions.remove(&self.id);
             }
@@ -67,7 +119,7 @@ struct PendingLoginState {
     revision: u64,
     entries: HashMap<Target, PendingLogin>,
     processing: HashSet<Target>,
-    actions: HashMap<u64, Weak<AsyncMutex<()>>>,
+    actions: HashMap<u64, Weak<ActionState>>,
     registered: HashMap<Target, Instant>,
 }
 
@@ -299,10 +351,10 @@ impl PendingLogins {
         if state.revision != revision {
             return None;
         }
-        let mutex = match state.actions.get(&id).and_then(Weak::upgrade) {
+        let inner = match state.actions.get(&id).and_then(Weak::upgrade) {
             Some(gate) => gate,
             None => {
-                let gate = Arc::new(AsyncMutex::new(()));
+                let gate = Arc::new(ActionState::default());
                 state.actions.insert(id, Arc::downgrade(&gate));
                 gate
             }
@@ -310,7 +362,7 @@ impl PendingLogins {
         Some(ActionGate {
             owner: Arc::downgrade(self),
             id,
-            mutex,
+            inner,
         })
     }
 

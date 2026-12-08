@@ -203,15 +203,21 @@ print(json.dumps(result))
     `
 import json, sys, time
 from pathlib import Path
+def export_gate_token(gate):
+    try:
+        return gate.read_text()
+    except FileNotFoundError:
+        return None
 def export():
     ${recordPythonRuntime ? `(Path.home() / "account-auth-python-runtime.json").write_text(json.dumps({"executable": sys.executable, "prefix": sys.base_prefix, "version": sys.version.split()[0]}))` : 'pass'}
     (Path.home() / "account-auth-export-attempted").write_text("attempted")
     credential = json.loads((Path.home() / "account-auth-synthetic.json").read_text())
     gate = Path.home() / "account-auth-export-held"
-    if gate.exists():
-        (Path.home() / "account-auth-export-inflight").write_text("ready")
+    token = export_gate_token(gate)
+    if token is not None:
+        (Path.home() / "account-auth-export-inflight").write_text(token)
         deadline = time.monotonic() + 30
-        while gate.exists():
+        while export_gate_token(gate) == token:
             if time.monotonic() >= deadline:
                 raise TimeoutError("Synthetic credential export was not released")
             time.sleep(0.05)

@@ -1,6 +1,6 @@
 //! Durable source recovery, independent of the business command capacity.
 use super::{
-    automation::PendingLogins,
+    automation::{ActionGate, ActionGuard, PendingLogins},
     migration::{migrate_prepared_from_entry, resolve_managed_entry},
     AuthError, ExecutionRequest, NativeAdapter, NativeAuthGateway, PluginAuthTransport,
     PreparedPackage,
@@ -13,7 +13,10 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
-use tokio::{sync::Semaphore, task::JoinSet};
+use tokio::{
+    sync::{Semaphore, SemaphorePermit},
+    task::JoinSet,
+};
 
 const CAPACITY: usize = 64;
 const SOURCE_CONCURRENCY: usize = 4;
@@ -239,8 +242,6 @@ impl Coordinator {
                 _ = owner.changed() => {},
                 _ = inventory_changed.changed() => {},
                 result = async {
-                    let _permit = permits.acquire().await
-                        .map_err(|_| AuthError("plugin_auth_owner_unavailable"))?;
                     if logins.revision() != revision {
                         return Err(AuthError("plugin_auth_execution_cancelled"));
                     }
@@ -249,9 +250,13 @@ impl Coordinator {
                     }
                     let gate = logins.action_gate(revision, hint.installed_plugin_id)
                         .ok_or(AuthError("plugin_auth_execution_cancelled"))?;
-                    // Foreground login keeps priority over silent recovery.
-                    let _installation = gate.try_lock()
-                        .map_err(|_| AuthError("plugin_auth_background_deferred"))?;
+                    let (_permit, _installation) = recovery_turn(&permits, &gate).await?;
+                    if logins.revision() != revision {
+                        return Err(AuthError("plugin_auth_execution_cancelled"));
+                    }
+                    if crate::services::capability_activation::revision() != activation {
+                        return Err(AuthError("plugin_auth_package_sync_required"));
+                    }
                     recover(transport, &home, entry.as_ref(), &hint).await
                 } => {
                     if let Err(error) = result {
@@ -263,6 +268,29 @@ impl Coordinator {
             request_id
         });
         self.task_ids.insert(handle.id(), request_id);
+    }
+}
+
+async fn recovery_turn<'a>(
+    permits: &'a Semaphore,
+    gate: &'a ActionGate,
+) -> Result<(SemaphorePermit<'a>, ActionGuard<'a>), AuthError> {
+    loop {
+        // Register before checking the lock so a concurrent release cannot be lost.
+        let released = gate.released();
+        tokio::pin!(released);
+        released.as_mut().enable();
+        let permit = permits
+            .acquire()
+            .await
+            .map_err(|_| AuthError("plugin_auth_owner_unavailable"))?;
+        if let Ok(installation) = gate.try_lock() {
+            return Ok((permit, installation));
+        }
+        // Waiting never reserves an installation ahead of a foreground login,
+        // or consumes capacity needed by a different source installation.
+        drop(permit);
+        released.await;
     }
 }
 

@@ -329,6 +329,7 @@ export async function verifyPluginAuthCoordination({
     secret,
     invokeCloud,
     connectionFor,
+    signalAutomaticRetry,
   })
   await logout()
   await writeFile(

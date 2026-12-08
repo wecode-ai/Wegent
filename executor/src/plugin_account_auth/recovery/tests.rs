@@ -93,6 +93,54 @@ fn claimed() -> Value {
                 "adapter":"auth.sh","exportMode":"exclusive"}}})
 }
 
+#[tokio::test(start_paused = true)]
+async fn busy_recovery_resumes_on_release_without_reserving_foreground_or_source_capacity() {
+    let logins = Arc::new(PendingLogins::default());
+    let gate = logins.action_gate(0, 42).unwrap();
+    let background = gate.lock().await;
+    let permits = Semaphore::new(SOURCE_CONCURRENCY);
+    let waiting = recovery_turn(&permits, &gate);
+    tokio::pin!(waiting);
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    assert_eq!(permits.available_permits(), SOURCE_CONCURRENCY);
+
+    let foreground = gate.lock();
+    tokio::pin!(foreground);
+    assert!(futures_util::poll!(&mut foreground).is_pending());
+    drop(background);
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    let foreground = foreground.await;
+    let other_gate = logins.action_gate(0, 43).unwrap();
+    let independent = recovery_turn(&permits, &other_gate).await.unwrap();
+    assert_eq!(permits.available_permits(), SOURCE_CONCURRENCY - 1);
+    drop(independent);
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    drop(foreground);
+
+    let recovered = tokio::time::timeout(Duration::from_secs(1), waiting)
+        .await
+        .expect("source recovery must resume from the gate release alone")
+        .unwrap();
+    assert_eq!(permits.available_permits(), SOURCE_CONCURRENCY - 1);
+    drop(recovered);
+    assert_eq!(permits.available_permits(), SOURCE_CONCURRENCY);
+
+    let background = gate.lock().await;
+    let mut cancelled_foreground = Box::pin(gate.lock());
+    assert!(futures_util::poll!(&mut cancelled_foreground).is_pending());
+    let mut waiting = Box::pin(recovery_turn(&permits, &gate));
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    drop(background);
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    drop(cancelled_foreground);
+    let recovered = tokio::time::timeout(Duration::from_secs(1), waiting)
+        .await
+        .expect("cancelling a queued foreground login must wake source recovery")
+        .unwrap();
+    drop(recovered);
+    assert_eq!(permits.available_permits(), SOURCE_CONCURRENCY);
+}
+
 #[tokio::test]
 async fn nonowner_claim_never_resolves_or_exports_a_source() {
     let transport = Transport::new(json!({"success":true,"owns_claim":false}));

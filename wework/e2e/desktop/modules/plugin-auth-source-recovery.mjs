@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { open, readFile, rm, writeFile } from 'node:fs/promises'
+import { open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -19,6 +19,7 @@ export async function verifyPluginAuthSourceRecovery({
   connectionFor,
   control,
   slug,
+  signalAutomaticRetry,
 }) {
   const { io } = createRequire(
     new URL('../../../../packages/chat-core/package.json', import.meta.url)
@@ -35,6 +36,8 @@ export async function verifyPluginAuthSourceRecovery({
   observer.on('plugin.auth.source_resync_requested', event => notices.push(event))
   const gate = join(homePath, 'account-auth-export-held')
   const inflight = join(homePath, 'account-auth-export-inflight')
+  const ordinaryToken = 'hold ordinary source export'
+  const recoveryToken = 'hold recovery source export'
   const expected = join(resultDir, 'account-provider-current-password')
   const account = await until(
     () => connectionFor('mail'),
@@ -84,31 +87,46 @@ export async function verifyPluginAuthSourceRecovery({
     )
     assert.equal(typeof registered.device_route_id, 'string')
     await rm(inflight, { force: true })
-    await writeFile(gate, 'hold source export')
+    await writeFile(gate, ordinaryToken)
+    await signalAutomaticRetry()
+    const inFlightToken = () =>
+      readFile(inflight, 'utf8').catch(error => {
+        if (error.code === 'ENOENT') return null
+        throw error
+      })
+    await until(
+      inFlightToken,
+      value => value === ordinaryToken,
+      'The ordinary source export did not reach its fence'
+    )
     await writeFile(
       sourceAuth,
       JSON.stringify({ username: 'alice@example.test', password: secret })
     )
     await writeFile(expected, secret)
     await invokeCloud('plugin_auth_reconnect_required')
+    const pending = await until(
+      slot,
+      value => value?.state === 'pending',
+      'Cloud authentication failure did not persist a source recovery request'
+    )
+    await until(
+      () => notificationLog.received(pending.request_id),
+      Boolean,
+      'The directed recovery notification did not reach the source Executor Socket handler'
+    )
+    await writeFile(`${gate}.next`, recoveryToken)
+    await rename(`${gate}.next`, gate)
     const claimed = await until(
       slot,
       value => value?.state === 'claimed',
       'Source Executor did not claim its directed recovery'
     )
     assert.equal(claimed.source.kind, 'device')
+    assert.equal(claimed.request_id, pending.request_id)
     await until(
-      () => notificationLog.received(claimed.request_id),
-      Boolean,
-      'The directed recovery notification did not reach the source Executor Socket handler'
-    )
-    await until(
-      () =>
-        readFile(inflight, 'utf8').catch(error => {
-          if (error.code === 'ENOENT') return null
-          throw error
-        }),
-      Boolean,
+      inFlightToken,
+      value => value === recoveryToken,
       'The directed source notification did not reach the real account adapter'
     )
     const target = { connection_id: account.id, request_id: claimed.request_id }
@@ -201,6 +219,7 @@ export async function verifyPluginAuthSourceRecovery({
     observer.disconnect()
     await notificationLog.close()
     await rm(gate, { force: true })
+    await rm(`${gate}.next`, { force: true })
     await rm(expected, { force: true })
   }
 }
