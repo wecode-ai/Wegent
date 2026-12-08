@@ -208,13 +208,30 @@ def test_delete_task_cleans_runtime_by_task_id_when_executor_binding_missing():
 
 
 @pytest.mark.parametrize(
-    ("cleanup_response", "deleted"),
+    ("standalone", "refs", "manager_expected", "cleanup_response", "deleted"),
     [
-        ({"reason": "executor_manager_error", "redis_cleared": False}, False),
-        ({"reason": "sandbox_metadata_cleared", "redis_cleared": True}, True),
+        (False, [], True, {"reason": "executor_manager_error"}, False),
+        (
+            False,
+            [],
+            True,
+            {"reason": "sandbox_metadata_cleared", "redis_cleared": True},
+            True,
+        ),
+        (True, [], False, {}, True),
+        (
+            True,
+            [("standalone", "inprocess-chat"), (None, "device-local")],
+            False,
+            {},
+            True,
+        ),
+        (True, [("managed", "executor-1")], True, {}, False),
     ],
 )
-def test_project_delete_requires_confirmed_executor_cleanup(cleanup_response, deleted):
+def test_project_delete_requires_confirmed_executor_cleanup(
+    standalone, refs, manager_expected, cleanup_response, deleted
+):
     service = TaskKindsService(Kind)
     db = Mock(spec=Session)
     task = _create_mock_task_resource(100, 1)
@@ -223,6 +240,16 @@ def test_project_delete_requires_confirmed_executor_cleanup(cleanup_response, de
 
     with (
         patch(
+            "app.services.adapters.task_kinds.operations.settings.STANDALONE_MODE",
+            standalone,
+        ),
+        patch.object(service, "_schedule_close_session_to_device") as close_device,
+        patch(
+            "app.services.adapters.task_kinds.operations.executor_kinds_service"
+            ".delete_executor_task_sync",
+            side_effect=RuntimeError("Executor unavailable"),
+        ),
+        patch(
             "app.services.adapters.task_kinds.operations.task_stores"
             ".task_store.get_by_id_for_update",
             return_value=task,
@@ -230,7 +257,7 @@ def test_project_delete_requires_confirmed_executor_cleanup(cleanup_response, de
         patch(
             "app.services.adapters.task_kinds.operations.task_stores"
             ".subtask_store.list_pending_executor_refs_for_task",
-            return_value=[],
+            return_value=refs,
         ),
         patch.object(service, "_cleanup_task_memories"),
         patch.object(service, "_mark_task_deleted") as mark_deleted,
@@ -250,5 +277,8 @@ def test_project_delete_requires_confirmed_executor_cleanup(cleanup_response, de
         )
 
     assert result == ((["100"], []) if deleted else ([], ["100"]))
+    assert runtime_client_factory.called is manager_expected
+    if any(name == "device-local" for _, name in refs):
+        close_device.assert_called_once_with(1, "local", 100)
     assert mark_deleted.called is deleted
     assert db.commit.called is deleted

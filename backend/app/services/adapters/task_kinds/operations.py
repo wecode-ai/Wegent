@@ -816,6 +816,17 @@ class TaskOperationsMixin:
         from app.core.async_utils import execute_async_safely
         from app.services.execution import get_executor_runtime_client
 
+        if require_complete and settings.STANDALONE_MODE:
+            from app.services.execution.stalled_tasks import LOCAL_EXECUTOR_NAMES
+
+            unique_executor_keys = {
+                (namespace, name)
+                for namespace, name in unique_executor_keys
+                if name not in LOCAL_EXECUTOR_NAMES
+            }
+            if not unique_executor_keys:
+                return self._close_deleted_task_devices(task_id, user_id, device_ids)
+
         logger.info(
             "[delete_task] Runtime cleanup targets task_id=%s executors=%s devices=%s",
             task_id,
@@ -915,7 +926,13 @@ class TaskOperationsMixin:
             or self._cleanup_executor_runtime_by_task_id(runtime_client, task_id)
         )
 
-        # Close device sessions for device tasks
+        devices_closed = self._close_deleted_task_devices(task_id, user_id, device_ids)
+        return cleanup_by_id_ok and not executor_cleanup_failed and devices_closed
+
+    def _close_deleted_task_devices(
+        self, task_id: int, user_id: int, device_ids: set[str]
+    ) -> bool:
+        scheduled = True
         for device_id in device_ids:
             try:
                 logger.info(
@@ -925,11 +942,11 @@ class TaskOperationsMixin:
                 # Use the same pattern as memory cleanup to handle async operation
                 self._schedule_close_session_to_device(user_id, device_id, task_id)
             except Exception as e:
-                executor_cleanup_failed = True
+                scheduled = False
                 logger.warning(
                     f"Failed to send close-session to device {device_id}: {str(e)}"
                 )
-        return cleanup_by_id_ok and not executor_cleanup_failed
+        return scheduled
 
     def list_archived_tasks(
         self,
