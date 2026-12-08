@@ -4,6 +4,8 @@
 
 """Resolve an owned logical device identity to its current Runtime socket."""
 
+import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -20,6 +22,8 @@ from app.services.device.identity import (
 from app.services.device.plugin_sync_io import run_plugin_sync_db
 from app.services.device_service import device_service
 from shared.telemetry.decorators import trace_async
+
+logger = logging.getLogger(__name__)
 
 
 class RuntimeRouteError(RuntimeError):
@@ -187,11 +191,34 @@ class RuntimeRouteResolver:
     ) -> RuntimeRoute:
         """Resolve and validate one owned, online Runtime route."""
 
-        identity = await run_plugin_sync_db(
-            self._resolve_identity,
-            user_id,
-            submitted_device_id,
-        )
+        queued_at = time.perf_counter()
+        worker_times: tuple[float | None, float | None] = (None, None)
+
+        def load_identity() -> RuntimeRouteIdentity | None:
+            nonlocal worker_times
+            started = time.perf_counter()
+            worker_times = (started, None)
+            try:
+                return self._resolve_identity(user_id, submitted_device_id)
+            finally:
+                worker_times = (started, time.perf_counter())
+
+        try:
+            identity = await run_plugin_sync_db(load_identity)
+        finally:
+            worker_started, worker_finished = worker_times
+            resumed = time.perf_counter()
+            if resumed - queued_at >= 0.25:
+                logger.info(
+                    "[RuntimeRoute] Slow identity lookup: user_id=%s device_id=%s "
+                    "queue_wait_ms=%d database_ms=%d resume_ms=%d worker_completed=%s",
+                    user_id,
+                    submitted_device_id,
+                    ((worker_started or resumed) - queued_at) * 1000,
+                    ((worker_finished or resumed) - (worker_started or resumed)) * 1000,
+                    (resumed - worker_finished) * 1000 if worker_finished else 0,
+                    worker_finished is not None,
+                )
         if identity is None:
             raise RuntimeRouteError(
                 "device_not_found",
@@ -200,10 +227,22 @@ class RuntimeRouteResolver:
                 details={"deviceId": submitted_device_id},
             )
 
-        online_info = await device_service.get_device_online_info(
-            user_id,
-            identity.runtime_device_id,
-        )
+        online_started = time.perf_counter()
+        try:
+            online_info = await device_service.get_device_online_info(
+                user_id,
+                identity.runtime_device_id,
+            )
+        finally:
+            elapsed = time.perf_counter() - online_started
+            if elapsed >= 0.25:
+                logger.info(
+                    "[RuntimeRoute] Slow online lookup: user_id=%s device_id=%s "
+                    "elapsed_ms=%d",
+                    user_id,
+                    identity.runtime_device_id,
+                    elapsed * 1000,
+                )
         if not isinstance(online_info, dict):
             raise RuntimeRouteError(
                 "device_offline",
