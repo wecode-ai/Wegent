@@ -4749,7 +4749,7 @@ For connected-source work, use the current scoped provider assistance to disting
 
 const WEWORK_CODE_MODE_OUTPUT_INSTRUCTIONS: &str = r#"Code Mode output contract:
 Nested tool results are discarded unless you call text(...) or notify(...).
-After tools.exec_command, tools.apply_patch or other nested calls, call text(...) with textual results.
+After tools.exec_command, tools.apply_patch or other nested calls, call text(...) with textual or structured results.
 Never repeat a command solely because its output is missing."#;
 
 fn codex_thread_developer_instructions(user_instructions: &str, task_instructions: &str) -> String {

@@ -60,7 +60,7 @@ fn exec_tool_description_requires_text_output() {
         .expect("exec description");
     assert!(description.starts_with("Critical Code Mode output contract:"));
     assert!(description.contains("Nested tool results are NOT returned to you automatically"));
-    assert!(description.contains("call text(...) with textual results"));
+    assert!(description.contains("call text(...) with textual or structured results"));
     assert!(description.contains("do not repeat the command"));
     assert!(description.contains("Original tool definition:"));
 }
@@ -130,6 +130,37 @@ fn does_not_add_code_mode_output_notice_when_notify_emitted_output() {
     assert_eq!(outputs.len(), 2);
     assert_eq!(outputs[0]["content"], "done");
     assert!(!outputs[1]["content"]
+        .as_str()
+        .expect("tool output")
+        .contains("Wework Code Mode notice"));
+}
+
+#[test]
+fn adds_code_mode_output_notice_for_reused_call_id_without_output() {
+    let input = json!({
+        "model": "kimi-for-coding",
+        "input": [
+            {"type": "custom_tool_call", "call_id": "call_exec", "name": "exec",
+             "input": "text('done')"},
+            {"type": "custom_tool_call_output", "call_id": "call_exec", "output": "done"},
+            {"type": "custom_tool_call", "call_id": "call_exec", "name": "exec",
+             "input": "await tools.apply_patch(patch);"},
+            {"type": "custom_tool_call_output", "call_id": "call_exec",
+             "output": "Script completed\nWall time 0.0 seconds\nOutput:\n"}
+        ],
+        "tools": [{"type": "custom", "name": "exec", "description": "Run JavaScript"}]
+    });
+
+    let (converted, _) = responses_to_chat(&input).expect("request should convert");
+    let outputs = converted["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .collect::<Vec<_>>();
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(outputs[0]["content"], "done");
+    assert!(outputs[1]["content"]
         .as_str()
         .expect("tool output")
         .contains("Wework Code Mode notice"));
