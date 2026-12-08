@@ -211,7 +211,11 @@ jobs:
         # Command substitutes only; this does not build or run a container.
         run: |
           uv run --no-project python scripts/test-standalone-runtime.py
-          uv run --no-project python scripts/hooks/check-backend-route-ownership.py
+          if [[ "${{ github.event_name }}" == "pull_request" && -n "${{ github.event.pull_request.base.sha }}" ]]; then
+            uv run --no-project python scripts/hooks/check-backend-route-ownership.py --base-ref "${{ github.event.pull_request.base.sha }}"
+          else
+            uv run --no-project python scripts/hooks/check-backend-route-ownership.py
+          fi
           uv run --no-project python scripts/hooks/test-check-backend-route-ownership.py
           uv run --no-project python -c "import importlib.util as u; s=u.spec_from_file_location('g','backend/tests/test_collaboration_permission_guard.py'); m=u.module_from_spec(s); s.loader.exec_module(m); m.test_approved_permission_contract_requires_explicit_review_to_change(); m.test_every_permission_invariant_has_executable_regression_coverage()"
           bash scripts/test-verify-standalone-image.sh

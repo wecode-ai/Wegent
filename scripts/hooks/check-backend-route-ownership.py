@@ -5,9 +5,13 @@ from __future__ import annotations
 
 import argparse
 import ast
+import io
 import json
 import re
+import subprocess
 import sys
+import tarfile
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 
@@ -103,14 +107,28 @@ def _normalize_path(*parts: str) -> str:
     return joined
 
 
-def _extract_methods_from_call(method_attr: str, call: ast.Call) -> list[str]:
-    if method_attr != "api_route":
+def _extract_methods_from_call(
+    method_attr: str,
+    call: ast.Call,
+    constants: dict[str, str] | None = None,
+    list_constants: dict[str, list[str]] | None = None,
+    mod_name: str = "<unknown>",
+) -> list[str]:
+    if method_attr not in {"api_route", "add_route", "Route"}:
         return [method_attr.upper()]
+    methods_expr: ast.AST | None = None
     for kw in call.keywords:
-        if kw.arg == "methods" and isinstance(kw.value, (ast.List, ast.Tuple, ast.Set)):
-            vals = [_const_str(el) for el in kw.value.elts]
-            return sorted(v.upper() for v in vals if v)
-    return ["GET"]
+        if kw.arg == "methods":
+            methods_expr = kw.value
+            break
+    if methods_expr is None and method_attr == "add_route" and len(call.args) >= 3:
+        methods_expr = call.args[2]
+    if methods_expr is None:
+        return ["GET"]
+    parsed = _const_str_list(methods_expr, constants, list_constants)
+    if parsed:
+        return sorted({v.upper() for v in parsed})
+    return [f"<dynamic:{mod_name}:{ast.unparse(methods_expr)}>"]
 
 
 def _read_api_prefix(repo_root: Path) -> str:
@@ -167,14 +185,304 @@ def _attr_chain(node: ast.AST) -> list[str] | None:
     return None
 
 
+def _const_bool(node: ast.AST | None) -> bool | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, bool):
+        return node.value
+    return None
+
+
+def _const_str_list(
+    node: ast.AST | None,
+    constants: dict[str, str] | None = None,
+    list_constants: dict[str, list[str]] | None = None,
+) -> list[str] | None:
+    if isinstance(node, ast.Name) and list_constants and node.id in list_constants:
+        return list(list_constants[node.id])
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        vals = [_const_str(el, constants) for el in node.elts]
+        if all(v is not None for v in vals):
+            return [v for v in vals if v is not None]
+        return None
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in {"tuple", "list"}
+        and len(node.args) == 1
+    ):
+        return _const_str_list(node.args[0], constants, list_constants)
+    return None
+
+
+def _extract_mcp_app_routes(
+    mod_trees: dict[str, ast.Module],
+    mod_str_consts: dict[str, dict[str, str]],
+    mod_list_consts: dict[str, dict[str, list[str]]],
+    constants: dict[str, str],
+) -> set[str]:
+    """Extract routes and mounts registered via register_mcp_apps() and CustomMcpAppSpec."""
+    server_mod = "app.mcp_server.server"
+    if server_mod not in mod_trees:
+        return set()
+
+    server_tree = mod_trees[server_mod]
+    local_consts = {**constants, **mod_str_consts[server_mod]}
+    server_list_consts = mod_list_consts[server_mod]
+
+    # Resolve mount prefixes passed to register_mcp_apps(app, ...) in app.main.
+    mount_prefixes: list[str] = []
+    main_tree = mod_trees.get("app.main")
+    if main_tree is not None:
+        main_consts = {**constants, **mod_str_consts["app.main"]}
+        for node in ast.walk(main_tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fn_name = (
+                node.func.id
+                if isinstance(node.func, ast.Name)
+                else node.func.attr if isinstance(node.func, ast.Attribute) else None
+            )
+            if fn_name != "register_mcp_apps":
+                continue
+            prefix_expr = (
+                node.args[1]
+                if len(node.args) >= 2
+                else next(
+                    (kw.value for kw in node.keywords if kw.arg == "mount_prefix"),
+                    None,
+                )
+            )
+            if prefix_expr is None:
+                mount_prefixes.append("")
+            else:
+                resolved = _const_str(prefix_expr, main_consts)
+                if resolved is not None:
+                    mount_prefixes.append(resolved.rstrip("/"))
+    if not mount_prefixes:
+        mount_prefixes = [""]
+
+    default_methods = [
+        m.upper()
+        for m in server_list_consts.get(
+            "MCP_TRANSPORT_METHODS", ["GET", "POST", "DELETE", "OPTIONS"]
+        )
+    ]
+
+    # Parse _apply_mount_prefix() transport_methods overrides so migrated
+    # Rust-owned methods are not falsely retained in the Python route inventory.
+    mount_method_overrides: dict[str, list[str]] = {}
+    for fn in server_tree.body:
+        if isinstance(fn, ast.FunctionDef) and fn.name == "_apply_mount_prefix":
+            for stmt in ast.walk(fn):
+                if not isinstance(stmt, ast.If):
+                    continue
+                cond = stmt.test
+                if (
+                    isinstance(cond, ast.Compare)
+                    and len(cond.ops) == 1
+                    and isinstance(cond.ops[0], ast.Eq)
+                    and len(cond.comparators) == 1
+                ):
+                    target_mount = _const_str(cond.comparators[0], local_consts)
+                    if target_mount is None:
+                        continue
+                    norm_mount = _normalize_path(target_mount)
+                    for sub in ast.walk(stmt):
+                        if (
+                            isinstance(sub, ast.Call)
+                            and isinstance(sub.func, ast.Name)
+                            and sub.func.id == "replace"
+                        ):
+                            for kw in sub.keywords:
+                                if kw.arg == "transport_methods":
+                                    parsed = _const_str_list(
+                                        kw.value, local_consts, server_list_consts
+                                    )
+                                    if parsed:
+                                        mount_method_overrides[norm_mount] = sorted(
+                                            {m.upper() for m in parsed}
+                                        )
+
+    def parse_mcp_spec_call(
+        call: ast.Call, consts: dict[str, str], list_consts: dict[str, list[str]]
+    ) -> dict[str, object] | None:
+        fn_name = (
+            call.func.id
+            if isinstance(call.func, ast.Name)
+            else call.func.attr if isinstance(call.func, ast.Attribute) else None
+        )
+        if fn_name not in {"McpAppSpec", "CustomMcpAppSpec"}:
+            return None
+        kws = {kw.arg: kw.value for kw in call.keywords if kw.arg}
+        mount_path = _path_from_expr(kws.get("mount_path"), consts, server_mod)
+        transport_path = (
+            _const_str(kws.get("transport_path"), consts)
+            if "transport_path" in kws
+            else "/"
+        )
+        if transport_path is None:
+            transport_path = _path_from_expr(
+                kws.get("transport_path"), consts, server_mod
+            )
+        rust_owned = _const_bool(kws.get("rust_owned_public_path"))
+        include_root = _const_bool(kws.get("include_root_metadata"))
+        methods = default_methods
+        if "transport_methods" in kws:
+            parsed_methods = _const_str_list(
+                kws["transport_methods"], consts, list_consts
+            )
+            if parsed_methods:
+                methods = [m.upper() for m in parsed_methods]
+        return {
+            "kind": fn_name,
+            "mount_path": mount_path,
+            "transport_path": transport_path,
+            "rust_owned_public_path": bool(rust_owned),
+            "include_root_metadata": True if include_root is None else include_root,
+            "transport_methods": sorted(set(methods)),
+        }
+
+    spec_vars: dict[str, dict[str, object]] = {}
+    specs_list: list[dict[str, object]] = []
+    for node in server_tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            var_name = node.targets[0].id
+            if isinstance(node.value, ast.Call):
+                spec = parse_mcp_spec_call(node.value, local_consts, server_list_consts)
+                if spec is not None:
+                    spec_vars[var_name] = spec
+            elif var_name == "MCP_APP_SPECS" and isinstance(
+                node.value, (ast.Tuple, ast.List)
+            ):
+                for el in node.value.elts:
+                    if isinstance(el, ast.Name) and el.id in spec_vars:
+                        specs_list.append(spec_vars[el.id])
+                    elif isinstance(el, ast.Call):
+                        spec = parse_mcp_spec_call(el, local_consts, server_list_consts)
+                        if spec is not None:
+                            specs_list.append(spec)
+
+    # Also detect any CustomMcpAppSpec registered anywhere in backend/app/.
+    custom_specs: list[dict[str, object]] = []
+    for mod_name, tree in mod_trees.items():
+        consts = {**constants, **mod_str_consts[mod_name]}
+        lconsts = mod_list_consts[mod_name]
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                spec = parse_mcp_spec_call(node, consts, lconsts)
+                if spec is not None and spec["kind"] == "CustomMcpAppSpec":
+                    custom_specs.append(spec)
+
+    # Extract Starlette Route(...) registrations from external_knowledge_app.
+    ext_mod = "app.mcp_server.external_knowledge_app"
+    ext_starlette_routes: list[tuple[str, str]] = []
+    if ext_mod in mod_trees:
+        ext_consts = {**constants, **mod_str_consts[ext_mod]}
+        ext_list_consts = mod_list_consts[ext_mod]
+        for node in ast.walk(mod_trees[ext_mod]):
+            if not isinstance(node, ast.Call):
+                continue
+            fn_name = (
+                node.func.id
+                if isinstance(node.func, ast.Name)
+                else node.func.attr if isinstance(node.func, ast.Attribute) else None
+            )
+            if fn_name != "Route":
+                continue
+            path_expr = (
+                node.args[0]
+                if node.args
+                else next(
+                    (kw.value for kw in node.keywords if kw.arg == "path"),
+                    None,
+                )
+            )
+            local_path = _path_from_expr(path_expr, ext_consts, ext_mod)
+            for method in _extract_methods_from_call(
+                "Route", node, ext_consts, ext_list_consts, ext_mod
+            ):
+                ext_starlette_routes.append((method, local_path))
+
+    mcp_routes: set[str] = set()
+    for prefix in mount_prefixes:
+        for spec in specs_list:
+            if prefix and spec["rust_owned_public_path"]:
+                continue
+            mount_path = _normalize_path(prefix, str(spec["mount_path"]))
+            transport_path = str(spec["transport_path"])
+            methods = mount_method_overrides.get(
+                mount_path, list(spec["transport_methods"])  # type: ignore[arg-type]
+            )
+            mcp_routes.add(f"MOUNT {mount_path}")
+            mcp_routes.add(f"GET {_normalize_path(mount_path, '/health')}")
+            if transport_path == "/":
+                for method in methods:
+                    mcp_routes.add(f"{method} {mount_path}")
+            else:
+                full_transport = _normalize_path(mount_path, transport_path)
+                for method in methods:
+                    mcp_routes.add(f"{method} {full_transport}")
+                if spec["include_root_metadata"]:
+                    mcp_routes.add(f"GET {mount_path}")
+
+        for custom_spec in custom_specs:
+            mount_path = _normalize_path(prefix, str(custom_spec["mount_path"]))
+            mcp_routes.add(f"MOUNT {mount_path}")
+
+        ext_mount = mod_str_consts[server_mod].get("EXTERNAL_KNOWLEDGE_MCP_MOUNT_PATH")
+        if ext_mount:
+            full_ext = _normalize_path(prefix, ext_mount)
+            mcp_routes.add(f"MOUNT {full_ext}")
+            if ext_starlette_routes:
+                for method, local_path in ext_starlette_routes:
+                    mcp_routes.add(f"{method} {_normalize_path(full_ext, local_path)}")
+            else:
+                ext_transport = mod_str_consts[server_mod].get(
+                    "EXTERNAL_KNOWLEDGE_MCP_TRANSPORT_PATH"
+                )
+                if ext_transport:
+                    full_ext_transport = _normalize_path(full_ext, ext_transport)
+                    for method in default_methods:
+                        mcp_routes.add(f"{method} {full_ext_transport}")
+
+    return mcp_routes
+
+
+def _collect_ast_parent_functions(tree: ast.Module) -> dict[int, str]:
+    """Map AST node id to enclosing function name."""
+    enclosing: dict[int, str] = {}
+
+    def visit(node: ast.AST, fn_name: str | None) -> None:
+        current_fn = (
+            node.name
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            else fn_name
+        )
+        if current_fn is not None:
+            enclosing[id(node)] = current_fn
+        for child in ast.iter_child_nodes(node):
+            visit(child, current_fn)
+
+    visit(tree, None)
+    return enclosing
+
+
 def extract_python_routes(repo_root: Path) -> list[str]:
-    """Return sorted unique mounted route signatures '<METHOD> <full_path>'."""
+    """Return sorted unique mounted route/mount signatures '<METHOD> <full_path>'."""
     backend_dir = repo_root / "backend"
-    api_root = backend_dir / "app/api"
-    main_py = backend_dir / "app/main.py"
-    targets = sorted(api_root.rglob("*.py")) if api_root.is_dir() else []
-    if main_py.is_file():
-        targets.append(main_py)
+    app_root = backend_dir / "app"
+    targets: list[tuple[Path, Path]] = []
+    if app_root.is_dir():
+        for py_file in sorted(app_root.rglob("*.py")):
+            if "__pycache__" in py_file.parts:
+                continue
+            targets.append((py_file, backend_dir))
+    chat_shell_api = repo_root / "chat_shell/chat_shell/api/v1/response.py"
+    if chat_shell_api.is_file():
+        targets.append((chat_shell_api, repo_root / "chat_shell"))
 
     constants = {"settings.API_PREFIX": _read_api_prefix(repo_root)}
 
@@ -182,8 +490,8 @@ def extract_python_routes(repo_root: Path) -> list[str]:
     known_modules: set[str] = set()
     mod_is_pkg: dict[str, bool] = {}
     mod_trees: dict[str, ast.Module] = {}
-    for py_file in targets:
-        mod_name, is_pkg = _module_name_for(py_file, backend_dir)
+    for py_file, import_root in targets:
+        mod_name, is_pkg = _module_name_for(py_file, import_root)
         known_modules.add(mod_name)
         mod_is_pkg[mod_name] = is_pkg
         mod_trees[mod_name] = ast.parse(
@@ -197,8 +505,9 @@ def extract_python_routes(repo_root: Path) -> list[str]:
     aliases: dict[str, dict[str, list[str]]] = defaultdict(dict)
     # router_prefixes[(mod, var)] = prefix
     router_prefixes: dict[tuple[str, str], str] = {}
-    # module-level string constants
+    # module-level string constants and string-list constants
     mod_str_consts: dict[str, dict[str, str]] = defaultdict(dict)
+    mod_list_consts: dict[str, dict[str, list[str]]] = defaultdict(dict)
 
     for mod_name, tree in mod_trees.items():
         is_pkg = mod_is_pkg[mod_name]
@@ -243,8 +552,15 @@ def extract_python_routes(repo_root: Path) -> list[str]:
                 val = node.value
             else:
                 continue
-            if isinstance(val, ast.Constant) and isinstance(val.value, str):
-                mod_str_consts[mod_name][target_var] = val.value
+            local_consts = {**constants, **mod_str_consts[mod_name]}
+            local_list_consts = mod_list_consts[mod_name]
+            resolved_str = _const_str(val, local_consts)
+            if resolved_str is not None:
+                mod_str_consts[mod_name][target_var] = resolved_str
+                continue
+            resolved_list = _const_str_list(val, local_consts, local_list_consts)
+            if resolved_list is not None:
+                mod_list_consts[mod_name][target_var] = resolved_list
             elif isinstance(val, ast.Call):
                 fn_name = (
                     val.func.id
@@ -252,18 +568,35 @@ def extract_python_routes(repo_root: Path) -> list[str]:
                     else val.func.attr if isinstance(val.func, ast.Attribute) else None
                 )
                 if fn_name in {"APIRouter", "FastAPI"}:
-                    local_consts = {**constants, **mod_str_consts[mod_name]}
                     prefix = ""
                     for kw in val.keywords:
                         if kw.arg == "prefix":
-                            resolved = _const_str(kw.value, local_consts)
-                            if resolved is not None:
-                                prefix = resolved
+                            prefix = _path_from_expr(kw.value, local_consts, mod_name)
                     router_prefixes[(mod_name, target_var)] = prefix
             else:
                 chain = _attr_chain(val)
                 if chain:
                     aliases[mod_name][target_var] = chain
+
+    # Propagate imported string and string-list constants across known modules.
+    for mod_name, mod_imports in imports.items():
+        for local_name, (target_mod, target_attr) in mod_imports.items():
+            if target_attr is None or target_mod not in known_modules:
+                continue
+            if (
+                target_attr in mod_str_consts[target_mod]
+                and local_name not in mod_str_consts[mod_name]
+            ):
+                mod_str_consts[mod_name][local_name] = mod_str_consts[target_mod][
+                    target_attr
+                ]
+            if (
+                target_attr in mod_list_consts[target_mod]
+                and local_name not in mod_list_consts[mod_name]
+            ):
+                mod_list_consts[mod_name][local_name] = list(
+                    mod_list_consts[target_mod][target_attr]
+                )
 
     def resolve_symbol(
         mod: str, chain: list[str], seen: set[tuple[str, tuple[str, ...]]] | None = None
@@ -304,8 +637,17 @@ def extract_python_routes(repo_root: Path) -> list[str]:
     in_degree: dict[tuple[str, str], int] = defaultdict(int)
     all_routers: set[tuple[str, str]] = set(router_prefixes.keys())
 
+    routes: set[str] = set()
+
     for mod_name, tree in mod_trees.items():
         local_consts = {**constants, **mod_str_consts[mod_name]}
+        local_list_consts = mod_list_consts[mod_name]
+        enclosing_fns = _collect_ast_parent_functions(tree)
+        starlette_route_names = {
+            local
+            for local, (tmod, tattr) in imports[mod_name].items()
+            if tmod == "starlette.routing" and tattr == "Route"
+        }
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for dec in node.decorator_list:
@@ -330,11 +672,19 @@ def extract_python_routes(repo_root: Path) -> list[str]:
                         )
                     )
                     local_path = _path_from_expr(path_expr, local_consts, mod_name)
-                    for m in _extract_methods_from_call(attr, dec):
+                    for m in _extract_methods_from_call(
+                        attr, dec, local_consts, local_list_consts, mod_name
+                    ):
                         router_routes[owner].append((m, local_path))
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 attr = node.func.attr
-                if attr == "add_api_route":
+                if (
+                    mod_name == "app.mcp_server.server"
+                    and enclosing_fns.get(id(node)) == "register_mcp_apps"
+                    and attr in {"add_route", "mount"}
+                ):
+                    continue
+                if attr in {"add_api_route", "add_route"}:
                     owner_chain = _attr_chain(node.func.value)
                     if not owner_chain:
                         continue
@@ -349,11 +699,22 @@ def extract_python_routes(repo_root: Path) -> list[str]:
                         )
                     )
                     local_path = _path_from_expr(path_expr, local_consts, mod_name)
-                    for m in _extract_methods_from_call("api_route", node):
+                    method_kind = "add_route" if attr == "add_route" else "api_route"
+                    for m in _extract_methods_from_call(
+                        method_kind, node, local_consts, local_list_consts, mod_name
+                    ):
                         router_routes[owner].append((m, local_path))
-                elif attr == "include_router" and node.args:
+                elif attr == "include_router":
                     parent_chain = _attr_chain(node.func.value)
-                    child_chain = _attr_chain(node.args[0])
+                    router_arg = (
+                        node.args[0]
+                        if node.args
+                        else next(
+                            (kw.value for kw in node.keywords if kw.arg == "router"),
+                            None,
+                        )
+                    )
+                    child_chain = _attr_chain(router_arg) if router_arg else None
                     if not parent_chain or not child_chain:
                         continue
                     parent = resolve_symbol(mod_name, parent_chain)
@@ -361,15 +722,68 @@ def extract_python_routes(repo_root: Path) -> list[str]:
                     edge_prefix = ""
                     for kw in node.keywords:
                         if kw.arg == "prefix":
-                            resolved = _const_str(kw.value, local_consts)
-                            if resolved is not None:
-                                edge_prefix = resolved
+                            edge_prefix = _path_from_expr(
+                                kw.value, local_consts, mod_name
+                            )
                     include_edges[parent].append((child, edge_prefix))
                     in_degree[child] += 1
                     all_routers.add(parent)
                     all_routers.add(child)
-
-    routes: set[str] = set()
+                elif attr == "mount":
+                    parent_chain = _attr_chain(node.func.value)
+                    path_expr = (
+                        node.args[0]
+                        if node.args
+                        else next(
+                            (kw.value for kw in node.keywords if kw.arg == "path"),
+                            None,
+                        )
+                    )
+                    if not parent_chain or path_expr is None:
+                        continue
+                    parent = resolve_symbol(mod_name, parent_chain)
+                    mount_path = _path_from_expr(path_expr, local_consts, mod_name)
+                    all_routers.add(parent)
+                    router_routes[parent].append(("MOUNT", mount_path))
+                    app_expr = (
+                        node.args[1]
+                        if len(node.args) >= 2
+                        else next(
+                            (kw.value for kw in node.keywords if kw.arg == "app"),
+                            None,
+                        )
+                    )
+                    if app_expr is not None:
+                        child_chain = _attr_chain(app_expr)
+                        if child_chain:
+                            child = resolve_symbol(mod_name, child_chain)
+                            if child in router_prefixes:
+                                include_edges[parent].append((child, mount_path))
+                                in_degree[child] += 1
+                                all_routers.add(child)
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in starlette_route_names
+            ):
+                if (
+                    mod_name == "app.mcp_server.server"
+                    and enclosing_fns.get(id(node)) == "_build_mcp_app"
+                ) or mod_name == "app.mcp_server.external_knowledge_app":
+                    continue
+                path_expr = (
+                    node.args[0]
+                    if node.args
+                    else next(
+                        (kw.value for kw in node.keywords if kw.arg == "path"),
+                        None,
+                    )
+                )
+                local_path = _path_from_expr(path_expr, local_consts, mod_name)
+                for m in _extract_methods_from_call(
+                    "Route", node, local_consts, local_list_consts, mod_name
+                ):
+                    routes.add(f"{m} {_normalize_path(local_path)}")
 
     def walk_router(
         router: tuple[str, str], prefix_so_far: str, stack: set[tuple[str, str]]
@@ -390,26 +804,113 @@ def extract_python_routes(repo_root: Path) -> list[str]:
     for root in sorted(roots):
         walk_router(root, "", set())
 
+    routes.update(
+        _extract_mcp_app_routes(mod_trees, mod_str_consts, mod_list_consts, constants)
+    )
+
     return sorted(routes)
+
+
+def _load_protected_baseline(
+    repo_root: Path, base_ref: str
+) -> tuple[set[str] | None, str | None]:
+    """Load the immutable route baseline from base_ref, or extract it if new."""
+    verify = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if verify.returncode != 0:
+        return None, f"Cannot resolve protected base ref '{base_ref}' in git."
+
+    show = subprocess.run(
+        ["git", "show", f"{base_ref}:{BASELINE_REL.as_posix()}"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if show.returncode == 0:
+        try:
+            return set(json.loads(show.stdout)["legacy_routes"]), None
+        except (json.JSONDecodeError, KeyError, TypeError) as exc:
+            return (
+                None,
+                f"Invalid protected baseline at {base_ref}:{BASELINE_REL}: {exc}",
+            )
+
+    # When introducing the baseline file for the first time, derive the
+    # protected baseline directly from base_ref's own Python source tree.
+    archive_paths = ["backend/app"]
+    has_chat_shell = subprocess.run(
+        [
+            "git",
+            "cat-file",
+            "-e",
+            f"{base_ref}:chat_shell/chat_shell/api/v1/response.py",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        check=False,
+    )
+    if has_chat_shell.returncode == 0:
+        archive_paths.append("chat_shell/chat_shell/api")
+
+    archive = subprocess.run(
+        ["git", "archive", base_ref, "--", *archive_paths],
+        cwd=repo_root,
+        capture_output=True,
+        check=False,
+    )
+    if archive.returncode != 0:
+        stderr = archive.stderr.decode("utf-8", errors="replace").strip()
+        return None, f"Failed to archive base ref '{base_ref}': {stderr}"
+
+    with tempfile.TemporaryDirectory(prefix="route-ownership-base-") as tmp:
+        tmp_root = Path(tmp)
+        with tarfile.open(fileobj=io.BytesIO(archive.stdout), mode="r:") as tf:
+            if hasattr(tarfile, "data_filter"):
+                tf.extractall(tmp_root, filter="data")
+            else:
+                tf.extractall(tmp_root)
+        return set(extract_python_routes(tmp_root)), None
 
 
 def check_python_route_freeze(
     repo_root: Path = DEFAULT_ROOT,
     baseline_path: Path | None = None,
+    base_ref: str | None = None,
 ) -> list[str]:
     bp = baseline_path or (repo_root / BASELINE_REL)
     if not bp.is_file():
         return [f"Missing legacy Python route baseline: {bp}"]
-    allowed = set(json.loads(bp.read_text(encoding="utf-8"))["legacy_routes"])
+    local_allowed = set(json.loads(bp.read_text(encoding="utf-8"))["legacy_routes"])
     current = set(extract_python_routes(repo_root))
-    added = sorted(current - allowed)
-    if not added:
-        return []
-    return [
-        f"New Python Backend API route forbidden ({sig}). "
-        "Implement new Backend APIs in backend-rs/ and select them in backend-rs/config/routes.toml."
-        for sig in added
-    ]
+    errors: list[str] = []
+
+    if base_ref:
+        protected_allowed, base_error = _load_protected_baseline(repo_root, base_ref)
+        if base_error is not None or protected_allowed is None:
+            return [base_error or f"Failed to load protected baseline from {base_ref}"]
+        baseline_additions = sorted(local_allowed - protected_allowed)
+        for sig in baseline_additions:
+            errors.append(
+                f"Cannot add route ({sig}) to {BASELINE_REL} relative to {base_ref}. "
+                "Only removing migrated routes from the frozen baseline is allowed."
+            )
+        effective_allowed = local_allowed & protected_allowed
+    else:
+        effective_allowed = local_allowed
+
+    added = sorted(current - effective_allowed)
+    for sig in added:
+        errors.append(
+            f"New Python Backend API route forbidden ({sig}). "
+            "Implement new Backend APIs in backend-rs/ and select them in backend-rs/config/routes.toml."
+        )
+    return errors
 
 
 def main() -> int:
@@ -418,6 +919,11 @@ def main() -> int:
         "--write-baseline",
         action="store_true",
         help="Write frozen baseline from current Python routes.",
+    )
+    parser.add_argument(
+        "--base-ref",
+        default=None,
+        help="Protected git base ref used to prevent PR baseline expansion.",
     )
     args = parser.parse_args()
     if args.write_baseline:
@@ -437,7 +943,7 @@ def main() -> int:
         print(f"Wrote {len(routes)} legacy Python route signatures to {BASELINE_REL}")
         return 0
 
-    errors = check_python_route_freeze(DEFAULT_ROOT)
+    errors = check_python_route_freeze(DEFAULT_ROOT, base_ref=args.base_ref)
     if errors:
         for err in errors:
             print(f"ERROR: {err}", file=sys.stderr)

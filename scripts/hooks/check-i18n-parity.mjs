@@ -2,7 +2,7 @@
 /**
  * Enforce frontend & Wework i18n namespace registration and locale key/placeholder parity.
  */
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -193,19 +193,70 @@ export function checkFrontendI18n(repoRoot = DEFAULT_ROOT) {
   const setupSource = stripJsComments(
     readFileSync(join(repoRoot, "frontend/src/i18n/setup.ts"), "utf8"),
   );
+  const supportedLangsBlock = extractArrayPropertyBlock(
+    setupSource,
+    /\bsupportedLanguages(?:\s*:[^=]+)?\s*=\s*\[/,
+  );
+  const declaredLangs = supportedLangsBlock
+    ? [...supportedLangsBlock.matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1])
+    : [];
+  if (declaredLangs.length === 0) {
+    errors.push(
+      "frontend/src/i18n/setup.ts is missing supportedLanguages declaration",
+    );
+  }
+  const declaredLangSet = new Set(declaredLangs);
+  if (declaredLangs.length > 0 && !declaredLangSet.has("en")) {
+    errors.push(
+      'frontend/src/i18n/setup.ts supportedLanguages must include "en"',
+    );
+  }
+
+  const existingDirs = new Set(
+    existsSync(localesDir)
+      ? readdirSync(localesDir, { withFileTypes: true })
+          .filter((d) => d.isDirectory())
+          .map((d) => d.name)
+      : [],
+  );
+  for (const lang of declaredLangs) {
+    if (!existingDirs.has(lang)) {
+      errors.push(
+        `Missing locale directory for declared language "${lang}": frontend/src/i18n/locales/${lang}`,
+      );
+    }
+  }
+  for (const dir of [...existingDirs].sort()) {
+    if (declaredLangs.length > 0 && !declaredLangSet.has(dir)) {
+      errors.push(
+        `Undeclared locale directory frontend/src/i18n/locales/${dir} (not listed in supportedLanguages)`,
+      );
+    }
+  }
+
+  if (!existingDirs.has("en")) {
+    if (!declaredLangSet.has("en")) {
+      errors.push("Missing locale directory: frontend/src/i18n/locales/en");
+    }
+    return errors;
+  }
+
   const enFiles = readdirSync(join(localesDir, "en"))
     .filter((f) => f.endsWith(".json"))
     .map((f) => f.replace(/\.json$/, ""))
     .sort();
   const enFileSet = new Set(enFiles);
 
-  const langs = readdirSync(localesDir, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && d.name !== "en")
-    .map((d) => d.name)
-    .sort();
+  const langs = [
+    ...new Set([
+      ...declaredLangs.filter((l) => l !== "en"),
+      ...[...existingDirs].filter((d) => d !== "en"),
+    ]),
+  ].sort();
 
   const allNamespaces = new Set(enFiles);
   for (const lang of langs) {
+    if (!existingDirs.has(lang)) continue;
     const langFiles = readdirSync(join(localesDir, lang))
       .filter((f) => f.endsWith(".json"))
       .map((f) => f.replace(/\.json$/, ""))
@@ -245,6 +296,7 @@ export function checkFrontendI18n(repoRoot = DEFAULT_ROOT) {
       JSON.parse(readFileSync(join(localesDir, "en", `${ns}.json`), "utf8")),
     );
     for (const lang of langs) {
+      if (!existingDirs.has(lang)) continue;
       const targetPath = join(localesDir, lang, `${ns}.json`);
       let targetMap;
       try {

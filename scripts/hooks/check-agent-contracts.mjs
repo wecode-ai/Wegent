@@ -46,11 +46,12 @@ function walkFiles(dir, extRe) {
 
 export function checkTrackedHygiene(repoRoot = DEFAULT_ROOT) {
   const errors = [];
-  const out = execFileSync("git", ["ls-files"], {
+  const out = execFileSync("git", ["ls-files", "-z"], {
     cwd: repoRoot,
     encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
   });
-  for (const file of out.split("\n").filter(Boolean)) {
+  for (const file of out.split("\0").filter(Boolean)) {
     if (!existsSync(join(repoRoot, file))) continue;
     for (const { re, label } of FORBIDDEN_TRACKED_PATTERNS) {
       if (re.test(file)) {

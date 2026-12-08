@@ -24,7 +24,8 @@ test("rejects unregistered namespaces, zh-only frontend files, unused imports, m
   write(
     root,
     "frontend/src/i18n/setup.ts",
-    `async function loadTranslations() {
+    `export const supportedLanguages = ['en', 'zh-CN']
+async function loadTranslations() {
   const namespaces = ['common', 'loaderOnly']
 }
 i18next.init({
@@ -280,7 +281,8 @@ test("handles comments with apostrophes/brackets, cross-property spreads, and mi
   write(
     root,
     "frontend/src/i18n/setup.ts",
-    `async function loadTranslations() {
+    `export const supportedLanguages = ['en', 'zh-CN']
+async function loadTranslations() {
   const namespaces = [
     // don't remove 'common' or ] bracket
     /* block comment with ' and ] and 'commentedOut' */
@@ -426,5 +428,60 @@ i18n.init({
   assert.ok(
     wwErrors.some((e) => e.includes('Missing key "missingInB"')),
     `Expected remaining namespaces to still be checked after missing file, got:\n${wwErrors.join("\n")}`,
+  );
+});
+
+test("reports missing required frontend locale directories declared in supportedLanguages", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "i18n-parity-missing-lang-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  write(
+    root,
+    "frontend/src/i18n/setup.ts",
+    `export const supportedLanguages = ['en', 'zh-CN', 'ja']
+async function loadTranslations() {
+  const namespaces = ['common']
+}
+i18next.init({
+  ns: ['common'],
+})
+`,
+  );
+  write(
+    root,
+    "frontend/src/i18n/locales/en/common.json",
+    JSON.stringify({ ok: "OK" }),
+  );
+  // zh-CN and ja directories are completely absent; an undeclared fr directory exists.
+  write(
+    root,
+    "frontend/src/i18n/locales/fr/common.json",
+    JSON.stringify({ ok: "OK" }),
+  );
+
+  const errors = checkFrontendI18n(root);
+  assert.ok(
+    errors.some((e) =>
+      e.includes(
+        'Missing locale directory for declared language "zh-CN": frontend/src/i18n/locales/zh-CN',
+      ),
+    ),
+    `Expected missing zh-CN directory error, got:\n${errors.join("\n")}`,
+  );
+  assert.ok(
+    errors.some((e) =>
+      e.includes(
+        'Missing locale directory for declared language "ja": frontend/src/i18n/locales/ja',
+      ),
+    ),
+    `Expected missing ja directory error, got:\n${errors.join("\n")}`,
+  );
+  assert.ok(
+    errors.some((e) =>
+      e.includes(
+        "Undeclared locale directory frontend/src/i18n/locales/fr (not listed in supportedLanguages)",
+      ),
+    ),
+    `Expected undeclared fr directory error, got:\n${errors.join("\n")}`,
   );
 });

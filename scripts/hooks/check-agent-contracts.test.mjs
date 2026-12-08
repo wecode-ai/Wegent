@@ -27,10 +27,13 @@ test("catches tracked credentials/test-results, mobile Snackbar, and 120s E2E st
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   execFileSync("git", ["init", "-q"], { cwd: root });
+  execFileSync("git", ["config", "core.quotePath", "true"], { cwd: root });
   write(root, "frontend/e2e/.auth/user.json", "{}");
   write(root, "wework/test-results/run/app.log", "log");
   write(root, "docs/superpowers/plans/scratch.md", "# scratch\n");
   write(root, "docs/en/architecture/local-record.md", "# local\n");
+  write(root, "docs/superpowers/plans/中文草稿.md", "# chinese scratch\n");
+  write(root, "wework/test-results/中文目录/app.log", "log");
   execFileSync(
     "git",
     [
@@ -40,13 +43,17 @@ test("catches tracked credentials/test-results, mobile Snackbar, and 120s E2E st
       "wework/test-results/run/app.log",
       "docs/superpowers/plans/scratch.md",
       "docs/en/architecture/local-record.md",
+      "docs/superpowers/plans/中文草稿.md",
+      "wework/test-results/中文目录/app.log",
     ],
     {
       cwd: root,
     },
   );
   const hygiene = checkTrackedHygiene(root);
-  assert.equal(hygiene.length, 4);
+  assert.equal(hygiene.length, 6);
+  assert.ok(hygiene.some((msg) => msg.includes("中文草稿.md")));
+  assert.ok(hygiene.some((msg) => msg.includes("中文目录/app.log")));
 
   write(
     root,

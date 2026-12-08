@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -201,6 +202,288 @@ class TestBackendRouteOwnership(unittest.TestCase):
             dyn_errors = MOD.check_python_route_freeze(root, baseline)
             self.assertEqual(len(dyn_errors), 1)
             self.assertIn("app.api.endpoints.other", dyn_errors[0])
+
+    def test_extracts_mounted_mcp_and_package_runtime_routes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(
+                root,
+                "backend/app/core/config.py",
+                "class Settings:\n    API_PREFIX: str = '/api'\n",
+            )
+            _write(
+                root,
+                "backend/app/services/execution/package_runtime.py",
+                "from fastapi import FastAPI\n"
+                "PACKAGE_RUNTIME_PATH = '/_runtime/chat-shell'\n"
+                "IMAGE_EXECUTION_ROUTE = '/v1/image-execution'\n"
+                "def mount_package_runtime(app: FastAPI) -> None:\n"
+                "    runtime = FastAPI()\n"
+                "    runtime.add_api_route(IMAGE_EXECUTION_ROUTE, execute_image, methods=['POST'])\n"
+                "    app.mount(PACKAGE_RUNTIME_PATH, runtime)\n",
+            )
+            _write(
+                root,
+                "backend/app/mcp_server/server.py",
+                "MCP_TRANSPORT_METHODS = ['GET', 'POST']\n"
+                "SYSTEM_MCP_MOUNT_PATH = '/mcp/system'\n"
+                "CONNECTORS_MCP_MOUNT_PATH = '/mcp/connectors'\n"
+                "EXTERNAL_KNOWLEDGE_MCP_MOUNT_PATH = '/mcp/knowledge-external'\n"
+                "EXTERNAL_KNOWLEDGE_MCP_TRANSPORT_PATH = '/sse'\n"
+                "_SYSTEM = McpAppSpec(\n"
+                "    name='system',\n"
+                "    mount_path=SYSTEM_MCP_MOUNT_PATH,\n"
+                "    transport_path='/',\n"
+                "    include_root_metadata=False,\n"
+                ")\n"
+                "_CONNECTORS = McpAppSpec(\n"
+                "    name='connectors',\n"
+                "    mount_path=CONNECTORS_MCP_MOUNT_PATH,\n"
+                "    transport_path='/sse',\n"
+                "    rust_owned_public_path=True,\n"
+                ")\n"
+                "MCP_APP_SPECS = (_SYSTEM, _CONNECTORS)\n",
+            )
+            _write(
+                root,
+                "backend/app/main.py",
+                "from fastapi import FastAPI\n"
+                "app = FastAPI()\n"
+                "register_mcp_apps(app)\n"
+                "register_mcp_apps(app, settings.API_PREFIX)\n",
+            )
+            routes = MOD.extract_python_routes(root)
+            self.assertIn("MOUNT /_runtime/chat-shell", routes)
+            self.assertIn("POST /_runtime/chat-shell/v1/image-execution", routes)
+            self.assertIn("MOUNT /mcp/system", routes)
+            self.assertIn("POST /api/mcp/system", routes)
+            self.assertIn("MOUNT /mcp/connectors", routes)
+            self.assertNotIn("MOUNT /api/mcp/connectors", routes)
+            self.assertIn("MOUNT /api/mcp/knowledge-external", routes)
+
+            baseline = _write(
+                root,
+                "backend/app/api/.legacy_python_routes.json",
+                json.dumps({"legacy_routes": routes}),
+            )
+            self.assertEqual(MOD.check_python_route_freeze(root, baseline), [])
+
+            # Adding a new route under package_runtime must be rejected.
+            _write(
+                root,
+                "backend/app/services/execution/package_runtime.py",
+                "from fastapi import FastAPI\n"
+                "PACKAGE_RUNTIME_PATH = '/_runtime/chat-shell'\n"
+                "IMAGE_EXECUTION_ROUTE = '/v1/image-execution'\n"
+                "def mount_package_runtime(app: FastAPI) -> None:\n"
+                "    runtime = FastAPI()\n"
+                "    runtime.add_api_route(IMAGE_EXECUTION_ROUTE, execute_image, methods=['POST'])\n"
+                "    runtime.add_api_route('/v1/sneaky', sneaky, methods=['POST'])\n"
+                "    app.mount(PACKAGE_RUNTIME_PATH, runtime)\n",
+            )
+            runtime_errors = MOD.check_python_route_freeze(root, baseline)
+            self.assertEqual(len(runtime_errors), 1)
+            self.assertIn("POST /_runtime/chat-shell/v1/sneaky", runtime_errors[0])
+
+    def test_mcp_mount_overrides_starlette_routes_and_fail_closed_methods(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(
+                root,
+                "backend/app/core/config.py",
+                "class Settings:\n    API_PREFIX: str = '/api'\n",
+            )
+            _write(
+                root,
+                "backend/app/mcp_server/server.py",
+                "from dataclasses import replace\n"
+                "MCP_TRANSPORT_METHODS = ['GET', 'POST', 'DELETE', 'OPTIONS']\n"
+                "SUBSCRIPTION_MCP_MOUNT_PATH = '/mcp/subscription'\n"
+                "EXTERNAL_KNOWLEDGE_MCP_MOUNT_PATH = '/mcp/knowledge-external'\n"
+                "EXTERNAL_KNOWLEDGE_MCP_TRANSPORT_PATH = '/sse'\n"
+                "_SUB = McpAppSpec(\n"
+                "    name='subscription',\n"
+                "    mount_path=SUBSCRIPTION_MCP_MOUNT_PATH,\n"
+                "    transport_path='/sse',\n"
+                ")\n"
+                "MCP_APP_SPECS = (_SUB,)\n"
+                "def _apply_mount_prefix(spec, prefix):\n"
+                "    effective_spec = replace(spec, mount_path=f'{prefix}{spec.mount_path}')\n"
+                "    if effective_spec.mount_path == f'/api{SUBSCRIPTION_MCP_MOUNT_PATH}':\n"
+                "        return replace(effective_spec, transport_methods=('HEAD', 'POST', 'DELETE', 'OPTIONS'))\n"
+                "    return effective_spec\n",
+            )
+            _write(
+                root,
+                "backend/app/mcp_server/external_knowledge_app.py",
+                "from starlette.routing import Route\n"
+                "from app.mcp_server.server import EXTERNAL_KNOWLEDGE_MCP_TRANSPORT_PATH, MCP_TRANSPORT_METHODS\n"
+                "def build_app():\n"
+                "    routes = [\n"
+                "        Route('/health', health, methods=['GET']),\n"
+                "        Route('/documents/{document_id:int}/file', doc, methods=['GET']),\n"
+                "        Route(EXTERNAL_KNOWLEDGE_MCP_TRANSPORT_PATH, ep, methods=MCP_TRANSPORT_METHODS),\n"
+                "    ]\n",
+            )
+            _write(
+                root,
+                "backend/app/main.py",
+                "from fastapi import FastAPI\n"
+                "app = FastAPI()\n"
+                "register_mcp_apps(app)\n"
+                "register_mcp_apps(app, settings.API_PREFIX)\n"
+                "app.add_route('/pos-method', handler, ['DELETE'])\n",
+            )
+            routes = MOD.extract_python_routes(root)
+            self.assertIn("HEAD /api/mcp/subscription/sse", routes)
+            self.assertNotIn("GET /api/mcp/subscription/sse", routes)
+            self.assertIn("GET /mcp/subscription/sse", routes)
+            self.assertIn(
+                "GET /api/mcp/knowledge-external/documents/{document_id:int}/file",
+                routes,
+            )
+            self.assertIn("DELETE /pos-method", routes)
+            self.assertNotIn("GET /pos-method", routes)
+
+            baseline = _write(
+                root,
+                "backend/app/api/.legacy_python_routes.json",
+                json.dumps({"legacy_routes": routes}),
+            )
+            self.assertEqual(MOD.check_python_route_freeze(root, baseline), [])
+
+            # Non-literal methods and dynamic prefixes must fail closed (never silently drop routes).
+            _write(
+                root,
+                "backend/app/api/endpoints/dyn.py",
+                "from fastapi import APIRouter\n"
+                "router = APIRouter(prefix=get_prefix())\n"
+                "@router.api_route('/x', methods=[UNKNOWN_METHOD])\n"
+                "async def x(): ...\n",
+            )
+            errors = MOD.check_python_route_freeze(root, baseline)
+            self.assertTrue(any("<dynamic:app.api.endpoints.dyn" in e for e in errors))
+
+    def test_protected_base_ref_blocks_pr_baseline_expansion_and_allows_shrinking(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git_env = {
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.test",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.test",
+            }
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            _write(
+                root,
+                "backend/app/core/config.py",
+                "class Settings:\n    API_PREFIX: str = '/api'\n",
+            )
+            _write(
+                root,
+                "backend/app/api/endpoints/items.py",
+                "from fastapi import APIRouter\n"
+                "router = APIRouter()\n"
+                "@router.get('/legacy-a')\n"
+                "async def legacy_a(): ...\n"
+                "@router.get('/legacy-b')\n"
+                "async def legacy_b(): ...\n",
+            )
+            base_routes = MOD.extract_python_routes(root)
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(
+                ["git", "commit", "-q", "-m", "base without baseline"],
+                cwd=root,
+                env=git_env,
+                check=True,
+            )
+            base_without_baseline = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=root, text=True
+            ).strip()
+
+            # First-time introduction of baseline passes when matching base_ref routes.
+            baseline = _write(
+                root,
+                "backend/app/api/.legacy_python_routes.json",
+                json.dumps({"legacy_routes": base_routes}),
+            )
+            self.assertEqual(
+                MOD.check_python_route_freeze(
+                    root, baseline, base_ref=base_without_baseline
+                ),
+                [],
+            )
+
+            # Commit baseline as protected base_ref.
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(
+                ["git", "commit", "-q", "-m", "add baseline"],
+                cwd=root,
+                env=git_env,
+                check=True,
+            )
+            protected_ref = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=root, text=True
+            ).strip()
+
+            # PR adds a brand-new route AND tries to whitelist it in .legacy_python_routes.json -> blocked!
+            _write(
+                root,
+                "backend/app/api/endpoints/items.py",
+                "from fastapi import APIRouter\n"
+                "router = APIRouter()\n"
+                "@router.get('/legacy-a')\n"
+                "async def legacy_a(): ...\n"
+                "@router.get('/legacy-b')\n"
+                "async def legacy_b(): ...\n"
+                "@router.post('/sneaky-new')\n"
+                "async def sneaky_new(): ...\n",
+            )
+            tampered_routes = MOD.extract_python_routes(root)
+            _write(
+                root,
+                "backend/app/api/.legacy_python_routes.json",
+                json.dumps({"legacy_routes": tampered_routes}),
+            )
+            tamper_errors = MOD.check_python_route_freeze(
+                root, baseline, base_ref=protected_ref
+            )
+            self.assertTrue(
+                any(
+                    "POST /sneaky-new" in e and "Cannot add route" in e
+                    for e in tamper_errors
+                ),
+                tamper_errors,
+            )
+            self.assertTrue(
+                any(
+                    "POST /sneaky-new" in e and "forbidden" in e for e in tamper_errors
+                ),
+                tamper_errors,
+            )
+
+            # Migrating/deleting a legacy route and shrinking .legacy_python_routes.json is allowed.
+            _write(
+                root,
+                "backend/app/api/endpoints/items.py",
+                "from fastapi import APIRouter\n"
+                "router = APIRouter()\n"
+                "@router.get('/legacy-a')\n"
+                "async def legacy_a(): ...\n",
+            )
+            _write(
+                root,
+                "backend/app/api/.legacy_python_routes.json",
+                json.dumps({"legacy_routes": ["GET /legacy-a"]}),
+            )
+            self.assertEqual(
+                MOD.check_python_route_freeze(root, baseline, base_ref=protected_ref),
+                [],
+            )
 
 
 if __name__ == "__main__":
