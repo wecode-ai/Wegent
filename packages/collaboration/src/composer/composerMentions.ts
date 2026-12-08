@@ -1,6 +1,7 @@
 import { parsePluginMentionReference } from "@wegent/chat-core/plugin-reference";
 import { encodeUriComponentStrict } from "@wegent/chat-core/uri-component";
 import { COMPOSER_SKILL_ICON_PATHS } from "./composerSkillIconPaths";
+import { serializeComposerLink } from "./composerLinks";
 import {
   fileReferenceIconPaths,
   PENCIL_SKILL_ICON_PATHS,
@@ -199,7 +200,11 @@ export function createComposerPathReference(
   const normalized = path.replaceAll("\\", "/");
   const name = normalized.split("/").filter(Boolean).at(-1) ?? normalized;
   const encodedPath = encodeUriComponentStrict(path);
-  return `[$${name}](${directory ? "folder" : "file"}://${encodedPath})`;
+  const label = "$" + name.replace(/[\r\n]+/g, " ").replaceAll("\uFFFC", "\uFFFD");
+  return serializeComposerLink(
+    { label, url: `${directory ? "folder" : "file"}://${encodedPath}` },
+    { inCell: true },
+  ).replaceAll("\\](", "\\]\\(");
 }
 
 export function replaceComposerMentionTrigger(

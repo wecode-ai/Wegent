@@ -265,7 +265,13 @@ export function createDesktopScenario({
     setRestartDesktopApp(restart) {
       restartDesktopApp = restart
     },
-    prepareRemoteEnvironment({ dockerEnvironment }) {
+    prepareRemoteEnvironment({ appEnvironment, dockerEnvironment }) {
+      // Use another HTTP entry point to the same backend while keeping the Socket endpoint.
+      const remoteBackend = new URL(appEnvironment.WEGENT_BACKEND_URL)
+      remoteBackend.hostname = 'localhost'
+      assert.notEqual(remoteBackend.origin, new URL(backendUrl).origin)
+      appEnvironment.WEGENT_BACKEND_URL = remoteBackend.origin
+      appEnvironment.WEGENT_AUTH_TOKEN = deviceKey
       dockerEnvironment.WEGENT_AUTH_TOKEN = deviceKey
     },
     async cleanup() {

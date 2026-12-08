@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     env, fs,
     future::Future,
     path::{Path, PathBuf},
@@ -162,6 +162,7 @@ pub(super) mod lifecycle;
 mod mcp_app_source;
 mod mcp_approval_context;
 mod mcp_apps;
+mod multi_worktree;
 mod notifications;
 mod orphan_archives;
 mod personal_pipeline;
@@ -222,6 +223,7 @@ mod stand_in_schedules;
 mod stand_in_share_sync;
 mod stand_in_shared_conversation;
 mod stand_in_source_tasks;
+mod stand_in_subagents;
 mod stand_in_task_permissions;
 mod stand_in_task_results;
 mod stand_in_tasks;
@@ -361,9 +363,13 @@ fn worktree_error_code(error: &str) -> &'static str {
         "worktree_source_missing",
         "worktree_source_not_git",
         "worktree_source_changed",
+        "worktree_source_invalid",
         "worktree_root_unwritable",
         "worktree_git_common_dir_unwritable",
         "worktree_ref_not_found",
+        "worktree_invalid_ref",
+        "worktree_subpath_missing",
+        "worktree_subpath_invalid",
         "worktree_target_conflict",
         "worktree_persistent_storage_unverified",
     ]
@@ -591,6 +597,7 @@ pub struct RuntimeWorkRpcHandler {
     event_tx: Option<broadcast::Sender<Value>>,
     next_execution_id: Arc<AtomicU64>,
     task_send_gates: Arc<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>>,
+    worktree_lifecycle_gates: Arc<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>>,
     goal_status_revisions:
         Arc<Mutex<HashMap<String, Weak<Mutex<goal_status::GoalStatusRevision>>>>>,
     cancelled_pending_sends: Arc<Mutex<HashMap<String, HashSet<String>>>>,
@@ -598,6 +605,7 @@ pub struct RuntimeWorkRpcHandler {
     remote_role_result_hints:
         Arc<Mutex<std::collections::VecDeque<stand_in_role_results::RemoteRoleResultHint>>>,
     remote_role_result_wakeup: Arc<tokio::sync::Notify>,
+    device_role_relay: Arc<Mutex<Option<super::reader::DeviceRoleConnection>>>,
     turn_scheduler: Arc<Mutex<RuntimeTurnScheduler>>,
     active_goal_turns: Arc<Mutex<HashMap<String, SpawnTurnRequest>>>,
     connection_goal_reconciliations: Arc<Mutex<HashMap<String, u64>>>,
@@ -655,6 +663,7 @@ pub struct RuntimeWorkRpcHandler {
     /// project-space MCP server.
     backend_connection: Arc<Mutex<Option<ConnectionConfig>>>,
     verified_connection_owner: runtime_owner::ConnectionOwnerCache,
+    connection_owner_initialization: Arc<AsyncMutex<()>>,
     remote_comment_scope_cache:
         Arc<Mutex<Option<stand_in_issue_follow::passive::RemoteCommentScopeCache>>>,
     stand_in_intake_workers: Arc<Mutex<stand_in_processing::StandInIntakeWorkers>>,
@@ -747,6 +756,8 @@ struct RuntimeThreadEventRoute {
     active: bool,
     nested: bool,
     generation: u64,
+    stand_in_final_turn: Option<String>,
+    stand_in_child_events: BTreeMap<(u64, String), stand_in_subagents::ChildEvent>,
 }
 
 #[derive(Default)]
@@ -967,6 +978,8 @@ impl RuntimeThreadEventRoute {
             active,
             nested: false,
             generation,
+            stand_in_final_turn: None,
+            stand_in_child_events: BTreeMap::new(),
         }
     }
 }
@@ -1195,11 +1208,13 @@ impl RuntimeWorkRpcHandler {
             event_tx,
             next_execution_id: Arc::new(AtomicU64::new(1)),
             task_send_gates: Arc::new(Mutex::new(HashMap::new())),
+            worktree_lifecycle_gates: Arc::new(Mutex::new(HashMap::new())),
             goal_status_revisions: Arc::new(Mutex::new(HashMap::new())),
             cancelled_pending_sends: Arc::new(Mutex::new(HashMap::new())),
             stand_in_lifecycle_gate: Arc::new(Mutex::new(())),
             remote_role_result_hints: Arc::default(),
             remote_role_result_wakeup: Arc::default(),
+            device_role_relay: Arc::default(),
             turn_scheduler: Arc::new(Mutex::new({
                 let mut scheduler = RuntimeTurnScheduler::new(runtime_settings, queued_turns);
                 scheduler.bind_backend_connection(backend_connection.clone());
@@ -1263,6 +1278,7 @@ impl RuntimeWorkRpcHandler {
             ),
             backend_connection,
             verified_connection_owner,
+            connection_owner_initialization: Arc::new(AsyncMutex::new(())),
             remote_comment_scope_cache: Arc::new(Mutex::new(None)),
             stand_in_intake_workers: Arc::new(Mutex::new(Default::default())),
             backend_device_route,

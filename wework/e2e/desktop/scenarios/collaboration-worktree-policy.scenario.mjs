@@ -1,3 +1,4 @@
+import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { access, readFile, writeFile } from 'node:fs/promises'
@@ -96,6 +97,7 @@ async function createIssue(control, label) {
 
 async function createTask(control, label, timeoutMs, executionMode = 'current_workspace') {
   await createIssue(control, label)
+  await openIssueLinkedTasks(control, scoped)
   await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-create-task"]'))
   await control.command('waitFor', COMPOSER)
   const projectButton = `${PANEL} [data-testid="project-work-button"]`

@@ -31,6 +31,7 @@ export const EMPTY_RUNTIME_WORK: RuntimeWorkListResponse = {
 
 export const EMPTY_CLOUD_WORK_STATUS: CloudWorkStatus = {
   availability: 'idle',
+  deviceInventory: 'idle',
   checks: {
     teams: 'idle',
     devices: 'idle',
@@ -227,11 +228,35 @@ export function updateCloudRuntimeDevices(
   revision: number,
   devices: DeviceInfo[]
 ): CloudRuntimeState {
-  if (state.inFlightRevision !== revision) return state
+  if (state.inFlightRevision !== revision || !state.current) return state
+  const lastGood = state.lastGood ?? createBaseCloudSnapshot(revision)
   return {
     ...state,
-    current: state.current ? { ...state.current, devices } : null,
-    lastGood: state.lastGood ? { ...state.lastGood, devices } : null,
+    current: { ...state.current, devices },
+    lastGood: { ...lastGood, devices },
+  }
+}
+
+export function applyCloudDeviceInventory(
+  state: CloudRuntimeState,
+  result: PromiseSettledResult<DeviceInfo[]>
+): CloudRuntimeState {
+  const current = state.current ?? createBaseCloudSnapshot(state.nextRevision)
+  const checks = {
+    ...current.checks,
+    devices: syncCheckResult(result, current.checks.devices, '云端设备'),
+  }
+  const devices = result.status === 'fulfilled' ? result.value : current.devices
+  let lastGood = state.lastGood
+  if (result.status === 'fulfilled') {
+    const previous = lastGood ?? createBaseCloudSnapshot(current.revision)
+    lastGood = { ...previous, devices, checks: { ...previous.checks, devices: checks.devices } }
+  }
+  return {
+    ...state,
+    availability: cloudRuntimeAvailability(checks, state.inFlightRevision, lastGood),
+    current: { ...current, devices, checks },
+    lastGood,
   }
 }
 
@@ -301,9 +326,16 @@ export function selectCloudRuntimeSnapshot(state: CloudRuntimeState): CloudRunti
   return state.lastGood ?? state.current
 }
 
-export function selectCloudWorkStatus(state: CloudRuntimeState): CloudWorkStatus {
+export function selectCloudWorkStatus(
+  state: CloudRuntimeState,
+  deviceInventory?: CloudWorkCheckStatus
+): CloudWorkStatus {
   const snapshot = state.current
-  if (!snapshot) return EMPTY_CLOUD_WORK_STATUS
+  if (!snapshot) {
+    return deviceInventory && deviceInventory !== 'idle'
+      ? { ...EMPTY_CLOUD_WORK_STATUS, deviceInventory }
+      : EMPTY_CLOUD_WORK_STATUS
+  }
   const checks = {
     teams: cloudRuntimeCheckToLegacyStatus(snapshot.checks.teams.status),
     devices: cloudRuntimeCheckToLegacyStatus(snapshot.checks.devices.status),
@@ -311,6 +343,7 @@ export function selectCloudWorkStatus(state: CloudRuntimeState): CloudWorkStatus
   }
   return {
     availability: cloudWorkAvailability(checks),
+    deviceInventory: deviceInventory ?? checks.devices,
     checks,
     error:
       snapshot.checks.teams.error ??

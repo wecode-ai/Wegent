@@ -1,3 +1,4 @@
+import { openIssueLinkedTasks } from './issue-linked-tasks.mjs'
 import assert from 'node:assert/strict'
 import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -222,6 +223,12 @@ async function openBoundTaskConversation(control, projectId, issueId, bindingId)
   })
   // Scheme delivery is asynchronous; retained tabs must not satisfy these clicks.
   const activeTab = '[data-workspace-tab-content][aria-hidden="false"]'
+  await control.command(
+    'waitFor',
+    `${activeTab} [data-testid="cloud-task-activity-${issueId}"]`,
+    { timeoutMs: WORKBENCH_READY_TIMEOUT_MS }
+  )
+  await openIssueLinkedTasks(control, selector => `${activeTab} ${selector}`)
   await control.command(
     'clickWhenEnabled',
     `${activeTab} [data-testid="cloud-todo-open-task-conversation-${bindingId}"]`,

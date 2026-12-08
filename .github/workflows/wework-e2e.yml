@@ -997,7 +997,7 @@ jobs:
         run: bash .github/scripts/verify-native-sandbox-namespaces.sh
 
       - name: Verify the existing external browser runtime
-        if: contains(matrix.segments, 'cloud-http-authorization')
+        if: contains(matrix.segments, 'cloud-http-authorization') || contains(matrix.segments, 'connector-oauth')
         run: |
           /opt/google/chrome/chrome --version
           /opt/wegent-e2e/chromedriver/chromedriver --version
@@ -1440,6 +1440,7 @@ jobs:
           path: |
             ${{ runner.temp }}/wework-renderer-capture/*/renderer-performance-timing.json
             ${{ runner.temp }}/wework-renderer-capture/*/executor-pending.sample.txt
+            ${{ runner.temp }}/wework-renderer-capture/*/renderer-pending.sample.txt
             ${{ runner.temp }}/wework-renderer-capture/*/renderer-single.sample.txt
             ${{ runner.temp }}/wework-renderer-capture/*/electron-user-data/logs/runtime-launch.log
             ${{ runner.temp }}/wework-renderer-capture/*/renderer-assets/**

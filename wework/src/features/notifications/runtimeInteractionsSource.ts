@@ -737,7 +737,7 @@ export function createRuntimeInteractionsSource(
 
   const dismissNotice = () => setNoticeIds(current => current.filter(id => id !== notice?.id))
 
-  const computePending = () =>
+  const computePending = (onPending: (item: RuntimeInteraction) => void) =>
     selectPendingRuntimeInteractions({
       source: context.source,
       inventory,
@@ -748,6 +748,7 @@ export function createRuntimeInteractionsSource(
       issueInteractions: issueDiscovery,
       acceptancePrefix,
       isDismissed,
+      onPending,
     })
   const deliverNotices = () => {
     if (isElectronRuntime() && getDesktopWindowLabel() !== 'main') return
@@ -815,6 +816,31 @@ export function createRuntimeInteractionsSource(
   }
 
   let pending: RuntimeInteraction[] = []
+  let pendingCommandApprovals = new Map<string, RuntimeInteraction>()
+  const commandApprovalKey = (
+    address: RuntimeInteraction['task']['address'],
+    project?: RuntimeInteraction['project']
+  ) =>
+    JSON.stringify([
+      address.deviceId,
+      address.taskId,
+      project?.store,
+      project?.projectId,
+      project?.issueId,
+    ])
+  const findCommandApproval: NonNullable<RuntimeInteractionsValue['pendingCommandApproval']> = (
+    address,
+    project
+  ) =>
+    pendingCommandApprovals.get(commandApprovalKey(address, project)) ??
+    pendingCommandApprovals.get(commandApprovalKey(address))
+  const commandApprovalsChanged = (approvals: ReadonlyMap<string, RuntimeInteraction>) => {
+    for (const [key, item] of approvals) {
+      if (pendingCommandApprovals.get(key) !== item) return true
+    }
+    return false
+  }
+  let pendingCommandApproval = findCommandApproval
   let pendingInputs: unknown[] = []
   let persistedPending: RuntimeInteraction[] | undefined
   let nativeItems: RuntimeInteraction[] = []
@@ -852,8 +878,27 @@ export function createRuntimeInteractionsSource(
     ]
     if (changed(pendingInputs, nextPendingInputs)) {
       pendingInputs = nextPendingInputs
-      const next = computePending()
+      const approvals = new Map<string, RuntimeInteraction>()
+      const next = computePending(item => {
+        if (
+          item.answered ||
+          item.cached ||
+          item.replyUnavailable ||
+          item.task.workspace?.available === false ||
+          (item.payload.interactionKind ?? item.payload.interaction_kind) !== 'approval' ||
+          (item.payload.approvalKind ?? item.payload.approval_kind) !== 'command' ||
+          !item.payload.command
+        )
+          return
+        const key = commandApprovalKey(item.task.address, item.project)
+        const first = approvals.get(key)
+        if (!first || item.createdAt > first.createdAt) approvals.set(key, item)
+      })
       if (changed(pending, next)) pending = next
+      if (approvals.size !== pendingCommandApprovals.size || commandApprovalsChanged(approvals)) {
+        pendingCommandApprovals = approvals
+        pendingCommandApproval = (address, project) => findCommandApproval(address, project)
+      }
     }
     const nextNativeInputs = [loaded, issueDiscovery.items]
     if (changed(nativeInputs, nextNativeInputs)) {
@@ -866,6 +911,7 @@ export function createRuntimeInteractionsSource(
       valueInputs = nextValueInputs
       value = {
         pending,
+        pendingCommandApproval,
         history,
         errors: { ...errors, ...issueDiscovery.errors },
         busy,

@@ -131,6 +131,7 @@ interface ProjectChatComposerProps {
   collapseWhenIdle?: boolean
   alwaysShowComposerToolbar?: boolean
   inputLeadingContext?: ReactNode
+  hideDraftEditor?: boolean
   contextHeader?: ReactNode
   allowContextHeaderCollapse?: boolean
   /** Called when Backspace is pressed on an empty composer (e.g. dismiss Plugin Creator). */
@@ -228,6 +229,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
       collapseWhenIdle = false,
       alwaysShowComposerToolbar = false,
       inputLeadingContext,
+      hideDraftEditor = false,
       contextHeader,
       allowContextHeaderCollapse,
       onDismissInputLeadingContext,
@@ -347,6 +349,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
           supervisorPending={supervisorPending}
           onConfigureSupervisor={onConfigureSupervisor}
           inputLeadingContext={inputLeadingContext}
+          hideDraftEditor={hideDraftEditor}
           contextHeader={contextHeader}
           allowContextHeaderCollapse={allowContextHeaderCollapse}
           onDismissInputLeadingContext={onDismissInputLeadingContext}
@@ -408,7 +411,9 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
           renderEditor={editorProps => (
             <ComposerTextarea
               {...editorProps}
-              predictionStatusTarget={predictionStatusTarget}
+              hidden={hideDraftEditor}
+              bindDesktopComposer={!hideDraftEditor}
+              predictionStatusTarget={hideDraftEditor ? undefined : predictionStatusTarget}
               onOpenModelSelector={
                 modelSelectorOverride === undefined ? modelSelector.requestOpen : undefined
               }
@@ -453,7 +458,10 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               sendButtonTestId={submitButtonTestId}
               sendButtonLabel={submitLabel}
               showSubmitButton={showSubmitButton ?? presentation !== 'configuration'}
-              showAttachmentActions={showAttachmentActions ?? presentation !== 'configuration'}
+              showAttachmentActions={
+                !hideDraftEditor && (showAttachmentActions ?? presentation !== 'configuration')
+              }
+              showDraftActions={!hideDraftEditor}
               disabled={disabled}
               showPluginPicker={showPluginPicker}
               pluginPickerIconOnly={pluginPickerIconOnly}
@@ -475,15 +483,15 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
               modelSelectorOverride={modelSelectorOverride}
               contextUsage={contextUsage}
               onFileSelect={onFileSelect}
-              planModeActive={planModeActive}
-              onSetPlanMode={onSetPlanMode}
+              planModeActive={!hideDraftEditor && planModeActive}
+              onSetPlanMode={hideDraftEditor ? undefined : onSetPlanMode}
               onClearPlanMode={onClearPlanMode}
-              onSetGoal={onSetGoal}
+              onSetGoal={hideDraftEditor ? undefined : onSetGoal}
               onConfigureSupervisor={onConfigureSupervisor}
               supervisorEnabled={supervisorEnabled}
               supervisorPending={supervisorPending}
               onCompactContext={onCompactContext}
-              goalDraftActive={goalDraftActive}
+              goalDraftActive={!hideDraftEditor && goalDraftActive}
               onCancelGoalDraft={onCancelGoalDraft}
               isStreaming={isStreaming}
               showPauseButton={showPauseButton}

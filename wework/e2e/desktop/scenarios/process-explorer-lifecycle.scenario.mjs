@@ -22,6 +22,18 @@ function observeFor(ms) {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
 
+async function startObservedFixture(control, timeoutMs) {
+  const { pid } = JSON.parse(await control.command('spawnProcessExplorerFixture', 'body'))
+  assert.ok(Number.isSafeInteger(pid) && pid > 0, 'The fixture process has no PID')
+  await waitForSnapshot(
+    control,
+    snapshot => fixtureRow(snapshot, pid)?.exited === false && totalsMatchRows(snapshot),
+    `The forked fixture process ${pid} was not listed and counted by the explorer`,
+    timeoutMs
+  )
+  return pid
+}
+
 export async function createDesktopScenario({ uiTimeoutMs }) {
   return {
     // Hiding and showing the explorer window must change its real visibility.
@@ -57,17 +69,7 @@ export async function createDesktopScenario({ uiTimeoutMs }) {
           'The process explorer did not finish collecting a consistent process table',
           initialCollectionTimeoutMs
         )
-        const { pid } = JSON.parse(await control.command('spawnProcessExplorerFixture', 'body'))
-        assert.ok(Number.isSafeInteger(pid) && pid > 0, 'The fixture process has no PID')
-        await waitForSnapshot(
-          control,
-          snapshot =>
-            fixtureRow(snapshot, pid) !== null &&
-            !fixtureRow(snapshot, pid).exited &&
-            totalsMatchRows(snapshot),
-          `The forked fixture process ${pid} was not listed and counted by the explorer`,
-          uiTimeoutMs
-        )
+        const pid = await startObservedFixture(control, uiTimeoutMs)
 
         await control.command('setProcessExplorerWindowHidden', 'body', { value: 'true' })
         await waitForSnapshot(
@@ -95,16 +97,28 @@ export async function createDesktopScenario({ uiTimeoutMs }) {
         await control.command('setProcessExplorerWindowHidden', 'body', { value: 'false' })
         await waitForSnapshot(
           control,
-          snapshot =>
-            snapshot.visibility === 'visible' && fixtureRow(snapshot, pid)?.uptime !== frozen,
+          snapshot => {
+            const row = fixtureRow(snapshot, pid)
+            return (
+              snapshot.visibility === 'visible' &&
+              !snapshot.testIds.includes('process-explorer-collecting') &&
+              row !== null &&
+              !row.exited &&
+              row.uptime !== frozen
+            )
+          },
           'Showing the explorer window did not resume sampling',
           uiTimeoutMs
         )
 
         await control.command('stopProcessExplorerFixture', 'body')
+        // The first visible sample may reuse the table collected before hiding.
+        // A new child can only be listed after a fresh process table is read.
+        const exitPid = await startObservedFixture(control, uiTimeoutMs)
+        await control.command('stopProcessExplorerFixture', 'body')
         await waitForSnapshot(
           control,
-          snapshot => fixtureRow(snapshot, pid)?.exited === true && totalsMatchRows(snapshot),
+          snapshot => fixtureRow(snapshot, exitPid)?.exited === true && totalsMatchRows(snapshot),
           'An exited process did not linger without changing the explorer totals',
           uiTimeoutMs
         )

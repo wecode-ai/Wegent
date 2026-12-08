@@ -140,6 +140,7 @@ export function IssueConversationDrawers({
           className="issue-conversation-drawers"
           data-testid="issue-conversation-drawers"
           data-has-conversation={hasConversation}
+          data-retains-conversation={Boolean(retainedConversation)}
           data-dismissing={dismissing}
           inert={dismissing}
         >

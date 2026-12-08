@@ -489,6 +489,7 @@ export function createHybridWorkbenchServices(
   const localRuntimeProjectKeys = new Set<string>()
   let rememberedCloudDevices: DeviceInfo[] = []
   let rememberedAppDeviceRegistrations: DeviceInfo[] = []
+  const appDeviceRegistrationIndex = new Map<string, DeviceInfo | null>()
   let rememberedCloudDevicesRevision = 0
   let nextCloudDevicesRevision = 1
   let unscopedLocalDevicesRequest: Promise<DeviceInfo[]> | null = null
@@ -590,6 +591,12 @@ export function createHybridWorkbenchServices(
       cloudAutomationTargetsKey(rememberedCloudDevices) !== cloudAutomationTargetsKey(devices)
     rememberedCloudDevices = devices
     rememberedAppDeviceRegistrations = appDeviceRegistrations
+    appDeviceRegistrationIndex.clear()
+    for (const registration of appDeviceRegistrations) {
+      for (const id of new Set(getWorkbenchDeviceIds(registration))) {
+        appDeviceRegistrationIndex.set(id, appDeviceRegistrationIndex.has(id) ? null : registration)
+      }
+    }
     rememberedCloudDevicesRevision = revision
     observeProjectPluginDevices()
     if (automationTargetsChanged) notifyWorkbenchAutomationsChanged()
@@ -871,6 +878,12 @@ export function createHybridWorkbenchServices(
       device = resolveDevice()
     }
     if (!device) {
+      const registration = appDeviceRegistrationIndex.get(normalizedDeviceId)
+      if (registration?.runtime_features?.remoteTaskAccess?.enabled === false) {
+        throw Object.assign(new Error(`executor-not-found:${normalizedDeviceId}`), {
+          code: 'remote_control_disabled',
+        })
+      }
       throw new Error(`executor-not-found:${normalizedDeviceId}`)
     }
     if (!isUsableDevice(device)) {

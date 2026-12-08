@@ -3,7 +3,115 @@ use crate::runtime_work::handler::stand_in_role_delegation::{
     delegation_metadata, denied, AssistantTaskReservation, ISSUE_GRANT, OWNER_GRANT,
 };
 
+fn model_catalog(mut native: Value, cloud: Vec<Value>, query: Option<&str>) -> Value {
+    let query = query.map(str::trim).unwrap_or_default().to_lowercase();
+    let matches_query = |model: &Value, fields: &[&str]| {
+        query.is_empty()
+            || fields.iter().any(|field| {
+                model[*field]
+                    .as_str()
+                    .is_some_and(|value| value.to_lowercase().contains(&query))
+            })
+    };
+    if let Some(models) = native["models"].as_array_mut() {
+        models.retain(|model| matches_query(model, &["model_id", "label", "provider"]));
+    }
+    native["cloud_models"] = Value::Array(
+        cloud
+            .into_iter()
+            .filter(|model| matches_query(model, &["name", "displayName", "provider"]))
+            .filter_map(|model| {
+                let name = model["name"].as_str().filter(|name| !name.is_empty())?;
+                Some(json!({
+                    "source":"cloud",
+                    "model_id":name,
+                    "label":model["displayName"].as_str().unwrap_or(name),
+                    "provider":model["provider"].as_str(),
+                    "model_type":model["type"].as_str(),
+                }))
+            })
+            .collect(),
+    );
+    native
+}
+
+fn execution_model_catalog(
+    mut native: Value,
+    cloud: Result<Vec<Value>, AppIpcError>,
+    query: Option<&str>,
+) -> Value {
+    match cloud {
+        Ok(cloud) => model_catalog(native, cloud, query),
+        Err(error) => {
+            native["cloud_models_error"] = json!({"code":error.code,"message":error.message});
+            model_catalog(native, Vec::new(), query)
+        }
+    }
+}
+
 impl RuntimeWorkRpcHandler {
+    pub(super) async fn list_stand_in_models(
+        &self,
+        identity: &StandInMcpIdentity,
+        command: Option<&str>,
+    ) -> Result<Value, AppIpcError> {
+        use super::super::stand_in_role_delegation::owned_role_task;
+        use super::super::stand_in_task_permissions::issue_conversation_identity;
+        use super::super::turns::{ControlAccountScope, StandInPermissionSource};
+
+        if identity.device != self.device_id || identity.work.is_some() || command.is_none() {
+            return Err(denied());
+        }
+        let (delegated, bound_account, issue) = self
+            .store
+            .read_retained_task(&identity.task_id, |actor| {
+                let origin = &actor.runtime_handle["origin"];
+                if identity.role.as_deref() != origin["standInId"].as_str()
+                    || !stand_in_tasks::supports_model_catalog(origin)
+                    || !owned_role_task(actor, identity.user, &self.device_id)
+                    || matches!(actor.status.as_str(), "archived" | "cancelled")
+                    || actor.runtime_handle["executionRequest"]["runtime_command_id"].as_str()
+                        != command
+                {
+                    return None;
+                }
+                Some((
+                    origin["type"] == "stand_in_task",
+                    StandInPermissionSource::from_queued_value(
+                        actor.runtime_handle.get("standInTaskPermissionsAccount"),
+                    ),
+                    supports_issue_role_delegation(origin)
+                        .then(|| issue_conversation_identity(origin)),
+                ))
+            })
+            .flatten()
+            .ok_or_else(denied)?;
+        if issue.as_ref().is_some_and(|issue| {
+            self.store.issue_conversation(issue).as_deref() != Some(identity.task_id.as_str())
+        }) {
+            return Err(denied());
+        }
+        if identity.user == 0 {
+            return self
+                .runner_catalog()
+                .await
+                .map(|native| model_catalog(native, Vec::new(), None));
+        }
+        let connection = self.verified_grant_connection().await?.ok_or_else(denied)?;
+        let scope = ControlAccountScope::from_connection(&connection).ok_or_else(denied)?;
+        if scope.user != identity.user
+            || (delegated && bound_account != StandInPermissionSource::ControlSavedTask(scope))
+        {
+            return Err(denied());
+        }
+
+        let (native, cloud) = tokio::try_join!(
+            self.runner_catalog(),
+            super::super::runner_cloud_models::fetch_cloud_models(&connection),
+        )?;
+        Ok(model_catalog(native, cloud, None))
+    }
+
     pub(in crate::runtime_work::handler) async fn resolve_assistant_task_model(
         &self,
         user: i64,
@@ -137,9 +245,9 @@ impl RuntimeWorkRpcHandler {
                 }
             }
             _ if identity.user != 0 => {
-                let connection = self.require_runtime_connection()?;
+                self.require_runtime_connection()?;
                 intent[OWNER_GRANT] = json!({"root":root,"rootTaskId":identity.task_id,
-                    "userId":identity.user,"backend":connection.backend_url,"ownerRequest":owner});
+                    "userId":identity.user,"ownerRequest":owner});
             }
             _ => {}
         }
@@ -216,19 +324,44 @@ impl RuntimeWorkRpcHandler {
         let device = self
             .assistant_execution_catalog_device(args)
             .ok_or_else(denied)?;
+        let query = args["query"].as_str();
         if self.stand_in_device_runs_here(device) {
-            return match kind {
-                "projects" => self.control_list_projects(&payload["codeProjects"], true),
-                _ => self.runner_catalog().await,
+            if kind == "projects" {
+                return self.control_list_projects(&payload["codeProjects"], true);
+            }
+            if identity.user == 0 {
+                return self
+                    .runner_catalog()
+                    .await
+                    .map(|native| model_catalog(native, Vec::new(), query));
+            }
+            let cloud = async {
+                let connection = self.verified_grant_connection().await?.ok_or_else(denied)?;
+                if connection.authenticated_user_id != Some(identity.user) {
+                    return Err(denied());
+                }
+                super::super::runner_cloud_models::fetch_cloud_models(&connection).await
             };
+            let (native, cloud) = tokio::join!(self.runner_catalog(), cloud);
+            return Ok(execution_model_catalog(native?, cloud, query));
+        }
+        if !cross_device {
+            return Err(denied());
         }
         let connection = self.assistant_dispatch_connection(identity.user).await?;
         self.control_assert_device_available(&context, device)
             .await?;
         let relay = super::super::stand_in_role_delegation::connect_role_relay(&connection).await?;
-        let result = relay
-            .request(device, "runtime.runner.catalog", payload)
-            .await;
+        let native = relay.request(device, "runtime.runner.catalog", payload);
+        let result = if kind == "models" {
+            let (native, cloud) = tokio::join!(
+                native,
+                super::super::runner_cloud_models::fetch_cloud_models(&connection),
+            );
+            native.map(|native| execution_model_catalog(native, cloud, query))
+        } else {
+            native.await
+        };
         relay.close().await;
         result
     }
@@ -326,4 +459,129 @@ impl RuntimeWorkRpcHandler {
         ))
         .await
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn stand_in_model_catalog_is_account_bound_at_each_delegation_level() {
+    use axum::{http::HeaderMap, routing::get, Json, Router};
+
+    let router = Router::new()
+        .route(
+            "/api/devices/runtime-owner",
+            get(|| async { Json(json!({"id":7})) }),
+        )
+        .route(
+            "/api/models/unified",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer wg-model-test");
+                Json(json!({"data":[{
+                    "name":"team-model","displayName":"Team Model","type":"group",
+                    "provider":"example","config":{"api_key":"server-only"}
+                }]}))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let root = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("worker-device", "/nonexistent")
+        .with_backend_connection(Arc::new(Mutex::new(Some(ConnectionConfig {
+            backend_url: backend.clone(),
+            auth_token: "wg-model-test".into(),
+            ..Default::default()
+        }))));
+    handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+
+    for (task, parent) in [("child", "issue"), ("grandchild", "child")] {
+        let mut actor = RuntimeTaskLink::new_pending_with_runtime(
+            task.into(),
+            "/tmp".into(),
+            task.into(),
+            "codex",
+        );
+        actor.runtime_handle = json!({
+            "origin":{"type":"stand_in_task","initiatedBy":"stand_in","userId":7,
+                "deviceId":"worker-device","standInId":"specialist","sourceTaskId":parent},
+            "executionRequest":{"user_id":7,"runtime_command_id":"current"},
+            "standInTaskPermissionsAccount":{"controlUserId":7}
+        });
+        let identity = StandInMcpIdentity {
+            task_id: task.into(),
+            user: 7,
+            device: "worker-device".into(),
+            role: Some("specialist".into()),
+            work: None,
+            ask_before_act: false,
+            coordinator_batch: None,
+            project: None,
+            review: false,
+            memory_review: false,
+            readonly_worker: true,
+        };
+        handler.store.upsert_task(actor.clone());
+        let result = handler
+            .list_stand_in_models(&identity, Some("current"))
+            .await
+            .unwrap();
+        assert_eq!(result["cloud_models"][0]["model_id"], "team-model");
+        assert!(!result.to_string().contains("server-only"));
+        let options = handler
+            .list_assistant_task_execution_options(
+                &identity,
+                &json!({"kind":"models","query":" TEAM "}),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(options["cloud_models"], result["cloud_models"]);
+        assert!(handler
+            .list_stand_in_models(&identity, Some("previous"))
+            .await
+            .is_err());
+        actor.runtime_handle["standInTaskPermissionsAccount"]["controlUserId"] = json!(8);
+        handler.store.upsert_task(actor);
+        assert!(handler
+            .list_stand_in_models(&identity, Some("current"))
+            .await
+            .is_err());
+    }
+    server.abort();
+}
+
+#[cfg(test)]
+#[test]
+fn stand_in_model_query_filters_native_and_cloud_options() {
+    let catalog = model_catalog(
+        json!({"models":[{"model_id":"local","label":"DeepSeek Local"},{"model_id":"other"}]}),
+        vec![
+            json!({"name":"deepseek-flash","provider":"claude","type":"public"}),
+            json!({"name":"other-cloud"}),
+        ],
+        Some("DeepSeek"),
+    );
+    assert_eq!(
+        catalog["models"],
+        json!([{"model_id":"local","label":"DeepSeek Local"}])
+    );
+    assert_eq!(
+        catalog["cloud_models"],
+        json!([{
+            "source":"cloud","model_id":"deepseek-flash","label":"deepseek-flash",
+            "provider":"claude","model_type":"public"
+        }])
+    );
+    let unavailable = execution_model_catalog(
+        json!({"models":[{"model_id":"local"}]}),
+        Err(AppIpcError::new(
+            "cloud_unavailable",
+            "Cloud catalog unreachable",
+        )),
+        None,
+    );
+    assert_eq!(unavailable["models"][0]["model_id"], "local");
+    assert_eq!(
+        unavailable["cloud_models_error"]["code"],
+        "cloud_unavailable"
+    );
 }

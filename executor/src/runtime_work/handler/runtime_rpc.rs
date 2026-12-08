@@ -27,7 +27,7 @@ pub(super) fn bind_compiled_continuation(
     request.insert(
         COMPILED_CONTINUATION_ACCOUNT.into(),
         json!({
-            "controlUserId": user, "controlBackendUrl": connection.backend_url, "taskId": task,
+            "controlUserId": user, "taskId": task,
         }),
     );
     Ok(())
@@ -110,6 +110,18 @@ fn bind_personal_runtime_token(payload: &mut Value, token: &str) {
 }
 
 impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
+    fn bind_device_role_relay(
+        &self,
+        backend: String,
+        relay: std::sync::Weak<wegent_execution_contracts::ipc::DeviceRoleRelay>,
+    ) {
+        *self
+            .device_role_relay
+            .lock()
+            .expect("device role relay lock") =
+            Some(crate::runtime_work::reader::DeviceRoleConnection { backend, relay });
+    }
+
     fn backend_connection_changed(&self) {
         self.quota_wake.notify_one();
     }
@@ -153,8 +165,7 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         &'a self,
     ) -> Pin<Box<dyn Future<Output = Result<i64, AppIpcError>> + Send + 'a>> {
         Box::pin(async {
-            let initialization = self.task_send_gate("stand-in-owner:connection");
-            let _initializing = initialization.lock().await;
+            let _initializing = self.connection_owner_initialization.lock().await;
             self.initialize_connection_service_owner().await
         })
     }
@@ -362,19 +373,7 @@ impl RuntimeWorkRpcHandler {
                     )
                 };
                 let owner = owner.ok_or_else(denied)?;
-                let mut connection = self.require_runtime_connection()?;
-                let connected_owner = if connection.authenticated_user_id.is_none() {
-                    let initialization = self.task_send_gate("stand-in-owner:connection");
-                    let _initializing = initialization.lock().await;
-                    connection = self.require_runtime_connection()?;
-                    if connection.authenticated_user_id.is_none() {
-                        self.initialize_connection_service_owner().await?
-                    } else {
-                        self.connected_runtime_user(&connection).await?
-                    }
-                } else {
-                    self.connected_runtime_user(&connection).await?
-                };
+                let connected_owner = self.resolve_or_initialize_runtime_owner().await?;
                 if owner != connected_owner {
                     return Err(denied());
                 }

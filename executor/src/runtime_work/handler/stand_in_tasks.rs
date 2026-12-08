@@ -167,6 +167,15 @@ impl RuntimeWorkRpcHandler {
         args: Value,
         caller_command: Option<&str>,
     ) -> Result<Value, AppIpcError> {
+        if name == "list_models" {
+            if !args.as_object().is_some_and(|args| args.is_empty()) {
+                return Err(AppIpcError::new(
+                    "bad_request",
+                    "list_models takes no arguments",
+                ));
+            }
+            return self.list_stand_in_models(&identity, caller_command).await;
+        }
         let actor = self.local_task_link(&identity.task_id);
         let execution_tool = matches!(
             name,
@@ -845,6 +854,15 @@ impl RuntimeWorkRpcHandler {
                 json!({"projectKey":project,"executionMode":"current_workspace"});
         }
         let saved_workspace = if args["followupRequestId"].is_string() {
+            if args
+                .get("repositories")
+                .is_some_and(|value| !value.is_null())
+            {
+                return Err(AppIpcError::new(
+                    "bad_request",
+                    "repositories cannot be changed when continuing an existing delegated task",
+                ));
+            }
             // The role's configured directory may have changed since creation.
             let link = self
                 .local_task_link(id)
@@ -855,6 +873,18 @@ impl RuntimeWorkRpcHandler {
                 .remove("workspace");
             Some(link)
         } else {
+            if let Some(repositories) = args.get("repositories").filter(|value| value.is_array()) {
+                let Some(workspace) = selected_config
+                    .get_mut("workspace")
+                    .and_then(Value::as_object_mut)
+                else {
+                    return Err(AppIpcError::new(
+                        "workspace_unavailable",
+                        "The target assistant has no bound local project for repository selection",
+                    ));
+                };
+                workspace.insert("repositories".into(), repositories.clone());
+            }
             None
         };
         let mut payload = self

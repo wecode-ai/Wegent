@@ -153,9 +153,33 @@ impl RuntimeWorkRpcHandler {
         turn.request.project_workspace_path = Some(path.clone());
         turn.request.runtime_workspace_roots = prepared.runtime_workspace_roots;
         if turn.request.workspace_source.as_deref() == Some("git_worktree") {
-            turn.request
-                .extra
-                .insert("deferred_worktree_source_path".into(), json!(path));
+            let worktrees = self.worktrees.clone();
+            let worktree_id = turn.local_task_id.clone();
+            let plan_source = path.clone();
+            let context_roots = turn.request.runtime_workspace_roots.clone();
+            let (_, deferred_extra) = tokio::task::spawn_blocking(move || {
+                super::multi_worktree::plan_task_worktrees_with_context_blocking(
+                    &worktrees,
+                    &worktree_id,
+                    &plan_source,
+                    None,
+                    &[],
+                    &context_roots,
+                    &[],
+                    false,
+                )
+            })
+            .await
+            .map_err(|error| {
+                AppIpcError::new(
+                    "worktree_prepare_failed",
+                    format!("Worktree planning task failed: {error}"),
+                )
+            })??;
+            for key in super::multi_worktree::DEFERRED_WORKTREE_EXTRA_KEYS {
+                turn.request.extra.remove(*key);
+            }
+            turn.request.extra.extend(deferred_extra);
         }
         turn.request.extra.remove(DEFERRED_ENVIRONMENT);
         log_executor_event(
