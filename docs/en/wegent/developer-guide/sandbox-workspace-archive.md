@@ -76,9 +76,9 @@ Early executor archives did not use the `home/` and `workspace/` roots: workspac
 Sandbox archive and restore are best effort:
 
 - Archive fails before deletion: log a warning and continue deleting the Sandbox to avoid idle resource buildup.
-- Archive restoration is the only failure: log a warning and keep the new Sandbox available for the conversation.
-- Skill synchronization and archive restoration both fail: the create result is `failed`. A later create attempt retries restoration, and cleanup preserves the prior archive.
-- Cleanup removes the runtime and executions and retains the pending restore marker for `WORKSPACE_ARCHIVE_RETENTION_DAYS`, which defaults to 30 days. Set the same value in Backend and Executor Manager when changing archive retention.
+- On a fresh activation with no pending restore, an archive-only failure is logged and the Sandbox remains available.
+- If skill synchronization and archive restoration both fail, creation records a pending restore and returns `failed`. A subsequent create attempt stays failed if restoration still fails, even when skill synchronization succeeds. Cleanup preserves the prior archive.
+- Cleanup removes the runtime and executions. It retains the pending restore marker for the greater of the normal sandbox session lifetime and `WORKSPACE_ARCHIVE_RETENTION_DAYS` (30 days by default). When changing archive retention, set the same value in Backend and Executor Manager.
 - Sandbox has no `task_id`: skip archive and restore.
 - The archive has expired or storage confirms the object is missing: Backend acknowledges the skipped restore. Storage request failures remain retryable.
 

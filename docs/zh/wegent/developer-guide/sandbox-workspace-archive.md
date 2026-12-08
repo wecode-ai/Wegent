@@ -76,9 +76,9 @@ executor 的 home 恢复同样使用 allowlist。旧归档中如果包含 `.ssh/
 Sandbox 清理和恢复采用 best-effort 策略：
 
 - 删除前归档失败：记录 warning，继续删除 Sandbox，避免空闲资源堆积。
-- 仅归档恢复失败：记录 warning，新 Sandbox 仍可用于后续对话。
-- Skill 同步和归档恢复同时失败：创建结果为 `failed`。后续创建会重新尝试恢复，清理会保留原归档。
-- 清理仍会删除运行时和执行记录，并按 `WORKSPACE_ARCHIVE_RETENTION_DAYS` 保留待恢复标记，默认为 30 天。若修改归档保留期，请在 Backend 和 Executor Manager 配置相同值。
+- 首次激活且没有待恢复标记时，如果仅归档恢复失败，服务会记录 warning，Sandbox 仍可用于后续对话。
+- Skill 同步和归档恢复同时失败时，创建结果为 `failed`，并留下待恢复标记。只要恢复仍失败，后续创建就会继续返回失败，即使 Skill 同步已成功。清理会保留原归档。
+- 清理会删除运行时和执行记录。待恢复标记的保留时间取 Sandbox 常规会话有效期和 `WORKSPACE_ARCHIVE_RETENTION_DAYS`（默认 30 天）中的较大值。若修改归档保留期，请在 Backend 和 Executor Manager 配置相同值。
 - 没有 `task_id` 的 Sandbox：跳过归档和恢复。
 - 归档已过期或确认对象不存在：Backend 返回跳过恢复的回执。对象存储请求失败时，后续创建仍可重试恢复。
 
