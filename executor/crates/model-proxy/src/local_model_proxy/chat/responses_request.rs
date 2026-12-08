@@ -84,35 +84,38 @@ pub(super) fn responses_tools(
             converted.push(tool.clone());
             continue;
         };
-        converted.push(
-            if convert_custom_tools.converts(name) && tool["type"] == "custom" {
-                let contract = custom_tool_input_contract(name);
-                let description = if name == "apply_patch" {
-                    format!("{contract}\n\n")
-                } else {
-                    let definition = serde_json::to_string(tool).unwrap_or_default();
-                    format!("{contract}\n\nOriginal tool definition:\n```json\n{definition}\n```")
-                };
-                json!({
-                    "type": "function",
-                    "name": name,
-                    "description": description,
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            CUSTOM_TOOL_INPUT_FIELD: {
-                                "type": "string",
-                                "description": CUSTOM_TOOL_INPUT_DESCRIPTION
-                            }
-                        },
-                        "required": [CUSTOM_TOOL_INPUT_FIELD],
-                        "additionalProperties": false
-                    }
-                })
+        converted.push(if convert_custom_tools.converts(name)
+            && tool["type"] == "custom" {
+            let contract = if name == "apply_patch" {
+                format!("{APPLY_PATCH_OUTPUT_CONTRACT}\n\n")
             } else {
-                tool.clone()
-            },
-        );
+                "Put only the custom tool's raw input in the function's `input` field. Do not add Markdown fences or explanatory text.\n\n".to_owned()
+            };
+            let description = if name == "apply_patch" {
+                contract
+            } else {
+                let definition = serde_json::to_string(tool).unwrap_or_default();
+                format!("{contract}Original tool definition:\n```json\n{definition}\n```")
+            };
+            json!({
+                "type": "function",
+                "name": name,
+                "description": description,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        CUSTOM_TOOL_INPUT_FIELD: {
+                            "type": "string",
+                            "description": CUSTOM_TOOL_INPUT_DESCRIPTION
+                        }
+                    },
+                    "required": [CUSTOM_TOOL_INPUT_FIELD],
+                    "additionalProperties": false
+                }
+            })
+        } else {
+            tool.clone()
+        });
     }
     if bridge_tool_search {
         for tool in &mut converted {
