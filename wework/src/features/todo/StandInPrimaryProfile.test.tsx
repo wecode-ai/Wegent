@@ -468,11 +468,27 @@ test('saves a background review model independently from the assistant model', a
 
 test('choosing a learning model preserves the legacy instructions and review model setting', async () => {
   const { model, save } = openPrimaryProfile()
-  fireEvent.click(screen.getByTestId('stand-in-learning-model-select'))
+  const trigger = screen.getByTestId('stand-in-learning-model-select')
+  await waitFor(() => expect(trigger).toHaveTextContent('选择模型'))
+  expect(screen.queryByTestId('stand-in-learning-model-reset')).not.toBeInTheDocument()
+  fireEvent.click(trigger)
+  const menu = await screen.findByTestId('model-selector-menu')
+  expect(menu).toHaveAttribute('data-panel', 'advanced')
+  expect(trigger).toHaveTextContent('选择模型')
   const option = `model-option-${runnerModelKey(model)}`
   if (!screen.queryByTestId(option)) {
     fireEvent.click(await screen.findByTestId('model-group-codex-provider:fixture'))
   }
+  fireEvent.click(await screen.findByTestId(option))
+  fireEvent.click(trigger)
+  expect(screen.queryByTestId('model-selector-menu')).not.toBeInTheDocument()
+  expect(screen.getByTestId('stand-in-learning-model-reset')).toBeVisible()
+  fireEvent.click(screen.getByTestId('stand-in-learning-model-reset'))
+  expect(screen.queryByTestId('stand-in-learning-model-reset')).not.toBeInTheDocument()
+  expect(trigger).toHaveTextContent('选择模型')
+
+  fireEvent.click(trigger)
+  expect(await screen.findByTestId('model-selector-menu')).toHaveAttribute('data-panel', 'advanced')
   fireEvent.click(await screen.findByTestId(option))
   const primary = save()
   expect(primary?.selfLearningModel?.model?.model_id).toBe(model.model_id)
