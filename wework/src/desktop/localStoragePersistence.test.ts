@@ -346,4 +346,135 @@ describe('committed localStorage commands', () => {
     set.mockRestore()
     log.mockRestore()
   })
+
+  it('preserves chronological order across commit barriers when clear arrives while an earlier write is in flight', async () => {
+    const firstWrite = Promise.withResolvers<void>()
+    const durable: Record<string, string> = {}
+    const updatePayloads: Array<{ clear: boolean; changes: Record<string, string | null> }> = []
+    mocks.invokeDesktopHost.mockImplementation(async (method: string, params) => {
+      if (method === 'rendererStorage.initialize') return { ...durable }
+      updatePayloads.push(params)
+      if (updatePayloads.length === 1) await firstWrite.promise
+      if (params.clear) {
+        for (const key of Object.keys(durable)) delete durable[key]
+      }
+      for (const [key, value] of Object.entries(params.changes)) {
+        if (value === null) delete durable[key]
+        else durable[key] = value as string
+      }
+      return { persisted: true }
+    })
+
+    const persistence = await loadPersistence()
+    await persistence.initializeDesktopLocalStoragePersistence()
+
+    localStorage.setItem('initial', '1')
+    await vi.waitFor(() => expect(updatePayloads).toHaveLength(1))
+
+    // Queue a pre-commit change, then a durable commit, then a clear + post-clear write
+    // all while the first write is still awaiting IPC.
+    localStorage.setItem('preCommit', 'before')
+    const commitPromise = persistence.commitLocalStorageValue('committedKey', 'committedValue')
+    localStorage.clear()
+    localStorage.setItem('afterClear', 'final')
+
+    firstWrite.resolve()
+    await commitPromise
+    await persistence.flushDesktopLocalStoragePersistence()
+
+    expect(updatePayloads).toEqual([
+      { clear: false, changes: { initial: '1' } },
+      { clear: false, changes: { preCommit: 'before' } },
+      { clear: false, changes: { committedKey: 'committedValue' } },
+      { clear: true, changes: { afterClear: 'final' } },
+    ])
+    expect(durable).toEqual({ afterClear: 'final' })
+    expect(localStorage.getItem('committedKey')).toBeNull()
+    expect(localStorage.getItem('afterClear')).toBe('final')
+  })
+
+  it('settles queued commits behind a failing batch and preserves browser cache on back-to-back commits', async () => {
+    const firstWrite = Promise.withResolvers<void>()
+    const durable: Record<string, string> = {}
+    const updatePayloads: Array<{ clear: boolean; changes: Record<string, string | null> }> = []
+    mocks.invokeDesktopHost.mockImplementation(async (method: string, params) => {
+      if (method === 'rendererStorage.initialize') return { ...durable }
+      updatePayloads.push(params)
+      if (updatePayloads.length === 1) {
+        await firstWrite.promise
+        throw new Error('transient batch failure')
+      }
+      if (params.changes.sameKey === 'v2') {
+        throw new Error('second commit rejected')
+      }
+      if (params.clear) {
+        for (const key of Object.keys(durable)) delete durable[key]
+      }
+      for (const [key, value] of Object.entries(params.changes)) {
+        if (value === null) delete durable[key]
+        else durable[key] = value as string
+      }
+      return { persisted: true }
+    })
+
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const persistence = await loadPersistence()
+      await persistence.initializeDesktopLocalStoragePersistence()
+
+      // First batch starts in flight; queue a second batch and two commits behind it.
+      localStorage.setItem('a', '1')
+      await vi.waitFor(() => expect(updatePayloads).toHaveLength(1))
+
+      localStorage.setItem('b', '2')
+      const commit1 = persistence.commitLocalStorageValue('sameKey', 'v1')
+      const commit2 = persistence.commitLocalStorageValue('sameKey', 'v2')
+
+      firstWrite.resolve()
+      await expect(commit1).resolves.toBeUndefined()
+      await expect(commit2).rejects.toThrow('second commit rejected')
+
+      // commit1 folded failed batch1 + batch2 in order and published 'v1' to browser cache
+      // even though commit2 was queued behind it and later rejected.
+      expect(durable).toEqual({ a: '1', b: '2', sameKey: 'v1' })
+      expect(localStorage.getItem('sameKey')).toBe('v1')
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('keeps an explicit same-value setItem queued after an in-flight commit for the same key', async () => {
+    const commitGate = Promise.withResolvers<void>()
+    const durable: Record<string, string> = { k: 'old' }
+    let commitStarted = false
+    mocks.invokeDesktopHost.mockImplementation(async (method: string, params) => {
+      if (method === 'rendererStorage.initialize') return { ...durable }
+      if (params.changes.k === 'new') {
+        commitStarted = true
+        await commitGate.promise
+      }
+      for (const [key, value] of Object.entries(params.changes)) {
+        if (value === null) delete durable[key]
+        else durable[key] = value as string
+      }
+      return { persisted: true }
+    })
+
+    const persistence = await loadPersistence()
+    await persistence.initializeDesktopLocalStoragePersistence()
+    expect(localStorage.getItem('k')).toBe('old')
+
+    const commitPromise = persistence.commitLocalStorageValue('k', 'new')
+    await vi.waitFor(() => expect(commitStarted).toBe(true))
+
+    // Resetting k back to 'old' while commit('k', 'new') is still in flight must NOT be dropped.
+    localStorage.setItem('k', 'old')
+
+    commitGate.resolve()
+    await commitPromise
+    await persistence.flushDesktopLocalStoragePersistence()
+
+    expect(durable).toEqual({ k: 'old' })
+    expect(localStorage.getItem('k')).toBe('old')
+  })
 })

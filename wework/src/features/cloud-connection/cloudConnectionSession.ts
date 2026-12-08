@@ -54,6 +54,10 @@ interface CloudAuthorizationState {
   generation: number
 }
 
+type DesktopPreferenceWriteResult =
+  | { status: 'persisted' | 'superseded' }
+  | { status: 'failed'; error: unknown }
+
 /** Staged authorization, committed ownership and token maintenance share one connection session. */
 export function createCloudConnectionSession(initialTranslate: TFunction) {
   let t = initialTranslate
@@ -70,6 +74,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
   let disconnectEpoch = 0
   let desktopPreferenceEpoch = 0
   let desktopPreferenceInFlight: Promise<void> | null = null
+  let desktopCredentialRollbackInFlight: Promise<void> | null = null
   const credentialCommits = new Set<symbol>()
   let commitSequence = 0
   let committedRevision = 0
@@ -136,11 +141,15 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
     desktopRestoreSettled = settled
     publish()
   }
-  const enqueueDesktopPreferenceWrite = (stored: StoredCloudConnection | null): Promise<void> => {
+  const enqueueDesktopPreferenceWrite = (
+    stored: StoredCloudConnection | null
+  ): Promise<DesktopPreferenceWriteResult> => {
     const writeEpoch = ++desktopPreferenceEpoch
     const payload = stored ? { ...stored } : null
-    const run = (): Promise<void> => {
-      if (writeEpoch !== desktopPreferenceEpoch) return Promise.resolve()
+    const run = (): Promise<DesktopPreferenceWriteResult> => {
+      if (writeEpoch !== desktopPreferenceEpoch) {
+        return Promise.resolve({ status: 'superseded' })
+      }
       let request: Promise<unknown>
       try {
         request = updateAppPreferences({ cloudConnection: payload })
@@ -151,27 +160,31 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
             : '[CloudConnection] Failed to clear desktop cloud connection',
           error
         )
-        return Promise.resolve()
+        return Promise.resolve({ status: 'failed', error })
       }
       return Promise.resolve(request)
-        .then(() => undefined)
-        .catch(error => {
+        .then((): DesktopPreferenceWriteResult => ({ status: 'persisted' }))
+        .catch((error): DesktopPreferenceWriteResult => {
           console.error(
             payload
               ? '[CloudConnection] Failed to persist desktop cloud connection'
               : '[CloudConnection] Failed to clear desktop cloud connection',
             error
           )
+          return { status: 'failed', error }
         })
     }
     const previous = desktopPreferenceInFlight
-    const current = (previous ? previous.then(run, run) : run()).finally(() => {
-      if (desktopPreferenceInFlight === current) {
-        desktopPreferenceInFlight = null
-      }
-    })
-    desktopPreferenceInFlight = current
-    return current
+    const result = previous ? previous.then(run, run) : run()
+    const settled = result
+      .then(() => undefined)
+      .finally(() => {
+        if (desktopPreferenceInFlight === settled) {
+          desktopPreferenceInFlight = null
+        }
+      })
+    desktopPreferenceInFlight = settled
+    return result
   }
   const persistSessionSnapshot = (nextSnapshot: CloudConnectionSnapshot): void => {
     const stored = buildStoredCloudConnection(nextSnapshot)
@@ -209,6 +222,8 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
     candidateGeneration = authorizationGeneration
     const disconnectRevision = disconnectEpoch
     let authorizationId: string | null = null
+    let persistenceFailed = false
+    let activeCommitRevision = 0
     let config = resolveCloudRuntimeConfig(backendUrl, socketBaseUrlOverride)
     // Keep candidate endpoints request-local until their authenticated user is
     // ready, so consumers never observe a new backend with the previous owner.
@@ -283,10 +298,17 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
         refreshAttemptSequence += 1
         inFlightRefresh = null
         try {
+          if (desktopCredentialRollbackInFlight) {
+            await desktopCredentialRollbackInFlight
+            if (disconnectEpoch !== disconnectRevision) {
+              throw new Error('Cloud connection was cancelled')
+            }
+          }
           await commitDesktopCloudAuthorization(authorizationId, user.id)
           if (disconnectEpoch !== disconnectRevision) {
             throw new Error('Cloud connection was cancelled')
           }
+          activeCommitRevision = commitRevision
           if (commitRevision > committedRevision) {
             committedRevision = commitRevision
           }
@@ -308,18 +330,48 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
             // Writes are serialized with a monotonic epoch so a later
             // disconnect or newer sign-in supersedes this write without a
             // stale flow clobbering newer preferences.
-            const writePromise = stored ? enqueueDesktopPreferenceWrite(stored) : Promise.resolve()
+            const writePromise: Promise<DesktopPreferenceWriteResult> = stored
+              ? enqueueDesktopPreferenceWrite(stored)
+              : Promise.resolve({ status: 'persisted' })
             const writeEpoch = desktopPreferenceEpoch
-            await writePromise
+            const writeResult = await writePromise
             if (disconnectEpoch !== disconnectRevision) {
               throw new Error('Cloud connection was cancelled')
             }
-            if (commitRevision >= committedRevision && commitRevision > publishedCommit) {
+            if (writeResult.status === 'failed') {
+              if (commitRevision >= committedRevision) {
+                persistenceFailed = true
+                clearStoredCloudConnection()
+                if (commitRevision === commitSequence && disconnectEpoch === disconnectRevision) {
+                  const rollback = (async () => {
+                    try {
+                      await clearDesktopCloudCredentials()
+                    } catch (clearError) {
+                      console.error(
+                        '[CloudConnection] Failed to roll back desktop cloud credentials',
+                        clearError
+                      )
+                    }
+                  })()
+                  const tracked = rollback.finally(() => {
+                    if (desktopCredentialRollbackInFlight === tracked) {
+                      desktopCredentialRollbackInFlight = null
+                    }
+                  })
+                  desktopCredentialRollbackInFlight = tracked
+                  await tracked
+                }
+                throw writeResult.error instanceof Error
+                  ? writeResult.error
+                  : new Error('Failed to persist desktop cloud connection')
+              }
+            } else if (commitRevision >= committedRevision && commitRevision > publishedCommit) {
               publishedCommit = commitRevision
               ownerGeneration += 1
               initialRefreshStarted = true
               applyConnectedSnapshot(connectedSnapshot, commitRevision, disconnectRevision, {
-                skipDesktopPreferences: desktopPreferenceEpoch === writeEpoch,
+                skipDesktopPreferences:
+                  writeResult.status === 'persisted' && desktopPreferenceEpoch === writeEpoch,
               })
             }
           }
@@ -339,13 +391,28 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
       setAuthorization(current =>
         current?.generation === authorizationGeneration ? null : current
       )
-      setSnapshot(current =>
-        disconnectRequested ||
-        candidateGeneration !== authorizationGeneration ||
-        (current.status === 'connected' && current.token)
-          ? current
-          : { ...current, status: 'error', token: null, error: getCloudErrorMessage(error, t) }
-      )
+      setSnapshot(current => {
+        if (disconnectRequested || disconnectEpoch !== disconnectRevision) {
+          return current
+        }
+        if (persistenceFailed) {
+          if (activeCommitRevision < committedRevision) {
+            return current
+          }
+          return {
+            ...DISCONNECTED_STATE,
+            status: 'error',
+            error: getCloudErrorMessage(error, t),
+          }
+        }
+        if (
+          candidateGeneration !== authorizationGeneration ||
+          (current.status === 'connected' && current.token)
+        ) {
+          return current
+        }
+        return { ...current, status: 'error', token: null, error: getCloudErrorMessage(error, t) }
+      })
       throw error
     } finally {
       if (authorizationId) {

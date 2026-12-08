@@ -8,6 +8,19 @@ interface PendingStorageUpdate {
   changes: Map<string, string | null>
 }
 
+type QueuedStorageOperation =
+  | {
+      kind: 'batch'
+      update: PendingStorageUpdate
+    }
+  | {
+      kind: 'commit'
+      key: string
+      value: string
+      resolve: () => void
+      reject: (error: unknown) => void
+    }
+
 interface StorageMethods {
   setItem: Storage['setItem']
   removeItem: Storage['removeItem']
@@ -17,10 +30,8 @@ interface StorageMethods {
 const STORAGE_METHODS = Symbol.for('wework.desktop.localStoragePersistence.methods')
 
 let installed = false
-let pending: PendingStorageUpdate = {
-  clear: false,
-  changes: new Map(),
-}
+const queuedOperations: QueuedStorageOperation[] = []
+let activeCommitKey: string | null = null
 let flushScheduled = false
 let drainActive = false
 let writeQueue: Promise<void> = Promise.resolve()
@@ -48,7 +59,7 @@ export async function initializeDesktopLocalStoragePersistence(): Promise<void> 
 
 export async function flushDesktopLocalStoragePersistence(): Promise<void> {
   if (flushScheduled) flushPendingChanges()
-  else if (hasPendingUpdate() || writeFailure !== null) startDrain()
+  else if (hasPendingUpdate() || retryUpdate !== null || writeFailure !== null) startDrain()
   await writeQueue
   if (writeFailure !== null) throw writeFailure
 }
@@ -56,7 +67,7 @@ export async function flushDesktopLocalStoragePersistence(): Promise<void> {
 /** Durable commands read the host snapshot, not another window's pending browser cache. */
 export async function readCommittedLocalStorageValue(key: string): Promise<string | null> {
   if (!isElectronRuntime()) return localStorage.getItem(key)
-  if (flushScheduled || hasPendingUpdate()) flushPendingChanges()
+  if (flushScheduled || hasPendingUpdate() || retryUpdate !== null) flushPendingChanges()
   await writeQueue
   const entries = await invokeDesktopHost<Record<string, string>>('rendererStorage.initialize', {
     entries: {},
@@ -70,27 +81,17 @@ export async function commitLocalStorageValue(key: string, value: string): Promi
     localStorage.setItem(key, value)
     return
   }
-  if (flushScheduled || hasPendingUpdate()) flushPendingChanges()
-  const commit = writeQueue.then(async () => {
-    const update = { clear: false, changes: new Map([[key, value]]) }
-    const persisted = retryUpdate ? mergeUpdates(retryUpdate, update) : update
-    await invokeDesktopHost('rendererStorage.update', {
-      clear: persisted.clear,
-      changes: Object.fromEntries(persisted.changes),
+  const commit = new Promise<void>((resolve, reject) => {
+    queuedOperations.push({
+      kind: 'commit',
+      key,
+      value,
+      resolve,
+      reject,
     })
-    retryUpdate = null
-    writeFailure = null
-    try {
-      const storage = window.localStorage
-      const prototype = storagePrototype(storage)
-      const methods = prototype[STORAGE_METHODS] ?? prototype
-      methods.setItem.call(storage, key, value)
-    } catch (error) {
-      console.error('[Wework] Could not publish committed localStorage value:', error)
-    }
   })
-  // A rejected command is not a queued write to retry alongside unrelated changes.
-  writeQueue = commit.catch(() => {})
+  flushScheduled = false
+  startDrain()
   await commit
 }
 
@@ -146,10 +147,17 @@ function installPersistence(localStorage: Storage): void {
   })
 
   prototype.setItem = function setItem(key: string, value: string): void {
-    const previous = this === localStorage ? this.getItem(String(key)) : null
+    const normalizedKey = String(key)
+    const normalizedValue = String(value)
+    const previous = this === localStorage ? this.getItem(normalizedKey) : null
     methods.setItem.call(this, key, value)
-    if (this === localStorage && (previous !== String(value) || writeFailure !== null))
-      queueChange(String(key), String(value))
+    if (
+      this === localStorage &&
+      (previous !== normalizedValue ||
+        writeFailure !== null ||
+        hasPendingCommitForKey(normalizedKey))
+    )
+      queueChange(normalizedKey, normalizedValue)
   }
   prototype.removeItem = function removeItem(key: string): void {
     methods.removeItem.call(this, key)
@@ -179,14 +187,36 @@ function storagePrototype(storage: Storage): Storage & {
 }
 
 function queueChange(key: string, value: string | null): void {
-  pending.changes.set(key, value)
+  const tail = queuedOperations.at(-1)
+  if (tail?.kind === 'batch') {
+    tail.update.changes.set(key, value)
+  } else {
+    queuedOperations.push({
+      kind: 'batch',
+      update: {
+        clear: false,
+        changes: new Map([[key, value]]),
+      },
+    })
+  }
   scheduleFlush()
 }
 
 function queueClear(): void {
-  pending = {
-    clear: true,
-    changes: new Map(),
+  const tail = queuedOperations.at(-1)
+  if (tail?.kind === 'batch') {
+    tail.update = {
+      clear: true,
+      changes: new Map(),
+    }
+  } else {
+    queuedOperations.push({
+      kind: 'batch',
+      update: {
+        clear: true,
+        changes: new Map(),
+      },
+    })
   }
   scheduleFlush()
 }
@@ -198,17 +228,7 @@ function scheduleFlush(): void {
 }
 
 function hasPendingUpdate(): boolean {
-  return pending.clear || pending.changes.size > 0
-}
-
-function takePendingUpdate(): PendingStorageUpdate | undefined {
-  if (!hasPendingUpdate()) return undefined
-  const update = pending
-  pending = {
-    clear: false,
-    changes: new Map(),
-  }
-  return update
+  return queuedOperations.length > 0
 }
 
 function flushPendingChanges(): void {
@@ -217,28 +237,113 @@ function flushPendingChanges(): void {
   startDrain()
 }
 
+function isCommitSupersededInBrowser(key: string): boolean {
+  return queuedOperations.some(
+    operation =>
+      operation.kind === 'batch' && (operation.update.clear || operation.update.changes.has(key))
+  )
+}
+
+function hasQueuedCommit(): boolean {
+  return queuedOperations.some(operation => operation.kind === 'commit')
+}
+
+function hasPendingCommitForKey(key: string): boolean {
+  return (
+    activeCommitKey === key ||
+    queuedOperations.some(operation => operation.kind === 'commit' && operation.key === key)
+  )
+}
+
+function foldLeadingBatchesIntoRetry(): void {
+  while (queuedOperations[0]?.kind === 'batch') {
+    const nextBatch = queuedOperations.shift()
+    if (nextBatch?.kind !== 'batch') break
+    retryUpdate = retryUpdate ? mergeUpdates(retryUpdate, nextBatch.update) : nextBatch.update
+  }
+}
+
 function startDrain(): void {
   if (drainActive) return
   drainActive = true
   writeQueue = writeQueue.then(async () => {
     try {
-      while (hasPendingUpdate() || retryUpdate !== null) {
-        const update = takePendingUpdate()
-        const persistedUpdate =
-          retryUpdate && update ? mergeUpdates(retryUpdate, update) : (update ?? retryUpdate)
-        if (!persistedUpdate) break
-        retryUpdate = null
+      while (queuedOperations.length > 0 || retryUpdate !== null) {
+        const nextOperation = queuedOperations.shift()
+        if (!nextOperation) {
+          const persistedUpdate = retryUpdate
+          if (!persistedUpdate) break
+          retryUpdate = null
+          try {
+            await invokeDesktopHost('rendererStorage.update', {
+              clear: persistedUpdate.clear,
+              changes: Object.fromEntries(persistedUpdate.changes),
+            })
+            writeFailure = null
+          } catch (error) {
+            retryUpdate = persistedUpdate
+            writeFailure = error
+            console.error('[Wework] Failed to persist renderer localStorage:', error)
+            if (!hasQueuedCommit()) break
+            foldLeadingBatchesIntoRetry()
+          }
+          continue
+        }
+
+        if (nextOperation.kind === 'batch') {
+          const persistedUpdate = retryUpdate
+            ? mergeUpdates(retryUpdate, nextOperation.update)
+            : nextOperation.update
+          retryUpdate = null
+          try {
+            await invokeDesktopHost('rendererStorage.update', {
+              clear: persistedUpdate.clear,
+              changes: Object.fromEntries(persistedUpdate.changes),
+            })
+            writeFailure = null
+          } catch (error) {
+            retryUpdate = persistedUpdate
+            writeFailure = error
+            console.error('[Wework] Failed to persist renderer localStorage:', error)
+            if (!hasQueuedCommit()) break
+            foldLeadingBatchesIntoRetry()
+          }
+          continue
+        }
+
+        const commitUpdate: PendingStorageUpdate = {
+          clear: false,
+          changes: new Map([[nextOperation.key, nextOperation.value]]),
+        }
+        const persisted = retryUpdate ? mergeUpdates(retryUpdate, commitUpdate) : commitUpdate
+        activeCommitKey = nextOperation.key
         try {
           await invokeDesktopHost('rendererStorage.update', {
-            clear: persistedUpdate.clear,
-            changes: Object.fromEntries(persistedUpdate.changes),
+            clear: persisted.clear,
+            changes: Object.fromEntries(persisted.changes),
           })
+          retryUpdate = null
           writeFailure = null
+          if (!isCommitSupersededInBrowser(nextOperation.key)) {
+            try {
+              const storage = window.localStorage
+              const prototype = storagePrototype(storage)
+              const methods = prototype[STORAGE_METHODS] ?? prototype
+              methods.setItem.call(storage, nextOperation.key, nextOperation.value)
+            } catch (error) {
+              console.error('[Wework] Could not publish committed localStorage value:', error)
+            }
+          }
+          nextOperation.resolve()
         } catch (error) {
-          retryUpdate = persistedUpdate
-          writeFailure = error
-          console.error('[Wework] Failed to persist renderer localStorage:', error)
-          break
+          // A rejected command is not a queued write to retry alongside unrelated changes.
+          nextOperation.reject(error)
+          if (retryUpdate !== null) {
+            if (!hasQueuedCommit()) break
+            foldLeadingBatchesIntoRetry()
+          }
+        } finally {
+          activeCommitKey = null
         }
       }
     } finally {

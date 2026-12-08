@@ -57,6 +57,7 @@ vi.mock('./cloudConnectionRequests', () => ({
 }))
 
 import { createCloudConnectionSession } from './cloudConnectionSession'
+import { readStoredCloudConnection } from './cloudConnectionStorage'
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void
@@ -404,6 +405,130 @@ describe('createCloudConnectionSession', () => {
           }),
         })
       }
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('fails closed when desktop preference persistence rejects and recovers on retry', async () => {
+    const secondUser: User = {
+      ...TEST_USER,
+      id: 11,
+      user_name: 'recovered-user',
+      email: 'recovered@example.test',
+    }
+    const diskError = new Error('disk full')
+    let secondAccountAttempts = 0
+    updateAppPreferencesMock.mockImplementation(
+      (patch: { cloudConnection?: { backendUrl?: string } | null }) => {
+        if (patch.cloudConnection?.backendUrl === 'http://127.0.0.1:8004') {
+          secondAccountAttempts += 1
+          if (secondAccountAttempts === 1) {
+            return Promise.reject(diskError)
+          }
+        }
+        return Promise.resolve({})
+      }
+    )
+    fetchCloudUserMock
+      .mockResolvedValueOnce(TEST_USER)
+      .mockResolvedValueOnce(secondUser)
+      .mockResolvedValueOnce(secondUser)
+
+    const session = createCloudConnectionSession(translate)
+    const unsubscribe = session.subscribe(() => {}, translate)
+    try {
+      // First sign-in succeeds and persists the initial account.
+      await expect(
+        session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8000')
+      ).resolves.toEqual(TEST_USER)
+      expect(session.getSnapshot().isConnected).toBe(true)
+      expect(session.getSnapshot().user).toEqual(TEST_USER)
+
+      // Switching to a second account fails when app-preferences.json cannot be written:
+      // must reject, clear stale browser/native credentials, and reset snapshot out of User A
+      // so background refresh cannot silently reconnect stale identity.
+      await expect(
+        session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8004')
+      ).rejects.toThrow('disk full')
+      expect(session.getSnapshot().isConnected).toBe(false)
+      expect(session.getSnapshot().status).toBe('error')
+      expect(session.getSnapshot().user).toBeNull()
+      expect(session.getSnapshot().backendUrl).toBeUndefined()
+      expect(session.getSnapshot().apiBaseUrl).toBeUndefined()
+      expect(readStoredCloudConnection()).toBeNull()
+      expect(clearDesktopCloudCredentialsMock).toHaveBeenCalledTimes(1)
+      await expect(session.getSnapshot().refreshUser()).resolves.toBeNull()
+      expect(session.getSnapshot().isConnected).toBe(false)
+
+      // Retrying after storage recovers persists the new account and connects cleanly.
+      await expect(
+        session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8004')
+      ).resolves.toEqual(secondUser)
+      expect(session.getSnapshot().isConnected).toBe(true)
+      expect(session.getSnapshot().user).toEqual(secondUser)
+      expect(updateAppPreferencesMock).toHaveBeenLastCalledWith({
+        cloudConnection: expect.objectContaining({
+          backendUrl: 'http://127.0.0.1:8004',
+          user: secondUser,
+        }),
+      })
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('transitions out of stale connected state when preference persistence fails while another login is still polling', async () => {
+    const secondUser: User = {
+      ...TEST_USER,
+      id: 12,
+      user_name: 'failed-persist-user',
+      email: 'failed-persist@example.test',
+    }
+    const failingWrite = deferred<Record<string, unknown>>()
+    const secondPoll = deferred<{ status: 'declined' }>()
+    updateAppPreferencesMock.mockImplementation(
+      (patch: { cloudConnection?: { backendUrl?: string } | null }) => {
+        if (patch.cloudConnection?.backendUrl === 'http://127.0.0.1:8005') {
+          return failingWrite.promise
+        }
+        return Promise.resolve({})
+      }
+    )
+    fetchCloudUserMock.mockResolvedValueOnce(TEST_USER).mockResolvedValueOnce(secondUser)
+
+    const session = createCloudConnectionSession(translate)
+    const unsubscribe = session.subscribe(() => {}, translate)
+    try {
+      await expect(
+        session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8000')
+      ).resolves.toEqual(TEST_USER)
+      expect(session.getSnapshot().isConnected).toBe(true)
+
+      const firstSwitch = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8005')
+      await vi.waitFor(() => {
+        expect(commitDesktopCloudAuthorizationMock).toHaveBeenCalledTimes(2)
+      })
+
+      // Start a third login that blocks during polling before the second login's preference write rejects.
+      pollWeworkAuthSessionMock.mockImplementationOnce(() => secondPoll.promise)
+      const thirdLogin = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8006')
+      await vi.waitFor(() => {
+        expect(pollWeworkAuthSessionMock).toHaveBeenCalledTimes(3)
+      })
+
+      failingWrite.reject(new Error('disk full'))
+      await expect(firstSwitch).rejects.toThrow('disk full')
+      expect(session.getSnapshot().isConnected).toBe(false)
+      expect(session.getSnapshot().status).toBe('connecting')
+      expect(session.getSnapshot().user).toBeNull()
+
+      // Cancelling the polling login must NOT restore stale User A as connected.
+      secondPoll.resolve({ status: 'declined' })
+      await expect(thirdLogin).rejects.toThrow()
+      expect(session.getSnapshot().isConnected).toBe(false)
+      expect(session.getSnapshot().status).toBe('error')
+      expect(session.getSnapshot().user).toBeNull()
     } finally {
       unsubscribe()
     }
