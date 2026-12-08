@@ -1,6 +1,4 @@
-use super::history::{
-    account_history_index_contract, device_removal_lock_contract, legacy_manual_history_contract,
-};
+use super::history::{device_removal_lock_contract, legacy_manual_history_contract};
 use super::*;
 
 /// Invoked by the existing auto_update_mysql_tests CI selection.
@@ -113,7 +111,6 @@ pub(crate) async fn mysql_contract() {
         assert_eq!(skipped.created_count+skipped.updated_count,0,"registration must preserve uninstall intent");
         legacy_manual_history_contract(&mysql,&redis,installed_id).await;
         large_batch_documents_preserve_json_and_fences(&mysql).await;
-        account_history_index_contract(&mysql).await;
     }).await;
 }
 
