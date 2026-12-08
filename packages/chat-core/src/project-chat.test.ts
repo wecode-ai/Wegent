@@ -666,59 +666,81 @@ describe('createProjectChatClient', () => {
     expect(socket.emit).toHaveBeenCalledTimes(3)
   })
 
-  it('resolves a live completion after the initial page returns an older revision', async () => {
-    const completed: ProjectChatMessage = {
-      ...message,
-      taskId: 'issue-1',
-      sender: { type: 'agent', id: '12', name: 'Agent' },
-      traceRef: 'source',
-      traceState: 'restricted',
-      runtimeAddress: null,
-      content: '',
-      metadata: { runtime_event_sequence: '42' },
-    }
-    const pending: ProjectChatMessage = {
-      ...completed,
-      status: 'pending',
-      traceState: 'available',
-      runtimeAddress: { deviceId: 'owned-device', taskId: 'native-task' },
-      metadata: { runtime_event_sequence: '41' },
-    }
-    const verified: ProjectChatMessage = {
-      ...completed,
-      traceState: pending.traceState,
-      runtimeAddress: pending.runtimeAddress,
-      metadata: { ...completed.metadata, public_execution_reply: 'Completed reply' },
-    }
-    const reply = (row: ProjectChatMessage) => ({
-      ok: true,
-      result: { messages: [row], latestSequence: 7, currentUserId: '1' },
-    })
-    socket.emit
-      .mockImplementationOnce(() => undefined)
-      .mockImplementationOnce(() => undefined)
-      .mockImplementationOnce((_event, _payload, ack) => ack(reply(verified)))
-    const onMessage = vi.fn()
-    const client = createProjectChatClient({
-      socketBaseUrl: 'https://cloud.example.com',
-      socketPath: '/socket.io',
-      getToken: () => 'token',
-    })
-    const subscription = client.subscribe('project-1', 'issue-1', 0, onMessage)
-    await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(1))
-    const receive = socket.on.mock.calls.find(
-      ([event]) => event === 'wework:project_chat:message:created',
-    )![1]
-    receive(completed)
-    await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(2))
-    socket.emit.mock.calls[0][2](reply(pending))
-    await subscription
-    socket.emit.mock.calls[1][2](reply({
-      ...verified,
-      metadata: { ...completed.metadata, public_execution_reply: 'Superseded reply' },
-    }))
-    await vi.waitFor(() => expect(onMessage.mock.calls).toEqual([[completed], [verified]]))
-  })
+  it.each(['available', 'restricted', 'denied', 'failed'] as const)(
+    'reauthorizes a live completion after an older page for access %s',
+    async (access) => {
+      const completed: ProjectChatMessage = {
+        ...message,
+        taskId: 'issue-1',
+        sender: { type: 'agent', id: '12', name: 'Agent' },
+        traceRef: 'source',
+        traceState: 'restricted',
+        runtimeAddress: null,
+        content: '',
+        metadata: { runtime_event_sequence: '42' },
+      }
+      const pending: ProjectChatMessage = {
+        ...completed,
+        status: 'pending',
+        traceState: 'available',
+        runtimeAddress: { deviceId: 'owned-device', taskId: 'native-task' },
+        metadata: { runtime_event_sequence: '41' },
+      }
+      const verified: ProjectChatMessage = {
+        ...completed,
+        traceState: access === 'available' ? 'available' : 'restricted',
+        runtimeAddress: access === 'available' ? pending.runtimeAddress : null,
+        metadata: { ...completed.metadata, public_execution_reply: 'Completed reply' },
+      }
+      const reply = (row: ProjectChatMessage) => ({
+        ok: true,
+        result: { messages: [row], latestSequence: 7, currentUserId: '1' },
+      })
+      const errors = {
+        denied: { code: 'FORBIDDEN', message: 'Access revoked' },
+        failed: { code: 'DATABASE_ERROR', message: 'Read failed' },
+      }
+      const error = access === 'denied' || access === 'failed' ? errors[access] : undefined
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      socket.emit
+        .mockImplementationOnce(() => undefined)
+        .mockImplementationOnce(() => undefined)
+        .mockImplementationOnce((_event, _payload, ack) =>
+          ack(error ? { ok: false, error } : reply(verified)),
+        )
+      const onMessage = vi.fn()
+      const client = createProjectChatClient({
+        socketBaseUrl: 'https://cloud.example.com',
+        socketPath: '/socket.io',
+        getToken: () => 'token',
+      })
+      const subscription = client.subscribe('project-1', 'issue-1', 0, onMessage)
+      await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(1))
+      const receive = socket.on.mock.calls.find(
+        ([event]) => event === 'wework:project_chat:message:created',
+      )![1]
+      receive(completed)
+      await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(2))
+      socket.emit.mock.calls[0][2](reply(pending))
+      await subscription
+      socket.emit.mock.calls[1][2](reply({
+        ...verified,
+        metadata: { ...completed.metadata, public_execution_reply: 'Superseded reply' },
+      }))
+      if (error) {
+        await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce())
+        expect(onMessage.mock.calls).toEqual([[completed]])
+      } else {
+        await vi.waitFor(() => expect(onMessage.mock.calls).toEqual([[completed], [verified]]))
+      }
+      if (access === 'failed') {
+        const another = { ...message, taskId: 'issue-1', messageId: 'message-8' }
+        receive(another)
+        expect(onMessage).toHaveBeenLastCalledWith(another)
+      }
+      expect(socket.emit).toHaveBeenCalledTimes(3)
+    },
+  )
 
   it('keeps the server room while a newer overlapping subscription is active', async () => {
     socket.emit.mockImplementation((event, _payload, ack) => {
