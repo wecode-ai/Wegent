@@ -52,8 +52,25 @@ export async function startNativeAppServer({
     const entry = pending.get(message.id)
     if (entry) {
       pending.delete(message.id)
-      if (message.error) entry.reject(new Error(message.error.message))
-      else entry.resolve(message.result)
+      if (message.error) {
+        const thread = entry.threadId ? ` (thread ${entry.threadId})` : ''
+        entry.reject(
+          new Error(
+            `Native ${entry.method}${thread} failed (${message.error.code}): ${message.error.message}`
+          )
+        )
+      } else {
+        const thread = message.result?.thread
+        console.info('[upgrade-native]', {
+          event: 'rpc-completed',
+          method: entry.method,
+          requestThreadId: entry.threadId,
+          threadId: thread?.id,
+          forkedFromId: thread?.forkedFromId,
+          path: thread?.path,
+        })
+        entry.resolve(message.result)
+      }
     } else if (message.method) notifications.push(message)
   })
   async function rpc(method, params) {
@@ -63,7 +80,9 @@ export async function startNativeAppServer({
     try {
       return await new Promise((resolve, reject) => {
         timer = setTimeout(() => reject(new Error(`Native ${method} timed out`)), timeoutMs)
-        pending.set(id, { resolve, reject })
+        const threadId = params?.threadId
+        console.info('[upgrade-native]', { event: 'rpc-started', method, threadId })
+        pending.set(id, { resolve, reject, method, threadId })
         child.stdin.write(JSON.stringify({ id, method, params }) + '\n')
       })
     } finally {
