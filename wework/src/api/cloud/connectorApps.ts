@@ -1,8 +1,8 @@
 import { beginOperation } from '@/telemetry/operationBus'
 import { pluginTelemetryIdentityFromParts } from '@/telemetry/pluginIdentity'
 import { observeOperation } from '@/telemetry/observeOperation'
-import { createHttpClient } from '@/api/http'
-import type { CloudAuthorizationHandle } from '@/features/cloud-connection/CloudConnectionContext'
+import { ApiError, createHttpClient } from '@/api/http'
+import { isElectronRuntime } from '@/lib/runtime-environment'
 
 export interface WegentConnectorToken {
   access_token: string
@@ -68,11 +68,11 @@ export interface ConnectorOAuthPollResult {
 }
 
 export type ConnectorAuthorizationErrorCode =
-  | 'window_closed'
   | 'declined'
   | 'failed'
   | 'timeout'
   | 'connection_missing'
+  | 'invalid_url'
 
 export class ConnectorAuthorizationError extends Error {
   readonly code: ConnectorAuthorizationErrorCode
@@ -85,11 +85,11 @@ export class ConnectorAuthorizationError extends Error {
 }
 
 const CONNECTOR_AUTHORIZATION_ERROR_KEYS: Record<ConnectorAuthorizationErrorCode, string> = {
-  window_closed: 'workbench.plugins_connector_auth_window_closed',
   declined: 'workbench.plugins_connector_auth_declined',
   failed: 'workbench.plugins_connector_auth_failed',
   timeout: 'workbench.plugins_connector_auth_timeout',
   connection_missing: 'workbench.plugins_connector_auth_connection_missing',
+  invalid_url: 'workbench.plugins_connector_auth_invalid_url',
 }
 
 /** Localize an authorization failure without embedding a provider name. */
@@ -149,7 +149,8 @@ export function createConnectorOAuthSession(
   slug: string
 ): Promise<ConnectorOAuthSession> {
   return client(apiBaseUrl, token).post<ConnectorOAuthSession>(
-    `/connector-apps/${encodeURIComponent(slug)}/oauth/sessions`
+    `/connector-apps/${encodeURIComponent(slug)}/oauth/sessions`,
+    isElectronRuntime() ? { source: 'wework_desktop' } : undefined
   )
 }
 
@@ -230,12 +231,11 @@ export async function authorizeWegentConnector(
   apiBaseUrl: string,
   token: string,
   slug: string,
-  openAuthorizationUrl: (url: string) => Promise<CloudAuthorizationHandle | void>,
+  openAuthorizationUrl: (url: string) => Promise<void>,
   options: {
     /**
-     * Lifecycle of the attempt that started this authorization. Returning
-     * false closes the consent window and aborts with an `AbortError`, so a
-     * signed-out or unmounted card cannot keep polling for the old account.
+     * Returning false stops waiting for this attempt, so a signed-out or
+     * unmounted caller cannot act on a result for the old account.
      */
     isCurrent?: () => boolean
   } = {}
@@ -246,48 +246,31 @@ export async function authorizeWegentConnector(
       pluginKey: slug,
     }),
   })
-  let authorizationHandle: CloudAuthorizationHandle | void = undefined
   const assertCurrent = () => {
     if (options.isCurrent && !options.isCurrent()) {
       attempt.cancel()
       throw abortError()
     }
   }
-  const closeAuthorization = async () => {
-    const handle = authorizationHandle
-    authorizationHandle = undefined
-    await Promise.resolve(handle?.close?.()).catch(() => undefined)
-  }
   try {
     assertCurrent()
     const session = await createConnectorOAuthSession(apiBaseUrl, token, slug)
     assertCurrent()
-    authorizationHandle = await openAuthorizationUrl(session.authorize_url)
+    await openAuthorizationUrl(session.authorize_url)
     assertCurrent()
-    let windowClosed = false
-    void authorizationHandle?.closed?.then(() => {
-      windowClosed = true
-    })
     const intervalMs = Math.max(500, session.poll_interval_seconds * 1000)
-    while (Date.now() < session.expires_at * 1000) {
-      await delay(intervalMs)
+    const expiresAtMs = session.expires_at * 1000
+    while (Date.now() < expiresAtMs) {
+      await delay(Math.min(intervalMs, expiresAtMs - Date.now()))
       assertCurrent()
-      // The close notification is the fast path; ask the host for the real
-      // state too so a late or lost notification still cancels promptly.
-      if (!windowClosed && authorizationHandle?.isOpen) {
-        const open = await authorizationHandle.isOpen().catch(() => true)
-        assertCurrent()
-        if (!open) windowClosed = true
-      }
-      const result = await pollConnectorOAuthSession(apiBaseUrl, token, session)
+      const result = await pollConnectorOAuthSession(apiBaseUrl, token, session).catch(error => {
+        if (error instanceof ApiError && error.status === 404 && Date.now() >= expiresAtMs)
+          return null
+        throw error
+      })
       assertCurrent()
-      if (result.status === 'pending') {
-        if (windowClosed) {
-          attempt.cancel()
-          throw new ConnectorAuthorizationError('window_closed')
-        }
-        continue
-      }
+      if (!result) break
+      if (result.status === 'pending') continue
       if (result.status === 'declined') {
         attempt.cancel()
         throw new ConnectorAuthorizationError('declined')
@@ -300,8 +283,6 @@ export async function authorizeWegentConnector(
         attempt.fail('confirm')
         throw new ConnectorAuthorizationError('connection_missing')
       }
-      await closeAuthorization()
-      assertCurrent()
       if (result.connection.status === 'connected') attempt.succeed()
       else attempt.fail('confirm')
       notifyConnectorAuthorizationChanged()
@@ -313,10 +294,5 @@ export async function authorizeWegentConnector(
     assertCurrent()
     attempt.fail('request')
     throw error
-  } finally {
-    // Successful, declined, failed, timed out, or the poll itself threw: the
-    // consent window belongs to this attempt and must not outlive it.
-    if (authorizationHandle) await closeAuthorization()
-    assertCurrent()
   }
 }

@@ -1050,11 +1050,11 @@ describe('ComposerProseMirrorEditor', () => {
       expect(caret).toHaveAttribute('aria-hidden', 'true')
       await act(async () => editor.focus())
       expect(editor).toHaveAttribute('data-composer-focus-visible')
-      expect(caret).toHaveAttribute('data-composer-caret-visible')
+      expect(editor).not.toHaveAttribute('data-composer-caret-hidden')
       act(() => vi.advanceTimersByTime(500))
-      expect(caret).not.toHaveAttribute('data-composer-caret-visible')
+      expect(editor).toHaveAttribute('data-composer-caret-hidden')
       act(() => vi.advanceTimersByTime(500))
-      expect(caret).toHaveAttribute('data-composer-caret-visible')
+      expect(editor).not.toHaveAttribute('data-composer-caret-hidden')
 
       documentFocused = false
       await act(async () => {
@@ -1063,7 +1063,7 @@ describe('ComposerProseMirrorEditor', () => {
       expect(editor).not.toHaveAttribute('data-composer-focus-visible')
       expect(editor).toHaveFocus()
       act(() => vi.advanceTimersByTime(500))
-      expect(caret).not.toHaveAttribute('data-composer-caret-visible')
+      expect(editor).not.toHaveAttribute('data-composer-caret-hidden')
 
       documentFocused = true
       await act(async () => {
@@ -1071,7 +1071,7 @@ describe('ComposerProseMirrorEditor', () => {
       })
       expect(editor).toHaveFocus()
       expect(editor).toHaveAttribute('data-composer-focus-visible')
-      expect(caret).toHaveAttribute('data-composer-caret-visible')
+      expect(editor).not.toHaveAttribute('data-composer-caret-hidden')
 
       const otherButton = document.createElement('button')
       document.body.append(otherButton)

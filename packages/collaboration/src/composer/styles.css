@@ -94,13 +94,14 @@
   opacity: 0;
 }
 
-.composer-prosemirror-editor[data-composer-focus-visible] .composer-empty-caret {
-  will-change: opacity;
+.composer-prosemirror-editor[data-composer-focus-visible]
+  .composer-empty-caret {
+  opacity: 1;
 }
 
-.composer-prosemirror-editor[data-composer-focus-visible]
-  .composer-empty-caret[data-composer-caret-visible] {
-  opacity: 1;
+.composer-prosemirror-editor[data-composer-focus-visible][data-composer-caret-hidden]
+  .composer-empty-caret {
+  opacity: 0;
 }
 
 /* Soft pad only when dark theme shows a light logo without logoDark. */
@@ -141,6 +142,22 @@
   color: inherit;
   background: transparent;
 }
+@keyframes local-skill-caret-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.local-skill-caret {
+  animation: local-skill-caret-blink 1s step-end infinite;
+}
+
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   .slash-command-text--scrolling {
     text-overflow: clip;
