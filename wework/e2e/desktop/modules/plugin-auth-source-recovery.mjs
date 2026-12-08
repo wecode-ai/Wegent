@@ -74,14 +74,15 @@ export async function verifyPluginAuthSourceRecovery({
       device_type: 'local',
       name: 'Isolated auth recovery observer',
       executor_version: '1.8.7',
-      bind_shell: 'Codex',
+      bind_shell: 'claudecode',
       runtime_features: {},
     })
     assert.equal(
       registered.success,
       true,
-      'The unrelated device must register through the real Socket'
+      `The unrelated device must register through the real Socket: ${JSON.stringify(registered)}`
     )
+    assert.equal(typeof registered.device_route_id, 'string')
     await rm(inflight, { force: true })
     await writeFile(gate, 'hold source export')
     await writeFile(

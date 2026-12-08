@@ -22,8 +22,17 @@ export async function verifyLocalPluginLogin({ control, homePath, resultDir }) {
       name,
       version: '1.0.0',
       description: 'Local authentication scope regression',
+      author: { name: 'Wework Desktop E2E' },
       skills: './skills/',
-      interface: { displayName: name, shortDescription: 'Local auth' },
+      interface: {
+        displayName: name,
+        shortDescription: 'Local auth',
+        longDescription: 'Verify local login without a cloud account installation.',
+        developerName: 'Wework Desktop E2E',
+        category: 'Developer Tools',
+        capabilities: ['Skills'],
+        defaultPrompt: 'Verify local plugin authentication.',
+      },
       connectors: [
         {
           slug: 'local-only',

@@ -4915,6 +4915,12 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     // Anchor the follow-up measurement to the failure itself; the diagnostic
     // captures below can consume several seconds of wall-clock time.
     const failedAt = Date.now()
+    if (cloudEnvironment?.pluginObjectStorage) {
+      await writeFile(
+        join(resultDir, 'object-storage-transport.json'),
+        JSON.stringify(cloudEnvironment.pluginObjectStorage.transportEvents, null, 2)
+      ).catch(console.error)
+    }
     const finish = finishResourceBudget
     finishResourceBudget = undefined
     await finish?.({ failed: true }).catch(console.error)
