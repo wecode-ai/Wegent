@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { modelFromTaskSnapshot } from '@wegent/chat-core/runtime-model-selection'
 import { runnerModelKey, type WorkspaceStandInSettings } from '@wegent/collaboration'
 import {
   getDefaultModelOptions,
   inferModelFamily,
-  isSameModelSelection,
+  modelSelectionKey,
   normalizeModelOptionAliases,
   normalizeModelOptions,
 } from '@wegent/collaboration/controls/model-ui'
@@ -22,12 +22,18 @@ const CONVERSATION_BEHAVIORAL_OPTIONS = [
   'permissionMode',
 ] as const
 
+export interface StandInConversationPersistedModel {
+  conversationKey: string
+  selection?: ModelSelectionConfig | null
+}
+
 export function useStandInConversationModel(
   services: WorkbenchServices | undefined,
   settings: WorkspaceStandInSettings,
   active = true,
-  persistedSelection?: ModelSelectionConfig | null
+  persisted?: StandInConversationPersistedModel
 ): ConversationModelControls & { refreshModelCatalog(): void } {
+  const persistedSelection = persisted?.selection
   const persistedModelName = persistedSelection?.modelName?.trim() || null
   const catalogSettings = persistedModelName
     ? { ...settings, model: undefined, modelOptions: undefined }
@@ -35,9 +41,25 @@ export function useStandInConversationModel(
   // Stand-in conversations require the Codex approval path. Other profile uses
   // retain their saved runtime catalog through useStandInModels's default.
   const catalog = useStandInModels(services, catalogSettings, 'codex', active)
-  const matchedPersistedModel = persistedModelName
-    ? findModelForSelection(catalog.models, persistedSelection)
-    : null
+  const catalogIndex = useMemo(() => {
+    const byName = new Map<string, UnifiedModel[]>()
+    const byKey = new Map<string, UnifiedModel>()
+    for (const candidate of catalog.models) {
+      const named = byName.get(candidate.name)
+      if (named) named.push(candidate)
+      else byName.set(candidate.name, [candidate])
+      const selectionKey = modelSelectionKey(candidate)
+      if (!byKey.has(selectionKey)) byKey.set(selectionKey, candidate)
+    }
+    return { byName, byKey }
+  }, [catalog.models])
+  const matchedPersistedModel =
+    persistedModelName && persistedSelection
+      ? findModelForSelection(
+          catalogIndex.byName.get(persistedSelection.modelName) ?? [],
+          persistedSelection
+        )
+      : null
   const persistedFallbackModel = persistedModelName
     ? (modelFromTaskSnapshot(persistedSelection) ?? {
         name: persistedModelName,
@@ -62,24 +84,16 @@ export function useStandInConversationModel(
     ...(baseModel ? getDefaultModelOptions(baseModel) : {}),
     ...savedOptions,
   }
-  // Late catalog defaults must not reset an explicit choice in this conversation.
-  const key = JSON.stringify([
-    settings.executionDeviceId,
-    persistedModelName
-      ? [
-          'persisted',
-          persistedModelName,
-          persistedSelection?.modelType ?? null,
-          persistedSelection?.options?.codexProviderId ?? null,
-          persistedSelection?.options?.runnerModelProvider ?? null,
-          persistedSelection?.options?.weworkCloudModelNamespace ?? null,
-          persistedSelection?.options?.weworkCloudModelResourceUserId ?? null,
-        ]
-      : settings.model
-        ? runnerModelKey(settings.model)
-        : null,
-    Object.entries(savedOptions).sort(([a], [b]) => a.localeCompare(b)),
-  ])
+  // Persisted-conversation overrides stay scoped to [device, conversation] so delayed writebacks
+  // from an earlier send never discard a newer local model or option edit. Profile-backed chats
+  // still reset immediately when saved profile settings change.
+  const key = persisted
+    ? JSON.stringify([settings.executionDeviceId, 'conversation', persisted.conversationKey])
+    : JSON.stringify([
+        settings.executionDeviceId,
+        settings.model ? runnerModelKey(settings.model) : null,
+        Object.entries(savedOptions).sort(([a], [b]) => a.localeCompare(b)),
+      ])
   const [override, setOverride] = useState<{
     key: string
     model?: UnifiedModel | null
@@ -90,7 +104,7 @@ export function useStandInConversationModel(
   const selection = override?.key === key ? override : null
   const requestedModel = selection?.model === undefined ? baseModel : selection.model
   const model = requestedModel
-    ? (catalog.models.find(model => isSameModelSelection(model, requestedModel)) ?? requestedModel)
+    ? (catalogIndex.byKey.get(modelSelectionKey(requestedModel)) ?? requestedModel)
     : null
   const selectedIdentity = catalog.resolve(model)
   const loadingUntypedPersistedModel =

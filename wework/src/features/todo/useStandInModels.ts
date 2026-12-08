@@ -14,7 +14,7 @@ import {
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { LOCAL_MODEL_SETTINGS_CHANGED_EVENT } from '@/features/model-settings/localModelSettings'
 import type { UnifiedModel } from '@/types/api'
-import { isSameModelSelection } from '@wegent/collaboration/controls/model-ui'
+import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
 
 type CatalogSource = 'native' | 'cloud'
 interface SourceState {
@@ -222,13 +222,18 @@ export function useStandInModels(
     return preferred ?? (native.length === 1 ? native[0].identity : null)
   }, [active, cloud, entries, runtime, waitingForCloud])
   const identity = draft.model ?? defaultIdentity
-  const selectedEntry = useMemo(
-    () =>
-      identity
-        ? entries.find(entry => runnerModelKey(entry.identity) === runnerModelKey(identity))
-        : undefined,
-    [identity, entries]
-  )
+  const entryIndex = useMemo(() => {
+    const byRunnerKey = new Map<string, RunnerModelCatalogEntry>()
+    const bySelectionKey = new Map<string, RunnerModelCatalogEntry>()
+    for (const entry of entries) {
+      const runnerKey = runnerModelKey(entry.identity)
+      if (!byRunnerKey.has(runnerKey)) byRunnerKey.set(runnerKey, entry)
+      const selectionKey = modelSelectionKey(entry.model)
+      if (!bySelectionKey.has(selectionKey)) bySelectionKey.set(selectionKey, entry)
+    }
+    return { byRunnerKey, bySelectionKey }
+  }, [entries])
+  const selectedEntry = identity ? entryIndex.byRunnerKey.get(runnerModelKey(identity)) : undefined
   const models = useMemo(
     () =>
       [...(readyCatalog?.native.entries ?? []), ...(readyCatalog?.cloud.entries ?? [])].map(
@@ -250,9 +255,7 @@ export function useStandInModels(
     [identity, selectedEntry]
   )
   const resolve = (model: UnifiedModel | null) =>
-    model
-      ? (entries.find(entry => isSameModelSelection(entry.model, model))?.identity ?? null)
-      : null
+    model ? (entryIndex.bySelectionKey.get(modelSelectionKey(model))?.identity ?? null) : null
   const isLoadingModel = (model: UnifiedModel | null) => {
     if (!active) return true
     if (!model && !draft.model && waitingForCloud) return true

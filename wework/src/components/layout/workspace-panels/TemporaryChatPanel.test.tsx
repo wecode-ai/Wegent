@@ -4477,4 +4477,216 @@ describe('TemporaryChatPanel', () => {
     expect(screen.getByTestId('chat-message-input')).toHaveTextContent('保留这段草稿')
     expect(screen.queryByText(enCommon.standIn.errors.model_unavailable)).not.toBeInTheDocument()
   })
+
+  it('preserves a newer local model and option edit when an earlier send writeback arrives late in a shared conversation', async () => {
+    const user = userEvent.setup()
+    mocks.realComposer = true
+    mocks.useActualModelExecutionFields = true
+    mocks.globalModelReady = false
+
+    const makeCloudModel = (name: string): UnifiedModel => ({
+      name,
+      displayName: name,
+      modelId: `${name.toLowerCase()}-upstream`,
+      type: 'public',
+      provider: 'openai',
+      namespace: 'default',
+      resourceUserId: 0,
+      config: {
+        protocol: 'openai-responses',
+        ui: { reasoningEfforts: ['low', 'medium', 'high'], defaultReasoningEffort: 'medium' },
+      },
+    })
+    const modelA = makeCloudModel('ModelA')
+    const modelB = makeCloudModel('ModelB')
+    const modelC = makeCloudModel('ModelC')
+    const taskId = 'stand-in-chat-42-shared-17-team-weekly'
+    const makePersistedTask = (modelName: string, reasoning: string) => ({
+      taskId,
+      runtime: 'codex',
+      threadId: 'shared-thread-1',
+      workspacePath: '/tmp/shared-workspace',
+      runtimeHandle: {
+        threadId: 'shared-thread-1',
+        modelProviderRouting: 'thread',
+        modelSelection: {
+          modelName,
+          modelType: 'public' as const,
+          options: {
+            reasoning,
+            weworkCloudModelNamespace: 'default',
+            weworkCloudModelResourceUserId: '0',
+          },
+        },
+      },
+      modelSelection: {
+        modelName,
+        modelType: 'public' as const,
+        options: {
+          reasoning,
+          weworkCloudModelNamespace: 'default',
+          weworkCloudModelResourceUserId: '0',
+        },
+      },
+    })
+    let persistedTask = makePersistedTask(modelA.name, 'medium')
+    const workChangedHandlers: Array<(event: { taskId: string; deviceId?: string }) => void> = []
+    const readTask = vi.fn(async () => ({
+      success: true,
+      deviceId: address.deviceId,
+      task: persistedTask,
+    }))
+    const standInApi = {
+      readTask,
+      conversation: vi.fn(),
+      catalog: vi.fn(async () => ({ models: [] })),
+      remoteRoleBranches: vi.fn(async () => ({ items: [] })),
+      cancelRoleWork: vi.fn(),
+      retryRoleWork: vi.fn(),
+    } as unknown as StandInExecutorApi
+    const services = {
+      standInApi,
+      modelApi: { listModels: vi.fn(async () => ({ data: [modelA, modelB, modelC] })) },
+      chatStream: {
+        subscribe: (handlers: {
+          onRuntimeWorkChanged?: (event: { taskId: string; deviceId?: string }) => void
+        }) => {
+          if (handlers.onRuntimeWorkChanged) workChangedHandlers.push(handlers.onRuntimeWorkChanged)
+          return () => {
+            const index = workChangedHandlers.indexOf(handlers.onRuntimeWorkChanged!)
+            if (index >= 0) workChangedHandlers.splice(index, 1)
+          }
+        },
+      },
+    } as unknown as WorkbenchServices
+    const i18n = createInstance()
+    await i18n.init({
+      lng: 'en',
+      resources: { en: { common: enCommon } },
+      defaultNS: 'common',
+      interpolation: { escapeValue: false },
+    })
+
+    const selectCloudModel = async (name: string, reasoning?: 'low' | 'high') => {
+      await user.click(screen.getByTestId('model-selector-button'))
+      const advanced = screen.queryByTestId('model-advanced-toggle')
+      if (advanced) await user.click(advanced)
+      await user.click(await screen.findByTestId(`model-option-${name}`))
+      if (screen.queryByTestId('model-switch-warning-confirm-button')) {
+        await user.click(screen.getByTestId('model-switch-warning-confirm-button'))
+      }
+      if (reasoning) {
+        if (!screen.queryByTestId('model-selector-menu')) {
+          await user.click(screen.getByTestId('model-selector-button'))
+        }
+        await user.click(await screen.findByTestId(`model-control-reasoning-${reasoning}`))
+      }
+      if (screen.queryByTestId('model-selector-menu')) await user.keyboard('{Escape}')
+    }
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <WorkbenchContext.Provider
+          value={
+            {
+              services,
+              state: {
+                devices: [],
+                user: { id: 42, preferences: { follow_up_behavior: 'guide' } },
+              },
+            } as unknown as WorkbenchContextValue
+          }
+        >
+          <StandInConversation
+            api={standInApi}
+            services={services}
+            userId={42}
+            deviceId={address.deviceId}
+            scope="shared:17:team:weekly"
+            settings={undefined}
+          />
+        </WorkbenchContext.Provider>
+      </I18nextProvider>
+    )
+
+    await waitFor(() =>
+      expect(screen.getByTestId('model-selector-button')).toHaveTextContent('ModelA')
+    )
+    // Choose B with low reasoning and send; B's persisted writeback has not arrived yet.
+    await selectCloudModel('ModelB', 'low')
+    setComposerValue(screen.getByTestId('chat-message-input'), '第一条发往 B')
+    await user.click(screen.getByTestId('send-message-button'))
+    await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(1))
+    expect(mocks.sendRuntimePaneMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        modelId: 'ModelB',
+        modelOptions: expect.objectContaining({ reasoning: 'low' }),
+      }),
+      expect.any(Object)
+    )
+
+    // Before B's writeback lands, switch to C with high reasoning.
+    await selectCloudModel('ModelC', 'high')
+    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('ModelC')
+
+    // Now B's delayed save result arrives via runtime_work_changed; it must not clobber C or its newer reasoning option.
+    persistedTask = makePersistedTask(modelB.name, 'low')
+    const readsBeforeWriteback = readTask.mock.calls.length
+    await act(async () => {
+      mocks.lifecycleSnapshot = {
+        derived: { isRunning: false, isTurnActive: false },
+        turn: { id: null },
+      }
+      workChangedHandlers.forEach(handler => handler({ taskId, deviceId: address.deviceId }))
+    })
+    await waitFor(() => expect(readTask.mock.calls.length).toBeGreaterThan(readsBeforeWriteback))
+    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('ModelC')
+
+    setComposerValue(screen.getByTestId('chat-message-input'), '第二条应发往 C')
+    await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
+    await user.click(screen.getByTestId('send-message-button'))
+    await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(2))
+    expect(mocks.sendRuntimePaneMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        address: expect.objectContaining({ taskId }),
+        message: '第二条应发往 C',
+        modelId: 'ModelC',
+        modelType: 'public',
+        modelOptions: expect.objectContaining({
+          reasoning: 'high',
+          weworkCloudModelNamespace: 'default',
+          weworkCloudModelResourceUserId: '0',
+        }),
+      }),
+      expect.any(Object)
+    )
+
+    // Option-only edit before C's delayed writeback arrives must also win over C's older reasoning value.
+    await user.click(screen.getByTestId('model-selector-button'))
+    await user.click(await screen.findByTestId('model-control-reasoning-low'))
+    if (screen.queryByTestId('model-selector-menu')) await user.keyboard('{Escape}')
+    persistedTask = makePersistedTask(modelC.name, 'high')
+    const readsBeforeOptionWriteback = readTask.mock.calls.length
+    await act(async () => {
+      mocks.lifecycleSnapshot = {
+        derived: { isRunning: false, isTurnActive: false },
+        turn: { id: null },
+      }
+      workChangedHandlers.forEach(handler => handler({ taskId, deviceId: address.deviceId }))
+    })
+    await waitFor(() =>
+      expect(readTask.mock.calls.length).toBeGreaterThan(readsBeforeOptionWriteback)
+    )
+    setComposerValue(screen.getByTestId('chat-message-input'), '第三条应保留 low 思考强度')
+    await user.click(screen.getByTestId('send-message-button'))
+    await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(3))
+    expect(mocks.sendRuntimePaneMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        message: '第三条应保留 low 思考强度',
+        modelId: 'ModelC',
+        modelOptions: expect.objectContaining({ reasoning: 'low' }),
+      }),
+      expect.any(Object)
+    )
+  })
 })

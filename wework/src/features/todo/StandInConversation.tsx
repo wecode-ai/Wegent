@@ -184,7 +184,9 @@ export function StandInConversation({
       version: 0,
     },
     active && !readOnly && hasComposerModel,
-    isSharedConversation ? persistedModelSelection : undefined
+    isSharedConversation
+      ? { conversationKey: identityTaskId, selection: persistedModelSelection }
+      : undefined
   )
   const conversationModelControls =
     !showModelSelector && modelControls.unavailable

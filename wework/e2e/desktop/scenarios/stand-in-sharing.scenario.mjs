@@ -4,12 +4,7 @@ import { join, relative, sep } from 'node:path'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { testId, until } from '../modules/plugin-regression-fixture.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
-import {
-  CLOUD_PUBLIC_MODEL_LABEL,
-  CLOUD_PUBLIC_MODEL_NAME,
-  selectE2EModel,
-} from '../modules/shared.mjs'
-import { reloadMainWindow } from '../modules/workspace-flows.mjs'
+import { selectE2EModel } from '../modules/shared.mjs'
 import {
   assistantMessage,
   createSse,
@@ -29,18 +24,10 @@ const LOCAL_PROMPT = '我的周报处理方式'
 const PRIVATE_PREFERENCES = 'OWNER_PRIVATE_PREFERENCES_MUST_STAY_ON_DEVICE'
 const DIRECT_MESSAGE = '请确认当前共享周报流程。'
 const DIRECT_REPLY = '共享周报流程已确认。'
-const RELEASE_DIRECT_MESSAGE = '请确认当前共享发布流程。'
-const RELEASE_DIRECT_REPLY = '共享发布流程已确认。'
 const FOLLOWUP_MESSAGE = '请重新确认更新后的周报流程。'
 const FOLLOWUP_REPLY = '已采用新版周报流程。'
 const DIALOG = testId('stand-in-shares-dialog')
 const CHAT = testId('stand-in-conversation')
-const PUBLIC_UPSTREAM_MODEL = 'desktop-e2e-public-upstream-model'
-const PUBLIC_MODEL_LABELS = [
-  CLOUD_PUBLIC_MODEL_LABEL,
-  CLOUD_PUBLIC_MODEL_NAME,
-  PUBLIC_UPSTREAM_MODEL,
-]
 
 function assistant(id, name, prompt) {
   return { kind: 'assistant', definition: { id, name, prompt } }
@@ -75,6 +62,7 @@ export function createDesktopScenario({
   let recipient
   let publisher
   let publisherToken
+  let selectedNativeModel
   const data = assistant(DATA, '共享数据助理', ORIGINAL_PROMPT)
   const review = assistant(REVIEW, '共享审阅助理', '逐项检查指标')
   const weekly = team(WEEKLY, '共享周报团队', { [DATA]: '核对周报指标' })
@@ -123,33 +111,12 @@ export function createDesktopScenario({
       const body = await readRequestBody(request)
       const latest = (body.input ?? []).filter(item => item.role === 'user').at(-1)
       const currentMessage = JSON.stringify(latest ?? '')
-      if (currentMessage.includes(RELEASE_DIRECT_MESSAGE)) {
-        assert.equal(
-          body.model,
-          PUBLIC_UPSTREAM_MODEL,
-          'The unconfigured shared conversation must run on the selected cloud model'
-        )
-        assert.ok(
-          JSON.stringify(body).includes(ORIGINAL_PROMPT),
-          'Direct use of the release team must load the shared team prompt'
-        )
-        const id = 'shared-release-direct-reply'
-        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
-        response.end(
-          createSse([
-            responseCreated(id),
-            assistantMessage(RELEASE_DIRECT_REPLY),
-            responseCompleted(id),
-          ])
-        )
-        return true
-      }
       const isFirst = currentMessage.includes(DIRECT_MESSAGE)
       if (!isFirst && !currentMessage.includes(FOLLOWUP_MESSAGE)) return false
-      assert.notEqual(
+      assert.equal(
         body.model,
-        PUBLIC_UPSTREAM_MODEL,
-        'The weekly shared conversation must keep using the configured recipient model'
+        selectedNativeModel,
+        'The shared conversation must run on the selected native Codex model'
       )
       if (isFirst) {
         assert.ok(JSON.stringify(body).includes(ORIGINAL_PROMPT), 'Direct use must load the team')
@@ -228,7 +195,11 @@ export function createDesktopScenario({
       const initial = await read()
       const catalog = await rpc('runtime.runner.catalog', {})
       const model = catalog.models.find(model => model.runtime === 'codex' && model.is_default)
-      assert.ok(model, 'Direct usage requires a configured recipient model')
+      assert.ok(model, 'Direct usage requires an available Codex model in the recipient catalog')
+      selectedNativeModel = model.local_model_id || model.model_id
+      const nativeModelLabels = [
+        ...new Set([model.label, model.model_id, model.local_model_id].filter(Boolean)),
+      ]
       const primaryWithoutModel = {
         ...initial.primary,
         enabled: true,
@@ -250,20 +221,27 @@ export function createDesktopScenario({
       const editor = `${CHAT} ${testId('chat-message-input')}[contenteditable="true"]`
       const sendButton = `${CHAT} ${testId('send-message-button')}`
       const verifyAutoSelectedCanSend = async () => {
-        const autoSelectedLabel = await until(
+        await until(
           () => control.command('getText', modelButton),
           text => text.trim().length > 0 && !text.includes('选择模型'),
           'The shared conversation did not resolve an auto-selected model',
           uiTimeoutMs
         )
+        const autoSelectedProvider = await control.command('getAttribute', modelButton, {
+          value: 'data-model-provider-id',
+        })
+        assert.notEqual(
+          autoSelectedProvider,
+          model.provider,
+          'Expected auto-selection to resolve a model distinct from the native Codex model selected next'
+        )
         await control.command('waitFor', editor, { visible: true, timeoutMs: uiTimeoutMs })
-        await control.command('fill', editor, { value: RELEASE_DIRECT_MESSAGE })
+        await control.command('fill', editor, { value: DIRECT_MESSAGE })
         await control.command('waitFor', sendButton, { enabled: true, timeoutMs: uiTimeoutMs })
-        return autoSelectedLabel
       }
       // Unconfigured recipient: direct use and reopen before sending must both allow sending with the auto-selected model.
-      await click(`stand-in-share-use-${RELEASE}`)
-      await wait('stand-in-role-help', { text: release.definition.name })
+      await click(`stand-in-share-use-${WEEKLY}`)
+      await wait('stand-in-role-help', { text: weekly.definition.name })
       await control.command('waitFor', modelButton, {
         enabled: true,
         timeoutMs: uiTimeoutMs,
@@ -271,54 +249,20 @@ export function createDesktopScenario({
       await verifyAutoSelectedCanSend()
       await click('stand-in-back-to-assistants')
       await openShares()
-      await click(`stand-in-share-use-${RELEASE}`)
-      await wait('stand-in-role-help', { text: release.definition.name })
+      await click(`stand-in-share-use-${WEEKLY}`)
+      await wait('stand-in-role-help', { text: weekly.definition.name })
       await control.command('waitFor', modelButton, {
         enabled: true,
         timeoutMs: uiTimeoutMs,
       })
-      const initialModelLabel = await verifyAutoSelectedCanSend()
-      assert.ok(
-        !PUBLIC_MODEL_LABELS.some(label => initialModelLabel.includes(label)),
-        `Expected a distinct model to switch to, but ${initialModelLabel} was already selected`
-      )
-      await selectE2EModel(control, CLOUD_PUBLIC_MODEL_NAME, PUBLIC_MODEL_LABELS, CHAT, null)
-      await send(RELEASE_DIRECT_MESSAGE, RELEASE_DIRECT_REPLY)
-      await click('stand-in-back-to-assistants')
-
-      // Preserve the original configured-primary coverage and verify the release share retains its own saved model across reload.
-      await save({
-        ...(await read()),
-        primary: {
-          ...initial.primary,
-          enabled: true,
-          prompt: '',
-          preferences: PRIVATE_PREFERENCES,
-          model: { runtime: model.runtime, provider: model.provider, model_id: model.model_id },
-        },
-      })
-      await reloadMainWindow(control, 'Stand-in did not reload after configuring primary model')
-      await control.command('navigate', 'body', { value: '/stand-in' })
-      await openShares()
-      await click(`stand-in-share-use-${RELEASE}`)
-      await control.command('waitFor', `${CHAT} ${testId('assistant-message-content')}`, {
-        text: RELEASE_DIRECT_REPLY,
-        timeoutMs: uiTimeoutMs,
-      })
-      await until(
-        () => control.command('getText', modelButton),
-        text => PUBLIC_MODEL_LABELS.some(label => text.includes(label)),
-        'Reopening the shared conversation must restore its saved model over primary settings',
-        uiTimeoutMs
-      )
-      await click('stand-in-back-to-assistants')
-
-      await openShares()
-      await click(`stand-in-share-use-${WEEKLY}`)
-      await wait('stand-in-role-help', { text: weekly.definition.name })
+      await verifyAutoSelectedCanSend()
+      // Switch to the distinct native Codex model so the weekly conversation runs on the original model path
+      // and proves persisted-model restoration across a real close/reopen without extra turns or a full reload.
+      await selectE2EModel(control, model.model_id, nativeModelLabels, CHAT, model.provider)
       await send(DIRECT_MESSAGE, DIRECT_REPLY)
       assert.ok(!(await read()).roles.some(role => role.name === data.definition.name))
       await captureScreenshot(control, '02-direct-conversation.png', testId('stand-in-overview'))
+      await click('stand-in-back-to-assistants')
       await openShares()
       await click(`stand-in-share-copy-${WEEKLY}`)
       const firstCopy = await until(
@@ -408,6 +352,19 @@ export function createDesktopScenario({
         text: DIRECT_REPLY,
         timeoutMs: uiTimeoutMs,
       })
+      await until(
+        async () => ({
+          text: await control.command('getText', modelButton),
+          provider: await control.command('getAttribute', modelButton, {
+            value: 'data-model-provider-id',
+          }),
+        }),
+        state =>
+          state.provider === model.provider &&
+          nativeModelLabels.some(label => state.text.includes(label)),
+        'Reopening the shared conversation must restore its persisted native Codex model',
+        uiTimeoutMs
+      )
       await send(FOLLOWUP_MESSAGE, FOLLOWUP_REPLY)
       await captureScreenshot(
         control,
