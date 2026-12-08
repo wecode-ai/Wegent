@@ -376,7 +376,7 @@ Rust executor 的本地 Backend 通道需要与旧 Python 本地设备 runner �
 executor 运行用户的 `~/.claude/skills/<extension>` 目录运行。脚本路径必须保留在所选
 扩展目录内，其他作用域值会被拒绝。
 
-迁移覆盖关系记录在 `executor/docs/LOCAL_DEVICE_PYTHON_MIGRATION_TESTS.md`。新增本地设备事件时，应先补 `executor/tests/local_backend_device_migration_contract.rs`，再更新该迁移矩阵。
+新增本地设备事件时，应先在 `executor/tests/local_backend_device_migration_contract.rs` 及对应 `executor/tests/local_*_contract.rs` 契约测试中补齐覆盖并验证通过。
 
 ### 消息格式
 

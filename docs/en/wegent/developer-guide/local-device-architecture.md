@@ -380,11 +380,9 @@ run from `~/.claude/skills/<extension>` for the user running the executor. The
 script path must remain inside the selected extension directory, and other
 scope values are rejected.
 
-The migration coverage matrix is tracked in
-`executor/docs/LOCAL_DEVICE_PYTHON_MIGRATION_TESTS.md`. When adding a local
-device event, add coverage to
-`executor/tests/local_backend_device_migration_contract.rs` first, then update
-that migration matrix.
+When adding a local device event, add coverage to
+`executor/tests/local_backend_device_migration_contract.rs` (and the relevant
+`executor/tests/local_*_contract.rs` contract suites) and verify it passes.
 
 ### Message Format
 
