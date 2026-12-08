@@ -20,8 +20,28 @@ fn code_mode_output_missing(text: &str) -> bool {
 
 // Code Mode preserves the cell result and notify() updates as separate outputs
 // for one call. The final result can be header-only after a notification, so
-// collect every invocation that emitted content before classifying silence.
-fn code_mode_outputs_with_content(items: &[&Value]) -> HashSet<String> {
+// collect every exec invocation that emitted content before classifying silence.
+fn code_mode_outputs_with_content<'a>(items: &[&'a Value]) -> HashSet<&'a str> {
+    let mut exec_calls = HashSet::new();
+    for item in items {
+        if !matches!(
+            item.get("type").and_then(Value::as_str),
+            Some("function_call") | Some("custom_tool_call")
+        ) || item.get("name").and_then(Value::as_str) != Some("exec")
+        {
+            continue;
+        }
+        if let Some(call_id) = item
+            .get("call_id")
+            .or_else(|| item.get("id"))
+            .and_then(Value::as_str)
+        {
+            exec_calls.insert(call_id);
+        }
+    }
+    if exec_calls.is_empty() {
+        return HashSet::new();
+    }
     let mut call_ids = HashSet::new();
     for item in items {
         if !matches!(
@@ -33,14 +53,23 @@ fn code_mode_outputs_with_content(items: &[&Value]) -> HashSet<String> {
         let Some(call_id) = item.get("call_id").and_then(Value::as_str) else {
             continue;
         };
-        let output = item
-            .get("output")
-            .map(split_tool_output)
-            .unwrap_or_default();
-        if !output.images.is_empty()
-            || (!output.text.is_empty() && !code_mode_output_missing(&output.text))
-        {
-            call_ids.insert(call_id.to_owned());
+        if !exec_calls.contains(call_id) {
+            continue;
+        }
+        let Some(output) = item.get("output") else {
+            continue;
+        };
+        // String outputs are the common Code Mode case; avoid cloning them
+        // here because append_chat_tool_output splits the same value again.
+        let has_content = if let Some(text) = output.as_str() {
+            !text.is_empty() && !code_mode_output_missing(text)
+        } else {
+            let output = split_tool_output(output);
+            !output.images.is_empty()
+                || (!output.text.is_empty() && !code_mode_output_missing(&output.text))
+        };
+        if has_content {
+            call_ids.insert(call_id);
         }
     }
     call_ids
@@ -271,7 +300,7 @@ pub(super) fn append_chat_tool_output(
     call_names: &BTreeMap<String, String>,
     messages: &mut Vec<Value>,
     pending_tool_image_content: &mut Vec<Value>,
-    outputs_with_content: &HashSet<String>,
+    outputs_with_content: &HashSet<&str>,
 ) -> Option<usize> {
     let call_id = item
         .get("call_id")
