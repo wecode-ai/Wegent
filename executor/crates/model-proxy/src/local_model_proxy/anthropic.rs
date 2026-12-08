@@ -88,9 +88,10 @@ pub(super) fn responses_to_anthropic(body: &Value) -> Result<(Value, ToolContext
 }
 
 fn apply_anthropic_reasoning(chat_body: &Value, result: &mut Map<String, Value>) -> bool {
-    // Codex only sends reasoning when the model catalog declares reasoning
-    // support; this implementation enables adaptive thinking for GLM models,
-    // whose Anthropic-compatible endpoint is verified to accept it.
+    // The executor sends an effort (defaulting to "medium") even when a model
+    // entry does not declare reasoning support, so a non-disabled effort is the
+    // only enable signal available here. GLM 5.3+ accepts adaptive thinking;
+    // callers that must not reason set the effort to none/off/disabled.
     let Some(effort) = chat_body
         .get("reasoning_effort")
         .and_then(Value::as_str)

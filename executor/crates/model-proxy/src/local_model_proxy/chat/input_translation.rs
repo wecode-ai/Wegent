@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::*;
 
 const CODE_MODE_EMPTY_OUTPUT_NOTICE: &str =
@@ -16,8 +18,41 @@ fn code_mode_output_missing(text: &str) -> bool {
     text[header + "\nOutput:".len()..].trim().is_empty()
 }
 
-fn add_code_mode_output_notice(output: &mut ToolOutput, tool_name: Option<&str>) -> Option<usize> {
-    if tool_name != Some("exec")
+// Code Mode preserves the cell result and notify() updates as separate outputs
+// for one call. The final result can be header-only after a notification, so
+// collect every invocation that emitted content before classifying silence.
+fn code_mode_outputs_with_content(items: &[&Value]) -> HashSet<String> {
+    let mut call_ids = HashSet::new();
+    for item in items {
+        if !matches!(
+            item.get("type").and_then(Value::as_str),
+            Some("function_call_output") | Some("custom_tool_call_output")
+        ) {
+            continue;
+        }
+        let Some(call_id) = item.get("call_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let output = item
+            .get("output")
+            .map(split_tool_output)
+            .unwrap_or_default();
+        if !output.images.is_empty()
+            || (!output.text.is_empty() && !code_mode_output_missing(&output.text))
+        {
+            call_ids.insert(call_id.to_owned());
+        }
+    }
+    call_ids
+}
+
+fn add_code_mode_output_notice(
+    output: &mut ToolOutput,
+    tool_name: Option<&str>,
+    has_other_output: bool,
+) -> Option<usize> {
+    if has_other_output
+        || tool_name != Some("exec")
         || !output.images.is_empty()
         || !code_mode_output_missing(&output.text)
     {
@@ -38,6 +73,7 @@ pub(super) fn append_input(
         Value::Array(values) => values.iter().collect(),
         other => vec![other],
     };
+    let outputs_with_content = code_mode_outputs_with_content(&items);
     let mut pending_calls = Vec::new();
     let mut pending_reasoning = String::new();
     let mut call_names = BTreeMap::new();
@@ -109,6 +145,7 @@ pub(super) fn append_input(
                     &call_names,
                     messages,
                     &mut pending_tool_image_content,
+                    &outputs_with_content,
                 ) {
                     empty_code_mode_outputs += 1;
                     empty_code_mode_output_bytes += bytes;
@@ -234,6 +271,7 @@ pub(super) fn append_chat_tool_output(
     call_names: &BTreeMap<String, String>,
     messages: &mut Vec<Value>,
     pending_tool_image_content: &mut Vec<Value>,
+    outputs_with_content: &HashSet<String>,
 ) -> Option<usize> {
     let call_id = item
         .get("call_id")
@@ -256,7 +294,11 @@ pub(super) fn append_chat_tool_output(
     if tool_name == Some("apply_patch") {
         output.text = friendly_apply_patch_output(&output.text);
     }
-    let empty_code_mode_output_bytes = add_code_mode_output_notice(&mut output, tool_name);
+    let empty_code_mode_output_bytes = add_code_mode_output_notice(
+        &mut output,
+        tool_name,
+        outputs_with_content.contains(call_id),
+    );
     let has_images = !output.images.is_empty();
     if has_images {
         append_tool_image_content(pending_tool_image_content, tool_name, output.images);

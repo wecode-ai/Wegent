@@ -107,6 +107,35 @@ fn does_not_add_code_mode_output_notice_when_exec_has_output() {
 }
 
 #[test]
+fn does_not_add_code_mode_output_notice_when_notify_emitted_output() {
+    let input = json!({
+        "model": "kimi-for-coding",
+        "input": [
+            {"type": "custom_tool_call", "call_id": "call_exec", "name": "exec",
+             "input": "notify('done');"},
+            {"type": "custom_tool_call_output", "call_id": "call_exec", "output": "done"},
+            {"type": "custom_tool_call_output", "call_id": "call_exec",
+             "output": "Script completed\nWall time 0.0 seconds\nOutput:\n"}
+        ],
+        "tools": [{"type": "custom", "name": "exec", "description": "Run JavaScript"}]
+    });
+
+    let (converted, _) = responses_to_chat(&input).expect("request should convert");
+    let outputs = converted["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .collect::<Vec<_>>();
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(outputs[0]["content"], "done");
+    assert!(!outputs[1]["content"]
+        .as_str()
+        .expect("tool output")
+        .contains("Wework Code Mode notice"));
+}
+
+#[test]
 fn ignores_code_mode_output_that_ends_with_output_label() {
     let input = json!({
         "model": "kimi-for-coding",

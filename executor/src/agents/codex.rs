@@ -4749,7 +4749,7 @@ For connected-source work, use the current scoped provider assistance to disting
 
 const WEWORK_CODE_MODE_OUTPUT_INSTRUCTIONS: &str = r#"Wework Code Mode output contract:
 Nested tool results are discarded unless you call text(...) or notify(...).
-After any tools.exec_command, tools.apply_patch, tools.write_stdin, or other nested tool call whose result you need, call text(...) with that result before ending the script.
+After any tools.exec_command, tools.apply_patch, tools.write_stdin, or other nested tool call whose result you need, call text(...) with that result before ending the script. For non-text output, use image(...) or audio(...) instead of text(...).
 A command can succeed while its output never reaches you if you omit text(...).
 Never repeat a command solely because its output is missing."#;
 
