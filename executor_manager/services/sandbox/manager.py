@@ -424,7 +424,14 @@ class SandboxManager(metaclass=SingletonMeta):
                 WORKSPACE_RESTORE_PENDING
             ):
                 sandbox_metadata[WORKSPACE_RESTORE_PENDING] = True
-            if (
+            retry_restore = sandbox_metadata.get(WORKSPACE_RESTORE_PENDING, False)
+            if existing_sandbox and retry_restore:
+                success, error = await self._terminate_sandbox_locked(
+                    str(task_id), lease, existing_sandbox, retain_session=True
+                )
+                if not success:
+                    return existing_sandbox, error
+            elif (
                 existing_sandbox
                 and existing_sandbox.status is SandboxStatus.TERMINATING
             ):
@@ -434,7 +441,7 @@ class SandboxManager(metaclass=SingletonMeta):
                 if not success:
                     return existing_sandbox, error
                 existing_sandbox = None
-            if existing_sandbox and existing_sandbox.status == SandboxStatus.RUNNING:
+            elif existing_sandbox and existing_sandbox.status == SandboxStatus.RUNNING:
                 # Verify container is actually alive via health check
                 if existing_sandbox.base_url:
                     is_healthy = await asyncio.to_thread(
@@ -992,6 +999,8 @@ class SandboxManager(metaclass=SingletonMeta):
         lease: _TaskLifecycleLease,
         expected_runtime: Sandbox | None = None,
         archive: _SandboxArchiveOutcome | None = None,
+        *,
+        retain_session: bool = False,
     ) -> Tuple[bool, str]:
         try:
             sandbox = self._repository.load_sandbox(
@@ -1028,6 +1037,9 @@ class SandboxManager(metaclass=SingletonMeta):
                 return False, SandboxLifecycleUnavailable(
                     f"Could not delete sandbox {sandbox_id}"
                 )
+            if retain_session:
+                # Reserve the replacement without losing the restore obligation.
+                return True, f"Sandbox {sandbox_id} runtime removed"
             if not self._repository.delete_sandbox_if_current(
                 sandbox_id, sandbox, lease_owner=(lease.lock_name, lease.owner_token)
             ):

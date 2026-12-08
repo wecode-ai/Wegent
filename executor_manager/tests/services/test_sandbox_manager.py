@@ -779,15 +779,28 @@ class TestSandboxManager:
             manager._repository, "load_sandbox", return_value=None
         )
         errors = iter(["Skill sync failed", None, None])
+        container_running = False
 
         async def start_container(sandbox, *, lease=None):
+            nonlocal container_running
+            assert not container_running
+            container_running = True
             sandbox.set_running("http://sandbox.example:8080")
             return next(errors)
+
+        def remove_container(sandbox, lease):
+            nonlocal container_running
+            assert container_running
+            container_running = False
+            return True
 
         mocker.patch.object(
             manager, "_start_sandbox_container", side_effect=start_container
         )
         mocker.patch.object(manager, "_ensure_sandbox_workspace", return_value=None)
+        mocker.patch.object(
+            manager, "_delete_sandbox_container", side_effect=remove_container
+        )
         mocker.patch.object(
             manager, "_restore_sandbox_after_create", side_effect=[False, False, True]
         )
