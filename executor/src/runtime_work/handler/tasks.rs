@@ -3586,18 +3586,14 @@ impl RuntimeWorkRpcHandler {
         &self,
         link: &RuntimeTaskLink,
     ) -> Result<CodexAppServerClient, String> {
-        use crate::runtime_work::conversation_sessions::PERSONAL_CODEX_DEVICE_HOME;
-
-        let device_home = link.runtime_handle[PERSONAL_CODEX_DEVICE_HOME].as_bool();
-        if device_home == Some(true) {
+        if link.runtime_handle
+            [crate::runtime_work::conversation_sessions::PERSONAL_CODEX_DEVICE_HOME]
+            == true
+        {
             return Ok(self.codex_app_server.clone());
         }
-        let mut request = runtime_event_request_from_link(link);
-        if device_home == Some(false) && personal_codex_device_home(&request) == Some(true) {
-            request.bot[0]["native_capability_scope"] = json!("bot");
-            request.bot[0]["capability_mode"] = json!("manual");
-        }
-        self.codex_app_server.for_request(&request)
+        self.codex_app_server
+            .for_request(&bound_codex_thread_request(link)?)
     }
 
     pub(super) async fn resume_codex_thread_for_action(
@@ -3616,7 +3612,7 @@ impl RuntimeWorkRpcHandler {
         link: &RuntimeTaskLink,
         thread_id: &str,
     ) -> Result<String, String> {
-        let mut request = runtime_event_request_from_link(link);
+        let mut request = bound_codex_thread_request(link)?;
         // Execution identities are intentionally omitted from the persisted profile.
         // Rebind the authoritative owner before rebuilding managed MCP services.
         crate::runtime_work::api_context::bind_task_identity(

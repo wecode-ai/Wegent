@@ -45,14 +45,21 @@ fn personal_codex_home_follows_the_bound_thread_across_grant_updates() {
     scoped_request.bot[0]["native_capability_scope"] = json!("bot");
     handler.store.update_task(TASK, |link| {
         store_runtime_execution_request(&mut link.runtime_handle, &scoped_request);
+        link.runtime_handle["executionRequest"]["mcp_servers"] =
+            json!([{"name":"named-only","url":"https://example.invalid/mcp"}]);
     });
     let before = handler.local_task_link(TASK).unwrap();
     assert!(personal_codex_home_changed(&scoped_request, &before));
+    let bound_request = bound_codex_thread_request(&before).unwrap();
+    assert_eq!(personal_codex_device_home(&bound_request), Some(true));
+    assert!(bound_request.mcp_servers.is_empty());
     let mut edit = SpawnTurnRequest::new(TASK.into(), "codex".into(), scoped_request.clone());
     edit.request.new_session = false;
     edit.resume_thread_id = before.thread_id.clone();
     assert!(edit.send_payload.is_none());
     let mut recovery = edit.clone();
+    recovery.request.new_session = true;
+    assert!(recovery.needs_identity_thread_binding());
     recovery.request.extra.insert(
         command_journal::INTERRUPTED_TURN.into(),
         json!("previous-turn"),
@@ -83,6 +90,30 @@ fn personal_codex_home_follows_the_bound_thread_across_grant_updates() {
         .codex_client_for_bound_thread(&historical)
         .unwrap()
         .has_dedicated_home());
+
+    let mut saved_object = after;
+    saved_object.runtime_handle["executionRequest"]["bot"] = json!({"id":1,"shell_type":"Codex"});
+    let bound_request = bound_codex_thread_request(&saved_object).unwrap();
+    assert_eq!(personal_codex_device_home(&bound_request), Some(false));
+}
+
+#[test]
+fn personal_coordinator_records_its_codex_home() {
+    let (_root, handler) = fixture();
+    handler.store.update_task(TASK, |link| {
+        link.runtime_handle["origin"]["type"] = json!("stand_in_coordinator");
+    });
+    let mut request = ExecutionRequest::default();
+    request.extra.insert("team_id".into(), json!(0));
+    request
+        .extra
+        .insert("team_ref".into(), json!("stand-in-team-test"));
+    request.bot = json!([{"id":1, "shell_type":"Codex"}]);
+    assert!(handler.register_thread_event_route("coordinator-thread", TASK.into(), request, true));
+    assert_eq!(
+        handler.local_task_link(TASK).unwrap().runtime_handle[sessions::PERSONAL_CODEX_DEVICE_HOME],
+        true
+    );
 }
 
 #[tokio::test]

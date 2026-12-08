@@ -152,10 +152,12 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         };
         let refresh_mode = personal_codex_device_home(request).is_some()
-            && request
-                .extra
-                .get("origin")
-                .is_some_and(|origin| origin["type"] == "stand_in_identity");
+            && request.extra.get("origin").is_some_and(|origin| {
+                matches!(
+                    origin["type"].as_str(),
+                    Some("stand_in_identity" | "stand_in_coordinator")
+                )
+            });
         if request.bot[0]["native_capability_scope"] != "bot" && !refresh_mode {
             return Ok(());
         }

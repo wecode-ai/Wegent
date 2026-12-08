@@ -547,6 +547,45 @@ fn personal_codex_home_changed(request: &ExecutionRequest, link: &RuntimeTaskLin
         .is_some_and(|(bound, next)| bound != next)
 }
 
+fn bound_codex_thread_request(link: &RuntimeTaskLink) -> Result<ExecutionRequest, String> {
+    use crate::runtime_work::conversation_sessions::PERSONAL_CODEX_DEVICE_HOME;
+
+    let mut request = runtime_event_request_from_link(link);
+    if personal_codex_home_changed(&request, link) {
+        let device_home = link.runtime_handle[PERSONAL_CODEX_DEVICE_HOME] == true;
+        request.mcp_servers.clear();
+        if request.bot.is_object() {
+            request.bot = Value::Array(vec![std::mem::take(&mut request.bot)]);
+        }
+        let bots = request
+            .bot
+            .as_array_mut()
+            .ok_or("Personal Codex Bot is missing")?;
+        for bot in bots.iter_mut() {
+            if let Some(fields) = bot.as_object_mut() {
+                fields.remove("mcp_servers");
+                fields.remove("mcpServers");
+            }
+        }
+        let leader = bots
+            .first_mut()
+            .and_then(Value::as_object_mut)
+            .ok_or("Personal Codex Bot is missing")?;
+        leader.insert(
+            "capability_mode".into(),
+            json!(if device_home {
+                "follow_device"
+            } else {
+                "manual"
+            }),
+        );
+        if !device_home {
+            leader.insert("native_capability_scope".into(), json!("bot"));
+        }
+    }
+    Ok(request)
+}
+
 /// Bind a generic Codex follow-up to the backend Team Home that owns its thread.
 fn restore_bound_team_home(
     request: &mut ExecutionRequest,

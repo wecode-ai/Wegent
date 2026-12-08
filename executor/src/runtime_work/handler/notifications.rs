@@ -744,7 +744,7 @@ impl RuntimeWorkRpcHandler {
             }
             if changed {
                 if let Some(device_home) = device_home
-                    .filter(|_| link.runtime_handle["origin"]["type"] == "stand_in_identity")
+                    .filter(|_| super::super::conversation_sessions::is_identity_conversation(link))
                 {
                     link.runtime_handle[PERSONAL_CODEX_DEVICE_HOME] = json!(device_home);
                 }

@@ -94,6 +94,12 @@ fn record_preparation_failure(
 }
 
 impl SpawnTurnRequest {
+    pub(super) fn needs_identity_thread_binding(&self) -> bool {
+        !self.request.new_session
+            || self.resume_thread_id.is_some()
+            || self.direct_thread_id.is_some()
+    }
+
     pub(super) fn rebind_identity_thread(
         &mut self,
         link: &RuntimeTaskLink,
@@ -114,7 +120,7 @@ impl SpawnTurnRequest {
             self.request.new_session = true;
             self.direct_thread_id = None;
             self.resume_thread_id = None;
-        } else if self.send_payload.is_some() {
+        } else if !self.request.new_session && self.send_payload.is_some() {
             self.resume_thread_id.clone_from(&link.thread_id);
         }
         Ok(())
@@ -1180,6 +1186,7 @@ impl RuntimeWorkRpcHandler {
         turn.fork_thread_id = None;
         turn.fork_thread_path = None;
         turn.resume_thread_id = Some(thread_id.to_owned());
+        turn.request.new_session = false;
         turn.initial_thread_goal = None;
         turn.request.extra.remove(GOAL_NEEDS_ATTENTION_MARKER);
         true
@@ -2843,7 +2850,7 @@ impl RuntimeWorkRpcHandler {
                 return None;
             }
         }
-        if !turn.request.new_session {
+        if turn.needs_identity_thread_binding() {
             let task = turn.local_task_id.clone();
             let rebind = self.store.read_task(&task, |link| {
                 if super::super::conversation_sessions::is_identity_conversation(link) {
