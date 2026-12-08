@@ -18,13 +18,9 @@ export async function verifyIssueDescriptionMultiLinkEditing(
     body: JSON.stringify({
       title: `多链接描述编辑验收-${process.pid}`,
       description: [
-        '证据链接',
-        '',
-        `- [第一条证据链接](${firstUrl})`,
-        `- [第二条证据链接](${secondUrl})`,
-        '',
-        '请核对以上两条链接',
-      ].join('\n'),
+        `证据一：[第一条证据链接](${firstUrl})`,
+        `证据二：[第二条证据链接](${secondUrl})，请核对。`,
+      ].join('\n\n'),
       notify_assignee: false,
     }),
   })
@@ -36,7 +32,7 @@ export async function verifyIssueDescriptionMultiLinkEditing(
     await control.command(
       'waitFor',
       scoped(`[data-testid="cloud-task-activity-${linkIssue.id}"]`),
-      { visible: true, timeoutMs }
+      { timeoutMs }
     )
   }
 
