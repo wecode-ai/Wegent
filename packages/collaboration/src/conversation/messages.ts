@@ -235,7 +235,7 @@ export const conversationMessages: Record<
     "conversation.request_user_input.collapse": "收起",
     "conversation.request_user_input.ignore": "取消",
     "conversation.request_user_input.stop_response": "停止回复",
-    "conversation.request_user_input.cancel_approval": "仅取消审批",
+    "conversation.request_user_input.cancel_approval": "取消审批请求",
     "conversation.request_user_input.submit": "提交",
     "conversation.request_user_input.skip": "跳过",
     "conversation.request_user_input.skipped_reply": "已跳过 · 回复问题",
@@ -630,7 +630,7 @@ export const conversationMessages: Record<
     "conversation.request_user_input.collapse": "Collapse",
     "conversation.request_user_input.ignore": "Cancel",
     "conversation.request_user_input.stop_response": "Stop response",
-    "conversation.request_user_input.cancel_approval": "Cancel approval only",
+    "conversation.request_user_input.cancel_approval": "Cancel approval request",
     "conversation.request_user_input.submit": "Submit",
     "conversation.request_user_input.skip": "Skip",
     "conversation.request_user_input.skipped_reply":
