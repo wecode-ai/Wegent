@@ -417,6 +417,58 @@ export function titleModelForGeneration(
     : null
 }
 
+type RuntimeModelGuardRequest = Pick<
+  RuntimeSendRequest,
+  'address' | 'modelId' | 'modelType' | 'modelOptions' | 'modelSelection'
+>
+
+const MODEL_IDENTITY_OPTION_KEYS = [
+  'codexProviderId',
+  'runnerModelProvider',
+  'weworkCloudModelNamespace',
+  'weworkCloudModelResourceUserId',
+] as const
+
+function explicitRequestModelSelection(
+  request: RuntimeModelGuardRequest
+): ModelSelectionConfig | null {
+  const modelName = request.modelId?.trim()
+  if (modelName) {
+    return {
+      modelName,
+      modelType: request.modelType ?? null,
+      options: request.modelOptions ?? {},
+    }
+  }
+  const selectionName = request.modelSelection?.modelName?.trim()
+  return selectionName ? { ...request.modelSelection, modelName: selectionName } : null
+}
+
+function matchesTaskModelSelection(
+  explicitSelection: ModelSelectionConfig,
+  taskSelection: Pick<RuntimeTaskModelSelectionControls, 'taskSelection' | 'selectedModel'>
+): boolean {
+  const saved = taskSelection.taskSelection
+  if (saved?.modelName) {
+    if (explicitSelection.modelName !== saved.modelName) return false
+    if (
+      explicitSelection.modelType &&
+      saved.modelType &&
+      explicitSelection.modelType !== saved.modelType
+    ) {
+      return false
+    }
+    const explicitOptions = explicitSelection.options ?? {}
+    const savedOptions = saved.options ?? {}
+    return MODEL_IDENTITY_OPTION_KEYS.every(
+      key =>
+        !explicitOptions[key] || !savedOptions[key] || explicitOptions[key] === savedOptions[key]
+    )
+  }
+  const selectedModel = taskSelection.selectedModel
+  return Boolean(selectedModel && findModelForSelection([selectedModel], explicitSelection))
+}
+
 export function useWorkbenchRuntimeMessaging({
   state,
   dispatch,
@@ -540,7 +592,11 @@ export function useWorkbenchRuntimeMessaging({
   )
 
   const blockRuntimeSendForUnavailableModel = useCallback(
-    (address: RuntimeTaskAddress, options?: RuntimePaneActionOptions): boolean => {
+    (request: RuntimeModelGuardRequest, options?: RuntimePaneActionOptions): boolean => {
+      const { address } = request
+      const isCurrentTask =
+        state.currentRuntimeTask && isSameRuntimeTaskIdentity(state.currentRuntimeTask, address)
+      if (!isCurrentTask) return false
       if (
         isAsyncRequestUserInputPayload(
           pendingRequestUserInputPayload(getRuntimeConversationMessages(address))
@@ -550,13 +606,31 @@ export function useWorkbenchRuntimeMessaging({
         // resolution and native validation still apply to the continuation.
         return false
       }
+      const explicitSelection = explicitRequestModelSelection(request)
+      const explicitCatalogModel = explicitSelection
+        ? findModelForSelection(modelSelection.models, explicitSelection)
+        : null
+      if (explicitCatalogModel && !explicitCatalogModel.compatibilityDisabled) {
+        return false
+      }
       const taskSelection = resolveRuntimeTaskModelSelection(address)
       // A ready per-task selection (including a replacement chosen in the pane)
-      // is authoritative. Otherwise keep the legacy active-scope guard below.
-      if (taskSelection.selectionReady) return false
-      const isCurrentTask =
-        state.currentRuntimeTask && isSameRuntimeTaskIdentity(state.currentRuntimeTask, address)
-      if (!isCurrentTask) return false
+      // is authoritative unless the request explicitly targets a disabled model.
+      if (taskSelection.selectionReady && !explicitCatalogModel?.compatibilityDisabled) {
+        return false
+      }
+      // Surfaces with their own model catalog (for example stand-in
+      // conversations) pass an explicit replacement model on the request
+      // without updating the workbench provider's active model store. Let that
+      // replacement supersede an unavailable saved model unless the catalog
+      // confirms the requested model itself is compatibility-disabled.
+      if (
+        explicitSelection &&
+        !explicitCatalogModel?.compatibilityDisabled &&
+        !matchesTaskModelSelection(explicitSelection, taskSelection)
+      ) {
+        return false
+      }
       // Catalog-confirmed compatibility-disabled models are unusable even when
       // the active-scope selection state does not track compatibility. Other
       // not-ready states (catalog loading, stale catalogs) stay sendable.
@@ -565,6 +639,7 @@ export function useWorkbenchRuntimeMessaging({
         ? modelSelection.models.find(model => isSameModelSelection(model, resolvedModel))
         : null
       if (
+        !explicitCatalogModel?.compatibilityDisabled &&
         !resolvedCatalogModel?.compatibilityDisabled &&
         modelSelection.isSelectionReady !== false &&
         modelSelection.isConfiguredModelUnavailable !== true
@@ -612,7 +687,7 @@ export function useWorkbenchRuntimeMessaging({
       try {
         if (!isCurrent()) return false
         // Replies settle an existing native request and do not select a model.
-        if (!userInputResponse && blockRuntimeSendForUnavailableModel(request.address, options))
+        if (!userInputResponse && blockRuntimeSendForUnavailableModel(request, options))
           return false
         if (optimisticUserMessage) {
           applyRuntimeConversationAction(request.address, {
@@ -745,7 +820,7 @@ export function useWorkbenchRuntimeMessaging({
 
   const interruptAndSendRuntimePaneMessage = useCallback(
     async (request: RuntimeSendRequest, options?: RuntimePaneActionOptions): Promise<boolean> => {
-      if (blockRuntimeSendForUnavailableModel(request.address, options)) return false
+      if (blockRuntimeSendForUnavailableModel(request, options)) return false
 
       let sendRequested = false
       try {
@@ -789,7 +864,7 @@ export function useWorkbenchRuntimeMessaging({
 
   const editLastUserMessage = useCallback(
     async (request: RuntimeRollbackRequest): Promise<boolean> => {
-      if (blockRuntimeSendForUnavailableModel(request.address)) return false
+      if (blockRuntimeSendForUnavailableModel(request)) return false
 
       let sendRequested = false
       try {
