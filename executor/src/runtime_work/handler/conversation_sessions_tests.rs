@@ -238,6 +238,8 @@ fn closed_session_child_events_cannot_leak_into_the_current_conversation() {
                 active: true,
                 nested: true,
                 generation: 10,
+                stand_in_final_turn: None,
+                stand_in_child_events: BTreeMap::new(),
             },
         );
     }

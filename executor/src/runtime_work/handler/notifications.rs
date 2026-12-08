@@ -36,6 +36,8 @@ impl RuntimeWorkRpcHandler {
                 active,
                 nested: true,
                 generation,
+                stand_in_final_turn: None,
+                stand_in_child_events: BTreeMap::new(),
             },
         );
         let replay = begin_pending_codex_notification_replays(&mut routing, &[child.to_owned()]);
@@ -204,6 +206,13 @@ impl RuntimeWorkRpcHandler {
         let event_mapper = route.event_mapper.clone();
         let route_active = route.active;
         let route_nested = route.nested;
+        let stand_in = route_request
+            .extra
+            .get("origin")
+            .is_some_and(crate::runtime_work::is_stand_in_origin);
+        let stand_in_completion = (!route_nested && stand_in)
+            .then(|| super::stand_in_subagents::observe(route, &message))
+            .flatten();
         let nested_command_approval =
             route_nested && message["method"] == "item/commandExecution/requestApproval";
         let (closed_session, parent_allows_command_approval) = self
@@ -282,10 +291,34 @@ impl RuntimeWorkRpcHandler {
                         active: route_active,
                         nested: true,
                         generation,
+                        stand_in_final_turn: None,
+                        stand_in_child_events: BTreeMap::new(),
                     },
                 );
             }
         }
+        use super::stand_in_subagents::ChildEvent;
+        let stand_in_result = if let Some(completion) = stand_in_completion {
+            routing
+                .routes
+                .get_mut(&completion.child_thread)
+                .filter(|child| {
+                    child.nested
+                        && child.local_task_id == local_task_id
+                        && Arc::ptr_eq(&child.event_mapper, &event_mapper)
+                })
+                .and_then(|child| {
+                    let key = (message.process_generation(), completion.child_turn.clone());
+                    ChildEvent::pair(child, key, ChildEvent::ParentCompletion(completion))
+                })
+        } else if route_nested && stand_in {
+            ChildEvent::from_child_completion(&message).and_then(|(key, evidence)| {
+                let child = routing.routes.get_mut(&thread_id)?;
+                ChildEvent::pair(child, key, ChildEvent::Evidence(evidence))
+            })
+        } else {
+            None
+        };
         let pending_replays =
             begin_pending_codex_notification_replays(&mut routing, &child_thread_ids);
         let notification = codex_notification(&message);
@@ -510,6 +543,9 @@ impl RuntimeWorkRpcHandler {
                         );
                 }
             }
+        }
+        if let Some((completion, evidence)) = stand_in_result {
+            self.schedule_stand_in_subagent_completion(&local_task_id, completion, evidence);
         }
         self.replay_codex_notifications(pending_replays);
     }

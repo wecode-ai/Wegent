@@ -39,6 +39,11 @@ export function TemporaryConversationLayout({
   bodyOverride?: ReactNode
   bodyOverrideVisible?: boolean
 }) {
+  const hasRestoreButton = expanded && Boolean(onRestoreConversation)
+  const hasComposerContent = Boolean(composer) || hasRestoreButton
+  const overlayExpandedComposer =
+    expanded && hasComposerContent && !bodyOverrideVisible && messageCount > 0
+
   return (
     <section
       data-testid={testId}
@@ -101,34 +106,57 @@ export function TemporaryConversationLayout({
           'shrink-0',
           expanded
             ? cn(
-                'relative z-popover mx-auto max-w-[calc(100%_-_2rem)] bg-transparent pb-2 pt-6',
+                'pointer-events-none relative z-10 w-full bg-transparent',
+                hasComposerContent && 'pb-2 pt-6',
+                overlayExpandedComposer && '-mt-6'
+              )
+            : showWorkbenchBackground
+              ? cn('bg-transparent', hasComposerContent && 'pb-2 pt-3')
+              : cn('bg-background', hasComposerContent && 'pb-2 pt-3')
+        )}
+      >
+        {overlayExpandedComposer && !showWorkbenchBackground ? (
+          <>
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-0 h-6 bg-gradient-to-t from-background to-transparent"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 top-6 bg-background"
+            />
+          </>
+        ) : null}
+        <div
+          className={cn(
+            expanded &&
+              cn(
+                'relative mx-auto max-w-[calc(100%_-_2rem)]',
                 wideComposer
                   ? 'w-[min(68rem,calc(100%_-_2rem))]'
                   : 'w-[min(46rem,calc(100%_-_2rem))]'
               )
-            : showWorkbenchBackground
-              ? 'bg-transparent pb-2 pt-3'
-              : 'bg-background pb-2 pt-3'
-        )}
-      >
-        {expanded && onRestoreConversation ? (
-          <ControlButton
-            variant="outline"
-            size="sm"
-            type="button"
-            data-testid="restore-conversation-from-expanded-workspace-button"
-            className="mb-1 flex h-8 w-full items-center justify-between rounded-xl border border-border/45 bg-background/95 px-4 text-xs text-text-secondary shadow-sm hover:bg-muted hover:text-text-primary"
-            onClick={onRestoreConversation}
-          >
-            <span>{t('workbench.latest_conversation_turn')}</span>
-            <ChevronRight className="h-4 w-4" aria-hidden="true" />
-          </ControlButton>
-        ) : null}
-        <div
-          data-testid="side-chat-composer-layout"
-          className={cn('pointer-events-auto', !expanded && DESKTOP_CHAT_CONTENT_WIDTH_CLASS)}
+          )}
         >
-          {composer}
+          {hasRestoreButton ? (
+            <ControlButton
+              variant="outline"
+              size="sm"
+              type="button"
+              data-testid="restore-conversation-from-expanded-workspace-button"
+              className="pointer-events-auto mb-1 flex h-8 w-full items-center justify-between rounded-xl border border-border/45 bg-background/95 px-4 text-xs text-text-secondary shadow-sm hover:bg-muted hover:text-text-primary"
+              onClick={onRestoreConversation}
+            >
+              <span>{t('workbench.latest_conversation_turn')}</span>
+              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+            </ControlButton>
+          ) : null}
+          <div
+            data-testid="side-chat-composer-layout"
+            className={cn('pointer-events-auto', !expanded && DESKTOP_CHAT_CONTENT_WIDTH_CLASS)}
+          >
+            {composer}
+          </div>
         </div>
       </div>
     </section>

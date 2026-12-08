@@ -112,6 +112,21 @@ struct RuntimeWorkIndex {
     deleted_archived_task_ids: HashMap<String, i64>,
 }
 
+pub(super) fn assistant_task_owner(origin: &Value) -> Option<(i64, &str)> {
+    if origin["initiatedBy"] != "stand_in"
+        && !matches!(
+            origin["type"].as_str(),
+            Some("stand_in_identity" | "stand_in_coordinator" | "stand_in_schedule")
+        )
+    {
+        return None;
+    }
+    Some((
+        origin["userId"].as_i64()?,
+        origin["standInId"].as_str().unwrap_or("@primary"),
+    ))
+}
+
 pub(super) fn workspace_task_key(path: &str) -> String {
     if cfg!(windows) {
         return normalize_workspace_path(
@@ -754,6 +769,23 @@ impl RuntimeWorkStore {
         if !changes.is_empty() {
             self.persist_current_index();
         }
+    }
+
+    pub(super) fn active_assistant_tasks(
+        &self,
+        user: i64,
+        role: &str,
+    ) -> Result<Vec<String>, String> {
+        if !self.task_index_is_readable()
+            && !fs::metadata(&self.index_path)
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        {
+            return Err("Runtime task index is unavailable".into());
+        }
+        self.index
+            .lock()
+            .map(|index| index.tasks.active_assistant_tasks(user, role))
+            .map_err(|_| "Runtime task index lock is unavailable".into())
     }
 
     pub fn list_task_summaries(&self, include_archived: bool) -> Vec<RuntimeTaskLink> {

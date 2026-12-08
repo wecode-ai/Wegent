@@ -8,6 +8,7 @@ import {
   revealCollaborationSidebarElement,
 } from '../modules/collaboration-sidebar-navigation.mjs'
 import { verifyCommentAssignmentTargets } from '../modules/comment-assignment-targets.mjs'
+import { verifyIssueDescriptionMultiLinkEditing } from '../modules/issue-description-links.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -1121,6 +1122,13 @@ export function createDesktopScenario({
           agent,
           scoped,
           capture,
+        })
+        await verifyIssueDescriptionMultiLinkEditing(control, {
+          request,
+          project,
+          originalIssue: issue,
+          scoped,
+          timeoutMs: uiTimeoutMs,
         })
         await capture(control, 'collaboration-shared-core-05-shared-issue-detail.png')
         const activitySelector = scoped(`[data-testid="cloud-task-activity-${issue.id}"]`)

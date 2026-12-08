@@ -330,10 +330,12 @@ const USE_SAVED_STAND_IN_PERMISSIONS: &str = "useSavedStandInTaskPermissions";
 pub(super) const SAVED_TASK_GRANT_ACCOUNT: &str = "savedRoleGrantAccount";
 pub(super) const CONTROL_ACCOUNT_PENDING: &str = "control_account_pending";
 
+/// The authenticated account that owns a saved permission grant. The Backend
+/// URL only routes a connection and never identifies the account, so devices
+/// can reach one account system through different HTTP entry points.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct ControlAccountScope {
     pub(super) user: i64,
-    backend_url: String,
 }
 
 impl ControlAccountScope {
@@ -342,33 +344,20 @@ impl ControlAccountScope {
         if connection.auth_token.trim().is_empty() {
             return None;
         }
-        Self::new(user, &connection.backend_url)
+        Self::new(user)
     }
 
-    pub(super) fn new(user: i64, backend_url: &str) -> Option<Self> {
+    pub(super) fn new(user: i64) -> Option<Self> {
         Some(Self {
             user: (user > 0).then_some(user)?,
-            backend_url: Self::canonical_backend(backend_url)?,
         })
     }
-
-    fn canonical_backend(backend_url: &str) -> Option<String> {
-        let url = reqwest::Url::parse(backend_url.trim()).ok()?;
-        (matches!(url.scheme(), "http" | "https")
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none())
-        .then(|| url.as_str().trim_end_matches('/').to_owned())
-    }
 }
-
 #[derive(Default)]
 pub(super) enum ControlConnectionReadiness {
     #[default]
     Disconnected,
-    Authenticating(Option<String>),
+    Authenticating,
     Resolved,
 }
 
@@ -388,9 +377,7 @@ impl ControlConnectionReadiness {
             {
                 Self::Resolved
             }
-            Some(connection) => Self::Authenticating(ControlAccountScope::canonical_backend(
-                &connection.backend_url,
-            )),
+            Some(_) => Self::Authenticating,
         }
     }
 
@@ -406,10 +393,10 @@ impl ControlConnectionReadiness {
         self.waits_for_scope(&scope)
     }
 
-    pub(super) fn waits_for_scope(&self, scope: &ControlAccountScope) -> bool {
+    pub(super) fn waits_for_scope(&self, _scope: &ControlAccountScope) -> bool {
         match self {
             Self::Disconnected => true,
-            Self::Authenticating(backend) => backend.as_ref() == Some(&scope.backend_url),
+            Self::Authenticating => true,
             Self::Resolved => false,
         }
     }
@@ -450,8 +437,7 @@ impl StandInPermissionSource {
             Some(Value::String(scope)) if scope == "owner-turn" => Self::OwnerTurn,
             Some(scope @ Value::Object(_)) => scope["controlUserId"]
                 .as_i64()
-                .zip(scope["controlBackendUrl"].as_str())
-                .and_then(|(user, url)| ControlAccountScope::new(user, url))
+                .and_then(ControlAccountScope::new)
                 .map_or(Self::UnscopedControlSavedTask, Self::ControlSavedTask),
             _ => Self::SourcePolicy,
         }
@@ -461,10 +447,7 @@ impl StandInPermissionSource {
         match self {
             Self::SourcePolicy => None,
             Self::SavedTask => Some(Value::Bool(true)),
-            Self::ControlSavedTask(scope) => Some(json!({
-                "controlUserId": scope.user,
-                "controlBackendUrl": scope.backend_url,
-            })),
+            Self::ControlSavedTask(scope) => Some(json!({"controlUserId": scope.user})),
             Self::UnscopedControlSavedTask => Some(json!({})),
             Self::OwnerTurn => Some(json!("owner-turn")),
         }
@@ -773,6 +756,8 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(bool, crate::protocol::TaskStatus), AppIpcError> {
         use crate::protocol::TaskStatus;
         let local_task_id = turn.local_task_id.clone();
+        self.record_assistant_execution_placement(&turn.request, &local_task_id)
+            .await?;
         let operation = self.turn_queue_operation.lock().await;
         let command = turn.platform_command.clone();
         let starting: Vec<SpawnTurnRequest> = if let Some((key, binding)) = delivery {
@@ -1031,6 +1016,7 @@ impl RuntimeWorkRpcHandler {
         queue_only: bool,
         delivery: Option<((String, String), Arc<platform_turns::Delivery>)>,
     ) -> Result<(Option<SpawnTurnRequest>, Option<Value>), AppIpcError> {
+        self.validate_assistant_role_lifecycle(&turn.request, &turn.local_task_id)?;
         let local_task_id = turn.local_task_id.clone();
         let scoped_owner = turn
             .scoped_followup
@@ -1633,7 +1619,7 @@ impl RuntimeWorkRpcHandler {
         if !setup && issue_grant_owner.is_none() {
             return;
         }
-        if setup {
+        if setup || issue_grant_owner.is_some() {
             self.store.update_task(&turn.local_task_id, |link| {
                 if quota {
                     // Checking quota does not start the deferred native turn.
@@ -1931,6 +1917,10 @@ impl RuntimeWorkRpcHandler {
         &self,
         turn: SpawnTurnRequest,
     ) -> Result<(), AppIpcError> {
+        if turn.request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true)) {
+            self.start_queued_turn(turn);
+            return Ok(());
+        }
         if project_preparation::needs_preparation(&turn)
             && !turn
                 .request
@@ -1945,6 +1935,37 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn start_queued_turn(&self, turn: SpawnTurnRequest) {
+        if turn.request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true)) {
+            let handler = self.clone();
+            tokio::spawn(async move {
+                if let Err(error) = handler
+                    .record_assistant_execution_placement(&turn.request, &turn.local_task_id)
+                    .await
+                {
+                    if error.code == "stand_in_role_stopped"
+                        && handler
+                            .cancel_task_with_stop_policy(
+                                json!({"taskId": turn.local_task_id}),
+                                Duration::from_secs(10),
+                                true,
+                                None,
+                            )
+                            .await
+                            .is_ok()
+                    {
+                        return;
+                    }
+                    handler.fail_session_shell_preparation(turn, error);
+                    return;
+                }
+                handler.start_registered_queued_turn(turn);
+            });
+            return;
+        }
+        self.start_registered_queued_turn(turn);
+    }
+
+    fn start_registered_queued_turn(&self, turn: SpawnTurnRequest) {
         if turn.request.extra.contains_key(quota_recovery::MARKER) {
             let handler = self.clone();
             tokio::spawn(async move { handler.start_quota_turn(turn).await });
@@ -2158,7 +2179,10 @@ impl RuntimeWorkRpcHandler {
             self.bind_saved_task_grant_account(&mut turn, false);
             if previous.as_ref().is_some_and(|account| {
                 account["issueIdentity"].is_string()
-                    && Some(account) != turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT)
+                    && !super::stand_in_task_permissions::same_saved_permission_account(
+                        Some(account),
+                        turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT),
+                    )
             }) {
                 self.fail_session_shell_preparation(
                     turn,
@@ -2715,7 +2739,10 @@ impl RuntimeWorkRpcHandler {
         self.bind_saved_task_grant_account(&mut turn, false);
         if queued_grant_account.as_ref().is_some_and(|account| {
             account.get("issueIdentity").is_some()
-                && Some(account) != turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT)
+                && !super::stand_in_task_permissions::same_saved_permission_account(
+                    Some(account),
+                    turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT),
+                )
         }) {
             self.fail_session_shell_preparation(turn, super::stand_in_role_delegation::denied());
             return None;
@@ -5318,7 +5345,7 @@ mod tests {
             ..Default::default()
         };
         let mut control = scheduled_turn("control");
-        let scope = ControlAccountScope::new(7, &connection.backend_url).unwrap();
+        let scope = ControlAccountScope::new(7).unwrap();
         control.request.extra.insert(
             USE_SAVED_STAND_IN_PERMISSIONS.into(),
             StandInPermissionSource::ControlSavedTask(scope)
@@ -5383,14 +5410,25 @@ mod tests {
         ));
         assert_eq!(scheduler.take_available()[0].local_task_id, "control");
 
-        // A known different backend must reach normal terminal validation even
-        // before that backend has returned an authenticated user.
-        *snapshot.lock().unwrap() = Some(ConnectionConfig {
+        // Another entry point still waits until the Backend authenticates the
+        // account, then reaches normal terminal validation.
+        let replacement = ConnectionConfig {
             backend_url: "https://replacement.example".into(),
             ..connection
-        });
+        };
+        *snapshot.lock().unwrap() = Some(replacement.clone());
+        let owner_cache = super::super::runtime_owner::ConnectionOwnerCache::default();
         let mut scheduler = recovered();
-        scheduler.bind_backend_connection(snapshot);
+        scheduler.bind_backend_connection(snapshot.clone());
+        scheduler.bind_connection_owner_cache(owner_cache.clone());
+        assert_eq!(scheduler.take_available()[0].local_task_id, "ordinary");
+        assert!(scheduler.finish("ordinary").is_empty());
+        assert_eq!(scheduler.queued_position("control"), Some(0));
+        assert!(scheduler.take_available().is_empty());
+        *owner_cache.lock().unwrap() = Some((
+            super::super::runtime_owner::connection_owner_key(&replacement),
+            Some(7),
+        ));
         assert_eq!(scheduler.take_available()[0].local_task_id, "control");
     }
 

@@ -324,7 +324,6 @@ impl RuntimeWorkRpcHandler {
         if !intent["sourceRoute"].is_null() {
             let connection = self.require_runtime_connection()?;
             if self.connected_runtime_user(&connection).await? != user
-                || intent["backendUrl"] != connection.backend_url
                 || intent["sourceRoute"] != self.cloud_device_id()?
             {
                 return Err(denied());

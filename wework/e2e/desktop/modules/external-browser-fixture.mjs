@@ -12,6 +12,7 @@ import { preReadBrowserRuntime } from './external-browser-preread.mjs'
 const CHROME_BINARY = process.env.WEWORK_E2E_EXTERNAL_CHROME_BIN || '/opt/google/chrome/chrome'
 const CHROMEDRIVER_BINARY =
   process.env.WEWORK_E2E_EXTERNAL_CHROMEDRIVER_BIN || '/opt/wegent-e2e/chromedriver/chromedriver'
+const BROWSER_SESSION_START_TIMEOUT_MS = 20_000
 
 export async function requestExternalBrowser(baseUrl, path, body, budgetMs, fetcher = fetch) {
   const method = body === undefined ? 'GET' : 'POST'
@@ -224,7 +225,8 @@ export async function prepareExternalBrowserFixture(resultDir, timeoutMs) {
         stopDiagnostics = recordBrowserStartup(child.pid, resultDir)
         baseUrl = `http://127.0.0.1:${await driverPort(child, timeoutMs)}`
         await record('create-browser-session')
-        const session = await request('/session', {
+        // Creating a session starts a cold Chrome process and waits for DevTools.
+        const capabilities = {
           capabilities: {
             alwaysMatch: {
               browserName: 'chrome',
@@ -244,7 +246,12 @@ export async function prepareExternalBrowserFixture(resultDir, timeoutMs) {
               },
             },
           },
-        })
+        }
+        const session = await request(
+          '/session',
+          capabilities,
+          Math.max(timeoutMs, BROWSER_SESSION_START_TIMEOUT_MS)
+        )
         sessionId = session.sessionId
         assert.ok(sessionId, 'ChromeDriver did not create a real browser session')
         await record('ready')
