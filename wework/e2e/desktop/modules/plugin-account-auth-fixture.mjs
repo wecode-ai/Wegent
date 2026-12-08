@@ -217,6 +217,11 @@ def export():
             time.sleep(0.05)
     return credential
 def execute(credential, arguments):
+    expected = Path(${JSON.stringify(join(resultDir, 'account-provider-current-password'))})
+    if expected.exists() and credential["password"] != expected.read_text():
+        from wegent_plugin_auth import AuthError
+        print("provider rejected the old account", end="")
+        raise AuthError("plugin_auth_reconnect_required", stage="run", credential_effect="none")
     assert credential["password"] in ("${secret}", "${secret}-updated")
     print(json.dumps({"account": credential["username"], "result": "cloud-account-updated" if credential["password"].endswith("-updated") else "cloud-account-read"}))
     return 0

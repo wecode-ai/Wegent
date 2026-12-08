@@ -272,7 +272,9 @@ export function renderInstalledPluginWorkspace({
               : undefined
           }
           onUninstall={() => requestUninstallPlugin(selectedPlugin.id, selectedPlugin.name)}
-          onManageConnector={slug => void managePluginConnector(slug, selectedPlugin)}
+          onManageConnector={(slug, action) =>
+            void managePluginConnector(slug, selectedPlugin, action)
+          }
           onOpenConfiguration={() => void openConfiguration(selectedPlugin)}
           configurationBusy={isConfigurationBusy(pluginConfigurationKey(selectedPlugin))}
           connectorAuthBySlug={localConnectorAuthBySlug}

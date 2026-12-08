@@ -148,11 +148,15 @@ pub(in crate::plugin_account_auth) fn project_inventory(
     let roots: HashMap<u64, Vec<String>> = inventory
         .iter()
         .map(|(id, entry)| {
-            let mut keys =
-                super::super::migration::projection_roots(home, entry, &scope, &mut author_runtime)
-                    .iter()
-                    .map(|root| key(root))
-                    .collect::<Result<Vec<_>, _>>()?;
+            let mut keys = super::super::migration::projection_roots(
+                home,
+                entry,
+                &scope,
+                &mut author_runtime,
+            )?
+            .iter()
+            .map(|root| key(root))
+            .collect::<Result<Vec<_>, _>>()?;
             keys.sort_unstable();
             keys.dedup();
             Ok((*id, keys))
@@ -248,6 +252,32 @@ fn reconcile(directory: &Path, owners: &HashMap<u64, Vec<String>>) -> Result<usi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_author_configuration_preserves_existing_root_bindings() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("author-plugin");
+        fs::create_dir_all(&root).unwrap();
+        let scope = json!({"backendUrl":"https://backend.example", "userId":42});
+        project_root(home.path(), &scope, &root, 42).unwrap();
+        fs::create_dir_all(home.path().join("codex")).unwrap();
+        fs::write(home.path().join("codex/config.toml"), "[invalid").unwrap();
+        let entry = json!({"installed_plugin_id":42,"managed":true,"enabled":true,
+            "materialization":"author_source","account_scope":scope,"personal_source_owner":true,
+            "marketplace":"wework-personal","name":"mail"});
+        assert!(project_inventory(
+            home.path(),
+            Some(scope.clone()),
+            &HashMap::from([(42, entry)])
+        )
+        .is_err());
+        let directory = directory(home.path(), &scope).join("bindings");
+        assert_eq!(
+            read(&root_path(&directory, &key(&root).unwrap())).unwrap(),
+            Some(json!({"installed_plugin_id":42}))
+        );
+        assert_eq!(owned(&directory, 42).unwrap().len(), 1);
+    }
 
     #[test]
     fn ambiguity_is_rejected_until_current_inventory_has_one_owner() {

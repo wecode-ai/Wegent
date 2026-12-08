@@ -172,6 +172,13 @@ pub(crate) fn request_source_recovery(payload: Value) {
     let Some(hint) = super::recovery::Hint::from_event(payload) else {
         return;
     };
+    crate::logging::log_executor_event(
+        "plugin auth source recovery notification received",
+        &[
+            ("installed_plugin_id", hint.installed_plugin_id.to_string()),
+            ("request_id", hint.request_id.clone()),
+        ],
+    );
     if let Ok(guard) = endpoint().lock() {
         if let Some(endpoint) = guard.as_ref().filter(|endpoint| endpoint.mode == "local") {
             let _ = endpoint.recovery.try_send(hint);

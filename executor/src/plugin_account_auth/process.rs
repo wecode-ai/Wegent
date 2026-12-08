@@ -75,6 +75,55 @@ pub(super) async fn invoke(
     working_directory: Option<&Path>,
     deadline: Duration,
 ) -> Result<AdapterResult, AuthError> {
+    invoke_detailed(
+        adapter,
+        interpreter,
+        arguments,
+        frame,
+        working_directory,
+        deadline,
+    )
+    .await
+    .map_err(|failure| failure.error)
+}
+
+pub(super) async fn invoke_detailed(
+    adapter: &NativeAdapter,
+    interpreter: &Path,
+    arguments: &[String],
+    frame: Option<Value>,
+    working_directory: Option<&Path>,
+    deadline: Duration,
+) -> Result<AdapterResult, AdapterFailure> {
+    let started = AtomicBool::new(false);
+    invoke_inner(
+        adapter,
+        interpreter,
+        arguments,
+        frame,
+        working_directory,
+        deadline,
+        &started,
+    )
+    .await
+    .map_err(|error| {
+        if started.load(Ordering::Acquire) {
+            error.into()
+        } else {
+            AdapterFailure::before_provider(error)
+        }
+    })
+}
+
+async fn invoke_inner(
+    adapter: &NativeAdapter,
+    interpreter: &Path,
+    arguments: &[String],
+    frame: Option<Value>,
+    working_directory: Option<&Path>,
+    deadline: Duration,
+    started: &AtomicBool,
+) -> Result<AdapterResult, AuthError> {
     let requires_python = adapter_uses_python(adapter);
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
@@ -139,6 +188,7 @@ pub(super) async fn invoke(
     let spawned = command
         .spawn()
         .map_err(|_| AuthError("plugin_auth_launch_failed"))?;
+    started.store(true, Ordering::Release);
     let mut child = AdapterChild {
         tree: wegent_subprocess::ProcessTreeGuard::new(spawned.id()),
         #[cfg(unix)]

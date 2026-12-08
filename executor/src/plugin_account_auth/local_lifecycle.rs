@@ -144,6 +144,8 @@ async fn exchange_inner(
         return Ok(None);
     };
     let sender = super::broker::lifecycle_sender()?;
+    let account_scope = super::broker::account_scope();
+    let runtime_home = super::broker::runtime_home();
     let (reply, result) = oneshot::channel();
     let mut payload = json!({"installed_plugin_id":id,"connector_slug":slug,"action":action});
     let binding = super::authorization::binding(id, slug)?;
@@ -158,7 +160,9 @@ async fn exchange_inner(
             payload[wire] = json!(value);
         }
     }
-    let account_scope = super::broker::account_scope();
+    if super::broker::account_scope() != account_scope {
+        return Err(AuthError("plugin_auth_execution_cancelled"));
+    }
     if let Some(proof) = proof {
         proof.ensure_current()?;
         payload["account_id"] = json!(proof.account_id());
@@ -167,7 +171,7 @@ async fn exchange_inner(
     sender
         .try_send(Request {
             payload,
-            account_scope,
+            account_scope: account_scope.clone(),
             reply,
         })
         .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?;
@@ -175,13 +179,20 @@ async fn exchange_inner(
         .await
         .map_err(|_| AuthError("plugin_auth_backend_unavailable"))?
         .map_err(|_| AuthError("plugin_auth_backend_unavailable"))??;
+    if super::broker::account_scope() != account_scope
+        || super::broker::runtime_home() != runtime_home
+    {
+        return Err(AuthError("plugin_auth_execution_cancelled"));
+    }
     match response["status"].as_str() {
         Some(
             "ok" | "need_login" | "refresh_required" | "refreshing" | "recovering"
             | "waiting_source" | "error",
         ) => {
             if response["probeOutcome"] == "confirmed" && response["managedState"] != "disabled" {
-                super::authorization::remember(id, slug, root, &response)?;
+                if let (Some(home), Some(scope)) = (&runtime_home, &account_scope) {
+                    super::authorization::remember(id, slug, root, &response, home, scope)?;
+                }
             }
             let mut projected = json!({"status":response["status"]});
             for field in ["managedState", "probeOutcome", "reasonCode", "actionScope"] {

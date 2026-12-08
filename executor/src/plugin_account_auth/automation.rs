@@ -41,6 +41,7 @@ pub(super) struct Reconciler {
     pending_logins: Arc<PendingLogins>,
     cloud: bool,
     inventory: Arc<HashMap<u64, Value>>,
+    inventory_revision: u64,
     projected_inventory: bool,
     inventory_updates: Option<tokio::sync::watch::Sender<super::recovery::Inventory>>,
     retry_signal: Option<PathBuf>,
@@ -62,6 +63,7 @@ impl Reconciler {
             pending_logins,
             cloud,
             inventory: Arc::default(),
+            inventory_revision: 0,
             projected_inventory: false,
             inventory_updates: None,
             retry_signal: super::e2e_retry_signal(),
@@ -78,7 +80,11 @@ impl Reconciler {
 
     fn publish_inventory(&self) {
         if let Some(updates) = &self.inventory_updates {
-            updates.send_replace(Some((self.owner_revision, self.inventory.clone())));
+            updates.send_replace(Some((
+                self.owner_revision,
+                self.inventory_revision,
+                self.inventory.clone(),
+            )));
         }
     }
 
@@ -88,7 +94,12 @@ impl Reconciler {
         home: &Path,
     ) -> Result<(), AuthError> {
         self.sync_owner();
+        let activation = crate::services::capability_activation::revision();
         let inventory = installed_inventory(home)?;
+        if activation != crate::services::capability_activation::revision() {
+            return Err(AuthError("plugin_auth_package_sync_required"));
+        }
+        self.inventory_revision = activation;
         self.project_changed_roots(home, transport.account_scope(), &inventory);
         let mut ids: Vec<_> = inventory.keys().copied().collect();
         ids.sort_unstable();
@@ -114,7 +125,12 @@ impl Reconciler {
         home: &Path,
     ) -> Result<(), AuthError> {
         self.sync_owner();
+        let activation = crate::services::capability_activation::revision();
         let inventory = installed_inventory(home)?;
+        if activation != crate::services::capability_activation::revision() {
+            return Err(AuthError("plugin_auth_package_sync_required"));
+        }
+        self.inventory_revision = activation;
         self.project_changed_roots(home, transport.account_scope(), &inventory);
         let ids: Vec<_> = inventory
             .iter()

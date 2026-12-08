@@ -178,35 +178,43 @@ export function usePluginWorkspaceConnectors({
     const required = (plugin.spec.components.connectors ?? []).filter(
       connector => requiresInstallConnectorAuth(connector) && isLocalConnector(connector)
     )
-    if (required.length === 0) return
+    if (required.length === 0) return true
 
     const pluginKey = plugin.spec.source.pluginKey || item.name
     const marketplaceId = installedPluginMarketplaceId(plugin) ?? ''
     const displayName = plugin.spec.displayName || item.displayName || item.name
+    let authorized = true
 
     for (const connector of required) {
-      if (!isCurrent()) return
+      if (!isCurrent()) return false
       const target = pluginLocalConnectorAuthTarget(
         pluginKey,
         marketplaceId,
         connector,
         isCloudManagedInstalledPlugin(plugin) || isWegentManagedStorePlugin(plugin)
       )
-      if (!target) continue
+      if (!target) {
+        authorized = false
+        continue
+      }
       try {
         const health = await waitForLocalConnectorAuthAvailability(target)
-        if (!isCurrent()) return
+        if (!isCurrent()) return false
         const action = localQrManageActionFromHealth(health)
-        if (action === 'logout' || action === 'wait' || action === 'disabled') continue
+        if (action === 'logout') continue
+        if (action === 'wait' || action === 'disabled') {
+          authorized = false
+          continue
+        }
         if (action !== 'login') throw new Error(t('workbench.plugins_local_auth_health_failed'))
       } catch (error) {
-        if (!isCurrent()) return
-        if (isPythonRuntimeUnavailableError(error)) return
+        if (!isCurrent()) return false
+        if (isPythonRuntimeUnavailableError(error)) return false
         if (error instanceof LocalConnectorPluginSyncTimeoutError) throw error
         throw error
       }
       try {
-        if (!isCurrent()) return
+        if (!isCurrent()) return false
         await promptLocalConnectorAuth({
           target,
           purpose: 'install',
@@ -220,21 +228,23 @@ export function usePluginWorkspaceConnectors({
                 name: displayName,
               }),
         })
-        if (!isCurrent()) return
+        if (!isCurrent()) return false
       } catch (error) {
-        if (!isCurrent()) return
+        if (!isCurrent()) return false
         await rollbackInstalledPluginAfterAuthFailure(plugin, isCurrent)
-        if (!isCurrent()) return
+        if (!isCurrent()) return false
         throw error instanceof Error
           ? error
           : new Error(t('workbench.plugins_local_auth_cancelled', '已取消授权，安装已终止'))
       }
     }
+    return authorized
   }
 
   const performManagePluginConnector = async (
     slug: string,
-    plugin?: InstalledPluginItem | PluginMarketplaceItem | null
+    plugin?: InstalledPluginItem | PluginMarketplaceItem | null,
+    requestedAction?: 'logout'
   ) => {
     const detailScopeIsCurrent = capturePluginScope()
     const detailIsCurrent = () => detailScopeIsCurrent() && connectorHealth.isCurrent()
@@ -284,7 +294,7 @@ export function usePluginWorkspaceConnectors({
         ? `${pluginDisplayName} · ${localConnector.displayName}`
         : pluginDisplayName
       let action: 'logout' | 'login' =
-        localConnectorAuthBySlug[slug] === 'connected' ? 'logout' : 'login'
+        requestedAction ?? (localConnectorAuthBySlug[slug] === 'connected' ? 'logout' : 'login')
       connectorHealth.clearError()
       setPluginDetailActionError(null)
       // A displayed logout action must not depend on a remote health probe.
@@ -502,13 +512,14 @@ export function usePluginWorkspaceConnectors({
 
   const managePluginConnector = async (
     slug: string,
-    plugin?: InstalledPluginItem | PluginMarketplaceItem | null
+    plugin?: InstalledPluginItem | PluginMarketplaceItem | null,
+    action?: 'logout'
   ) => {
     if (pendingCodexAuthorization) return
     const token = operations.beginConnector(slug)
     if (token === null) return
     try {
-      await performManagePluginConnector(slug, plugin)
+      await performManagePluginConnector(slug, plugin, action)
     } finally {
       operations.finishConnector(token)
     }

@@ -495,10 +495,11 @@ async fn activate(
     }
     if let Some(policy) = local_policy(tx, p, pkg).await? {
         let mut s = policy.json["spec"].clone();
-        let removed = s["pendingNativeLogins"]
-            .as_object_mut()
-            .and_then(|map| map.remove(&p.thumbprint))
-            .is_some();
+        let removed = s["pendingNativeLogins"][&p.thumbprint] == intent["loginGeneration"]
+            && s["pendingNativeLogins"]
+                .as_object_mut()
+                .and_then(|map| map.remove(&p.thumbprint))
+                .is_some();
         if removed {
             if let Some(targets) = s["pendingNativeLoginTargets"].as_object_mut() {
                 targets.remove(&p.thumbprint);

@@ -1,7 +1,8 @@
 //! Recovery and legacy-writer interoperability use the real HTTP/MySQL boundary.
 use super::*;
+mod regressions;
 
-async fn login(api: &Api, token: &str, id: i64, slug: &str) {
+pub(super) async fn login(api: &Api, token: &str, id: i64, slug: &str) {
     api.call(
         token,
         "plugin.auth.local_lifecycle",
@@ -12,6 +13,150 @@ async fn login(api: &Api, token: &str, id: i64, slug: &str) {
         200,
     )
     .await;
+}
+
+pub(super) async fn verify_refresh_queue_failures(
+    api: &Api,
+    token: &str,
+    mysql: &brz_mysql::MysqlService,
+) -> anyhow::Result<()> {
+    for succeeded in [true, false] {
+        let slug = if succeeded {
+            "refresh-cleanup-fault"
+        } else {
+            "refresh-enqueue-fault"
+        };
+        let id = seed(mysql, slug, json!({"protocolVersion":1,"credentialType":"oauth2","adapter":"auth.py","oauth2":["refresh"]})).await?;
+        let connection = enroll(
+            api,
+            token,
+            id,
+            slug,
+            json!({"access_token":"expired","refresh_token":"old-refresh","expires_at":1}),
+        )
+        .await;
+        let target = json!({"installed_plugin_id":id,"connector_slug":slug,"account_id":"account"});
+        if succeeded {
+            api.call(token, "plugin.auth.recovery", json!({"action":"request","installed_plugin_id":id,"connector_slug":slug,"connection_id":connection["id"],"account_id":"account"}), 200).await;
+        }
+        let lease = api
+            .call(token, "plugin.auth.oauth.begin", target.clone(), 200)
+            .await;
+        let event = if succeeded { "DELETE" } else { "INSERT" };
+        let row = if succeeded { "OLD" } else { "NEW" };
+        mysql.execute(format!("CREATE TRIGGER auth_recovery_queue_fault BEFORE {event} ON kinds FOR EACH ROW BEGIN IF {row}.user_id={OWNER} AND {row}.kind='ConnectorRecoveryPending' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='synthetic recovery queue failure'; END IF; END"), ()).await?;
+        let mut finish = json!({"connection_id":connection["id"],"operation_id":lease["operation_id"],"succeeded":succeeded,"attempted":true});
+        if succeeded {
+            finish["account_id"] = json!("account");
+            finish["credential"] = json!(json!({"access_token":"rotated-access","refresh_token":"rotated-refresh","expires_at":chrono::Utc::now().timestamp()+600}).to_string());
+        }
+        let committed = api
+            .call(token, "plugin.auth.oauth.finish", finish.clone(), 200)
+            .await;
+        assert_eq!(
+            committed["state"],
+            if succeeded { "finished" } else { "uncertain" }
+        );
+        #[derive(brz_mysql::FromMysqlRow)]
+        struct Document {
+            json: Value,
+        }
+        let before: Document = mysql.fetch_one("SELECT json FROM kinds WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?", (OWNER,connection["id"].as_str().unwrap())).await?;
+        assert_eq!(
+            before.json["spec"]["oauthRefresh"]["state"],
+            committed["state"]
+        );
+        if succeeded {
+            let business = api.call(token, "plugin.auth.execute", target, 200).await;
+            assert_eq!(
+                serde_json::from_str::<Value>(business["credential"].as_str().unwrap())?["access_token"],
+                "rotated-access"
+            );
+        } else {
+            assert!(before.json["spec"]["authRecovery"]["request_id"].is_null());
+        }
+        mysql
+            .execute("DROP TRIGGER auth_recovery_queue_fault", ())
+            .await?;
+        let repaired = api
+            .call(token, "plugin.auth.oauth.finish", finish, 200)
+            .await;
+        assert_eq!(repaired["state"], committed["state"]);
+        if !succeeded {
+            assert_eq!(repaired["recovery"]["state"], "pending");
+            assert!(repaired["recovery"]["request_id"].is_string());
+        }
+        let after: Document = mysql.fetch_one("SELECT json FROM kinds WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?", (OWNER,connection["id"].as_str().unwrap())).await?;
+        assert_eq!(
+            after.json["spec"]["credentialGeneration"],
+            before.json["spec"]["credentialGeneration"]
+        );
+        if succeeded {
+            assert!(after.json["spec"]["authRecovery"]["queue_name"].is_null());
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn verify_native_account_selection_and_connector_logout(
+    api: &Api,
+    token: &str,
+    mysql: &brz_mysql::MysqlService,
+) -> anyhow::Result<()> {
+    let slug = "native-account-selection";
+    let id = seed(mysql, slug, json!({"protocolVersion":1,"credentialType":"oauth2","adapter":"auth.py","oauth2":["refresh"]})).await?;
+    enroll(api, token, id, slug, json!({"access_token":"first-account","refresh_token":"first-refresh","expires_at":chrono::Utc::now().timestamp()+600})).await;
+    api.call(
+        token,
+        "plugin.auth.local_lifecycle",
+        json!({"installed_plugin_id":id,"connector_slug":slug,"action":"login"}),
+        200,
+    )
+    .await;
+    let unscoped = intent(api, token, id, slug).await;
+    api.call(token, "plugin.auth.enroll", json!({"migration_id":unscoped,"account_id":"second-account","credential":json!({"access_token":"second-access","refresh_token":"second-refresh","expires_at":chrono::Utc::now().timestamp()+600}).to_string()}), 200).await;
+    api.call(token, "plugin.auth.local_lifecycle", json!({"installed_plugin_id":id,"connector_slug":slug,"action":"login","account_id":"account"}), 200).await;
+    let scoped = intent(api, token, id, slug).await;
+    let refused = api.call(token, "plugin.auth.enroll", json!({"migration_id":scoped,"account_id":"second-account","credential":json!({"access_token":"wrong-target","refresh_token":"second-refresh","expires_at":chrono::Utc::now().timestamp()+600}).to_string()}), 409).await;
+    assert_eq!(refused["detail"], "plugin_auth_account_mismatch");
+    api.call(token, "plugin.auth.local_lifecycle", json!({"installed_plugin_id":id,"connector_slug":slug,"action":"logout","account_id":"account"}), 200).await;
+    for account in ["account", "second-account"] {
+        let denied = api
+            .call(
+                token,
+                "plugin.auth.execute",
+                json!({"installed_plugin_id":id,"connector_slug":slug,"account_id":account}),
+                409,
+            )
+            .await;
+        assert_eq!(denied["detail"], "plugin_auth_device_not_granted");
+    }
+    let attempt = "e".repeat(64);
+    let proof = json!({"installed_plugin_id":id,"connector_slug":slug,"action":"login","account_id":"account","authorization_attempt_id":attempt});
+    api.call(token, "plugin.auth.local_lifecycle", proof.clone(), 200)
+        .await;
+    api.call(
+        token,
+        "plugin.auth.local_lifecycle",
+        json!({"installed_plugin_id":id,"connector_slug":slug,"action":"logout"}),
+        200,
+    )
+    .await;
+    let late = api
+        .call(token, "plugin.auth.local_lifecycle", proof, 409)
+        .await;
+    assert_eq!(late["detail"], "plugin_auth_migration_expired");
+    assert_eq!(
+        api.call(
+            token,
+            "plugin.auth.local_lifecycle",
+            json!({"installed_plugin_id":id,"connector_slug":slug,"action":"status"}),
+            200
+        )
+        .await["managedState"],
+        "disabled"
+    );
+    Ok(())
 }
 
 pub(super) async fn verify_refresh_relogin(
@@ -169,7 +314,7 @@ pub(super) async fn verify_refresh_relogin(
         let migration = owned["migration_id"].as_str().unwrap();
         let wrong = api.call(token,"plugin.auth.enroll",json!({"migration_id":migration,"account_id":"other-account","credential":fresh.to_string()}),409).await;
         assert_eq!(wrong["detail"], "plugin_auth_account_mismatch");
-        let finish = json!({"action":"finish","connection_id":connection["id"],"request_id":ticket["request_id"],"claim_id":owned["claim_id"],"state":"completed"});
+        let finish = json!({"action":"finish","connection_id":connection["id"],"request_id":ticket["request_id"],"claim_id":owned["claim_id"],"state":"completed","reason":null});
         let premature = api
             .call(token, "plugin.auth.recovery", finish.clone(), 409)
             .await;
@@ -453,6 +598,7 @@ pub(super) async fn verify_legacy_socket_logins(state: &PluginState) -> anyhow::
     for exclusive in [false, true] {
         Box::pin(verify_socket_login(&socket, exclusive)).await?;
     }
+    Box::pin(regressions::verify_socket_failures_and_targets(&socket)).await?;
     redis.del(key.as_str()).await?;
     Ok(())
 }
@@ -619,5 +765,72 @@ async fn verify_socket_login(socket: &SocketAuth<'_>, exclusive: bool) -> anyhow
     socket
         .call(EXECUTE, target, Some("plugin_auth_device_not_granted"))
         .await;
+    Ok(())
+}
+
+pub(super) async fn verify_transfer(
+    api: &Api,
+    token: &str,
+    mysql: &brz_mysql::MysqlService,
+) -> anyhow::Result<()> {
+    let id=seed(mysql,"exclusive",json!({"protocolVersion":1,"credentialType":"oauth2","exportMode":"exclusive","adapter":"auth.py","oauth2":["refresh"]})).await?;
+    login(api, token, id, "exclusive").await;
+    let migration = intent(api, token, id, "exclusive").await;
+    let stage = json!({"migration_id":migration,"account_id":"account","credential":json!({"access_token":"only-copy","refresh_token":"only-refresh"}).to_string()});
+    api.call(token, "plugin.auth.transfer.stage", stage.clone(), 200)
+        .await;
+    login(api, token, id, "exclusive").await;
+    mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.enabled',false) WHERE user_id=? AND kind='ConnectorAuthPolicy' AND namespace='plugin-auth' AND name='account'",(OWNER,)).await?;
+    let recovery = api
+        .call(
+            token,
+            "plugin.auth.automatic",
+            json!({"installed_plugin_ids":[id],"prepare_only":true}),
+            200,
+        )
+        .await;
+    assert_eq!(
+        recovery["packages"].as_array().unwrap().len(),
+        1,
+        "disabling automation cannot strand staged escrow"
+    );
+    assert_eq!(intent(api, token, id, "exclusive").await, migration);
+    // A replay after a lost stage ACK cannot overwrite the only escrow copy.
+    let mut replay = stage;
+    replay["credential"] = json!("{\"access_token\":\"different\"}");
+    api.call(token, "plugin.auth.transfer.stage", replay, 200)
+        .await;
+    let request =
+        json!({"installed_plugin_id":id,"connector_slug":"exclusive","account_id":"account"});
+    api.call(token, "plugin.auth.execute", request.clone(), 409)
+        .await;
+    let prepared = api
+        .call(
+            token,
+            "plugin.auth.transfer.prepare",
+            json!({"migration_id":migration}),
+            200,
+        )
+        .await;
+    assert!(
+        prepared["credential"]
+            .as_str()
+            .unwrap()
+            .contains("only-refresh")
+    );
+    let finish = json!({"migration_id":migration});
+    let receipt =
+        assert_write_receipt_replay(api, token, mysql, id, "plugin.auth.transfer.finish", finish)
+            .await?;
+    api.call(token, "plugin.auth.execute", request, 200).await;
+    #[derive(brz_mysql::FromMysqlRow)]
+    struct Pending {
+        n: i64,
+    }
+    let pending: Pending = mysql.fetch_one("SELECT JSON_LENGTH(JSON_EXTRACT(json,'$.spec.pendingNativeLogins')) AS n FROM kinds WHERE user_id=? AND kind='ConnectorLocalAuthPolicy' AND namespace='plugin-auth' AND name=(SELECT SHA2(CONCAT(JSON_UNQUOTE(JSON_EXTRACT(c.json,'$.spec.sourceIdentity')),CHAR(10),'exclusive'),256) FROM kinds c WHERE c.user_id=? AND c.kind='ConnectorConnection' AND c.namespace='plugin-auth' AND c.name=?)", (OWNER,OWNER,receipt["connection"]["id"].as_str().unwrap())).await?;
+    assert_eq!(
+        pending.n, 1,
+        "old escrow completion must retain the newer pending login"
+    );
     Ok(())
 }

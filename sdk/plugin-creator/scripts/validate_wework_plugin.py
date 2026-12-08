@@ -176,11 +176,17 @@ def validate_connectors(root: Path, value: Any) -> list[str]:
                     if isinstance(recovery, dict)
                     else None
                 )
-                settings = connector.get("accountAuth", {}).get("localEnvironment", {})
+                account_auth = connector.get("accountAuth")
+                settings = (
+                    account_auth.get("localEnvironment")
+                    if isinstance(account_auth, dict)
+                    else None
+                )
                 if (
                     not isinstance(recovery, dict)
                     or set(recovery) != {"sourceDirectoryEnvironment"}
                     or not isinstance(source, str)
+                    or not isinstance(settings, dict)
                     or settings.get(source) != {"type": "directory"}
                 ):
                     errors.append(

@@ -12,6 +12,56 @@ use super::{execution, migrations, native_credential, revocations, route, transf
 
 const RECONNECT: AuthFailure = AuthFailure::Refusal("plugin_auth_reconnect_required");
 
+#[derive(Clone, Copy)]
+pub(super) enum MaintenancePlan {
+    Cleanup,
+    Request,
+}
+
+pub(super) struct FinishResult {
+    pub response: Value,
+    pub maintenance: Option<MaintenancePlan>,
+    pub replayed: bool,
+}
+
+pub(super) fn finished(spec: &Value, replayed: bool) -> FinishResult {
+    let state = spec["oauthRefresh"]["state"].as_str().unwrap_or_default();
+    let recovery = &spec["authRecovery"];
+    let maintenance = if spec["status"] != "connected" {
+        None
+    } else if state == "finished" && recovery["queue_name"].is_string() {
+        Some(MaintenancePlan::Cleanup)
+    } else if state == "uncertain"
+        && (!recovery["request_id"].is_string()
+            || recovery["credential_generation"].as_i64()
+                != Some(super::lifecycle_state::generation(spec))
+            || recovery["state"] == "unavailable")
+    {
+        Some(MaintenancePlan::Request)
+    } else {
+        None
+    };
+    FinishResult {
+        response: json!({"success":true,"state":state,"replayed":replayed}),
+        maintenance,
+        replayed,
+    }
+}
+
+pub(super) struct MaintenanceResult {
+    pub releasable: bool,
+    pub recovery_changed: bool,
+}
+
+impl Default for MaintenanceResult {
+    fn default() -> Self {
+        Self {
+            releasable: true,
+            recovery_changed: false,
+        }
+    }
+}
+
 pub(super) async fn begin_on<T: MysqlTransaction>(
     transaction: &mut T,
     lease: &super::automation::Lease<'_>,
@@ -74,7 +124,7 @@ pub(super) async fn finish_on<T: MysqlTransaction>(
     user_id: i64,
     device_id: &str,
     data: &Value,
-) -> Result<Value, AuthFailure> {
+) -> Result<FinishResult, AuthFailure> {
     connections::coordinate_owner(transaction, lease, user_id).await?;
     let name = data["connection_id"]
         .as_str()
@@ -95,7 +145,7 @@ pub(super) async fn finish_on<T: MysqlTransaction>(
         return Err(AuthFailure::Refusal("plugin_auth_operation_mismatch"));
     }
     if operation["state"] == "finished" {
-        return Ok(json!({"success":true,"state":"finished","replayed":true}));
+        return Ok(finished(spec, true));
     }
     let succeeded = data["succeeded"] == true;
     let attempted = data["attempted"].as_bool().unwrap_or(true);
@@ -103,7 +153,7 @@ pub(super) async fn finish_on<T: MysqlTransaction>(
         && ((operation["state"] == "uncertain" && attempted)
             || (operation["state"] == "cancelled" && !attempted))
     {
-        return Ok(json!({"success":true,"state":operation["state"],"replayed":true}));
+        return Ok(finished(spec, true));
     }
     let revocation = &spec["oauthRevocation"];
     let revoking = spec["status"] == "disconnected"
@@ -132,7 +182,6 @@ pub(super) async fn finish_on<T: MysqlTransaction>(
             spec["oauthRevocation"]["credential"] = encrypted;
         } else {
             let previous = spec.clone();
-            super::recovery::retire_pending(transaction, user_id, &previous).await?;
             super::lifecycle_state::replaced(
                 spec,
                 &previous,
@@ -162,18 +211,112 @@ pub(super) async fn finish_on<T: MysqlTransaction>(
     };
     spec["oauthRefresh"]["state"] = json!(state);
     connections::advance_on(transaction, lease, row.id, &mut document).await?;
-    let mut response = json!({"success":true,"state":state});
-    if state == "uncertain" && !revoking {
-        let updated = crate::device_identity::DeviceKindRow {
-            json: document,
-            ..row
-        };
-        response["recovery"] =
-            super::recovery::after_refresh_failure(transaction, user_id, updated)
-                .await?
-                .0;
+    Ok(finished(&document["spec"], false))
+}
+
+/// Queue maintenance must never roll back a provider's committed refresh result.
+/// Retain the same installation lease across both transactions, including replays.
+pub(super) async fn maintain_after_finish(
+    mysql: &brz_mysql::MysqlService,
+    lease: &super::automation::Lease<'_>,
+    user_id: i64,
+    data: &Value,
+    response: &mut Value,
+    plan: MaintenancePlan,
+) -> MaintenanceResult {
+    let mut callback_failed = None;
+    let outcome = tokio::time::timeout_at(
+        lease.deadline,
+        mysql.with_transaction_options(
+            brz_mysql::MysqlTransactionOptions::default()
+                .with_isolation_level(brz_mysql::MysqlIsolationLevel::ReadCommitted),
+            async |tx| {
+                let result = async {
+                    connections::coordinate_owner(tx, lease, user_id)
+                        .await
+                        .map_err(super::auth_exchange_error)?;
+                    let policy = lease.read_revision(tx).await?;
+                    let revisions = lease.read_plugin_revisions(tx).await?;
+                    let result = maintain_on(tx, lease, user_id, data, plan)
+                        .await
+                        .map_err(super::auth_exchange_error)?;
+                    if let Some((_, false)) = &result {
+                        lease.commit_plugin_revisions(tx, revisions).await?;
+                    }
+                    lease.validate_policy_revision(tx, policy).await?;
+                    Ok(result)
+                }
+                .await;
+                callback_failed = Some(result.is_err());
+                result
+            },
+        ),
+    )
+    .await;
+    let releasable = match &outcome {
+        Ok(Ok(_)) => true,
+        Ok(Err(
+            brz_mysql::MysqlError::TransactionRollback { .. }
+            | brz_mysql::MysqlError::QueryTimedOut,
+        ))
+        | Err(_) => false,
+        Ok(Err(_)) => callback_failed != Some(false),
+    };
+    let mut result = MaintenanceResult {
+        releasable,
+        recovery_changed: false,
+    };
+    match outcome {
+        Ok(Ok(Some((recovery, replayed)))) => {
+            if !recovery.is_null() {
+                result.recovery_changed = !replayed;
+                response["recovery"] = recovery;
+            }
+        }
+        Ok(Ok(None)) => {}
+        _ => tracing::warn!(
+            user_id,
+            "Plugin refresh committed; recovery maintenance deferred"
+        ),
     }
-    Ok(response)
+    result
+}
+
+async fn maintain_on(
+    tx: &mut impl MysqlTransaction,
+    lease: &super::automation::Lease<'_>,
+    user_id: i64,
+    data: &Value,
+    plan: MaintenancePlan,
+) -> Result<Option<(Value, bool)>, AuthFailure> {
+    let name = data["connection_id"]
+        .as_str()
+        .ok_or(AuthFailure::Internal)?;
+    let Some(row) = connections::find_connection(tx, user_id, name).await? else {
+        return Ok(None);
+    };
+    let spec = &row.json["spec"];
+    if spec["oauthRefresh"]["id"] != data["operation_id"] || spec["status"] != "connected" {
+        return Ok(None);
+    }
+    match (plan, spec["oauthRefresh"]["state"].as_str()) {
+        (MaintenancePlan::Cleanup, Some("finished")) => {
+            super::recovery::retire_pending(tx, user_id, spec).await?;
+            let mut document = row.json;
+            document["spec"]["authRecovery"]
+                .as_object_mut()
+                .ok_or(AuthFailure::Internal)?
+                .remove("queue_name");
+            connections::advance_on(tx, lease, row.id, &mut document).await?;
+            Ok(Some((Value::Null, false)))
+        }
+        (MaintenancePlan::Request, Some("uncertain")) => {
+            super::recovery::after_refresh_failure(tx, user_id, row)
+                .await
+                .map(Some)
+        }
+        _ => Ok(None),
+    }
 }
 
 fn refresh_result(data: &Value, account: &Value, now: f64) -> Result<Value, AuthFailure> {

@@ -52,7 +52,7 @@ export interface PluginWorkspaceServices {
     item: PluginMarketplaceItem,
     plugin: InstalledPluginItem['raw'],
     isCurrent: () => boolean
-  ): Promise<void>
+  ): Promise<boolean>
   publications: ReturnType<typeof createPluginPublicationState>
   publicationRequests: PluginPublicationRequestItem[]
   setSelectedPluginId: Dispatch<SetStateAction<string | number | null>>

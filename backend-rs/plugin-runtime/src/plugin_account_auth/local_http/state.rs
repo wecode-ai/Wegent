@@ -235,6 +235,7 @@ async fn no_transfer(
 pub(super) enum ExchangeOutcome {
     Fresh(Value),
     Replayed(Value),
+    Refresh(crate::plugin_account_auth::oauth_refresh::FinishResult),
     CommittedRefusal {
         code: &'static str,
         body: Value,
@@ -243,11 +244,27 @@ pub(super) enum ExchangeOutcome {
 }
 
 impl ExchangeOutcome {
+    pub(super) fn body_mut(&mut self) -> &mut Value {
+        match self {
+            Self::Fresh(body) | Self::Replayed(body) | Self::CommittedRefusal { body, .. } => body,
+            Self::Refresh(result) => &mut result.response,
+        }
+    }
+
+    pub(super) fn refresh_maintenance(
+        &self,
+    ) -> Option<crate::plugin_account_auth::oauth_refresh::MaintenancePlan> {
+        match self {
+            Self::Refresh(result) => result.maintenance,
+            _ => None,
+        }
+    }
+
     pub(super) fn is_replayed(&self) -> bool {
         matches!(
             self,
             Self::Replayed(_) | Self::CommittedRefusal { replayed: true, .. }
-        )
+        ) || matches!(self, Self::Refresh(result) if result.replayed)
     }
 
     pub(super) fn refusal_code(&self) -> Option<&'static str> {
@@ -259,6 +276,14 @@ impl ExchangeOutcome {
 
     pub(super) fn into_response(self) -> Value {
         match self {
+            Self::Refresh(mut result) => {
+                result
+                    .response
+                    .as_object_mut()
+                    .expect("refresh response")
+                    .remove("replayed");
+                result.response
+            }
             Self::Fresh(mut value) | Self::Replayed(mut value) => {
                 value["success"] = json!(true);
                 value

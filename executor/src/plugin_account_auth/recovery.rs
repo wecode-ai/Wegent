@@ -54,7 +54,7 @@ struct Claimed {
     migration_id: String,
 }
 
-pub(super) type Inventory = Option<(u64, Arc<HashMap<u64, Value>>)>;
+pub(super) type Inventory = Option<(u64, u64, Arc<HashMap<u64, Value>>)>;
 
 /// Directed events and the existing audit watch share the same maintained index.
 pub(super) async fn run<T: PluginAuthTransport>(
@@ -77,26 +77,26 @@ pub(super) async fn run<T: PluginAuthTransport>(
             hint = hints.recv() => {
                 let Some(hint) = hint else { break; };
                 let indexed = inventory.borrow().clone();
-                if let Some((revision, entries)) = indexed.filter(|(revision, _)|
-                    *revision == logins.revision()) {
+                if let Some((revision, activation, entries)) = indexed.filter(|(revision, activation, _)|
+                    *revision == logins.revision() && *activation == crate::services::capability_activation::revision()) {
                     coordinator.sync_owner(revision);
                     if transport.available(connected.load(std::sync::atomic::Ordering::Acquire)) {
                         coordinator.enqueue(transport.clone(), &home,
-                            entries.get(&hint.installed_plugin_id).cloned(), logins.clone(), hint);
+                            entries.get(&hint.installed_plugin_id).cloned(), logins.clone(), hint, activation);
                     }
                 }
             },
             changed = inventory.changed() => {
                 if changed.is_err() { break; }
                 let indexed = inventory.borrow_and_update().clone();
-                if let Some((_, entries)) = indexed.filter(|(revision, _)|
-                    *revision == logins.revision()) {
+                if let Some((_, _, _)) = indexed.filter(|(revision, activation, _)|
+                    *revision == logins.revision() && *activation == crate::services::capability_activation::revision()) {
                     if transport.available(connected.load(std::sync::atomic::Ordering::Acquire)) {
                         let result = tokio::select! {
                             biased;
                             _ = cancel.changed() => break,
                             _ = owner.changed() => { coordinator.sync_owner(logins.revision()); continue; },
-                            result = coordinator.audit(transport.clone(), &home, &entries,
+                            result = coordinator.audit(transport.clone(), &home, &inventory,
                                 logins.clone()) => result,
                         };
                         if let Err(error) = result {
@@ -164,7 +164,7 @@ impl Coordinator {
         &mut self,
         transport: T,
         home: &Path,
-        inventory: &HashMap<u64, Value>,
+        inventory: &tokio::sync::watch::Receiver<Inventory>,
         logins: Arc<PendingLogins>,
     ) -> Result<(), AuthError> {
         self.sync_owner(logins.revision());
@@ -177,6 +177,14 @@ impl Coordinator {
                 json!({"action":"pending", "after_name":self.cursor}),
             )
             .await?;
+        let (_, activation, entries) = inventory
+            .borrow()
+            .clone()
+            .filter(|(revision, activation, _)| {
+                *revision == logins.revision()
+                    && *activation == crate::services::capability_activation::revision()
+            })
+            .ok_or(AuthError("plugin_auth_package_sync_required"))?;
         let requests = response["requests"]
             .as_array()
             .filter(|values| values.len() <= CAPACITY)
@@ -192,9 +200,10 @@ impl Coordinator {
             self.enqueue(
                 transport.clone(),
                 home,
-                inventory.get(&hint.installed_plugin_id).cloned(),
+                entries.get(&hint.installed_plugin_id).cloned(),
                 logins.clone(),
                 hint,
+                activation,
             );
         }
         self.cursor = cursor;
@@ -208,6 +217,7 @@ impl Coordinator {
         entry: Option<Value>,
         logins: Arc<PendingLogins>,
         hint: Hint,
+        activation: u64,
     ) {
         self.sync_owner(logins.revision());
         if self.active.len() == CAPACITY || !self.active.insert(hint.request_id.clone()) {
@@ -233,6 +243,9 @@ impl Coordinator {
                         .map_err(|_| AuthError("plugin_auth_owner_unavailable"))?;
                     if logins.revision() != revision {
                         return Err(AuthError("plugin_auth_execution_cancelled"));
+                    }
+                    if crate::services::capability_activation::revision() != activation {
+                        return Err(AuthError("plugin_auth_package_sync_required"));
                     }
                     let gate = logins.action_gate(revision, hint.installed_plugin_id)
                         .ok_or(AuthError("plugin_auth_execution_cancelled"))?;
@@ -380,12 +393,7 @@ fn failure_state(error: AuthError) -> &'static str {
         | "plugin_auth_oauth_source_unavailable"
         | "plugin_auth_invalid_credential"
         | "plugin_auth_account_mismatch" => "needs_auth",
-        "plugin_auth_package_sync_required"
-        | "plugin_auth_invalid_package"
-        | "plugin_auth_definition_changed"
-        | "plugin_auth_definition_mismatch"
-        | "plugin_auth_plugin_not_found"
-        | "plugin_auth_plugin_disabled"
+        "plugin_auth_plugin_disabled"
         | "plugin_auth_disconnected"
         | "plugin_auth_device_not_granted"
         | "plugin_auth_sync_disabled"

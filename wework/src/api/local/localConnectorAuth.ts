@@ -118,9 +118,9 @@ export function pluginLocalConnectorAuthTarget(
         pluginKey,
         connectorSlug: connector.slug,
         localAuth: connector.localAuth ?? null,
-        ...(connector.accountAuth
+        ...(connector.accountAuth && managedStore
           ? { purpose: 'managed_recovery' as const, actionScope: 'managed' as const }
-          : {}),
+          : { purpose: 'local' as const, actionScope: 'local' as const }),
         ...(!managedStore && marketplaceId && !isWegentCloudMarketplaceId(marketplaceId)
           ? { marketplaceId }
           : {}),

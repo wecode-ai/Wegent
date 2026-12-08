@@ -465,21 +465,23 @@ pub(super) fn projection_roots(
     home: &Path,
     entry: &Value,
     scope: &Value,
-    author_runtime: &mut Option<Option<crate::local::capabilities::PersonalAuthorRuntimeSnapshot>>,
-) -> Vec<PathBuf> {
+    author_runtime: &mut Option<
+        Result<crate::local::capabilities::PersonalAuthorRuntimeSnapshot, AuthError>,
+    >,
+) -> Result<Vec<PathBuf>, AuthError> {
     if entry["managed"] != true
         || entry["enabled"] != true
         || entry["materialization"] == "author_source"
             && super::author_source::require_scope(entry, Some(scope)).is_err()
     {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let manifest = manifest_path_for_home(home);
     let Some(capabilities) = manifest.parent() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let Ok(shared) = shared_plugins_for_home(home) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut roots = Vec::new();
     if let Ok(root) =
@@ -505,26 +507,26 @@ pub(super) fn projection_roots(
     }
     if entry["materialization"] == "author_source" {
         let snapshot = author_runtime.get_or_insert_with(|| {
-            crate::local::capabilities::PersonalAuthorRuntimeSnapshot::read(&codex_home).ok()
+            crate::local::capabilities::PersonalAuthorRuntimeSnapshot::read(&codex_home)
+                .map_err(|_| AuthError("plugin_auth_invalid_local_configuration"))
         });
-        if let Some(snapshot) = snapshot {
-            if let Ok(Some(source)) =
-                crate::local::capabilities::read_personal_author_source_with_snapshot(
-                    &manifest,
-                    &codex_home,
-                    entry,
-                    snapshot,
-                )
-            {
-                if source["installed"] == true {
-                    for field in ["source_path", "runtime_path"] {
-                        if let Some(root) = source[field]
-                            .as_str()
-                            .and_then(|path| Path::new(path).canonicalize().ok())
-                        {
-                            if !roots.contains(&root) {
-                                roots.push(root);
-                            }
+        let snapshot = snapshot.as_ref().map_err(|error| *error)?;
+        if let Some(source) = crate::local::capabilities::read_personal_author_source_with_snapshot(
+            &manifest,
+            &codex_home,
+            entry,
+            snapshot,
+        )
+        .map_err(|_| AuthError("plugin_auth_invalid_local_configuration"))?
+        {
+            if source["installed"] == true {
+                for field in ["source_path", "runtime_path"] {
+                    if let Some(root) = source[field]
+                        .as_str()
+                        .and_then(|path| Path::new(path).canonicalize().ok())
+                    {
+                        if !roots.contains(&root) {
+                            roots.push(root);
                         }
                     }
                 }
@@ -545,7 +547,7 @@ pub(super) fn projection_roots(
             }
         }
     }
-    roots
+    Ok(roots)
 }
 
 fn resolve_entry_at(

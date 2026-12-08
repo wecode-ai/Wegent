@@ -381,7 +381,8 @@ pub async fn exchange(
         // it; the outer holder lets it outlive COMMIT/ROLLBACK.
         let mut lease_slot: Option<automation::Lease<'_>> = None;
         let mut changed_targets = Vec::new();
-        let outcome = mysql
+        let mut refresh_maintenance = None;
+        let mut outcome = mysql
             .with_transaction_options(options, async |transaction| {
                 let device_type =
                     recheck_identity(transaction, user_id, runtime_id, instance_id).await?;
@@ -496,10 +497,14 @@ pub async fn exchange(
                 } else if operation == OAUTH_BEGIN {
                     oauth_refresh::begin_on(transaction, lease, user_id, runtime_id, data).await
                 } else if operation == OAUTH_FINISH {
-                    oauth_refresh::finish_on(transaction, lease, user_id, runtime_id, data).await
+                    oauth_refresh::finish_on(transaction, lease, user_id, runtime_id, data).await.map(|result| {
+                        refresh_maintenance = result.maintenance;
+                        result.response
+                    })
                 } else if operation == RECOVERY {
                     recovery_socket(transaction, user_id, runtime_id, data).await.map(|result| {
                         let (mut response,replayed)=result;
+                        response["success"] = json!(true);
                         response["replayed"] = json!(replayed);
                         response
                     })
@@ -532,6 +537,14 @@ pub async fn exchange(
                 Ok(result)
             })
             .await;
+        let maintenance = if let Some(plan) = refresh_maintenance
+            && let Ok(response) = &mut outcome
+            && let Some(lease) = &lease_slot
+        {
+            oauth_refresh::maintain_after_finish(mysql, lease, user_id, data, response, plan).await
+        } else {
+            oauth_refresh::MaintenanceResult::default()
+        };
         // Release only after the transaction truly ended. `with_transaction_options`
         // awaits the rollback for an ordinary business `Err`, so a refusal is
         // safe to release immediately; only a cancelled/timed-out scope queues
@@ -543,6 +556,7 @@ pub async fn exchange(
         };
         if let Some(lease) = lease_slot
             && releasable
+            && maintenance.releasable
         {
             lease.release().await;
         }
@@ -550,7 +564,7 @@ pub async fn exchange(
             notifications::publish(redis, user_id, &changed_targets).await;
         }
         if let Ok(response) = &outcome
-            && response["replayed"] != true
+            && (response["replayed"] != true || maintenance.recovery_changed)
         {
             let recovery = if operation == RECOVERY && data["action"] == "request" {
                 response

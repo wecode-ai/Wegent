@@ -127,6 +127,35 @@ pub(crate) fn public_code(value: &str) -> Option<AuthError> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_process_that_never_starts_cannot_consume_a_refresh_token() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join(".codex-plugin")).unwrap();
+        let definition = serde_json::json!({"protocolVersion":1,"credentialType":"oauth2","adapter":"auth.sh","oauth2":["refresh"]});
+        std::fs::write(
+            root.path().join(".codex-plugin/plugin.json"),
+            serde_json::json!({"connectors":[{"slug":"sample","accountAuth":definition}]})
+                .to_string(),
+        )
+        .unwrap();
+        std::fs::write(root.path().join("auth.sh"), "exit 97\n").unwrap();
+        let adapter =
+            super::super::super::NativeAdapter::load(root.path(), "sample", &definition).unwrap();
+        let failure = super::super::invoke_detailed(
+            &adapter,
+            &root.path().join("missing-interpreter"),
+            &["refresh".into()],
+            None,
+            None,
+            std::time::Duration::from_secs(1),
+        )
+        .await
+        .err()
+        .expect("the missing interpreter must not launch");
+        assert_eq!(failure.error, AuthError("plugin_auth_launch_failed"));
+        assert_eq!(failure.credential_effect, CredentialEffect::None);
+    }
+
     #[test]
     fn accepts_fixed_failures_and_defaults_old_or_unknown_effects_to_unknown() {
         let failure = parse(br#"{"status":"error","code":"plugin_auth_oauth_source_unavailable","stage":"export","credentialEffect":"none"}"#).unwrap();

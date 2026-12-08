@@ -165,7 +165,9 @@ pub(super) async fn stage_on<T: MysqlTransaction>(
             .as_ref()
             .and_then(|row| row.json["spec"]["localAuthSources"].get(logical_device));
         let observation = source_observation(&cipher, user_id, &spec, payload, previous)?;
-        if previous == Some(&observation) && spec["local_login"] != true {
+        if previous == Some(&observation)
+            && !(spec["local_login"] == true && spec["authorization_attempt_id"].is_string())
+        {
             return Err(AuthFailure::Refusal("plugin_auth_source_unchanged"));
         }
         spec["source_observation"] = observation;

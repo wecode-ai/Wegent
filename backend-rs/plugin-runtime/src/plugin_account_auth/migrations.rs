@@ -140,7 +140,7 @@ pub(crate) async fn create<T: MysqlTransaction>(
     )
     .await?;
     let source = connections::source_identity(&plugin.json["spec"]["source"]);
-    let proof = if local_login && definition["credentialType"] == "oauth2" {
+    let proof = if local_login {
         super::local_lifecycle::authorization_pending(
             transaction,
             user_id,
@@ -153,8 +153,10 @@ pub(crate) async fn create<T: MysqlTransaction>(
         None
     };
     let mut scoped_request = request.clone();
-    if let Some(proof) = &proof {
-        let account = proof["account_id"].as_str().ok_or(AuthFailure::Internal)?;
+    if let Some(account) = proof
+        .as_ref()
+        .and_then(|proof| proof["account_id"].as_str())
+    {
         if scoped_request
             .expected_account_id
             .as_deref()
@@ -199,6 +201,7 @@ pub(crate) async fn create<T: MysqlTransaction>(
     );
     if let Some(proof) = proof {
         spec["authorization_attempt_id"] = proof["id"].clone();
+        spec["login_generation"] = proof["generation"].clone();
     }
     write_intent(transaction, lease, user_id, &spec)
         .await

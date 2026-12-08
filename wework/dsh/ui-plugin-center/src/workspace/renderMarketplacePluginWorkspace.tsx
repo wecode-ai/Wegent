@@ -428,7 +428,9 @@ export function renderMarketplacePluginWorkspace({
             }
             installMarketplacePlugin(detailedMarketplacePlugin, prompt)
           }}
-          onManageConnector={slug => void managePluginConnector(slug, detailPlugin)}
+          onManageConnector={(slug, action) =>
+            void managePluginConnector(slug, detailPlugin, action)
+          }
           onOpenConfiguration={
             detailPlugin ? () => void openConfiguration(detailPlugin) : undefined
           }

@@ -318,7 +318,7 @@ impl NativeAdapter {
             self.validate_credential(&frame["credential"])
                 .map_err(process::AdapterFailure::before_provider)?;
         }
-        let result = process::invoke(
+        let result = process::invoke_detailed(
             self,
             interpreter,
             &[operation.as_str().into()],

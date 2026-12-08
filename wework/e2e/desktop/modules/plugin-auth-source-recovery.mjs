@@ -1,0 +1,188 @@
+import assert from 'node:assert/strict'
+import { readFile, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { until } from './plugin-regression-fixture.mjs'
+import { CLOUD_DEVICE_ID } from './shared.mjs'
+
+// Reuse the account checkpoint's Electron, provider, source Executor, cloud
+// Executor and database. Only the external provider's accepted password changes.
+export async function verifyPluginAuthSourceRecovery({
+  cloud,
+  homePath,
+  installedId,
+  sourceAuth,
+  resultDir,
+  secret,
+  invokeCloud,
+  connectionFor,
+  control,
+  slug,
+}) {
+  const { io } = createRequire(
+    new URL('../../../../packages/chat-core/package.json', import.meta.url)
+  )(process.env.WEWORK_E2E_SOCKET_IO_CLIENT || 'socket.io-client')
+  const observer = io(`${cloud.backendUrl}/local-executor`, {
+    path: '/socket.io',
+    transports: ['websocket'],
+    auth: { token: cloud.authToken },
+    autoConnect: false,
+    forceNew: true,
+    reconnection: false,
+  })
+  const notices = []
+  observer.on('plugin.auth.source_resync_requested', event => notices.push(event))
+  const gate = join(homePath, 'account-auth-export-held')
+  const inflight = join(homePath, 'account-auth-export-inflight')
+  const expected = join(resultDir, 'account-provider-current-password')
+  const account = await until(
+    () => connectionFor('mail'),
+    value => value?.status === 'connected' && value.device_ids.includes(CLOUD_DEVICE_ID),
+    'Cloud business requires its current device grant before testing source recovery'
+  )
+  const slot = async () => {
+    const [row] = await cloud.queryDatabase(
+      `SELECT JSON_EXTRACT(json, '$.spec.authRecovery') AS recovery FROM kinds
+       WHERE user_id=1 AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=%s`,
+      [account.id]
+    )
+    return typeof row.recovery === 'string' ? JSON.parse(row.recovery) : row.recovery
+  }
+  const call = (action, data) =>
+    observer.timeout(10_000).emitWithAck('plugin.auth.recovery', { action, ...data })
+  try {
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(
+        () => reject(new Error('Recovery observer did not connect')),
+        10_000
+      )
+      observer.once('connect', () => {
+        clearTimeout(timeout)
+        resolve()
+      })
+      observer.once('connect_error', error => {
+        clearTimeout(timeout)
+        reject(error)
+      })
+      observer.connect()
+    })
+    const registered = await observer.timeout(10_000).emitWithAck('device:register', {
+      device_id: `auth-observer-${randomUUID()}`,
+      runtime_instance_id: randomUUID(),
+      device_type: 'local',
+      name: 'Isolated auth recovery observer',
+      executor_version: '1.8.7',
+      bind_shell: 'Codex',
+      runtime_features: {},
+    })
+    assert.equal(
+      registered.success,
+      true,
+      'The unrelated device must register through the real Socket'
+    )
+    await rm(inflight, { force: true })
+    await writeFile(gate, 'hold source export')
+    await writeFile(
+      sourceAuth,
+      JSON.stringify({ username: 'alice@example.test', password: secret })
+    )
+    await writeFile(expected, secret)
+    await invokeCloud('plugin_auth_reconnect_required')
+    const claimed = await until(
+      slot,
+      value => value?.state === 'claimed',
+      'Source Executor did not claim its directed recovery'
+    )
+    assert.equal(claimed.source.kind, 'device')
+    await until(
+      () => readFile(join(resultDir, 'executor.log'), 'utf8'),
+      log =>
+        log
+          .split('\n')
+          .some(
+            line =>
+              line.includes('plugin auth source recovery notification received') &&
+              line.includes(`request_id=${claimed.request_id}`)
+          ),
+      'The directed recovery notification did not reach the source Executor Socket handler'
+    )
+    await until(
+      () =>
+        readFile(inflight, 'utf8').catch(error => {
+          if (error.code === 'ENOENT') return null
+          throw error
+        }),
+      Boolean,
+      'The directed source notification did not reach the real account adapter'
+    )
+    const target = { connection_id: account.id, request_id: claimed.request_id }
+    assert.equal(
+      (await call('claim', target)).owns_claim,
+      false,
+      'An unrelated device claimed source credentials'
+    )
+    const rejected = await call('finish', {
+      ...target,
+      claim_id: claimed.claim_id,
+      state: 'completed',
+      reason: null,
+    })
+    assert.equal(rejected.success, false, 'An unrelated device completed another source recovery')
+    assert.equal(
+      notices.length,
+      0,
+      'The recovery notification was broadcast to an unrelated device'
+    )
+    const health = JSON.parse(
+      await control.command('localConnectorAuth', 'body', {
+        value: JSON.stringify({ pluginKey: slug, connectorSlug: 'mail', action: 'health' }),
+      })
+    )
+    assert.equal(health.managedState, 'recovering')
+    await control.command('click', '[data-testid="plugin-detail-back-button"]')
+    await control.command(
+      'clickWhenEnabled',
+      `[data-testid="plugins-installed-strip-item-${installedId}"]`
+    )
+    await control.command('click', '[data-testid="plugin-connection-manage-group:sites"]')
+    await control.command('waitFor', '[data-testid="plugin-connector-source-disconnect"]', {
+      enabled: true,
+    })
+    await control.command('click', '[data-testid="plugin-connector-source-cancel"]')
+    await rm(gate)
+    await until(
+      slot,
+      value => value?.state === 'completed',
+      'Source recovery never completed with reason:null'
+    )
+    const current = await connectionFor('mail')
+    assert.ok(current.revision > account.revision)
+    const stale = await call('finish', {
+      ...target,
+      claim_id: claimed.claim_id,
+      state: 'needs_auth',
+      reason: 'plugin_auth_reconnect_required',
+    })
+    assert.equal(stale.success, false, 'A stale result changed the recovered account')
+    await invokeCloud('cloud-account-read')
+    await writeFile(
+      join(resultDir, 'plugin-auth-source-recovery.json'),
+      JSON.stringify(
+        {
+          sourceOnly: true,
+          unrelatedClaimsRejected: true,
+          staleResultsRejected: true,
+          businessSucceededAfterRecovery: true,
+          credentialOutputRedacted: true,
+        },
+        null,
+        2
+      )
+    )
+  } finally {
+    observer.disconnect()
+    await rm(gate, { force: true })
+    await rm(expected, { force: true })
+  }
+}

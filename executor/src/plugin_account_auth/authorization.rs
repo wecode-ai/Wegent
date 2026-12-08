@@ -312,7 +312,12 @@ pub(super) fn activate(
         return Ok(());
     };
     let directory = directory(home, &scope);
-    project_root(home, &scope, root, package.installed_plugin_id)?;
+    if let Err(error) = project_root(home, &scope, root, package.installed_plugin_id) {
+        crate::logging::log_executor_event(
+            "plugin auth routing projection deferred after registration",
+            &[("code", error.0.to_owned())],
+        );
+    }
     let name = target_name(package.installed_plugin_id, &package.connector_slug)?;
     write(
         &directory.join("bindings").join(&name),
@@ -367,6 +372,8 @@ pub(crate) fn remember(
     slug: &str,
     root: &Path,
     response: &Value,
+    home: &Path,
+    scope: &Value,
 ) -> Result<(), AuthError> {
     let Some(connection) = response["connection_id"]
         .as_str()
@@ -380,14 +387,13 @@ pub(crate) fn remember(
     else {
         return Ok(());
     };
-    let (Some(home), Some(scope)) = (
-        super::broker::runtime_home(),
-        super::broker::account_scope(),
-    ) else {
-        return Ok(());
-    };
-    project_root(&home, &scope, root, id)?;
-    let path = directory(&home, &scope)
+    if super::broker::account_scope().as_ref() != Some(scope)
+        || super::broker::runtime_home().as_deref() != Some(home)
+    {
+        return Err(AuthError("plugin_auth_execution_cancelled"));
+    }
+    project_root(home, scope, root, id)?;
+    let path = directory(home, scope)
         .join("bindings")
         .join(target_name(id, slug)?);
     let value = json!({"connection_id":connection,"account_id":account});
@@ -530,6 +536,54 @@ pub(super) fn transfer_aborted(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registered_binding_completes_even_when_root_projection_is_ambiguous() {
+        let home = tempfile::tempdir().unwrap();
+        let scope = json!({"backend_url":"https://backend.example", "user_id":42});
+        let root = home.path().join("plugin");
+        fs::create_dir_all(&root).unwrap();
+        project_root(home.path(), &scope, &root, 99).unwrap();
+        let directory = directory(home.path(), &scope);
+        let path = directory.join("attempts/42-mail.json");
+        let context = json!({"attempt_id":"a".repeat(64), "account_id":"account"});
+        let source = directory.join("sources").join("a".repeat(64));
+        fs::create_dir_all(&source).unwrap();
+        write(
+            &path,
+            &Attempt {
+                context,
+                auth_definition: Value::Null,
+                phase: "transferring".into(),
+            },
+        )
+        .unwrap();
+        let package = PreparedPackage {
+            installed_plugin_id: 42,
+            connector_slug: "mail".into(),
+            checksum: "unused".into(),
+            auth_definition: Value::Null,
+        };
+        let connection: ConnectionMetadata = serde_json::from_value(json!({"id":"connection", "account_id":"account", "revision":1,"installed_plugin_id":42,"plugin_key":"mail","connector_slug":"mail","account_label":"Account","credential_type":"oauth2","status":"connected","device_ids":[]})).unwrap();
+        activate(
+            home.path(),
+            Some(scope.clone()),
+            &package,
+            &connection,
+            &root,
+        )
+        .unwrap();
+        assert!(!path.exists());
+        assert!(!source.exists());
+        let binding: Value =
+            serde_json::from_slice(&fs::read(directory.join("bindings/42-mail.json")).unwrap())
+                .unwrap();
+        assert_eq!(binding["connection_id"], "connection");
+        assert_eq!(
+            project_root(home.path(), &scope, &root, 42),
+            Err(AuthError("plugin_auth_invalid_package"))
+        );
+    }
 
     #[test]
     fn definitive_export_rejection_can_replace_only_an_unstaged_source() {

@@ -13,6 +13,8 @@ struct Transport {
     finishes: Arc<Mutex<Vec<Value>>>,
     blocked: bool,
     started: Arc<Notify>,
+    pending: Option<Value>,
+    pending_release: Arc<Notify>,
 }
 
 impl Transport {
@@ -25,6 +27,8 @@ impl Transport {
             finishes: Arc::default(),
             blocked: false,
             started: Arc::default(),
+            pending: None,
+            pending_release: Arc::default(),
         }
     }
 }
@@ -39,6 +43,11 @@ impl PluginAuthTransport for Transport {
         assert_eq!(operation, "plugin.auth.recovery");
         Box::pin(async move {
             match payload["action"].as_str().unwrap() {
+                "pending" => {
+                    self.started.notify_one();
+                    self.pending_release.notified().await;
+                    Ok(self.pending.clone().expect("pending response"))
+                }
                 "request" => {
                     self.requests.fetch_add(1, Ordering::SeqCst);
                     self.request_payloads.lock().unwrap().push(payload);
@@ -137,7 +146,14 @@ async fn duplicate_events_share_one_claim_and_owner_change_cancels_inflight_work
     let logins = Arc::new(PendingLogins::default());
     let mut coordinator = Coordinator::new(logins.revision());
     for _ in 0..CAPACITY {
-        coordinator.enqueue(transport.clone(), home.path(), None, logins.clone(), hint());
+        coordinator.enqueue(
+            transport.clone(),
+            home.path(),
+            None,
+            logins.clone(),
+            hint(),
+            crate::services::capability_activation::revision(),
+        );
     }
     tokio::time::timeout(Duration::from_secs(2), transport.started.notified())
         .await
@@ -154,6 +170,14 @@ async fn duplicate_events_share_one_claim_and_owner_change_cancels_inflight_work
 
 #[test]
 fn transient_source_failure_remains_retryable_and_revocation_stays_terminal() {
+    for code in [
+        "plugin_auth_package_sync_required",
+        "plugin_auth_invalid_package",
+        "plugin_auth_definition_mismatch",
+        "plugin_auth_plugin_not_found",
+    ] {
+        assert_eq!(failure_state(AuthError(code)), "pending");
+    }
     assert_eq!(
         failure_state(AuthError("plugin_auth_provider_unavailable")),
         "pending"
@@ -170,6 +194,74 @@ fn transient_source_failure_remains_retryable_and_revocation_stays_terminal() {
         failure_state(AuthError("plugin_auth_revocation_pending")),
         "unavailable"
     );
+}
+
+#[tokio::test]
+async fn a_temporarily_missing_package_retains_the_source_ticket_for_retry() {
+    let transport = Transport::new(claimed());
+    let home = tempfile::tempdir().unwrap();
+    recover(transport.clone(), home.path(), None, &hint())
+        .await
+        .unwrap();
+    let finishes = transport.finishes.lock().unwrap();
+    assert_eq!(finishes.len(), 1);
+    assert_eq!(finishes[0]["state"], "pending");
+    assert_eq!(finishes[0]["request_id"], hint().request_id);
+}
+
+#[tokio::test]
+async fn audit_resolves_the_inventory_after_the_pending_response_arrives() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home
+        .path()
+        .join("workbench/shared/plugins")
+        .join("e".repeat(64));
+    std::fs::create_dir_all(root.join(".codex-plugin")).unwrap();
+    let mut claim = claimed();
+    claim["package"]["auth_definition"]
+        .as_object_mut()
+        .unwrap()
+        .remove("exportMode");
+    std::fs::write(
+        root.join(".codex-plugin/plugin.json"),
+        json!({"connectors":[{"slug":"mail","accountAuth":claim["package"]["auth_definition"]}]})
+            .to_string(),
+    )
+    .unwrap();
+    let entry = json!({"installed_plugin_id":42,"managed":true,"enabled":true,
+        "checksum":claim["package"]["checksum"],"store_path":root});
+    std::fs::write(root.join("auth.sh"), "exit 97\n").unwrap();
+    let mut transport = Transport::new(claim);
+    transport.pending = Some(
+        json!({"success":true,"requests":[{"installed_plugin_id":42,"connection_id":"a".repeat(64),"request_id":"b".repeat(64)}],"next_cursor":null}),
+    );
+    let logins = Arc::new(PendingLogins::default());
+    let activation = crate::services::capability_activation::revision();
+    let (updates, inventory) = tokio::sync::watch::channel(Some((
+        logins.revision(),
+        activation,
+        Arc::new(HashMap::new()),
+    )));
+    let mut coordinator = Coordinator::new(logins.revision());
+    let change = async {
+        transport.started.notified().await;
+        updates.send_replace(Some((
+            logins.revision(),
+            activation,
+            Arc::new(HashMap::from([(42, entry)])),
+        )));
+        transport.pending_release.notify_one();
+    };
+    let (result, _) = tokio::join!(
+        coordinator.audit(transport.clone(), home.path(), &inventory, logins.clone()),
+        change
+    );
+    result.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), coordinator.completed())
+        .await
+        .unwrap();
+    assert_eq!(transport.finishes.lock().unwrap()[0]["state"], "needs_auth",
+        "the newly installed OAuth package must be recognized instead of retrying a stale missing entry");
 }
 
 #[tokio::test]

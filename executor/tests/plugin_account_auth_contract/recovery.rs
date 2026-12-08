@@ -49,7 +49,7 @@ async fn sdk_run_401_queues_used_generation_and_403_remains_a_permission_error()
         let home = managed_fixture(root.path(), &format!("sha256:{}", "a".repeat(64)));
         let script = home.join("capabilities/store/plugins/mail-42/scripts/account-auth.py");
         let source = fs::read_to_string(&script).unwrap().replace("def execute(value, args):",
-            &format!("def execute(value, args):\n    from wegent_plugin_auth import AuthError\n    with Path('business-writes.txt').open('a') as output: output.write('executed\\n')\n    print('partial business output')\n    raise AuthError({code:?})"));
+            &format!("def execute(value, args):\n    from wegent_plugin_auth import AuthError\n    with Path('business-writes.txt').open('a') as output: output.write('executed\\n')\n    print('partial business output', end='')\n    raise AuthError({code:?})"));
         fs::write(script, source).unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));

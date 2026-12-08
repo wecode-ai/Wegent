@@ -812,10 +812,28 @@ async fn complete_browser_registration(
                     )
                 });
         }
-        if target["purpose"] != "local" || !spec.account_auth {
-            account_lifecycle_target(root, spec, "login", target).await?;
+        if target["purpose"] == "local" || !spec.account_auth {
+            return Ok(fallback);
         }
-        Ok(fallback)
+        account_lifecycle_target(root, spec, "login", target)
+            .await?
+            .ok_or_else(|| {
+                AppIpcError::new(
+                    "plugin_auth_package_sync_required",
+                    "plugin_auth_package_sync_required",
+                )
+            })?;
+        crate::plugin_account_auth::broker::wait_for_registration(root, &spec.connector_slug)
+            .await
+            .map_err(|error| AppIpcError::new(error.0, error.0))?;
+        account_lifecycle_target(root, spec, "status", target)
+            .await?
+            .ok_or_else(|| {
+                AppIpcError::new(
+                    "plugin_auth_invalid_response",
+                    "plugin_auth_invalid_response",
+                )
+            })
     }
     .await;
     result.unwrap_or_else(|error: AppIpcError| {

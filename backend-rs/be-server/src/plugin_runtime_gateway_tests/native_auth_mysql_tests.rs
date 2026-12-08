@@ -872,10 +872,12 @@ async fn verify(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
         .await;
     assert_eq!(blocked["detail"], "plugin_auth_reconnect_required");
     recovery::verify_refresh_relogin(&api, token, mysql).await?;
+    recovery::verify_refresh_queue_failures(&api, token, mysql).await?;
+    recovery::verify_native_account_selection_and_connector_logout(&api, token, mysql).await?;
     recovery::verify_interleaved_logins(&api, token, &plugins).await?;
     verify_unicode_account(&api, token, mysql).await?;
     verify_transfer_abort(&api, token, mysql).await?;
-    verify_transfer(&api, token, mysql).await?;
+    recovery::verify_transfer(&api, token, mysql).await?;
     #[derive(brz_mysql::FromMysqlRow)]
     struct Count {
         n: i64,
@@ -917,61 +919,6 @@ async fn verify_transfer_abort(
         json!({"migration_id":migration}),
     )
     .await?;
-    Ok(())
-}
-
-async fn verify_transfer(
-    api: &Api,
-    token: &str,
-    mysql: &brz_mysql::MysqlService,
-) -> anyhow::Result<()> {
-    let id=seed(mysql,"exclusive",json!({"protocolVersion":1,"credentialType":"oauth2","exportMode":"exclusive","adapter":"auth.py","oauth2":["refresh"]})).await?;
-    let migration = intent(api, token, id, "exclusive").await;
-    let stage = json!({"migration_id":migration,"account_id":"account","credential":json!({"access_token":"only-copy","refresh_token":"only-refresh"}).to_string()});
-    api.call(token, "plugin.auth.transfer.stage", stage.clone(), 200)
-        .await;
-    mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.enabled',false) WHERE user_id=? AND kind='ConnectorAuthPolicy' AND namespace='plugin-auth' AND name='account'",(OWNER,)).await?;
-    let recovery = api
-        .call(
-            token,
-            "plugin.auth.automatic",
-            json!({"installed_plugin_ids":[id],"prepare_only":true}),
-            200,
-        )
-        .await;
-    assert_eq!(
-        recovery["packages"].as_array().unwrap().len(),
-        1,
-        "disabling automation cannot strand staged escrow"
-    );
-    assert_eq!(intent(api, token, id, "exclusive").await, migration);
-    // A replay after a lost stage ACK cannot overwrite the only escrow copy.
-    let mut replay = stage;
-    replay["credential"] = json!("{\"access_token\":\"different\"}");
-    api.call(token, "plugin.auth.transfer.stage", replay, 200)
-        .await;
-    let request =
-        json!({"installed_plugin_id":id,"connector_slug":"exclusive","account_id":"account"});
-    api.call(token, "plugin.auth.execute", request.clone(), 409)
-        .await;
-    let prepared = api
-        .call(
-            token,
-            "plugin.auth.transfer.prepare",
-            json!({"migration_id":migration}),
-            200,
-        )
-        .await;
-    assert!(
-        prepared["credential"]
-            .as_str()
-            .unwrap()
-            .contains("only-refresh")
-    );
-    let finish = json!({"migration_id":migration});
-    assert_write_receipt_replay(api, token, mysql, id, "plugin.auth.transfer.finish", finish)
-        .await?;
-    api.call(token, "plugin.auth.execute", request, 200).await;
     Ok(())
 }
 

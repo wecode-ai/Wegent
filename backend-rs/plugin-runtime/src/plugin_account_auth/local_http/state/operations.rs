@@ -351,13 +351,19 @@ async fn refresh_finish(
         return Err(fail("plugin_auth_operation_mismatch"));
     }
     if op["state"] == "finished" {
-        return Ok(ExchangeOutcome::Replayed(json!({"state":"finished"})));
+        return Ok(ExchangeOutcome::Refresh(
+            crate::plugin_account_auth::oauth_refresh::finished(&spec, true),
+        ));
     }
     if op["state"] == "cancelled" && !input.succeeded && !input.attempted {
-        return Ok(ExchangeOutcome::Replayed(json!({"state":"cancelled"})));
+        return Ok(ExchangeOutcome::Refresh(
+            crate::plugin_account_auth::oauth_refresh::finished(&spec, true),
+        ));
     }
     if op["state"] == "uncertain" && !input.succeeded && input.attempted {
-        return Ok(ExchangeOutcome::Replayed(json!({"state":"uncertain"})));
+        return Ok(ExchangeOutcome::Refresh(
+            crate::plugin_account_auth::oauth_refresh::finished(&spec, true),
+        ));
     }
     let mut revoke = spec["oauthRevocation"].clone();
     let revoking = spec["status"] == "disconnected"
@@ -396,9 +402,6 @@ async fn refresh_finish(
             revoke["credential"] = encrypted;
         } else {
             let previous = spec.clone();
-            crate::plugin_account_auth::recovery::retire_pending(tx, p.user_id, &previous)
-                .await
-                .map_err(credentials::failure)?;
             crate::plugin_account_auth::lifecycle_state::replaced(&mut spec, &previous, raw, None);
             spec["credential"] = encrypted;
         }
@@ -421,7 +424,6 @@ async fn refresh_finish(
     } else {
         "cancelled"
     });
-    let state = spec["oauthRefresh"]["state"].clone();
     save(
         tx,
         p.user_id,
@@ -432,21 +434,9 @@ async fn refresh_finish(
         true,
     )
     .await?;
-    let mut response = json!({"state":state});
-    if state == "uncertain" && !revoking {
-        spec["revision"] = json!(revision(&row.json["spec"])? + 1);
-        let updated = crate::device_identity::DeviceKindRow {
-            id: row.id,
-            name: row.name,
-            json: json!({"spec":spec}),
-        };
-        response["recovery"] =
-            crate::plugin_account_auth::recovery::after_refresh_failure(tx, p.user_id, updated)
-                .await
-                .map_err(credentials::failure)?
-                .0;
-    }
-    Ok(ExchangeOutcome::Fresh(response))
+    Ok(ExchangeOutcome::Refresh(
+        crate::plugin_account_auth::oauth_refresh::finished(&spec, false),
+    ))
 }
 
 async fn lifecycle(
@@ -527,7 +517,7 @@ async fn lifecycle(
                 return Err(fail("plugin_auth_connection_not_found"));
             }
             let expected = input.account_id.clone().or_else(|| {
-                (selected.len() == 1)
+                (input.connection_id.is_some() && selected.len() == 1)
                     .then(|| {
                         selected.first().and_then(|row| {
                             row.json["spec"]["accountId"].as_str().map(str::to_owned)
@@ -535,9 +525,20 @@ async fn lifecycle(
                     })
                     .flatten()
             });
-            policy["enabled"] = json!(true);
             if let Some(attempt) = &input.authorization_attempt_id {
                 if policy["lastNativeAuthorizationAttempts"][&p.thumbprint] == *attempt {
+                    if policy["enabled"] == false
+                        || policy["pendingNativeLoginTargets"][&p.thumbprint]["authorization_attempt_id"]
+                            != *attempt
+                    {
+                        return Err(fail("plugin_auth_migration_expired"));
+                    }
+                    let pending = &policy["pendingNativeLoginTargets"][&p.thumbprint];
+                    if pending["account_id"] != json!(expected)
+                        || pending["connection_id"] != json!(input.connection_id)
+                    {
+                        return Err(fail("plugin_auth_account_mismatch"));
+                    }
                     return Ok(json!({"status":"ok"}));
                 }
                 if !policy["lastNativeAuthorizationAttempts"].is_object() {
@@ -545,6 +546,7 @@ async fn lifecycle(
                 }
                 policy["lastNativeAuthorizationAttempts"][&p.thumbprint] = json!(attempt);
             }
+            policy["enabled"] = json!(true);
             if !policy["pendingNativeLogins"].is_object() {
                 policy["pendingNativeLogins"] = json!({});
             }

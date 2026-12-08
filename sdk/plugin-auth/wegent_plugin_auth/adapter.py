@@ -213,5 +213,6 @@ class AccountAuthAdapter:
                 failure["code"],
                 credential_effect=failure["credentialEffect"],
             )
-            print(json.dumps(failure))
+            # Business output may end without a newline; keep the failure framed.
+            print("\n" + json.dumps(failure))
             return 1

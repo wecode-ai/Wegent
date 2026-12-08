@@ -118,12 +118,23 @@ pub(super) async fn authorization_pending(
         .await
         .map_err(|_| AuthFailure::Internal)?;
     Ok(row.and_then(|row| {
+        if !login_pending(&row.json, &binding.logical_device_id, &binding.document) {
+            return None;
+        }
+        let spec = &row.json["spec"];
+        let mut target = json!({
+            "generation":spec["pendingLoginGenerations"][&binding.logical_device_id],
+            "account_id":spec["pendingLoginTargets"][&binding.logical_device_id]["account_id"]
+        });
         let proof = &row.json["spec"]["pendingAuthorizationAttempts"][&binding.logical_device_id];
-        (login_pending(&row.json, &binding.logical_device_id, &binding.document)
-            && proof["binding"] == binding.document
+        if proof["binding"] == binding.document
             && proof["id"].is_string()
-            && proof["account_id"].is_string())
-        .then(|| proof.clone())
+            && proof["account_id"].is_string()
+        {
+            target["id"] = proof["id"].clone();
+            target["account_id"] = proof["account_id"].clone();
+        }
+        Some(target)
     }))
 }
 
@@ -169,6 +180,45 @@ pub(super) async fn validate_authorization(
     Ok(())
 }
 
+async fn replayed_login(
+    tx: &mut impl MysqlTransaction,
+    user: i64,
+    source: &str,
+    slug: &str,
+    binding: &super::route::DeviceBinding,
+    target: &Value,
+    account: Option<&str>,
+) -> Result<bool, AuthFailure> {
+    let Some(attempt) = target["authorization_attempt_id"].as_str() else {
+        return Ok(false);
+    };
+    let row: Option<LocalPolicyRow> = tx
+        .fetch_optional(policy_query(), (user, policy_name(source, slug)))
+        .await
+        .map_err(|_| AuthFailure::Internal)?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let spec = &row.json["spec"];
+    if spec["lastAuthorizationAttempts"][&binding.logical_device_id] != attempt {
+        return Ok(false);
+    }
+    if spec["enabled"] != true
+        || !login_pending(&row.json, &binding.logical_device_id, &binding.document)
+        || spec["pendingAuthorizationAttempts"][&binding.logical_device_id]["id"] != attempt
+    {
+        return Err(AuthFailure::Refusal("plugin_auth_migration_expired"));
+    }
+    if spec["pendingAuthorizationAttempts"][&binding.logical_device_id]["account_id"].as_str()
+        != account
+        || spec["pendingLoginTargets"][&binding.logical_device_id]["connection_id"]
+            != target["connection_id"]
+    {
+        return Err(AuthFailure::Refusal("plugin_auth_account_mismatch"));
+    }
+    Ok(true)
+}
+
 async fn record_authorization(
     tx: &mut impl MysqlTransaction,
     user: i64,
@@ -184,6 +234,15 @@ async fn record_authorization(
         .map_err(|_| AuthFailure::Internal)?;
     let mut document = row.json;
     let spec = &mut document["spec"];
+    for field in ["pendingLoginGenerations", "pendingLoginTargets"] {
+        if !spec[field].is_object() {
+            spec[field] = json!({});
+        }
+    }
+    spec["pendingLoginGenerations"][&binding.logical_device_id] =
+        json!(super::migrations::random_token_hex());
+    spec["pendingLoginTargets"][&binding.logical_device_id] =
+        json!({"account_id":account,"connection_id":target["connection_id"]});
     let previous_proof = spec["pendingAuthorizationAttempts"][&binding.logical_device_id].clone();
     if !spec["pendingAuthorizationAttempts"].is_object() {
         spec["pendingAuthorizationAttempts"] = json!({});
@@ -233,6 +292,7 @@ pub(super) async fn finish_login<T: MysqlTransaction>(
         .map_err(|_| AuthFailure::Internal)?;
     if let Some(mut row) = row
         && login_pending(&row.json, device, &source["binding"])
+        && row.json["spec"]["pendingLoginGenerations"][device] == source["login_generation"]
     {
         row.json["spec"]["pendingLogins"]
             .as_object_mut()
@@ -240,6 +300,11 @@ pub(super) async fn finish_login<T: MysqlTransaction>(
             .remove(device);
         if let Some(proofs) = row.json["spec"]["pendingAuthorizationAttempts"].as_object_mut() {
             proofs.remove(device);
+        }
+        for field in ["pendingLoginGenerations", "pendingLoginTargets"] {
+            if let Some(values) = row.json["spec"][field].as_object_mut() {
+                values.remove(device);
+            }
         }
         let document = crate::json_compat::python_json_value(&row.json);
         lease
@@ -330,26 +395,30 @@ pub(super) async fn exchange_on<T: MysqlTransaction>(
         let binding = super::route::device_binding_on(transaction, user_id, device_id)
             .await
             .map_err(AuthFailure::from_reason)?;
-        let oauth = spec["components"]["connectors"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|connector| {
-                connector["slug"] == slug && connector["accountAuth"]["credentialType"] == "oauth2"
-            });
-        set_policy(transaction, lease, user_id, &source, slug, Some(&binding)).await?;
-        if oauth {
-            record_authorization(
-                transaction,
-                user_id,
-                &source,
-                slug,
-                &binding,
-                target,
-                expected_account.as_deref(),
-            )
-            .await?;
+        if replayed_login(
+            transaction,
+            user_id,
+            &source,
+            slug,
+            &binding,
+            target,
+            expected_account.as_deref(),
+        )
+        .await?
+        {
+            return Ok(json!({"success":true,"status":"ok"}));
         }
+        set_policy(transaction, lease, user_id, &source, slug, Some(&binding)).await?;
+        record_authorization(
+            transaction,
+            user_id,
+            &source,
+            slug,
+            &binding,
+            target,
+            expected_account.as_deref(),
+        )
+        .await?;
         super::migrations::create(
             transaction,
             lease,
@@ -366,6 +435,13 @@ pub(super) async fn exchange_on<T: MysqlTransaction>(
             true,
         )
         .await?;
+        return Ok(json!({"success": true, "status": "ok"}));
+    }
+    if action == "logout" {
+        let rows = connections::connection_rows(transaction, user_id, &source, slug, None)
+            .await
+            .map_err(|_| AuthFailure::Internal)?;
+        logout(transaction, lease, user_id, device_id, &source, slug, rows).await?;
         return Ok(json!({"success": true, "status": "ok"}));
     }
     let rows = if let Some(name) = target["connection_id"].as_str() {
@@ -392,10 +468,6 @@ pub(super) async fn exchange_on<T: MysqlTransaction>(
         .await
         .map_err(|_| AuthFailure::Internal)?
     };
-    if action == "logout" {
-        logout(transaction, lease, user_id, device_id, &source, slug, rows).await?;
-        return Ok(json!({"success": true, "status": "ok"}));
-    }
     if !local_sync_enabled(transaction, user_id, &source, slug)
         .await
         .map_err(|_| AuthFailure::Internal)?
@@ -508,7 +580,12 @@ fn policy_document(
         if let Some(native) = previous.get("pendingNativeLogins") {
             spec["pendingNativeLogins"] = if enabled { native.clone() } else { json!({}) };
         }
-        for key in ["pendingNativeLoginTargets", "pendingAuthorizationAttempts"] {
+        for key in [
+            "pendingNativeLoginTargets",
+            "pendingAuthorizationAttempts",
+            "pendingLoginGenerations",
+            "pendingLoginTargets",
+        ] {
             if let Some(value) = previous.get(key) {
                 spec[key] = if enabled { value.clone() } else { json!({}) };
             }

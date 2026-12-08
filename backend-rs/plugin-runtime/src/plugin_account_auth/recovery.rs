@@ -255,7 +255,7 @@ pub(super) fn valid(data: &Value) -> bool {
                 && object
                     .get("credential_generation")
                     .is_none_or(|value| super::int_at_least(Some(value), 0))
-                && super::optional_string(object.get("reason"), 1, 128)
+                && super::nullable_string(object.get("reason"), 1, 128)
         }
         Some("claim") => {
             super::only_fields(object, &["action", "connection_id", "request_id"])
@@ -276,7 +276,7 @@ pub(super) fn valid(data: &Value) -> bool {
             ) && super::hex64(object.get("connection_id"))
                 && super::hex64(object.get("request_id"))
                 && super::hex64(object.get("claim_id"))
-                && super::optional_string(object.get("reason"), 1, 128)
+                && super::nullable_string(object.get("reason"), 1, 128)
                 && matches!(
                     data["state"].as_str(),
                     Some("completed" | "pending" | "needs_auth" | "unavailable")
@@ -298,9 +298,9 @@ pub(super) async fn request(
     let generation = lifecycle_state::generation(spec);
     let now = revocations::unix_seconds() as i64;
     let previous = &spec["authRecovery"];
-    if previous["credential_generation"].as_i64() == Some(generation)
-        && previous["request_id"].is_string()
-    {
+    let same_generation = previous["credential_generation"].as_i64() == Some(generation)
+        && previous["request_id"].is_string();
+    if same_generation && previous["state"] != "unavailable" {
         return Ok((summary(previous), true));
     }
     if spec["oauthRefresh"]["state"] == "in_flight"
@@ -319,6 +319,9 @@ pub(super) async fn request(
         "reason":if source.is_some(){"plugin_auth_recovery_pending"}else{"plugin_auth_source_unavailable"},
         "expires_at":now+TICKET_SECONDS,"next_attempt_at":now,"attempts":0
     });
+    if same_generation {
+        slot["request_id"] = previous["request_id"].clone();
+    }
     if previous["migration_id"].is_string() {
         slot["migration_id"] = previous["migration_id"].clone();
     }
@@ -679,5 +682,15 @@ mod tests {
         assert!(result.get("source").is_none());
         assert!(result.get("credential").is_none());
         assert!(result.get("claim_id").is_none());
+    }
+
+    #[test]
+    fn an_absent_or_null_completion_reason_has_the_same_wire_contract() {
+        let mut finish = json!({"action":"finish","connection_id":"a".repeat(64),"request_id":"b".repeat(64),"claim_id":"c".repeat(64),"state":"completed"});
+        assert!(valid(&finish));
+        finish["reason"] = Value::Null;
+        assert!(valid(&finish));
+        finish["reason"] = json!(false);
+        assert!(!valid(&finish));
     }
 }
