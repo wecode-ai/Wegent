@@ -138,7 +138,7 @@ export interface PreparedRuntimeTaskIntent {
   execution?: RuntimeTaskCreateRequest['execution']
 }
 
-import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
+import { getDesktopE2EInjectedConfig, getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import type { WorkbenchServices } from './workbenchServices'
 import { trackBusinessEvent } from '@/telemetry/businessEvents'
 import { isTelemetryEnabled } from '@/telemetry/client'
@@ -1023,13 +1023,25 @@ export function useWorkbenchRuntimeMessaging({
       const selectedModelOptions =
         modelSelection.getSelectedModelOptions?.() ?? modelSelection.selectedModelOptions
 
-      if (activeProject && projectExecutionMode !== 'current_workspace') {
+      if (activeProject) {
         const branch = projectWorktreeBranch?.trim()
-        intent.execution = {
-          workspace: {
-            source: projectExecutionMode,
-            ...(branch ? { branch } : {}),
-          },
+        const managedWorkspace = projectExecutionMode !== 'current_workspace'
+        const config = getDesktopE2EInjectedConfig()
+        if (config.controlUrl && !config.disabled) {
+          logRuntimeTaskCreateStage('workbench-worktree-intent-prepared', {
+            projectId: intent.projectId,
+            executionMode: projectExecutionMode,
+            selectedRefPresent: Boolean(branch),
+            worktreeRefProvided: managedWorkspace && Boolean(branch),
+          })
+        }
+        if (managedWorkspace) {
+          intent.execution = {
+            workspace: {
+              source: projectExecutionMode,
+              ...(branch ? { branch } : {}),
+            },
+          }
         }
       }
 

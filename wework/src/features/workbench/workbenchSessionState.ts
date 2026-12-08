@@ -1,3 +1,5 @@
+import { getDesktopE2EInjectedConfig } from '@/e2e/runtime-config'
+import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type { SetStateAction } from 'react'
 import type {
   LocalDeviceApp,
@@ -137,14 +139,28 @@ export function createWorkbenchSessionState(
     if (state.standaloneChatKey !== previous.standaloneChatKey)
       options.onStandaloneChatKeyChange?.(state.standaloneChatKey)
     snapshot = { ...snapshot, state }
+    const nextPreferenceScope = preferenceScope()
+    const userPreferencesChanged = previous.user?.preferences !== state.user?.preferences
     if (
-      previous.user?.preferences !== state.user?.preferences ||
-      previousPreferenceKey !== getProjectWorkPreferenceKey(preferenceScope())
+      userPreferencesChanged ||
+      previousPreferenceKey !== getProjectWorkPreferenceKey(nextPreferenceScope)
     ) {
       const preference = readProjectWorkPreference(
         state.user?.preferences ?? identity.preferences,
-        preferenceScope()
+        nextPreferenceScope
       ).preference
+      if (snapshot.projectWorktreeBranch && !preference.worktreeBranch) {
+        const config = getDesktopE2EInjectedConfig()
+        if (config.controlUrl && !config.disabled) {
+          logRuntimeTaskCreateStage('workbench-worktree-branch-cleared', {
+            action: action.type,
+            preferenceScopeChanged:
+              previousPreferenceKey !== getProjectWorkPreferenceKey(nextPreferenceScope),
+            userPreferencesChanged,
+            executionMode: preference.executionMode,
+          })
+        }
+      }
       snapshot = {
         ...snapshot,
         projectExecutionMode: preference.executionMode,
