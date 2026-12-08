@@ -1,0 +1,161 @@
+import { Button } from '@/components/ui/button'
+import { Tooltip } from '@/components/ui/tooltip'
+import { useTranslation } from '@/hooks/useTranslation'
+import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
+import { createBodyFlagRef } from '@wegent/collaboration/dom-events'
+import { Download, X } from 'lucide-react'
+import { useReducer, useState, type ComponentProps, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+
+const markFilePreviewOpen = createBodyFlagRef('data-wework-file-preview-open')
+
+export interface FilePreviewDialogTestIds {
+  dialog: string
+  size?: string
+  download: string
+  close: string
+  downloadError: string
+}
+
+export interface FilePreviewDialogRenderState {
+  downloading: boolean
+  download: () => void
+}
+
+export interface FilePreviewDialogProps {
+  filename: string
+  sizeLabel?: string | null
+  downloadKey: object
+  onDownload: () => Promise<void>
+  formatDownloadError?: (cause: unknown) => string
+  onClose: () => void
+  finalFocus?: ComponentProps<typeof DialogSurface>['finalFocus']
+  testIds: FilePreviewDialogTestIds
+  bodyClassName?: string
+  overlay?: ReactNode
+  children: ReactNode | ((state: FilePreviewDialogRenderState) => ReactNode)
+}
+
+/** Shared modal frame, body preview flag counter, and per-source download state for file previews. */
+export function FilePreviewDialog({
+  filename,
+  sizeLabel,
+  downloadKey,
+  onDownload,
+  formatDownloadError,
+  onClose,
+  finalFocus,
+  testIds,
+  bodyClassName = 'flex min-h-0 flex-1 flex-col overflow-hidden',
+  overlay,
+  children,
+}: FilePreviewDialogProps) {
+  const { t } = useTranslation('common')
+  const [downloads] = useState(() => new WeakMap<object, 'pending' | Error>())
+  const [, refreshDownloads] = useReducer(revision => revision + 1, 0)
+  const downloadState = downloads.get(downloadKey)
+  const downloading = downloadState === 'pending'
+  const downloadError = downloadState instanceof Error ? downloadState.message : undefined
+  const downloadLabel = t('todo.download_file')
+  const closeLabel = t('common.close')
+
+  async function runDownload() {
+    const key = downloadKey
+    if (downloads.get(key) === 'pending') return
+    downloads.set(key, 'pending')
+    refreshDownloads()
+    try {
+      await onDownload()
+      downloads.delete(key)
+    } catch (cause) {
+      const message = formatDownloadError
+        ? formatDownloadError(cause)
+        : cause instanceof Error
+          ? cause.message
+          : t('todo.file_preview_failed', '预览失败')
+      downloads.set(key, new Error(message))
+    }
+    refreshDownloads()
+  }
+
+  const download = () => {
+    void runDownload()
+  }
+
+  return createPortal(
+    <div
+      ref={markFilePreviewOpen}
+      data-wework-file-preview
+      className="fixed inset-0 z-system flex items-center justify-center bg-black/35 p-6 backdrop-blur-sm"
+      onMouseDown={event => event.currentTarget === event.target && onClose()}
+    >
+      <DialogSurface
+        onClose={onClose}
+        finalFocus={finalFocus}
+        initialFocus={`[data-testid="${testIds.close}"]`}
+        render={
+          <section
+            tabIndex={-1}
+            aria-label={filename}
+            data-testid={testIds.dialog}
+            className="relative flex h-[calc(100vh-72px)] w-[min(960px,calc(100vw-48px))] flex-col overflow-hidden rounded-[20px] bg-background shadow-lg ring-1 ring-border"
+          />
+        }
+      >
+        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4">
+          <div className="min-w-0 flex-1">
+            <h2 className="truncate text-sm font-medium text-text-primary">{filename}</h2>
+            {sizeLabel ? (
+              <span data-testid={testIds.size} className="text-xs text-text-secondary">
+                {sizeLabel}
+              </span>
+            ) : null}
+          </div>
+          <Tooltip label={downloadLabel} disabled={downloading}>
+            <span className="inline-flex">
+              <Button
+                variant="ghost"
+                size="icon"
+                type="button"
+                data-testid={testIds.download}
+                disabled={downloading}
+                aria-label={downloadLabel}
+                className="flex h-11 w-11 items-center justify-center rounded-lg text-text-secondary hover:bg-muted disabled:opacity-50 md:h-8 md:w-8"
+                onClick={download}
+              >
+                <Download className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            </span>
+          </Tooltip>
+          <Tooltip label={closeLabel}>
+            <Button
+              variant="ghost"
+              size="icon"
+              type="button"
+              data-testid={testIds.close}
+              aria-label={closeLabel}
+              className="flex h-11 w-11 items-center justify-center rounded-lg text-text-secondary hover:bg-muted md:h-8 md:w-8"
+              onClick={onClose}
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </Tooltip>
+        </header>
+        {downloadError ? (
+          <p
+            role="alert"
+            data-testid={testIds.downloadError}
+            className="border-b border-border px-4 py-2 text-sm text-destructive"
+          >
+            {downloadError}
+          </p>
+        ) : null}
+        <div className={bodyClassName}>
+          {typeof children === 'function' ? children({ downloading, download }) : children}
+        </div>
+        {overlay}
+      </DialogSurface>
+    </div>,
+    document.body
+  )
+}

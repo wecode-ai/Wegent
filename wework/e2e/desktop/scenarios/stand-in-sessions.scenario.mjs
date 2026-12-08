@@ -25,6 +25,7 @@ import {
   storyUntil,
   STORY_CHAT as CHAT,
 } from '../modules/stand-in-source-story-evidence.mjs'
+import { verifyStandInUtf8AttachmentPreview } from '../modules/stand-in-attachment-preview.mjs'
 
 const USER = 9001
 const TASK = `stand-in-chat-${USER}-primary`
@@ -70,11 +71,13 @@ function isAutomaticHistoryRecall(item) {
 
 export function createDesktopScenario({
   executorHome,
+  resultDir,
   workspacePath,
   uiTimeoutMs,
   modelResponseTimeoutMs,
   restartDesktopApp,
 }) {
+  const downloadsPath = resultDir ? join(resultDir, 'downloads') : null
   let cleanContextObserved = false
   let followupObserved = false
   let questionCalls = 0
@@ -188,7 +191,11 @@ export function createDesktopScenario({
   }
 
   return {
-    async prepareApp() {
+    async prepareApp({ appEnvironment } = {}) {
+      if (downloadsPath && appEnvironment) {
+        await mkdir(downloadsPath, { recursive: true })
+        appEnvironment.WEWORK_E2E_DOWNLOADS_DIR = downloadsPath
+      }
       const capabilities = join(executorHome, 'capabilities')
       await mkdir(capabilities, { recursive: true })
       await writeFile(
@@ -906,6 +913,12 @@ export function createDesktopScenario({
       await control.command('waitFor', `${CHAT} [data-testid="message-assistant"]`, {
         text: AFTER_DELETE_RESULT,
         timeoutMs: uiTimeoutMs,
+      })
+      await verifyStandInUtf8AttachmentPreview(control, {
+        chatSelector: CHAT,
+        downloadsPath,
+        resultDir,
+        uiTimeoutMs,
       })
     },
     diagnostics() {
