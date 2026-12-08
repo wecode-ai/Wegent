@@ -59,7 +59,7 @@ POLL_INTERVAL_SECONDS = 2
 DISCOVERY_TIMEOUT_SECONDS = 15
 logger = logging.getLogger(__name__)
 
-ConnectorOAuthOutcome = Literal["success", "declined"]
+ConnectorOAuthOutcome = Literal["success", "wework_desktop_success", "declined"]
 
 REJECTED_REFRESH_ERRORS = {"invalid_grant", "bad_refresh_token"}
 
@@ -170,6 +170,7 @@ class ConnectorOAuthService:
         slug: str,
         user_id: int,
         authorization_ticket: str | None = None,
+        wework_desktop: bool = False,
     ) -> ConnectorOAuthSessionCreateResponse:
         app = ConnectorAppService.get_app_by_slug(db, slug)
         if not app:
@@ -205,6 +206,7 @@ class ConnectorOAuthService:
                 app=app,
                 user_id=user_id,
                 external_disconnect_id=external_disconnect_id,
+                wework_desktop=wework_desktop,
             )
         _require_github_config()
         now = int(time.time())
@@ -235,6 +237,7 @@ class ConnectorOAuthService:
             "nonce": nonce,
             "code_verifier": verifier,
             "oauth": "github",
+            "wework_desktop": wework_desktop,
             "external": external_disconnect_id is not None,
             "oauth_disconnect_id": external_disconnect_id,
             "expires_at": now + ttl,
@@ -272,6 +275,7 @@ class ConnectorOAuthService:
         app: ConnectorApp,
         user_id: int,
         external_disconnect_id: str | None = None,
+        wework_desktop: bool = False,
     ) -> ConnectorOAuthSessionCreateResponse:
         metadata = await discover_connector_oauth(app.mcp_url)
         client = await ConnectorOAuthService._dynamic_client(db, app, metadata)
@@ -303,6 +307,7 @@ class ConnectorOAuthService:
             "nonce": nonce,
             "code_verifier": verifier,
             "oauth": "dynamic",
+            "wework_desktop": wework_desktop,
             "external": external_disconnect_id is not None,
             "oauth_disconnect_id": external_disconnect_id,
             "resource": app.mcp_url,
@@ -486,6 +491,8 @@ class ConnectorOAuthService:
         session.update({"status": "success", "completed_at": int(time.time())})
         session.pop("code_verifier", None)
         await ConnectorOAuthService._write_session(session_id, session)
+        if session.get("wework_desktop") is True:
+            return "wework_desktop_success"
         return "success"
 
     @staticmethod

@@ -31,7 +31,7 @@ fn fingerprint(intent: &Value, followup: bool, legacy: bool) -> String {
     } else {
         intent.get("requestBrief").unwrap_or(&intent["message"])
     };
-    let values = json!([
+    let mut values = json!([
         followup,
         intent["roleId"],
         intent["targetDevice"],
@@ -41,6 +41,14 @@ fn fingerprint(intent: &Value, followup: bool, legacy: bool) -> String {
         message,
         dependencies
     ]);
+    if !followup {
+        if let (Some(repositories), Some(items)) = (
+            intent.get("repositories").filter(|value| !value.is_null()),
+            values.as_array_mut(),
+        ) {
+            items.push(repositories.clone());
+        }
+    }
     format!("{:x}", Sha256::digest(values.to_string()))
 }
 
