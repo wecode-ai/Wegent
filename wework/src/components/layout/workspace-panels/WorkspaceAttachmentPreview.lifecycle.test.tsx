@@ -1,26 +1,35 @@
 import '@/i18n'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
+import { AttachmentPreviewProvider } from '@/components/chat/AttachmentPreviewProvider'
+import { AttachmentBadges } from '@/components/chat/composer/AttachmentBadges'
+import { readElectronLocalFile } from '@/lib/electron-local-file'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
+import type { Attachment } from '@/types/api'
 import type { WorkspaceAttachmentPreviewSource } from '@/types/workspace-files'
 import { ImageEditProvider } from '@/components/chat/image-preview/ImageEditContext'
 import { WorkspaceAttachmentPreview } from './WorkspaceAttachmentPreview'
 
 vi.mock('@/lib/blobDownload', () => ({ saveBlobToDownloads: vi.fn() }))
+vi.mock('@/lib/electron-local-file', () => ({ readElectronLocalFile: vi.fn() }))
 vi.mock('./WorkspaceFilePreview', () => ({
   WorkspaceFilePreview: ({
     loading,
     error,
+    file,
     binaryFile,
     onRetry,
   }: {
     loading: boolean
     error?: string | null
+    file: { content: string } | null
     binaryFile: { name: string } | null
     onRetry: () => void
   }) => (
     <div>
-      <span data-testid="preview-state">{loading ? 'loading' : (error ?? binaryFile?.name)}</span>
+      <span data-testid="preview-state">
+        {loading ? 'loading' : (error ?? file?.content ?? binaryFile?.name)}
+      </span>
       <button onClick={onRetry} data-testid="retry">
         Retry
       </button>
@@ -263,4 +272,64 @@ test('ignores a previous download failure after retrying the same source', async
   await act(async () => download.reject(new Error('Old download failed')))
   expect(screen.getByTestId('preview-state')).toHaveTextContent('image.png')
   expect(screen.queryByText('Old download failed')).toBeNull()
+})
+
+test('previews and downloads a UTF-8 text attachment in the modal fallback, including after re-adding', async () => {
+  const payload = 'AS-10 纯文本预览测试内容'
+  vi.mocked(readElectronLocalFile).mockImplementation(async () => new TextEncoder().encode(payload))
+  vi.mocked(saveBlobToDownloads).mockResolvedValueOnce('/tmp/as10-qa-text.txt')
+  const attachment = (id: number): Attachment => ({
+    id,
+    filename: 'as10-qa-text.txt',
+    file_size: new TextEncoder().encode(payload).byteLength,
+    mime_type: 'text/plain',
+    file_extension: '.txt',
+    status: 'ready',
+    created_at: '',
+    local_path: '/tmp/as10-qa-text.txt',
+  })
+  const renderComposer = (attachments: Attachment[]) => (
+    <AttachmentPreviewProvider>
+      <AttachmentBadges
+        attachments={attachments}
+        uploadingFiles={new Map()}
+        errors={new Map()}
+        onRemoveAttachment={vi.fn()}
+      />
+    </AttachmentPreviewProvider>
+  )
+
+  const view = render(renderComposer([attachment(-1)]))
+  fireEvent.click(screen.getByTestId('attachment-document-preview-button'))
+
+  expect(screen.queryByTestId('attachment-error-badge')).toBeNull()
+  const dialog = await screen.findByTestId('attachment-preview-dialog')
+  expect(dialog).toHaveTextContent('as10-qa-text.txt')
+  expect(screen.queryByTestId('composer-attachment-preview-download')).toBeNull()
+  await waitFor(() => expect(screen.getByTestId('preview-state')).toHaveTextContent(payload))
+
+  fireEvent.click(screen.getByTestId('attachment-preview-dialog-download'))
+  await waitFor(() =>
+    expect(saveBlobToDownloads).toHaveBeenCalledWith(expect.any(Blob), 'as10-qa-text.txt')
+  )
+  expect(readElectronLocalFile).toHaveBeenCalledTimes(1)
+  fireEvent.click(screen.getByTestId('attachment-preview-dialog-close'))
+  expect(screen.queryByTestId('attachment-preview-dialog')).toBeNull()
+
+  view.rerender(renderComposer([]))
+  view.rerender(renderComposer([attachment(-2)]))
+  fireEvent.click(screen.getByTestId('attachment-document-preview-button'))
+
+  expect(screen.queryByTestId('attachment-error-badge')).toBeNull()
+  await screen.findByTestId('attachment-preview-dialog')
+  await waitFor(() => expect(screen.getByTestId('preview-state')).toHaveTextContent(payload))
+  expect(readElectronLocalFile).toHaveBeenCalledTimes(2)
+
+  vi.mocked(saveBlobToDownloads).mockRejectedValueOnce(
+    Object.assign(new Error('Disk full'), { code: 'ENOSPC' })
+  )
+  fireEvent.click(screen.getByTestId('attachment-preview-dialog-download'))
+  expect(await screen.findByTestId('attachment-preview-dialog-download-error')).toHaveTextContent(
+    '设备的磁盘空间不足，请释放空间后再试。'
+  )
 })
