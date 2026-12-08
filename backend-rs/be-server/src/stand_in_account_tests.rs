@@ -39,7 +39,7 @@ pub(crate) async fn verify_concurrent_initialization(
                 stopped: None,
                 stop_pending: None,
                 start_pending: None,
-                stop_device_ids: None,
+                stopped_device_ids: None,
             },
             Definition {
                 execution_device_id: None,
@@ -51,7 +51,7 @@ pub(crate) async fn verify_concurrent_initialization(
                 stopped: None,
                 stop_pending: None,
                 start_pending: None,
-                stop_device_ids: None,
+                stopped_device_ids: None,
             },
         ],
     };
@@ -455,7 +455,7 @@ pub(crate) async fn verify_concurrent_initialization(
     let mut stop_role = lifecycle_change(&cleared);
     stop_role.desired.definitions[1].stopped = Some(true);
     stop_role.desired.definitions[1].stop_pending = Some(true);
-    stop_role.desired.definitions[1].stop_device_ids = Some(vec!["device-2".into()]);
+    stop_role.desired.definitions[1].stopped_device_ids = Some(vec!["device-2".into()]);
     let stopped_role = replace_definitions(mysql, user, stop_role).await?.unwrap();
     assert_eq!(
         stopped_role["assistant"]["definitions"][0],
@@ -470,7 +470,7 @@ pub(crate) async fn verify_concurrent_initialization(
     assert_eq!(switched["assistant"]["definitions"][1]["stopped"], true);
     assert_eq!(switched["assistant"]["definitions"][1]["stopPending"], true);
     assert_eq!(
-        switched["assistant"]["definitions"][1]["stopDeviceIds"],
+        switched["assistant"]["definitions"][1]["stoppedDeviceIds"],
         json!(["device-2"])
     );
     assert_eq!(
@@ -491,7 +491,7 @@ pub(crate) async fn verify_concurrent_initialization(
         .await?
         .unwrap();
     assert_eq!(
-        started_role["assistant"]["definitions"][1]["stopDeviceIds"],
+        started_role["assistant"]["definitions"][1]["stoppedDeviceIds"],
         json!(["device-2"])
     );
     assert!(
@@ -535,7 +535,7 @@ async fn verify_legacy_stop_intent_migrates_account(
             stopped: None,
             stop_pending: None,
             start_pending: None,
-            stop_device_ids: None,
+            stopped_device_ids: None,
         }],
     };
     let (_, [ghost, bot, _]) = definition_documents(request().definitions.remove(0));

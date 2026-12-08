@@ -235,6 +235,7 @@ function AssistantWorkspaceContent({
         <AssistantConversationPane
           active={active}
           address={conversation}
+          stoppedRoleIds={stoppedRoleIds}
           stoppedContent={stoppedConversation ? stoppedContent : undefined}
         />
       ),

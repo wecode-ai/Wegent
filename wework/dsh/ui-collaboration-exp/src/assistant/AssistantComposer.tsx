@@ -140,7 +140,13 @@ function AssistantComposerSession({
           ...(additionalContext ? { additionalContext } : {}),
         }
       )
-      recordAcceptedAssistantConversation(accountKey, settings.userId, address, content.trim())
+      recordAcceptedAssistantConversation(
+        accountKey,
+        settings.userId,
+        address,
+        content.trim(),
+        role?.id
+      )
       submission.clearIfUnchanged()
       attachments.resetAttachments()
       void refreshWorkLists().catch(cause => setError(getStandInErrorMessage(cause)))

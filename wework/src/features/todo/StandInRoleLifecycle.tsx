@@ -45,7 +45,7 @@ async function changeLifecycle(props: Props, stopping: boolean) {
     stopped?: boolean
     stopPending?: boolean
     startPending?: boolean
-    stopDeviceIds?: string[]
+    stoppedDeviceIds?: string[]
   }) => {
     const snapshot = account!
     const next = await cloud.updateDefinitions(
@@ -72,25 +72,22 @@ async function changeLifecycle(props: Props, stopping: boolean) {
       primaryDeviceId ??
       localDeviceId
   )
-  // Stops also cancel older work left on previously assigned executors.
-  // Starting requires acknowledgement only from the assigned executor.
-  const recorded = (current.stopDeviceIds ?? []).map(canonicalDevice)
+  // An executor remains stopped until it is explicitly started again.
+  const confirmed = new Set((current.stoppedDeviceIds ?? []).map(canonicalDevice))
+  const candidates = [configured, ...(current.executionDeviceHistory ?? []).map(canonicalDevice)]
   const deviceIds = stopping
-    ? [
-        ...new Set(
-          [
-            configured,
-            ...(current.executionDeviceHistory ?? []).map(canonicalDevice),
-            ...recorded,
-          ].filter(Boolean)
-        ),
-      ]
-    : [configured].filter(Boolean)
-  if (!deviceIds.length) throw new Error('Assistant executor is unavailable')
+    ? [...new Set(candidates.filter(id => id && !confirmed.has(id)))]
+    : [configured]
+  if (!configured && (!stopping || !deviceIds.length)) {
+    throw new Error('Assistant executor is unavailable')
+  }
   if (stopping && !current.stopPending) {
-    await save({ stopped: true, stopPending: true, stopDeviceIds: deviceIds })
-  } else if (!stopping && !current.startPending) {
-    await save({ stopped: false, startPending: true })
+    await save({ stopped: true, stopPending: true })
+  } else if (!stopping) {
+    const couldBeActivated = confirmed.delete(configured)
+    if (!current.startPending || couldBeActivated) {
+      await save({ stopped: false, startPending: true, stoppedDeviceIds: [...confirmed] })
+    }
   }
   const revision = account.revision
   let pending = false
@@ -110,25 +107,24 @@ async function changeLifecycle(props: Props, stopping: boolean) {
       })
     )
     results.forEach((result, offset) => {
-      if (result.status === 'rejected') {
+      const deviceId = deviceIds[index + offset]
+      if (result.status === 'fulfilled') {
+        if (stopping) confirmed.add(deviceId)
+      } else {
         pending = true
-        reportStandInError(
-          stopping ? 'stop_assistant' : 'start_assistant',
-          result.reason,
-          deviceIds[index + offset]
-        )
+        reportStandInError(stopping ? 'stop_assistant' : 'start_assistant', result.reason, deviceId)
       }
     })
+  }
+  if (stopping) {
+    await save({ stopPending: pending, stoppedDeviceIds: [...confirmed] })
+  } else if (!pending) {
+    await save({ startPending: false })
   }
   if (pending)
     throw Object.assign(new Error('Assistant executor did not confirm'), {
       code: stopping ? 'stand_in_role_stop_pending' : 'stand_in_role_start_pending',
     })
-  await save(
-    stopping
-      ? { stopPending: false }
-      : { startPending: false, stopDeviceIds: recorded.filter(id => id !== configured) }
-  )
 }
 
 export function StandInRoleLifecycle(props: Props) {

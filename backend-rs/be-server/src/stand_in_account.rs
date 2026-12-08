@@ -41,7 +41,7 @@ struct Definition {
     stopped: Option<bool>,
     stop_pending: Option<bool>,
     start_pending: Option<bool>,
-    stop_device_ids: Option<Vec<String>>,
+    stopped_device_ids: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -170,7 +170,7 @@ impl Initialize {
                         .as_ref()
                         .is_none_or(|id| !id.is_empty() && id.len() <= 255)
                     && definition
-                        .stop_device_ids
+                        .stopped_device_ids
                         .as_ref()
                         .is_none_or(|ids| ids.iter().all(|id| !id.is_empty() && id.len() <= 255))
                     && definition.name.chars().count() <= 255
@@ -253,7 +253,7 @@ fn view(rows: &[Row]) -> MysqlResult<Value> {
             if let Some(value) = identity.get("taskPermissions") {
                 definition["taskPermissions"] = json!(stored_task_permissions(value)?);
             }
-            for key in ["stopped", "stopPending", "startPending", "stopDeviceIds", "executionDeviceHistory"] {
+            for key in ["stopped", "stopPending", "startPending", "stoppedDeviceIds", "executionDeviceHistory"] {
                 if let Some(value) = identity.get(key) {
                     definition[key] = value.clone();
                 }
@@ -363,16 +363,16 @@ fn definition_lifecycle(desired: &Definition, previous: &Value) -> Value {
         lifecycle["startPending"] = json!(true);
     }
     let devices = desired
-        .stop_device_ids
+        .stopped_device_ids
         .as_ref()
         .map(|devices| json!(devices))
-        .or_else(|| previous.get("stopDeviceIds").cloned());
+        .or_else(|| previous.get("stoppedDeviceIds").cloned());
     if let Some(devices) = devices.filter(|devices| {
         devices
             .as_array()
             .is_some_and(|devices| !devices.is_empty())
     }) {
-        lifecycle["stopDeviceIds"] = devices;
+        lifecycle["stoppedDeviceIds"] = devices;
     }
     lifecycle
 }
@@ -914,7 +914,7 @@ async fn replace_definitions(
                         .or(next_primary.as_deref());
                     if next != Some(device) {
                         if identity["stopped"] != true && next.is_some_and(|next| {
-                            identity["stopDeviceIds"].as_array().is_some_and(|ids| ids.iter().any(|id| id == next))
+                            identity["stoppedDeviceIds"].as_array().is_some_and(|ids| ids.iter().any(|id| id == next))
                         }) {
                             identity["startPending"] = json!(true);
                         }
