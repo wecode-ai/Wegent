@@ -21,7 +21,7 @@ pub(super) use protected::{
 };
 
 use wegent_acp_harness::{
-    AcpSession, Control, Event, Launch, McpServer, PermissionOption, StdioMcpServer,
+    AcpSession, Control, Event, Launch, McpServer, PermissionOption, PromptStage, StdioMcpServer,
 };
 
 pub(super) fn is_protected_opencode_task(task: &RuntimeTaskLink) -> bool {
@@ -465,6 +465,11 @@ impl RuntimeWorkRpcHandler {
                 vec![json!({"type": "text", "text": text})],
                 actions,
                 |event| match event {
+                    Event::PromptStage(stage) => trace_stage(match stage {
+                        PromptStage::Sent => "prompt_sent",
+                        PromptStage::FirstFrame => "prompt_first_frame",
+                        PromptStage::FirstAssistantText => "prompt_first_assistant_text",
+                    }),
                     Event::Update(update) => {
                         if !sequence_started && acp_update_confirms_prompt_started(&update) {
                             sequence_started = true;

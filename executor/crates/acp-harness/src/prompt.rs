@@ -15,7 +15,7 @@ use tokio::{
 
 use super::{
     config_options, frame_is_request, response, AcpError, AcpSession, Control, Event,
-    PermissionOption, PromptOutcome,
+    PermissionOption, PromptOutcome, PromptStage,
 };
 
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -36,6 +36,9 @@ pub(crate) async fn run(
 ) -> Result<PromptOutcome, AcpError> {
     let request = json!({"sessionId":session.session_id,"prompt":content});
     let prompt_id = session.transport.request("session/prompt", request).await?;
+    if session.antigravity {
+        emit(Event::PromptStage(PromptStage::Sent));
+    }
     let mut pending = Pending::new();
     let outcome = receive(session, prompt_id, controls, &mut pending, &mut emit).await;
     for request_id in pending.into_keys() {
@@ -52,10 +55,20 @@ async fn receive(
     emit: &mut impl FnMut(Event),
 ) -> Result<PromptOutcome, AcpError> {
     let mut cancel_deadline = None;
+    let mut observe_first_frame = session.antigravity;
+    let mut observe_first_text = session.antigravity;
     loop {
         tokio::select! {
             frame = session.transport.read() => {
                 let frame = frame?;
+                if observe_first_frame {
+                    observe_first_frame = false;
+                    emit(Event::PromptStage(PromptStage::FirstFrame));
+                }
+                if observe_first_text && is_assistant_text(&frame, &session.session_id) {
+                    observe_first_text = false;
+                    emit(Event::PromptStage(PromptStage::FirstAssistantText));
+                }
                 if let Some(outcome) = handle_frame(session, prompt_id, frame, cancel_deadline.is_some(), pending, emit).await? {
                     return Ok(outcome);
                 }
@@ -88,6 +101,16 @@ async fn receive(
             }
         }
     }
+}
+
+fn is_assistant_text(frame: &Value, session_id: &str) -> bool {
+    frame["method"] == "session/update"
+        && !frame_is_request(frame)
+        && frame["params"]["sessionId"] == session_id
+        && frame["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
+        && frame["params"]["update"]["content"]["text"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
 }
 
 async fn wait_for_cancel(deadline: Option<Instant>) {

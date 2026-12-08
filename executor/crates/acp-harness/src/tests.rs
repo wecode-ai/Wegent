@@ -130,13 +130,14 @@ async fn http_only_mcp_requires_provider_http_capability() {
     ));
 }
 
-async fn exercise_prompt(action: &str, expected_reason: &str) {
+async fn exercise_prompt(action: &str, expected_reason: &str, antigravity: bool) {
     let mut session = AcpSession::launch(&launch(action), None).await.unwrap();
     assert_eq!(session.session_id(), "saved");
     assert_eq!(session.models().len(), 2);
     assert!(session.models()[0].is_default);
     session.select_model("alternate").await.unwrap();
     assert!(session.models()[1].is_default);
+    session.antigravity = antigravity;
     let (tx, controls) = mpsc::channel(4);
     let mut notifications = Vec::new();
     let result = timeout(
@@ -145,6 +146,11 @@ async fn exercise_prompt(action: &str, expected_reason: &str) {
             vec![json!({"type":"text","text":"hello"})],
             controls,
             |event| match event {
+                Event::PromptStage(stage) => notifications.push(match stage {
+                    PromptStage::Sent => "sent",
+                    PromptStage::FirstFrame => "first_frame",
+                    PromptStage::FirstAssistantText => "first_text",
+                }),
                 Event::Update(update) => {
                     if update["sessionUpdate"] == "available_commands_update" {
                         notifications.push("commands");
@@ -181,10 +187,25 @@ async fn exercise_prompt(action: &str, expected_reason: &str) {
     .unwrap()
     .unwrap();
     assert_eq!(result.stop_reason, expected_reason);
-    assert_eq!(
-        notifications,
-        ["update", "commands", "permission", "settled"]
-    );
+    if antigravity {
+        assert_eq!(
+            notifications,
+            [
+                "sent",
+                "first_frame",
+                "first_text",
+                "update",
+                "commands",
+                "permission",
+                "settled"
+            ]
+        );
+    } else {
+        assert_eq!(
+            notifications,
+            ["update", "commands", "permission", "settled"]
+        );
+    }
     assert_eq!(
         session.session_metadata()["availableCommands"],
         json!([
@@ -195,12 +216,17 @@ async fn exercise_prompt(action: &str, expected_reason: &str) {
 
 #[tokio::test]
 async fn prompt_correlates_permission_and_rejects_unsupported_host_requests() {
-    exercise_prompt("approve", "end_turn").await;
+    exercise_prompt("approve", "end_turn", false).await;
 }
 
 #[tokio::test]
 async fn cancellation_releases_pending_permission() {
-    exercise_prompt("cancel", "cancelled").await;
+    exercise_prompt("cancel", "cancelled", false).await;
+}
+
+#[tokio::test]
+async fn antigravity_reports_prompt_stages_once_in_order() {
+    exercise_prompt("approve", "end_turn", true).await;
 }
 
 #[test]

@@ -256,6 +256,7 @@ pub enum Control {
 
 #[derive(Debug)]
 pub enum Event {
+    PromptStage(PromptStage),
     Update(Value),
     Permission {
         request_id: u64,
@@ -265,6 +266,13 @@ pub enum Event {
     PermissionSettled {
         request_id: u64,
     },
+}
+
+#[derive(Debug)]
+pub enum PromptStage {
+    Sent,
+    FirstFrame,
+    FirstAssistantText,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
