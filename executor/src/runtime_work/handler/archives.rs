@@ -275,10 +275,23 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn unarchive_task(&self, payload: Value) -> Result<Value, AppIpcError> {
         let mut link = self.task_link_from_payload(&payload, true).await?;
+        let associated_worktree_paths = link.associated_worktree_paths();
+        let _worktree_guards = self
+            .lock_worktree_lifecycle_paths(&associated_worktree_paths)
+            .await;
         let worktrees = self.worktrees.clone();
-        let workspace_path = PathBuf::from(&link.workspace_path);
-        if let Err(error) =
-            run_worktree_restore_blocking(move || worktrees.restore_if_known(&workspace_path)).await
+        let worktree_paths: Vec<PathBuf> = associated_worktree_paths
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        if let Err(error) = run_worktree_restore_blocking(move || {
+            let mut restored_any = false;
+            for path in worktree_paths {
+                restored_any |= worktrees.restore_if_known(&path)?;
+            }
+            Ok(restored_any)
+        })
+        .await
         {
             return Ok(task_action_failure(&link, error));
         }
@@ -584,7 +597,18 @@ impl RuntimeWorkRpcHandler {
         Ok(self.delete_archived_link(link).await)
     }
 
-    pub(super) async fn delete_archived_link(&self, link: RuntimeTaskLink) -> Value {
+    pub(super) async fn delete_archived_link(&self, mut link: RuntimeTaskLink) -> Value {
+        if let Some(existing) = self.store.read_task(&link.local_task_id, Clone::clone) {
+            if link.managed_worktree_paths.is_empty() && !existing.managed_worktree_paths.is_empty()
+            {
+                link.managed_worktree_paths = existing.managed_worktree_paths;
+            }
+            if link.runtime_workspace_roots.is_empty()
+                && !existing.runtime_workspace_roots.is_empty()
+            {
+                link.runtime_workspace_roots = existing.runtime_workspace_roots;
+            }
+        }
         self.store.upsert_task(link.clone());
         let origin = &link.runtime_handle["origin"];
         if origin["type"] == "stand_in_identity" {
@@ -709,15 +733,29 @@ impl RuntimeWorkRpcHandler {
     ) -> ArchivedDeleteOutcome {
         let mut errors = Vec::new();
 
-        let has_other_link = self.store.list_task_summaries(true).iter().any(|task| {
-            task.local_task_id != link.local_task_id
-                && normalize_workspace_path(&task.workspace_path)
-                    == normalize_workspace_path(&link.workspace_path)
-        });
+        let unshared_worktree_paths: Vec<String> = link
+            .associated_worktree_paths()
+            .into_iter()
+            .filter(|path| {
+                self.store
+                    .workspace_task_summaries(path, |task| {
+                        task.local_task_id != link.local_task_id
+                            && task.references_worktree_path(path)
+                    })
+                    .is_empty()
+            })
+            .collect();
         let cleanup_link = link.clone();
+        let cleanup_paths = unshared_worktree_paths.clone();
         let worktrees = self.worktrees.clone();
         let cleanup = tokio::task::spawn_blocking(move || {
-            cleanup_task_files_response(&worktrees, &cleanup_link, true, false, !has_other_link)
+            cleanup_task_files_response_for_worktrees(
+                &worktrees,
+                &cleanup_link,
+                true,
+                false,
+                &cleanup_paths,
+            )
         })
         .await
         .unwrap_or_else(|error| {
@@ -812,12 +850,26 @@ impl RuntimeWorkRpcHandler {
             }
         }
 
-        if errors.is_empty() && !has_other_link {
+        if errors.is_empty() && !unshared_worktree_paths.is_empty() {
             let worktrees = self.worktrees.clone();
-            let workspace_path = PathBuf::from(&link.workspace_path);
-            let forgotten =
-                tokio::task::spawn_blocking(move || worktrees.forget_if_known(&workspace_path))
-                    .await;
+            let forget_paths: Vec<PathBuf> = unshared_worktree_paths
+                .into_iter()
+                .map(PathBuf::from)
+                .collect();
+            let forgotten = tokio::task::spawn_blocking(move || {
+                let mut forget_errors = Vec::new();
+                for path in forget_paths {
+                    if let Err(error) = worktrees.forget_if_known(&path) {
+                        forget_errors.push(format!("{}: {error}", path.display()));
+                    }
+                }
+                if forget_errors.is_empty() {
+                    Ok(())
+                } else {
+                    Err(forget_errors.join("; "))
+                }
+            })
+            .await;
             if let Err(error) = forgotten
                 .map_err(|error| error.to_string())
                 .and_then(|result| result.map_err(|error| error.to_string()))
@@ -921,13 +973,22 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let links = self.archived_cleanup_links(&payload).await?;
+        let cleaning_task_ids: HashSet<String> = links
+            .iter()
+            .map(|link| link.local_task_id.clone())
+            .collect();
         let previews = stream::iter(links)
             .map(|link| {
                 let worktrees = self.worktrees.clone();
+                let unshared_paths: Vec<String> = self
+                    .archived_cleanup_worktree_actions(&link, &cleaning_task_ids)
+                    .into_iter()
+                    .map(|action| action.path)
+                    .collect();
                 async move {
                     let fallback = link.clone();
                     tokio::task::spawn_blocking(move || {
-                        cleanup_task_files_preview(&worktrees, &link)
+                        cleanup_task_files_preview_for_worktrees(&worktrees, &link, &unshared_paths)
                     })
                     .await
                     .unwrap_or_else(|error| cleanup_join_error_response(&fallback, error))
@@ -944,13 +1005,43 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let links = self.archived_cleanup_links(&payload).await?;
+        let cleaning_task_ids = Arc::new(
+            links
+                .iter()
+                .map(|link| link.local_task_id.clone())
+                .collect::<HashSet<String>>(),
+        );
         let results = stream::iter(links)
             .map(|link| {
-                let worktrees = self.worktrees.clone();
+                let handler = self.clone();
+                let cleaning_task_ids = cleaning_task_ids.clone();
                 async move {
                     let fallback = link.clone();
+                    let associated = link.associated_worktree_paths();
+                    let _worktree_guards = handler.lock_worktree_lifecycle_paths(&associated).await;
+                    if handler
+                        .store
+                        .read_task(&link.local_task_id, |task| task.status != "archived")
+                        == Some(true)
+                    {
+                        return json!({
+                            "taskId": link.local_task_id,
+                            "workspacePath": link.workspace_path,
+                            "targetCount": 0,
+                            "cleanableCount": 0,
+                            "skippedCount": 0,
+                            "errorCount": 0,
+                            "bytes": 0,
+                            "items": [],
+                        });
+                    }
+                    let actions =
+                        handler.archived_cleanup_worktree_actions(&link, &cleaning_task_ids);
+                    let worktrees = handler.worktrees.clone();
                     tokio::task::spawn_blocking(move || {
-                        cleanup_task_files_response(&worktrees, &link, true, false, true)
+                        cleanup_task_files_response_for_worktree_actions(
+                            &worktrees, &link, true, false, &actions,
+                        )
                     })
                     .await
                     .unwrap_or_else(|error| cleanup_join_error_response(&fallback, error))
@@ -960,6 +1051,31 @@ impl RuntimeWorkRpcHandler {
             .collect::<Vec<_>>();
         let results = results.await;
         Ok(cleanup_summary_response(results, true))
+    }
+
+    fn archived_cleanup_worktree_actions(
+        &self,
+        link: &RuntimeTaskLink,
+        cleaning_task_ids: &HashSet<String>,
+    ) -> Vec<WorktreeCleanupAction> {
+        link.associated_worktree_paths()
+            .into_iter()
+            .filter_map(|path| {
+                let other_refs = self.store.workspace_task_summaries(&path, |task| {
+                    task.local_task_id != link.local_task_id && task.references_worktree_path(&path)
+                });
+                if other_refs.iter().any(|task| task.status != "archived") {
+                    return None;
+                }
+                let preserve_snapshot = other_refs
+                    .iter()
+                    .any(|task| !cleaning_task_ids.contains(&task.local_task_id));
+                Some(WorktreeCleanupAction {
+                    path,
+                    preserve_snapshot,
+                })
+            })
+            .collect()
     }
 }
 
