@@ -142,8 +142,8 @@ fn assistant_message(message: &Value, replay_thinking: bool) -> Value {
             .map(str::trim)
             .filter(|reasoning| !reasoning.is_empty())
         {
-            // GLM's Anthropic-compatible endpoint accepts summarized thinking
-            // without Claude's signature field.
+            // GLM's Anthropic-compatible path does not use Claude's thinking
+            // signature validation.
             content.push(json!({"type": "thinking", "thinking": reasoning}));
         }
     }
