@@ -505,10 +505,23 @@ class SandboxManager(metaclass=SingletonMeta):
         if error and sandbox.status is not SandboxStatus.RUNNING:
             sandbox.set_failed(error)
         else:
+            if error or sandbox.metadata.get(WORKSPACE_RESTORE_PENDING):
+                # Persist the actual runtime identity before crossing the restore boundary.
+                pending = replace(
+                    sandbox,
+                    status=SandboxStatus.PENDING,
+                    base_url=None,
+                    metadata={**sandbox.metadata, WORKSPACE_RESTORE_PENDING: True},
+                )
+                if not self._repository.save_sandbox(
+                    pending, lease_owner=owner, previous_runtime=reservation
+                ):
+                    return sandbox, unavailable
+                reservation = pending
+                sandbox.metadata[WORKSPACE_RESTORE_PENDING] = True
+
             workspace_error = await self._ensure_sandbox_workspace(sandbox)
             if workspace_error:
-                if error:
-                    sandbox.metadata[WORKSPACE_RESTORE_PENDING] = True
                 error = workspace_error
                 sandbox.set_failed(error)
                 sandbox.base_url = None
@@ -516,11 +529,10 @@ class SandboxManager(metaclass=SingletonMeta):
                 restored = await self._restore_sandbox_after_create(sandbox)
                 if restored:
                     sandbox.metadata.pop(WORKSPACE_RESTORE_PENDING, None)
-                elif error or sandbox.metadata.get(WORKSPACE_RESTORE_PENDING):
+                elif sandbox.metadata.get(WORKSPACE_RESTORE_PENDING):
                     error = error or "Workspace archive could not be restored"
                     sandbox.set_failed(error)
                     sandbox.base_url = None
-                    sandbox.metadata[WORKSPACE_RESTORE_PENDING] = True
 
         if lease.lost.is_set() or not self._repository.save_sandbox(
             sandbox, lease_owner=owner, previous_runtime=reservation

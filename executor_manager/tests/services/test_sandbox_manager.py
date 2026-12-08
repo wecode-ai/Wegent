@@ -835,6 +835,66 @@ class TestSandboxManager:
             load.return_value = sandbox
 
     @pytest.mark.asyncio
+    async def test_restore_reservation_keeps_runtime_identity_after_lease_loss(
+        self, sandbox_manager_with_mock_redis, mock_redis_client, mocker
+    ):
+        from executor_manager.models.sandbox import SandboxStatus
+        from executor_manager.services.sandbox.manager import (
+            SandboxLifecycleUnavailable,
+        )
+
+        manager = sandbox_manager_with_mock_redis
+        mock_redis_client.hget.return_value = None
+        saved = []
+        lifecycle = None
+
+        def save(sandbox, **kwargs):
+            if saved:
+                assert (
+                    kwargs["previous_runtime"].container_name
+                    == saved[-1].container_name
+                )
+            saved.append(copy.deepcopy(sandbox))
+            return True
+
+        async def start(sandbox, *, lease=None):
+            nonlocal lifecycle
+            lifecycle = lease
+            sandbox.container_name = "actual-runtime-name"
+            sandbox.set_running("http://sandbox.example:8080")
+            return "Skill sync failed"
+
+        async def restore(sandbox):
+            assert (
+                saved[-1].container_name
+                == sandbox.container_name
+                == "actual-runtime-name"
+            )
+            assert saved[-1].metadata["workspace_restore_pending"] is True
+            assert saved[-1].status is SandboxStatus.PENDING
+            assert saved[-1].base_url is None
+            lifecycle.lost.set()
+            return False
+
+        mocker.patch.object(manager._repository, "save_sandbox", side_effect=save)
+        mocker.patch.object(manager, "_start_sandbox_container", side_effect=start)
+        mocker.patch.object(manager, "_ensure_sandbox_workspace", return_value=None)
+        mocker.patch.object(
+            manager, "_restore_sandbox_after_create", side_effect=restore
+        )
+
+        _, error = await manager.create_sandbox(
+            shell_type="ClaudeCode",
+            user_id=100,
+            user_name="testuser",
+            metadata={"task_id": 99999},
+        )
+
+        assert isinstance(error, SandboxLifecycleUnavailable)
+        assert len(saved) == 2
+        assert saved[-1].container_name == "actual-runtime-name"
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("receipt", "accepted"),
         [
