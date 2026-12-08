@@ -902,9 +902,13 @@ class SandboxManager(metaclass=SingletonMeta):
                 "Could not load sandbox %s: %s", sandbox_id, type(exc).__name__
             )
             return None
-        if sandbox is None or (
-            expected_runtime is not None
-            and not self._same_sandbox_runtime(expected_runtime, sandbox)
+        if (
+            sandbox is None
+            or sandbox.is_restore_only_record
+            or (
+                expected_runtime is not None
+                and not self._same_sandbox_runtime(expected_runtime, sandbox)
+            )
         ):
             return None
         if sandbox.status in (SandboxStatus.TERMINATING, SandboxStatus.TERMINATED):
@@ -925,7 +929,11 @@ class SandboxManager(metaclass=SingletonMeta):
                 )
                 return await self._recheck_unhealthy_sandbox(sandbox, expected_runtime)
             current = self._repository.load_sandbox(sandbox_id)
-            if current is None or not self._same_sandbox_runtime(sandbox, current):
+            if (
+                current is None
+                or current.is_restore_only_record
+                or not self._same_sandbox_runtime(sandbox, current)
+            ):
                 return None
             return current
 
@@ -941,7 +949,7 @@ class SandboxManager(metaclass=SingletonMeta):
             return None
         try:
             current = self._repository.load_sandbox(sandbox_id)
-            if current is None:
+            if current is None or current.is_restore_only_record:
                 return None
             if not self._same_sandbox_runtime(sandbox, current):
                 if expected_runtime is not None:
@@ -1794,7 +1802,7 @@ class SandboxManager(metaclass=SingletonMeta):
                 return None, SandboxLifecycleUnavailable(
                     "Sandbox storage is unavailable"
                 )
-            if expected_runtime is None:
+            if expected_runtime is None or expected_runtime.is_restore_only_record:
                 return None, SandboxRuntimeNotFound(f"Sandbox {sandbox_id} not found")
         sandbox, error = await self.refresh_sandbox_activity(
             sandbox_id,
@@ -1872,7 +1880,7 @@ class SandboxManager(metaclass=SingletonMeta):
             return None, SandboxLifecycleUnavailable("Sandbox storage is unavailable")
         if lease.lost.is_set():
             return None, SANDBOX_LIFECYCLE_LOCK_LOST
-        if sandbox is None:
+        if sandbox is None or sandbox.is_restore_only_record:
             return None, SandboxRuntimeNotFound(f"Sandbox {sandbox_id} not found")
         if expected_runtime is not None and not self._same_sandbox_runtime(
             expected_runtime, sandbox

@@ -1738,6 +1738,15 @@ class TestSandboxManager:
                 await route(sample_sandbox.sandbox_id, request)
             assert exc.value.status_code == 404
 
+        sandbox_id = sample_sandbox.sandbox_id
+        assert await manager.keep_alive(sandbox_id) == (
+            None,
+            f"Sandbox {sandbox_id} not found",
+        )
+        assert await manager.create_execution(sandbox_id, "test prompt") == (
+            None,
+            f"Sandbox {sandbox_id} not found",
+        )
         delete.assert_not_called()
 
     @pytest.mark.asyncio
