@@ -44,6 +44,8 @@ describe('pluginLocalConnectorAuthTarget', () => {
       pluginKey: 'wiki',
       connectorSlug: 'wiki',
       localAuth: local.localAuth,
+      purpose: 'local',
+      actionScope: 'local',
     })
   })
 
