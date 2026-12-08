@@ -86,7 +86,10 @@ fn role_home(request: &ExecutionRequest, home: &Path, bot: &Value) -> PathBuf {
         bot["skill_refs"],
         bot["preload_skill_refs"]
     ]);
-    home.join("wegent-role-skills")
+    super::super::super::instance_home::request_home(request)
+        .as_deref()
+        .unwrap_or(home)
+        .join("wegent-role-skills")
         .join(format!("{:x}", Sha256::digest(identity.to_string())))
 }
 
@@ -95,8 +98,7 @@ pub(crate) async fn prepare(request: &ExecutionRequest) -> Result<(), String> {
         return Ok(());
     }
     coordinate_roles(request, "Codex")?;
-    let home = super::super::super::instance_home::request_home(request)
-        .unwrap_or_else(wegent_runtime_config::paths::wework_codex_home);
+    let home = wegent_runtime_config::paths::wework_codex_home();
     for bot in request.bot.as_array().into_iter().flatten().skip(1) {
         prepare_role(request, bot, &home).await?;
     }

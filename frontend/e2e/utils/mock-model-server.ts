@@ -740,8 +740,10 @@ const server = http.createServer((req, res) => {
       toolScenario.capturedHeaders.push({ ...req.headers })
     }
     let scenarioStep: ToolScenarioStep | undefined
+    let scenarioToolCalls: ToolCallRule[] = []
     try {
       scenarioStep = nextScenarioStep(toolScenario, parsedBody)
+      scenarioToolCalls = resolveScenarioToolCalls(parsedBody, scenarioStep?.toolCalls ?? [])
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       console.error(`Mock tool scenario failed: ${message}`)
@@ -756,7 +758,7 @@ const server = http.createServer((req, res) => {
           writeResponsesToolCalls(
             res,
             parsedBody,
-            resolveScenarioToolCalls(parsedBody, scenarioStep.toolCalls ?? []),
+            scenarioToolCalls,
             parsedBody?.model || 'mock-codex',
             scenarioStep.preamble,
             streamRule?.holdDone ? responseGate : undefined
@@ -781,17 +783,9 @@ const server = http.createServer((req, res) => {
       if (toolScenario && scenarioStep) {
         if (scenarioStep.toolCalls?.length) {
           if (parsedBody?.stream === true) {
-            writeStreamingToolCalls(
-              res,
-              parsedBody,
-              resolveScenarioToolCalls(parsedBody, scenarioStep.toolCalls)
-            )
+            writeStreamingToolCalls(res, parsedBody, scenarioToolCalls)
           } else {
-            writeJsonToolCalls(
-              res,
-              parsedBody,
-              resolveScenarioToolCalls(parsedBody, scenarioStep.toolCalls)
-            )
+            writeJsonToolCalls(res, parsedBody, scenarioToolCalls)
           }
           return
         }
@@ -861,19 +855,9 @@ const server = http.createServer((req, res) => {
         if (scenarioStep.toolCalls?.length) {
           const model = parsedBody?.model || 'mock-claude'
           if (parsedBody?.stream === true) {
-            writeAnthropicStreamingToolCalls(
-              res,
-              parsedBody,
-              model,
-              resolveScenarioToolCalls(parsedBody, scenarioStep.toolCalls)
-            )
+            writeAnthropicStreamingToolCalls(res, parsedBody, model, scenarioToolCalls)
           } else {
-            writeAnthropicJsonToolCalls(
-              res,
-              parsedBody,
-              model,
-              resolveScenarioToolCalls(parsedBody, scenarioStep.toolCalls)
-            )
+            writeAnthropicJsonToolCalls(res, parsedBody, model, scenarioToolCalls)
           }
           return
         }
