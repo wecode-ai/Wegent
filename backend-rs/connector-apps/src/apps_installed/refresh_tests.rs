@@ -242,7 +242,7 @@ async fn renewal_is_conditional_on_the_replaced_grant() {
         &document,
         "refresh-ciphertext",
         "access-ciphertext",
-        Some((7, 8)),
+        Some((7, 8, false)),
     )
     .await
     .unwrap();

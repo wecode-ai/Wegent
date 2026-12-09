@@ -8,33 +8,49 @@ const LEGACY_CALLBACK: &str = "https://production.example.test/oauth/callback";
 
 #[tokio::test]
 #[ignore = "requires disposable loopback MySQL; included by the existing Rust CI job"]
-async fn refresh_keeps_its_lease_when_the_client_epoch_changes_mid_exchange() {
+async fn refresh_keeps_its_lease_when_the_client_changes_mid_exchange() {
     let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
     assert!(address.starts_with("127.0.0.1:"));
     let (admin, mysql, name) = connect(&address).await;
     let worker = mysql.clone();
     let result = tokio::spawn(async move {
-        seed_current_grant(&worker).await;
-        expire_refresh_fixture(&worker).await;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}/token", listener.local_addr().unwrap());
-        let mut app = oauth_app();
-        app.id = 9001;
-        bind_registration(&worker, &app, &endpoint).await;
-        let provider = async {
-            let mut stream = read_refresh_request(&listener, "R0").await;
-            worker.execute(
-                "UPDATE kinds SET json = JSON_SET(json, '$.spec.oauthClientEpoch', 'new-epoch') WHERE id = 9001",
-                (),
+        for replace_legacy in [false, true] {
+            worker.execute("DELETE FROM kinds", ()).await.unwrap();
+            seed_current_grant(&worker).await;
+            expire_refresh_fixture(&worker).await;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}/token", listener.local_addr().unwrap());
+            let mut app = oauth_app();
+            app.id = 9001;
+            bind_registration(&worker, &app, &endpoint).await;
+            let mut config = refresh::OAuthConfig::from_env();
+            let field = if replace_legacy {
+                config.legacy_redirect_uri = LEGACY_CALLBACK.into();
+                config.legacy_slugs.insert(app.slug.clone());
+                "$.spec.oauthClientEncrypted"
+            } else {
+                "$.spec.oauthClientEpoch"
+            };
+            let provider =
+                async {
+                    let mut stream = read_refresh_request(&listener, "R0").await;
+                    worker.execute(
+                "UPDATE kinds SET json = JSON_SET(json, ?, 'replacement') WHERE id = 9001",
+                (field,),
             ).await.unwrap();
-            respond_refresh(&mut stream, true, "A1", "R1").await;
-        };
-        let (outcome, ()) = tokio::join!(refresh::refresh(&worker, &app, USER_ID), provider);
-        let outcome = outcome.unwrap();
-        assert_eq!(outcome.disposition, refresh::RefreshDisposition::Superseded);
-        assert_eq!(outcome.connection.access_token().unwrap(), "A0");
-        assert!(read_spec(&worker).await["oauthRefreshOwner"].is_string());
-    }).await;
+                    respond_refresh(&mut stream, true, "A1", "R1").await;
+                };
+            let (outcome, ()) = tokio::join!(
+                refresh::refresh_with(&worker, &app, USER_ID, &config),
+                provider
+            );
+            let outcome = outcome.unwrap();
+            assert_eq!(outcome.disposition, refresh::RefreshDisposition::Superseded);
+            assert_eq!(outcome.connection.access_token().unwrap(), "A0");
+            assert!(read_spec(&worker).await["oauthRefreshOwner"].is_string());
+        }
+    })
+    .await;
     disconnect(admin, mysql, &name).await;
     result.unwrap();
 }

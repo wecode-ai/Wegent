@@ -293,7 +293,7 @@ where
         .refresh_token_encrypted
         .as_deref()
         .ok_or(RefreshError::Unavailable)?;
-    let (request, registration_id) = token_request(mysql, app, &previous, config).await?;
+    let (request, registration) = token_request(mysql, app, &previous, config).await?;
     let owner = if app.slug == GITHUB_SLUG {
         None
     } else {
@@ -338,7 +338,7 @@ where
         }
     };
 
-    previous.oauth_registration_id = registration_id;
+    previous.oauth_registration_id = registration.map(|(_, id, _)| id);
     let document = connection_payload(&app.slug, &previous, &grant, &refresh_token)?;
     let rows_affected = write_json_if_grant(
         mysql,
@@ -346,7 +346,7 @@ where
         &document,
         expected,
         &previous.access_token_encrypted,
-        registration_id.map(|id| (app.id, id)),
+        registration,
     )
     .await?;
     // If another attempt rotated or revoked this grant, its state is authoritative.
@@ -454,18 +454,19 @@ async fn token_request<M: Mysql>(
     app: &ConnectorApp,
     connection: &ConnectorConnection,
     config: &OAuthConfig,
-) -> Result<(TokenRequest, Option<i64>), RefreshError> {
+) -> Result<(TokenRequest, Option<(i64, i64, bool)>), RefreshError> {
     if app.slug == GITHUB_SLUG {
         return github_token_request(config).map(|request| (request, None));
     }
     let legacy_only =
         !config.legacy_redirect_uri.is_empty() && config.legacy_slugs.contains(&app.slug);
+    let require_legacy_snapshot = legacy_only || connection.oauth_registration_id.is_none();
     let registration = db::find_oauth_registration(
         mysql,
         connection.oauth_registration_id,
         app.id,
         &app.slug,
-        legacy_only || connection.oauth_registration_id.is_none(),
+        require_legacy_snapshot,
     )
     .await
     .map_err(RefreshError::Database)?
@@ -476,7 +477,10 @@ async fn token_request<M: Mysql>(
     {
         return Err(RefreshError::Unavailable);
     }
-    Ok((TokenRequest::Dynamic(client), Some(registration.id)))
+    Ok((
+        TokenRequest::Dynamic(client),
+        Some((app.id, registration.id, require_legacy_snapshot)),
+    ))
 }
 
 fn github_token_request(config: &OAuthConfig) -> Result<TokenRequest, RefreshError> {
@@ -789,13 +793,15 @@ pub(crate) async fn write_json_if_grant<M>(
     document: &Value,
     expected: &str,
     expected_access: &str,
-    registration: Option<(i64, i64)>,
+    registration: Option<(i64, i64, bool)>,
 ) -> Result<u64, RefreshError>
 where
     M: Mysql,
 {
     let payload = crate::json_compat::python_json_value(document);
-    let (app_id, registration_id) = registration.unzip();
+    let (app_id, registration_id, require_legacy_snapshot) = registration
+        .map(|(app, id, required)| (Some(app), Some(id), required))
+        .unwrap_or_default();
     let outcome = mysql
         .execute(
             "UPDATE kinds AS grant_row
@@ -814,6 +820,11 @@ where
                  AND CAST(JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.appId')) AS UNSIGNED) = app.id
                  AND JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.epoch')) =
                      COALESCE(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.oauthClientEpoch')), '')
+                 AND (NOT ? OR (
+                     registration.id = CAST(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.legacyDcrRegistrationId')) AS UNSIGNED)
+                     AND BINARY JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.clientEncrypted')) =
+                         BINARY JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.oauthClientEncrypted'))
+                 ))
              )) \
              AND ( \
                JSON_UNQUOTE(JSON_EXTRACT(grant_row.json, '$.spec.refreshTokenEncrypted')) = ? \
@@ -824,7 +835,7 @@ where
                  AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(grant_row.json, '$.spec.accessTokenEncrypted')), '') = ? \
                ) \
              )",
-            (app_id, registration_id, payload.as_str(), id, app_id, expected, expected_access),
+            (app_id, registration_id, payload.as_str(), id, app_id, require_legacy_snapshot, expected, expected_access),
         )
         .await
         .map_err(RefreshError::Database)?;

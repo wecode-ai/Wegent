@@ -686,6 +686,10 @@ class ConnectorOAuthService:
         # endpoint call; the older result must never overwrite the newer state.
         grant = connection.refresh_token_encrypted or ""
         registration_id = dynamic_client["registration_id"] if dynamic_client else None
+        require_legacy_snapshot = dynamic_app is not None and (
+            connection.oauth_registration_id is None
+            or bool(registrations.legacy_redirect_for(connection.slug))
+        )
         try:
             if connection.slug == "github":
                 _require_github_config()
@@ -800,6 +804,14 @@ class ConnectorOAuthService:
                     or not current.row.is_active
                     or not current.enabled
                     or current.auth_type != "oauth2"
+                    or (
+                        require_legacy_snapshot
+                        and (
+                            current.legacy_dcr_registration_id != registration_id
+                            or current.oauth_client_encrypted
+                            != dynamic_app.oauth_client_encrypted
+                        )
+                    )
                 ):
                     raise _UncertainRefresh()
             saved = connector_connection_service.save_oauth_connection(

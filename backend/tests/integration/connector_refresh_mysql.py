@@ -11,6 +11,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
+from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from alembic.script import ScriptDirectory
 from app.models.kind import Kind
 from app.models.system_config import SystemConfig
 from app.models.user import User
@@ -119,13 +123,13 @@ def verify_rejection_expires_only_the_used_grant(engine) -> None:
         assert current.refresh_token() == "R0"
 
 
-async def verify_rate_limited_refresh_recovers(engine) -> None:
+async def verify_rate_limited_refresh_recovers(engine, *, alembic_first: bool) -> None:
     """A 429 leaves R0 available for a later successful refresh."""
     from app.services.connector_oauth import ConnectorOAuthService
     from shared.utils.crypto import encrypt_sensitive_data
 
     with Session(engine) as writer:
-        slug = f"{SLUG}-429"
+        slug = f"{SLUG}-429-{'alembic' if alembic_first else 'native'}"
         attempted = seed_connection(writer, 1, slug=slug, access="A0", refresh="R0")
         connector = app(writer, 1, slug)
         spec = dict(connector.row.json["spec"])
@@ -147,19 +151,45 @@ async def verify_rate_limited_refresh_recovers(engine) -> None:
             / "backend-rs/migrations/revisions/e1b04f26c8d3.json"
         )
         migration = json.loads(migration_path.read_text())
-        for _ in range(2):
+        revision = ScriptDirectory.from_config(Config("alembic.ini")).get_revision(
+            migration["revision"]
+        )
+
+        def apply_native():
             with engine.begin() as connection:
                 for statement in migration["upgrade"][0]["sql"]:
                     connection.exec_driver_sql(statement)
-        writer.refresh(connector.row)
-        registration_id = connector.legacy_dcr_registration_id
-        assert registration_id is not None
+
+        def apply_alembic():
+            with engine.begin() as connection:
+                with Operations.context(MigrationContext.configure(connection)):
+                    revision.module.upgrade()
+
+        registration_id = None
+        apply_order = (
+            (apply_alembic, apply_native)
+            if alembic_first
+            else (apply_native, apply_alembic)
+        )
+        for apply in apply_order:
+            writer.rollback()
+            apply()
+            writer.refresh(connector.row)
+            current_id = connector.legacy_dcr_registration_id
+            assert current_id is not None
+            if registration_id is None:
+                registration_id = current_id
+            assert current_id == registration_id
         assert (
             connector.row.json["spec"]["oauthClientEncrypted"]
             == spec["oauthClientEncrypted"]
         )
         assert (
-            writer.query(Kind).filter_by(kind="ConnectorOAuthRegistration").count() == 1
+            writer.query(Kind)
+            .filter_by(kind="ConnectorOAuthRegistration")
+            .filter(Kind.name.like(f"legacy-dcr-{connector.id}-%"))
+            .count()
+            == 1
         )
         response = httpx.Response(
             429, request=httpx.Request("POST", "https://connector.example.test/token")
@@ -208,6 +238,17 @@ async def verify_rate_limited_refresh_recovers(engine) -> None:
         assert renewed.access_token() == "A1"
         assert renewed.refresh_token() == "R1"
         assert renewed.oauth_registration_id == registration_id
+        with engine.begin() as connection:
+            with Operations.context(MigrationContext.configure(connection)):
+                revision.module.downgrade()
+        writer.rollback()
+        assert writer.get(Kind, registration_id) is not None
+        assert (
+            connector_connection_service.get(
+                writer, slug=slug, user_id=1
+            ).oauth_registration_id
+            == registration_id
+        )
 
 
 @pytest.fixture(scope="module")
@@ -247,8 +288,11 @@ def test_rejection_expires_only_the_used_grant(mysql_engine) -> None:
 
 
 @pytest.mark.asyncio
-async def test_rate_limited_refresh_recovers(mysql_engine) -> None:
-    await verify_rate_limited_refresh_recovers(mysql_engine)
+@pytest.mark.parametrize("alembic_first", [False, True])
+async def test_rate_limited_refresh_recovers(mysql_engine, alembic_first: bool) -> None:
+    await verify_rate_limited_refresh_recovers(
+        mysql_engine, alembic_first=alembic_first
+    )
 
 
 @pytest.fixture

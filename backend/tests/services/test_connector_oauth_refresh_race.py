@@ -16,6 +16,8 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
+from app.models.kind import Kind
 from app.models.user import User
 from app.schemas.connector import ConnectorAppUpdate, ConnectorAppWrite
 from app.services import connector_oauth_registrations as registrations
@@ -231,18 +233,50 @@ async def test_malformed_rotation_does_not_allow_old_token_replay(
 
 
 @pytest.mark.asyncio
-async def test_refresh_does_not_bind_a_client_cleared_during_exchange(
-    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("replace_legacy", [False, True])
+async def test_refresh_does_not_bind_a_client_changed_during_exchange(
+    test_db: Session,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    replace_legacy: bool,
 ) -> None:
     _create_app(test_db, test_user)
     stale = _connect(test_db, test_user, access="A0", refresh="R0")
+    if replace_legacy:
+        app = connector_app_service.get_app_by_slug(test_db, SLUG)
+        registration = test_db.get(Kind, stale.oauth_registration_id)
+        app.row.json = {
+            **app.row.json,
+            "spec": {
+                **app.row.json["spec"],
+                "oauthClientEncrypted": registration.json["spec"]["clientEncrypted"],
+                "legacyDcrRegistrationId": registration.id,
+            },
+        }
+        test_db.commit()
+        monkeypatch.setattr(
+            settings,
+            "CONNECTOR_OAUTH_LEGACY_REDIRECT_URI",
+            "https://callback.example.test",
+        )
+        monkeypatch.setattr(settings, "CONNECTOR_OAUTH_LEGACY_SLUGS", SLUG)
 
     def clear_client(_form):
         with _competing_writer(test_db) as writer:
             app = connector_app_service.get_app_by_slug(writer, SLUG)
-            connector_app_service.update_app(
-                writer, app, ConnectorAppUpdate(clear_oauth_client=True)
-            )
+            if replace_legacy:
+                app.row.json = {
+                    **app.row.json,
+                    "spec": {
+                        **app.row.json["spec"],
+                        "oauthClientEncrypted": "replacement-ciphertext",
+                    },
+                }
+                writer.commit()
+            else:
+                connector_app_service.update_app(
+                    writer, app, ConnectorAppUpdate(clear_oauth_client=True)
+                )
         return {"access_token": "A1", "refresh_token": "R1"}
 
     _install_token_endpoint(monkeypatch, clear_client)
