@@ -243,6 +243,26 @@ fn main() {
             _ => {}
         }
     }
+    if is_active
+        && words.starts_with(&["chat", "message", "search-advanced"])
+        && argument("--conversation-ids").is_none()
+        && argument("--sender-ids").is_none()
+    {
+        if let Ok(rows) = fs::read_to_string(root.join("all-direct-index.tsv")) {
+            let start = argument("--start").and_then(parse_rfc3339_ms).expect("search start");
+            let end = argument("--end").and_then(parse_rfc3339_ms).expect("search end");
+            let messages = rows.lines().filter_map(|row| {
+                let (sent_at, message) = row.split_once('\t').expect("indexed message row");
+                let sent_at = parse_rfc3339_ms(sent_at).expect("message timestamp");
+                (start <= sent_at && sent_at <= end).then_some(message)
+            }).collect::<Vec<_>>();
+            println!(
+                r#"{{"success":true,"result":{{"hasMore":false,"nextCursor":"0","conversationMessagesList":[{{"singleChat":true,"openConversationId":"all-direct-index-chat","messages":[{}]}}]}}}}"#,
+                messages.join(",")
+            );
+            return;
+        }
+    }
     if argument("--conversation-ids") == Some("group-catch-up") {
         if let Some(old_start) = fs::read_to_string(root.join("group-catch-up-start"))
             .ok()

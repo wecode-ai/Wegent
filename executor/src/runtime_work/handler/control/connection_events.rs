@@ -325,7 +325,7 @@ impl RuntimeWorkRpcHandler {
         } else {
             event_store::Scope::Task(task)
         };
-        let mut projected = event_store::update_and_read(
+        let projected = event_store::update_and_read(
             &self.event_subscription_path(),
             scope,
             |state| {
@@ -352,25 +352,29 @@ impl RuntimeWorkRpcHandler {
             },
             event_store::Scope::TaskProjection(task),
         )?;
+        if let Some(task) = record["task_id"].as_str() {
+            self.project_task_connection_subscriptions(task, projected);
+        }
+        Ok(())
+    }
+
+    pub(super) fn project_task_connection_subscriptions(&self, task: &str, mut projected: Value) {
         let Value::Object(operations) = projected["operations"].take() else {
             unreachable!("event subscription projection always contains operations");
         };
         let subscriptions = Value::Array(
             crate::runtime_work::response::task_connection_subscriptions(operations.values()),
         );
-        if let Some(task) = record["task_id"].as_str() {
-            let mut changed = false;
-            self.store.update_task_without_snapshot(task, |link| {
-                if link.runtime_handle["connectionEventSubscriptions"] != subscriptions {
-                    link.runtime_handle["connectionEventSubscriptions"] = subscriptions;
-                    changed = true;
-                }
-            });
-            if changed {
-                emit_runtime_work_changed(&self.event_tx, &self.device_id, task);
+        let mut changed = false;
+        self.store.update_task_without_snapshot(task, |link| {
+            if link.runtime_handle["connectionEventSubscriptions"] != subscriptions {
+                link.runtime_handle["connectionEventSubscriptions"] = subscriptions;
+                changed = true;
             }
+        });
+        if changed {
+            emit_runtime_work_changed(&self.event_tx, &self.device_id, task);
         }
-        Ok(())
     }
 
     pub(super) async fn control_connection_events(
@@ -738,6 +742,16 @@ impl RuntimeWorkRpcHandler {
             record["error_code"] = json!(error.code);
             return self.save_event_subscription(id, &record);
         }
+        if record["status"] == "resuming_goal"
+            && record["native_guidance"] != "accepted"
+            && !record["reused_operation_id"].is_string()
+            && self.event_goal_command_unconfirmed(&record)
+        {
+            if let Some(operation) = record["operation_id"].as_str() {
+                self.fail_event_goal_admissions(&task, &[operation])?;
+            }
+            return Ok(());
+        }
         let mut request = runtime_event_request_from_link(&link);
         crate::runtime_work::api_context::inject_current_session(
             &mut request,
@@ -899,9 +913,47 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    fn event_goal_command_unconfirmed(&self, record: &Value) -> bool {
+        let (Some(task), Some(operation)) =
+            (record["task_id"].as_str(), record["operation_id"].as_str())
+        else {
+            return false;
+        };
+        let command = self
+            .command_journal
+            .lock()
+            .expect("command journal poisoned")
+            .get(&command_journal::key(task, operation))
+            .cloned();
+        let Some(command) = command else {
+            return false;
+        };
+        if command.state != command_journal::CommandState::RecoveryRequired
+            || command.is_owner_abandoned()
+            || command.native.is_some()
+        {
+            return false;
+        }
+        let known_native = self
+            .store
+            .read_task(task, |link| {
+                link.runtime_handle["executionRequest"]["runtime_command_id"] == command.id
+                    && link.runtime_handle["turnIdsBySubtask"][&command.turn.request.subtask_id]
+                        .is_string()
+            })
+            .unwrap_or(false);
+        !known_native && !self.is_busy_local_task(task)
+    }
+
     async fn read_event_goal(&self, task: &str) -> Result<Value, AppIpcError> {
         let result = self.get_task_goal(json!({"taskId":task})).await?;
         if result["accepted"] != true {
+            if result["error"].as_str() == Some(crate::agents::CODEX_APP_SERVER_EXECUTOR_SHUTDOWN) {
+                return Err(AppIpcError::new(
+                    "executor_shutdown",
+                    crate::agents::CODEX_APP_SERVER_EXECUTOR_SHUTDOWN,
+                ));
+            }
             return Err(invalid("Cannot read the waiting Goal"));
         }
         Ok(result["goal"].clone())
