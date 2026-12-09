@@ -826,7 +826,7 @@ fn result_command(id: &str, result: &Value) -> String {
     )
 }
 
-fn remote_result_message(
+pub(super) fn remote_result_message(
     parent: &RuntimeTaskLink,
     user: i64,
     intent: &Value,

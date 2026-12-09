@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createCloudTeamMemberStory } from '../modules/cloud-team-member-devices.mjs'
+import { createLegacyCloudResultStory } from '../modules/stand-in-legacy-cloud-result.mjs'
 import { openStandInManualCreate } from '../modules/stand-in-profile-navigation.mjs'
 import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -71,6 +72,7 @@ export function createDesktopScenario({
   workbenchReadyTimeoutMs,
 }) {
   const cloudTeam = createCloudTeamMemberStory()
+  const legacyCloudResult = createLegacyCloudResultStory()
   const reciprocal = createReciprocalDelegation(RESULT, FINAL)
   let localDeviceId
   const localFollowup = standInTaskFollowup({
@@ -136,6 +138,7 @@ export function createDesktopScenario({
       recovery.release()
       releaseTeamSlot.resolve()
       reciprocal.release()
+      legacyCloudResult.release()
     },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname)) {
@@ -158,6 +161,11 @@ export function createDesktopScenario({
       const cloudTeamEvents = cloudTeam.model(body, latest)
       if (cloudTeamEvents) {
         reply(response, cloudTeamEvents)
+        return true
+      }
+      const legacyCloudEvents = await legacyCloudResult.handleModel(request, body, latest)
+      if (legacyCloudEvents) {
+        if (!response.destroyed) reply(response, legacyCloudEvents)
         return true
       }
       for (const [index, work] of TEAM_RESTART_WORK.entries()) {
@@ -745,6 +753,15 @@ export function createDesktopScenario({
           timeoutMs: modelResponseTimeoutMs,
         })
       )
+      await legacyCloudResult.verify({
+        cloud,
+        localRpc: rpc,
+        remote,
+        localDevice: original.executionDeviceId,
+        userId,
+        resultDir,
+        timeoutMs: modelResponseTimeoutMs,
+      })
     },
   }
 }

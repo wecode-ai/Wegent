@@ -3,9 +3,9 @@ use super::*;
 
 const GATEWAY_PATH: &str = "/api/runtime-work/llm-responses-proxy";
 
-/// Cloud gateway traffic connects directly to the authenticated backend; clear
-/// transient proxy settings before persisting or installing a bearer token.
-pub(super) fn clear_cloud_gateway_proxy(model_config: &mut Value) {
+/// Restored stand-in gateway credentials connect directly to the verified
+/// backend; clear saved transport proxy settings before installing a bearer.
+fn clear_cloud_gateway_proxy(model_config: &mut Value) {
     let Some(object) = model_config.as_object_mut() else {
         return;
     };
@@ -532,59 +532,85 @@ mod tests {
         request = execution_request(&profile).unwrap();
         assert!(request.model_config["api_key"].is_null());
         assert!(request.model_config["default_headers"].is_null());
-        assert!(request.model_config.get("proxy").is_none());
-        assert!(request.model_config.get("proxy_url").is_none());
+        // Persistence preserves transport proxy settings so non-direct snapshot
+        // restorations (such as Claude cloud requests) retain custom/PAC proxies.
+        assert_eq!(
+            request.model_config["proxy"]["url"],
+            "http://127.0.0.1:7890"
+        );
+        assert_eq!(request.model_config["proxy_url"], "http://127.0.0.1:7890");
         assert_eq!(
             request.model_config["runtime_config"]["codex"]["use_proxy"],
-            false
+            true
         );
         assert_eq!(
             request.model_config["runtime_config"]["codex"]["proxy_configured"],
-            false
+            true
         );
 
-        // Non-cloud profiles preserve their transport proxy across persistence.
-        let non_cloud = ExecutionRequest {
+        let claude_cloud = ExecutionRequest {
             model_config: json!({
-                "wework_model_kind":"codex-official", "model_id":"gpt-5",
-                "proxy":{"url":"http://127.0.0.1:7890"},
-                "runtime_config":{"codex":{"configured":true,"use_proxy":true,"proxy_configured":true}}
+                "wework_model_kind":"cloud", "model_id":"claude-cloud-model",
+                "base_url":format!("https://connected.example{GATEWAY_PATH}"),
+                "api_key":"previous-session", "default_headers":{"Authorization":"private"},
+                "proxy":{"url":"http://127.0.0.1:7890"}
             }),
+            extra: Map::from_iter([
+                ("user_id".into(), json!(7)),
+                (
+                    "modelSelection".into(),
+                    json!({
+                        "modelType":"group", "modelName":"claude-cloud-model",
+                        "options":{"weworkCloudModelNamespace":"team","weworkCloudModelResourceUserId":"23"}
+                    }),
+                ),
+            ]),
             ..Default::default()
         };
-        let mut non_cloud_profile = json!({});
-        store_runtime_execution_request(&mut non_cloud_profile, &non_cloud);
-        let non_cloud = execution_request(&non_cloud_profile).unwrap();
+        let mut claude_profile = json!({});
+        store_runtime_execution_request(&mut claude_profile, &claude_cloud);
+        let mut claude_cloud = execution_request(&claude_profile).unwrap();
+        assert!(claude_cloud.model_config["api_key"].is_null());
         assert_eq!(
-            non_cloud.model_config["proxy"]["url"],
+            claude_cloud.model_config["proxy"]["url"],
             "http://127.0.0.1:7890"
         );
+        restore_stand_in_gateway_credential(&mut claude_cloud, &connection);
+        assert!(claude_cloud.model_config["api_key"].is_null());
         assert_eq!(
-            non_cloud.model_config["runtime_config"]["codex"]["use_proxy"],
-            true
+            claude_cloud.model_config["proxy"]["url"],
+            "http://127.0.0.1:7890"
         );
 
         let mut wrong_owner = request.clone();
         wrong_owner.extra.insert("user_id".into(), json!(11));
         restore_stand_in_gateway_credential(&mut wrong_owner, &connection);
         assert!(wrong_owner.model_config["api_key"].is_null());
+        assert_eq!(
+            wrong_owner.model_config["proxy"]["url"],
+            "http://127.0.0.1:7890"
+        );
         let mut wrong_backend = request.clone();
         wrong_backend.model_config["base_url"] =
             json!(format!("https://other.example{GATEWAY_PATH}"));
         restore_stand_in_gateway_credential(&mut wrong_backend, &connection);
         assert!(wrong_backend.model_config["api_key"].is_null());
+        assert_eq!(
+            wrong_backend.model_config["proxy"]["url"],
+            "http://127.0.0.1:7890"
+        );
         let mut redirected = request.clone();
         redirected.model_config["requestUrl"] = json!("https://other.example/responses");
         restore_stand_in_gateway_credential(&mut redirected, &connection);
         assert!(redirected.model_config["api_key"].is_null());
+        assert_eq!(
+            redirected.model_config["proxy"]["url"],
+            "http://127.0.0.1:7890"
+        );
 
-        // Legacy saved cloud profiles with transient proxy settings strip the proxy before
-        // installing the bearer token so the gateway credential is never routed through it.
+        // Verified stand-in credential restoration strips saved proxy settings
+        // before installing the bearer token so credentials never route via proxy.
         let mut legacy_with_proxy = request.clone();
-        legacy_with_proxy.model_config["proxy"] = json!({"url":"http://127.0.0.1:7890"});
-        legacy_with_proxy.model_config["proxy_url"] = json!("http://127.0.0.1:7890");
-        legacy_with_proxy.model_config["runtime_config"]["codex"]["use_proxy"] = json!(true);
-        legacy_with_proxy.model_config["runtime_config"]["codex"]["proxy_configured"] = json!(true);
         restore_stand_in_gateway_credential(&mut legacy_with_proxy, &connection);
         assert_eq!(legacy_with_proxy.model_config["api_key"], "active-session");
         assert!(legacy_with_proxy.model_config.get("proxy").is_none());

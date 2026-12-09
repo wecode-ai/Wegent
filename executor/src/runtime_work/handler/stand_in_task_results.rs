@@ -1230,8 +1230,42 @@ mod tests {
         );
         assert!(local_request.model_config.get("proxy").is_none());
 
-        let remote_request = parent_result_execution_request(Some(&parent_link), 7);
-        assert_eq!(remote_request["modelSelection"], selection);
+        let intent = json!({
+            "targetDevice": "cloud-device",
+            "sourceRoute": "desktop",
+            "roleId": "writer",
+            "title": "跨设备核验",
+            "roleDelegation": branch
+        });
+        let result = json!({
+            "taskId": "child",
+            "status": "done",
+            "errorCode": null,
+            "conclusion": "done"
+        });
+        let remote_delivery = super::stand_in_role_results::remote_result_message(
+            &parent_link,
+            7,
+            &intent,
+            &result,
+            "stand-in-role-result:remote",
+        );
+        assert_eq!(
+            remote_delivery["executionRequest"]["modelSelection"],
+            selection
+        );
+        let mut remote_request = execution_request(&remote_delivery).unwrap();
+        handler.apply_backend_connection(&mut remote_request);
+        assert_eq!(remote_request.model_config["api_key"], "active-session");
+        assert_eq!(
+            remote_request.model_config["default_headers"]["X-Wegent-Model-Type"],
+            "public"
+        );
+        assert!(remote_request.model_config.get("proxy").is_none());
+        assert_eq!(
+            remote_request.model_config["runtime_config"]["codex"]["use_proxy"],
+            false
+        );
     }
 
     #[tokio::test]

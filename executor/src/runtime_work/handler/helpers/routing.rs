@@ -672,9 +672,6 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
     }
     redact_execution_profile_secrets(&mut persisted.bot);
     redact_execution_profile_secrets(&mut persisted.model_config);
-    if persisted.model_config["wework_model_kind"] == "cloud" {
-        runner_cloud_models::clear_cloud_gateway_proxy(&mut persisted.model_config);
-    }
     // Output budgets are numeric model settings, even though their names contain "token".
     for field in ["max_output_tokens", "maxOutputTokens"] {
         if let Some(limit) = request
