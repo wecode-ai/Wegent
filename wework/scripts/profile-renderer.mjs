@@ -2145,32 +2145,41 @@ export function createDesktopScenario({
           ).catch(() => '')
           report.turnDeliveryTimings = readTurnDeliveryTimings(runtimeLog, turnUpdates)
         }
+        const idleCpuExceeded = measurements.idleCpuPercent >= limits.idleCpuPercent
         const singleCpuExceeded = measurements.singleTaskCpuPercent >= limits.singleTaskCpuPercent
         const concurrentCpuExceeded = measurements.tenTaskCpuPercent >= limits.tenTaskCpuPercent
-        if (enforceBudgets && (singleCpuExceeded || concurrentCpuExceeded)) {
-          const windows = Object.fromEntries(
-            Object.entries(concurrentCpuSamples)
-              .map(([phase, samples]) => [phase, peakTenSecondCpuWindow(samples)])
-              .filter(([, window]) => window.percent >= limits.tenTaskCpuPercent)
-          )
+        if (enforceBudgets && (idleCpuExceeded || singleCpuExceeded || concurrentCpuExceeded)) {
           const log = await readFile(
             join(resultDir, 'electron-user-data', 'logs', 'runtime-launch.log'),
             'utf8'
           ).catch(() => '')
+          if (idleCpuExceeded) {
+            report.idleLongFrames = await resolveRendererLongFrames(log, rendererOrigin, [
+              idleStart,
+              idleEnd,
+            ]).catch(() => [])
+          }
           if (singleCpuExceeded) {
             report.singleTaskLongFrames = await resolveRendererLongFrames(log, rendererOrigin, [
               start,
               end,
             ]).catch(() => [])
           }
-          report.concurrentLongFrames = Object.fromEntries(
-            await Promise.all(
-              Object.entries(windows).map(async ([phase, { start, end }]) => [
-                phase,
-                await resolveRendererLongFrames(log, rendererOrigin, [start, end]).catch(() => []),
-              ])
+          if (concurrentCpuExceeded) {
+            const windows = Object.entries(concurrentCpuSamples)
+              .map(([phase, samples]) => [phase, peakTenSecondCpuWindow(samples)])
+              .filter(([, window]) => window.percent >= limits.tenTaskCpuPercent)
+            report.concurrentLongFrames = Object.fromEntries(
+              await Promise.all(
+                windows.map(async ([phase, { start, end }]) => [
+                  phase,
+                  await resolveRendererLongFrames(log, rendererOrigin, [start, end]).catch(
+                    () => []
+                  ),
+                ])
+              )
             )
-          )
+          }
         }
         await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), report)
         reportWritten = true

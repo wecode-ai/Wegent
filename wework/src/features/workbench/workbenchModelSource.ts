@@ -75,6 +75,10 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
   let catalogAttached = false
   let apiAttached = false
   let stopObservation: (() => void) | undefined
+  const stopCatalogObservation = () => {
+    stopObservation?.()
+    stopObservation = undefined
+  }
   const patch = (value: Partial<ModelSnapshot>) => {
     snapshot = { ...snapshot, ...value }
   }
@@ -268,6 +272,8 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
     const revision = ++loadRevision
     const loadTraceId = `${traceId}-${revision}`
     const filter = input.filterModel
+    stopCatalogObservation()
+    stopObservation = observeModelLoadingMainThread(loadTraceId)
     patch({ isLoading: true, error: null })
     emit()
     try {
@@ -286,9 +292,12 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
       if (revision === loadRevision && listeners.size)
         patch({ error: error instanceof Error ? error : new Error('Failed to load models') })
     } finally {
-      if (revision === loadRevision && listeners.size) {
-        patch({ hasCompletedModelLoad: true, isLoading: false })
-        emit()
+      if (revision === loadRevision) {
+        stopCatalogObservation()
+        if (listeners.size) {
+          patch({ hasCompletedModelLoad: true, isLoading: false })
+          emit()
+        }
       }
     }
   }
@@ -299,6 +308,7 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
   }
   const detachCatalog = () => {
     loadRevision += 1
+    stopCatalogObservation()
     detachApi()
     catalogAttached = false
   }
@@ -381,7 +391,6 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
     },
     subscribe(notify: () => void, resolve: () => WorkbenchModelInput) {
       listeners.add(notify)
-      if (!stopObservation) stopObservation = observeModelLoadingMainThread(traceId)
       resolveInput = resolve
       configure(resolve())
       return () => {
@@ -391,8 +400,6 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
           if (listeners.size) return
           detachCatalog()
           syncGeneration += 1
-          stopObservation?.()
-          stopObservation = undefined
           input = undefined
           resolveInput = undefined
         })
