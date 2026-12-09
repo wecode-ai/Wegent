@@ -14,37 +14,44 @@ impl CodexAppServerClient {
     ) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
             let timeout_seconds = codex_rpc_timeout_seconds();
-            with_thread_resume_barrier(method, &params, timeout_seconds, || async {
-                let preparing = (cfg!(windows) && method == "turn/start").then(Instant::now);
-                let (request_id, handle, response_rx) = self
-                    .prepare_request_with_process(true, launch_config, method, &params)
-                    .await?;
-                let slow_preparation = preparing
-                    .map(|started| started.elapsed())
-                    .filter(|elapsed| *elapsed >= Duration::from_secs(1))
-                    .map(|elapsed| (elapsed, handle.notifications.process_generation));
-                let result = Self::send_request_and_wait(
-                    method,
-                    params.clone(),
-                    timeout_seconds,
-                    request_id,
-                    handle,
-                    response_rx,
-                    admission,
-                )
-                .await;
-                if let Some((elapsed, generation)) = slow_preparation {
-                    log_executor_event(
-                        "codex slow turn start process preparation",
-                        &[
-                            ("rpc_request_id", request_id.to_string()),
-                            ("process_generation", generation.to_string()),
-                            ("elapsed_ms", elapsed.as_millis().to_string()),
-                        ],
-                    );
-                }
-                result
-            })
+            let shutdown_requested = self.state.shutdown_flag();
+            with_thread_resume_barrier(
+                method,
+                &params,
+                timeout_seconds,
+                &shutdown_requested,
+                || async {
+                    let preparing = (cfg!(windows) && method == "turn/start").then(Instant::now);
+                    let (request_id, handle, response_rx) = self
+                        .prepare_request_with_process(true, launch_config, method, &params)
+                        .await?;
+                    let slow_preparation = preparing
+                        .map(|started| started.elapsed())
+                        .filter(|elapsed| *elapsed >= Duration::from_secs(1))
+                        .map(|elapsed| (elapsed, handle.notifications.process_generation));
+                    let result = Self::send_request_and_wait(
+                        method,
+                        params.clone(),
+                        timeout_seconds,
+                        request_id,
+                        handle,
+                        response_rx,
+                        admission,
+                    )
+                    .await;
+                    if let Some((elapsed, generation)) = slow_preparation {
+                        log_executor_event(
+                            "codex slow turn start process preparation",
+                            &[
+                                ("rpc_request_id", request_id.to_string()),
+                                ("process_generation", generation.to_string()),
+                                ("elapsed_ms", elapsed.as_millis().to_string()),
+                            ],
+                        );
+                    }
+                    result
+                },
+            )
             .await
         })
     }
@@ -56,6 +63,7 @@ pub(super) async fn with_thread_resume_barrier<F, Fut>(
     method: &str,
     params: &Value,
     timeout_seconds: u64,
+    shutdown_requested: &AtomicBool,
     mut request: F,
 ) -> Result<Value, String>
 where
@@ -72,28 +80,36 @@ where
         format!("thread {thread_id} is closing; retry thread/resume after the thread is closed");
     let writer_busy = format!("thread {thread_id} already has an active writer");
     let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
-    with_rpc_timeout("thread/resume admission", timeout_seconds, async {
-        let mut observed_closing = false;
-        loop {
-            if Instant::now() >= deadline {
-                return Err(format!(
-                    "codex app-server thread/resume admission timed out after {timeout_seconds}s"
-                ));
+    with_rpc_timeout_or_shutdown(
+        "thread/resume admission",
+        timeout_seconds,
+        shutdown_requested,
+        async {
+            let mut observed_closing = false;
+            loop {
+                if shutdown_requested.load(Ordering::Acquire) {
+                    return Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
+                }
+                if Instant::now() >= deadline {
+                    return Err(format!(
+                        "codex app-server thread/resume admission timed out after {timeout_seconds}s"
+                    ));
+                }
+                let result = request().await;
+                if !matches!(result.as_ref().err(), Some(error) if error == &closing || error == &writer_busy) {
+                    return result;
+                }
+                if !observed_closing {
+                    log_executor_event(
+                        "codex thread resume waiting for native teardown",
+                        &[("thread_id", thread_id.to_owned())],
+                    );
+                    observed_closing = true;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
             }
-            let result = request().await;
-            if !matches!(result.as_ref().err(), Some(error) if error == &closing || error == &writer_busy) {
-                return result;
-            }
-            if !observed_closing {
-                log_executor_event(
-                    "codex thread resume waiting for native teardown",
-                    &[("thread_id", thread_id.to_owned())],
-                );
-                observed_closing = true;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
+        },
+    )
     .await
 }
 
@@ -131,16 +147,22 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn resume_waits_for_the_native_writer_lease_to_be_released() {
         let attempts = AtomicUsize::new(0);
-        let result =
-            with_thread_resume_barrier("thread/resume", &json!({"threadId":"thread-1"}), 1, || {
+        let shutdown = AtomicBool::new(false);
+        let result = with_thread_resume_barrier(
+            "thread/resume",
+            &json!({"threadId":"thread-1"}),
+            1,
+            &shutdown,
+            || {
                 std::future::ready(if attempts.fetch_add(1, Ordering::SeqCst) < 2 {
                     Err("thread thread-1 already has an active writer".to_owned())
                 } else {
                     Ok(json!({"thread":{"id":"thread-1"}}))
                 })
-            })
-            .await
-            .unwrap();
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(result["thread"]["id"], "thread-1");
         assert_eq!(attempts.load(Ordering::SeqCst), 3);
     }
@@ -148,16 +170,22 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_unfinished_native_unload_keeps_the_original_rpc_deadline() {
         let attempts = AtomicUsize::new(0);
-        let error =
-            with_thread_resume_barrier("thread/resume", &json!({"threadId":"thread-1"}), 1, || {
+        let shutdown = AtomicBool::new(false);
+        let error = with_thread_resume_barrier(
+            "thread/resume",
+            &json!({"threadId":"thread-1"}),
+            1,
+            &shutdown,
+            || {
                 attempts.fetch_add(1, Ordering::SeqCst);
                 std::future::ready(Err(
                     "thread thread-1 is closing; retry thread/resume after the thread is closed"
                         .into(),
                 ))
-            })
-            .await
-            .unwrap_err();
+            },
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
             error,
             "codex app-server thread/resume admission timed out after 1s"
@@ -196,7 +224,8 @@ mod tests {
             ),
         ] {
             let attempts = AtomicUsize::new(0);
-            let result = with_thread_resume_barrier(method, &params, 1, || {
+            let shutdown = AtomicBool::new(false);
+            let result = with_thread_resume_barrier(method, &params, 1, &shutdown, || {
                 attempts.fetch_add(1, Ordering::SeqCst);
                 std::future::ready(Err(error.to_owned()))
             })

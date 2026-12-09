@@ -56,14 +56,29 @@ runtime_job = 'build-executor-connection-runtime-linux-amd64'
     raise 'Executor runtime must use the Linux amd64 release baseline' unless
       runtime_export&.dig('with', 'platforms') == 'linux/amd64' &&
       runtime_export.dig('with', 'build-args') == 'DEVICE_BASE_IMAGE=ubuntu:22.04'
+    arm64_bundle = 'wegent-executor-runtime-linux-arm64.tar.gz'
+    arm64_runtime_job = 'build-executor-runtime-linux-arm64'
+    arm64_export = jobs.fetch(arm64_runtime_job).fetch('steps').find { |step| step.dig('with', 'target') == 'connection-runtime-export' }
+    raise 'Executor arm64 runtime must use the Linux arm64 release baseline' unless
+      arm64_export&.dig('with', 'platforms') == 'linux/arm64' &&
+      arm64_export.dig('with', 'build-args') == 'DEVICE_BASE_IMAGE=ubuntu:22.04'
     release = jobs.fetch('create-release-tag')
     raise 'Release must wait for both Executor and its connection runtime' unless
-      %w[build-executor-local-linux-amd64 build-executor-connection-runtime-linux-amd64].all? { |job| release.fetch('needs').include?(job) }
+      %w[build-executor-local-linux-amd64 build-executor-connection-runtime-linux-amd64 build-executor-local-linux-arm64 build-executor-runtime-linux-arm64].all? { |job| release.fetch('needs').include?(job) }
     release_inputs = release.fetch('steps').find { |step| step['name'] == 'Create GitHub Release' }.fetch('with')
     raise 'GitHub Release must pin the revision used to build its assets' unless release_inputs['target_commitish'] == '${{ env.GIT_REF }}'
     assets = release_inputs.fetch('files').lines.map(&:strip)
-    %W[wegent-executor-linux-amd64 #{bundle} #{bundle}.sha256].each do |asset|
-      raise "Missing Linux amd64 release asset #{asset}" unless assets.include?("./executor-binaries/#{asset}")
+    %W[wegent-executor-linux-amd64 #{bundle} #{bundle}.sha256 wegent-executor-linux-arm64 #{arm64_bundle} #{arm64_bundle}.sha256].each do |asset|
+      raise "Missing Linux release asset #{asset}" unless assets.include?("./executor-binaries/#{asset}")
+    end
+    device_dockerfile = File.read(File.join(root, 'docker/device/Dockerfile'))
+    %w[
+      /opt/wegent/dws
+      /app/dws
+      /home/wegent/.wecode/wegent-executor/bin/dws
+      $WEGENT_EXECUTOR_HOME/bin/dws
+    ].each do |expected_path|
+      raise "docker/device/Dockerfile must wire bundled dws at #{expected_path}" unless device_dockerfile.include?(expected_path)
     end
   end
   workflow.fetch('jobs').each do |job, definition|
@@ -151,6 +166,20 @@ Dir.mktmpdir('executor-runtime-release-') do |directory|
     File.delete('dws-linux-amd64')
     _, _, status = Open3.capture3(*args, '1.2.3', revision, 'missing-dws')
     raise 'Archive did not reject missing DWS' if status.success? || File.exist?("missing-dws/#{bundle}")
+
+    arm64_pack = File.join(root, '.github/scripts/package-executor-runtime.sh')
+    arm64_bundle = 'wegent-executor-runtime-linux-arm64.tar.gz'
+    File.write('dws-linux-arm64', <<~SH)
+      #!/bin/sh
+      [ "$*" = 'version --format json' ] && printf '%s\\n' '{"version":"v1.0.58"}'
+    SH
+    raise 'Could not assemble the Linux arm64 archive' unless system(
+      {'WEGENT_EXECUTOR_VERSION' => 'test-override'},
+      'bash', arm64_pack, 'linux-arm64', 'wegent-executor-linux-amd64', 'runtime.tar.gz', 'dws-linux-arm64', '1.2.3', revision, '.'
+    )
+    raise 'Arm64 archive checksum mismatch' unless system('sha256sum', '-c', "#{arm64_bundle}.sha256")
+    arm64_release = JSON.parse(IO.popen(['tar', '-xOf', arm64_bundle, 'release.json'], &:read))
+    raise 'Arm64 archive release identity mismatch' unless arm64_release == {'version' => '1.2.3', 'revision' => revision, 'platform' => 'linux/arm64'}
   end
 end
 
