@@ -1459,7 +1459,9 @@ class DockerExecutor(Executor):
                     "error_msg": "Docker container changed; retry deletion",
                 }
             if container_id is None:
-                status = self.get_container_status(executor_name).get("status")
+                status = self.get_container_status(executor_name, timeout=10).get(
+                    "status"
+                )
                 if status == "not_found":
                     return {"status": "not_found"}
                 if status in {"error", "unknown", None}:
@@ -1761,7 +1763,9 @@ class DockerExecutor(Executor):
         except Exception as e:
             logger.error(f"Error reporting validation stage: {e}")
 
-    def get_container_status(self, executor_name: str) -> Dict[str, Any]:
+    def get_container_status(
+        self, executor_name: str, *, timeout: float | None = None
+    ) -> Dict[str, Any]:
         """Get detailed status information for a Docker container.
 
         This is a wrapper around the utils.get_container_status function
@@ -1778,7 +1782,7 @@ class DockerExecutor(Executor):
                 - exit_code (int): Container exit code (0 = success, 137 = SIGKILL, etc)
                 - error_msg (str): Error message if any
         """
-        return get_container_status(executor_name)
+        return get_container_status(executor_name, timeout=timeout)
 
     def get_executor_task_id(self, executor_name: str) -> Optional[str]:
         """Get task_id from container label.

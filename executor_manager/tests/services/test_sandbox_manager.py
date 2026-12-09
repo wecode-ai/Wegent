@@ -927,6 +927,69 @@ class TestSandboxManager:
         assert saved[-1].container_name == "actual-runtime-name"
 
     @pytest.mark.asyncio
+    async def test_concurrent_activation_does_not_wait_for_workspace_restore(
+        self, sandbox_manager_with_mock_redis, mocker
+    ):
+        from executor_manager.services.sandbox.manager import (
+            SandboxLifecycleUnavailable,
+        )
+
+        manager = sandbox_manager_with_mock_redis
+        load = mocker.patch.object(
+            manager._repository, "load_sandbox", return_value=None
+        )
+        pending = mocker.patch.object(manager._repository, "load_sandbox_async")
+        entered = asyncio.Event()
+        unblock = asyncio.Event()
+
+        def save(sandbox, **kwargs):
+            load.return_value = pending.return_value = copy.deepcopy(sandbox)
+            return True
+
+        async def start(sandbox, **kwargs):
+            sandbox.set_running("http://sandbox.example:8080")
+            return "Skill sync failed"
+
+        async def restore(sandbox):
+            entered.set()
+            await unblock.wait()
+            return True
+
+        mocker.patch.object(manager._repository, "save_sandbox", side_effect=save)
+        started = mocker.patch.object(
+            manager, "_start_sandbox_container", side_effect=start
+        )
+        mocker.patch.object(manager, "_ensure_sandbox_workspace", return_value=None)
+        mocker.patch.object(
+            manager, "_restore_sandbox_after_create", side_effect=restore
+        )
+        activate = dict(
+            shell_type="ClaudeCode",
+            user_id=100,
+            user_name="testuser",
+            metadata={"task_id": 99999},
+        )
+        first = asyncio.create_task(manager.create_sandbox(**activate))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            _, local_error = await asyncio.wait_for(
+                manager.create_sandbox(**activate), timeout=2
+            )
+            assert isinstance(local_error, SandboxLifecycleUnavailable)
+            mocker.patch.object(manager, "_acquire_lifecycle_owner", return_value=None)
+            _, remote_error = await asyncio.wait_for(
+                manager._acquire_task_lifecycle_lease("99999", activation=True),
+                timeout=2,
+            )
+            assert isinstance(remote_error, SandboxLifecycleUnavailable)
+            assert "restore is in progress" in local_error
+            assert remote_error == local_error
+            started.assert_awaited_once()
+        finally:
+            unblock.set()
+            await asyncio.wait_for(first, timeout=2)
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("receipt", "accepted"),
         [

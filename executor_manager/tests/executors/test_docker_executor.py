@@ -1200,6 +1200,20 @@ class TestDockerExecutor:
         delete.assert_not_called()
 
     @patch("executor_manager.executors.docker.utils.subprocess.run")
+    def test_delete_executor_cannot_confirm_absence_after_inspect_timeout(
+        self, mock_run, executor, mocker
+    ):
+        mocker.patch.object(
+            docker_executor_module, "find_owned_container_id", return_value=None
+        )
+        mock_run.side_effect = subprocess.TimeoutExpired("docker inspect", 10)
+
+        result = executor.delete_executor("test-executor")
+
+        assert result["status"] == "failed"
+        assert mock_run.call_args.kwargs["timeout"] == 10
+
+    @patch("executor_manager.executors.docker.utils.subprocess.run")
     def test_delete_executor_reports_failed_ownership_lookup(self, mock_run, executor):
         mock_run.side_effect = subprocess.TimeoutExpired("docker ps", 15)
 

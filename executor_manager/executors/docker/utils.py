@@ -471,7 +471,7 @@ def get_container_ports(container_name: str) -> dict:
         return {"status": "failed", "error_msg": f"Error: {e}", "ports": []}
 
 
-def get_container_status(container_name: str) -> dict:
+def get_container_status(container_name: str, *, timeout: float | None = None) -> dict:
     """
     Get detailed status information for a specific container.
 
@@ -501,7 +501,7 @@ def get_container_status(container_name: str) -> dict:
             "{{.State.Status}}|{{.State.OOMKilled}}|{{.State.ExitCode}}",
             container_name,
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
         if result.returncode != 0:
             # Container doesn't exist or other error

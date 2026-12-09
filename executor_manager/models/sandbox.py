@@ -310,8 +310,17 @@ class Sandbox:
 
     @property
     def is_restore_only_record(self) -> bool:
-        return self.status is SandboxStatus.TERMINATED and bool(
-            self.metadata.get(WORKSPACE_RESTORE_PENDING)
+        return self.is_restore_only_state(
+            self.status, self.cleanup_container_removed, self.metadata
+        )
+
+    @staticmethod
+    def is_restore_only_state(
+        status: str | None, container_removed: bool, metadata: dict
+    ) -> bool:
+        return bool(metadata.get(WORKSPACE_RESTORE_PENDING)) and (
+            status == SandboxStatus.TERMINATED
+            or (status == SandboxStatus.TERMINATING and container_removed)
         )
 
     def touch(self) -> None:

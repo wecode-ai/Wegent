@@ -157,6 +157,7 @@ class SandboxManager(metaclass=SingletonMeta):
         self._scheduler: Optional["SandboxScheduler"] = None
         self._shutting_down = False
         self._create_locks: Dict[str, asyncio.Lock] = {}
+        self._restoring_tasks: set[str] = set()
 
     # =========================================================================
     # Sandbox Lifecycle
@@ -206,8 +207,19 @@ class SandboxManager(metaclass=SingletonMeta):
             sandbox_metadata["task_id"] = task_id
             task_key = str(task_id)
             task_lock = self._create_locks.setdefault(task_key, asyncio.Lock())
-            async with task_lock:
-                lease, lock_error = await self._acquire_task_lifecycle_lease(task_key)
+            while True:
+                if task_key in self._restoring_tasks:
+                    return None, self._restore_in_progress_error(task_key)
+                try:
+                    async with asyncio.timeout(1):
+                        await task_lock.acquire()
+                except TimeoutError:
+                    continue
+                break
+            try:
+                lease, lock_error = await self._acquire_task_lifecycle_lease(
+                    task_key, activation=True
+                )
                 if lease is None:
                     return self._repository.load_sandbox(task_key), lock_error
                 try:
@@ -242,6 +254,9 @@ class SandboxManager(metaclass=SingletonMeta):
                     return result
                 finally:
                     await self._release_task_lifecycle_lease(lease)
+            finally:
+                self._restoring_tasks.discard(task_key)
+                task_lock.release()
 
         return await self._create_sandbox_locked(
             shell_type=shell_type,
@@ -253,12 +268,29 @@ class SandboxManager(metaclass=SingletonMeta):
             metadata=sandbox_metadata,
         )
 
+    async def _sandbox_restore_in_progress(self, task_key: str) -> Sandbox | None:
+        sandbox = await self._repository.load_sandbox_async(task_key)
+        if (
+            sandbox
+            and sandbox.status is SandboxStatus.PENDING
+            and sandbox.metadata.get(WORKSPACE_RESTORE_PENDING)
+        ):
+            return sandbox
+        return None
+
+    @staticmethod
+    def _restore_in_progress_error(task_key: str) -> SandboxLifecycleUnavailable:
+        return SandboxLifecycleUnavailable(
+            f"Sandbox workspace restore is in progress for task {task_key}; retry the request"
+        )
+
     async def _acquire_task_lifecycle_lease(
-        self, task_key: str
+        self, task_key: str, *, activation: bool = False
     ) -> Tuple[Optional[_TaskLifecycleLease], Optional[str]]:
         """Acquire the cross-replica lifecycle lease for a task."""
         lock_name = self._task_lifecycle_lock_name(task_key)
         deadline = time.monotonic() + SANDBOX_TASK_LOCK_WAIT_TIMEOUT
+        next_restore_check = 0.0
         while True:
             try:
                 owner_token = await self._acquire_lifecycle_owner(lock_name)
@@ -283,7 +315,12 @@ class SandboxManager(metaclass=SingletonMeta):
                 )
                 return lease, None
 
-            remaining = deadline - time.monotonic()
+            now = time.monotonic()
+            if activation and now >= next_restore_check:
+                if await self._sandbox_restore_in_progress(task_key) is not None:
+                    return None, self._restore_in_progress_error(task_key)
+                next_restore_check = now + 1
+            remaining = deadline - now
             if remaining <= 0:
                 return (
                     None,
@@ -525,6 +562,7 @@ class SandboxManager(metaclass=SingletonMeta):
                     return sandbox, unavailable
                 reservation = pending
                 sandbox.metadata[WORKSPACE_RESTORE_PENDING] = True
+                self._restoring_tasks.add(sandbox.sandbox_id)
 
             workspace_error = await self._ensure_sandbox_workspace(sandbox)
             if workspace_error:
@@ -2703,7 +2741,7 @@ class SandboxManager(metaclass=SingletonMeta):
         # the container name needed to retry the archive or delete the Pod.
         session_ttl = self._config.timeout.session_hash_ttl
         self._repository.extend_session_hash_ttl(
-            sandbox.sandbox_id,
+            sandbox,
             int(grace_seconds + session_ttl),
         )
         return False
