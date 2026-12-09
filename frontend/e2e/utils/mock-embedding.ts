@@ -2,6 +2,7 @@ import { createHash } from 'crypto'
 import type { IncomingMessage, ServerResponse } from 'http'
 
 export const E2E_EMBEDDING_DIMENSIONS = 32
+export const FIXED_DIMENSION_MODEL_PREFIX = 'e2e-fixed-dim-'
 
 type EmbeddingBarrier = {
   parties: number
@@ -101,6 +102,14 @@ export async function handleEmbeddingRequest(
     payload = JSON.parse(body)
   } catch {
     response.writeHead(400).end('Invalid JSON')
+    return true
+  }
+  if (
+    typeof payload?.model === 'string' &&
+    payload.model.startsWith(FIXED_DIMENSION_MODEL_PREFIX) &&
+    'dimensions' in payload
+  ) {
+    response.writeHead(400).end('Fixed-dimension models do not accept dimensions')
     return true
   }
   const inputs = typeof payload?.input === 'string' ? [payload.input] : payload?.input

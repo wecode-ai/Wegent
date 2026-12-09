@@ -2584,24 +2584,23 @@ const ModelEditDialog: React.FC<ModelEditDialogProps> = ({
                       </p>
                     </div>
                   </div>
-                  <div className="flex items-start space-x-3">
+                  <div className="relative">
                     <Checkbox
                       id="embedding_send_dimensions"
                       data-testid="embedding-send-dimensions-checkbox"
+                      className="absolute start-3.5 top-3.5 md:start-0 md:top-0"
                       checked={embeddingSendDimensions}
                       onCheckedChange={checked => setEmbeddingSendDimensions(Boolean(checked))}
                     />
-                    <div className="space-y-1">
-                      <Label
-                        htmlFor="embedding_send_dimensions"
-                        className="text-sm font-medium cursor-pointer"
-                      >
-                        {t('common:models.embedding_send_dimensions')}
-                      </Label>
-                      <p className="text-xs text-text-muted">
-                        {t('common:models.embedding_send_dimensions_hint')}
-                      </p>
-                    </div>
+                    <Label
+                      htmlFor="embedding_send_dimensions"
+                      className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center ps-12 text-sm font-medium md:inline-flex md:min-h-0 md:min-w-0 md:ps-7"
+                    >
+                      {t('common:models.embedding_send_dimensions')}
+                    </Label>
+                    <p className="mt-1 ps-12 text-xs text-text-muted md:ps-7">
+                      {t('common:models.embedding_send_dimensions_hint')}
+                    </p>
                   </div>
                 </div>
               )}
