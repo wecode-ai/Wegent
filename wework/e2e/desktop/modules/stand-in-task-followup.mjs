@@ -62,6 +62,19 @@ export function standInTaskFollowup({
     }).events
   }
 
+  function executionOptionCatalog(body, toolCallId, label) {
+    const output = readMcpToolOutput(body, toolCallId)
+    let catalog
+    try {
+      catalog = JSON.parse(output)
+    } catch (error) {
+      assert.fail(`The ${label} MCP call failed: ${output}\n${error.message}`)
+    }
+    assert.equal(typeof catalog, 'object', `The ${label} MCP call must return a catalog`)
+    assert.notEqual(catalog, null, `The ${label} MCP call must return a catalog`)
+    return catalog
+  }
+
   function model(body, latest) {
     if (latest.includes(pausedWork)) {
       pausedExecutions++
@@ -146,9 +159,7 @@ export function standInTaskFollowup({
       if (!requestContainsToolOutput(body, deviceCatalogCall)) {
         return executionOptionCall(body, deviceCatalogCall, { kind: 'devices' })
       }
-      const output = readMcpToolOutput(body, deviceCatalogCall)
-      assert.match(output, /^\s*\{/, 'The device catalog MCP call must return a catalog')
-      const catalog = JSON.parse(output)
+      const catalog = executionOptionCatalog(body, deviceCatalogCall, 'device catalog')
       const selected = catalog.items?.find(
         device =>
           device.device_type === 'cloud' &&
@@ -168,7 +179,11 @@ export function standInTaskFollowup({
           deviceId: discoveredDeviceId,
         })
       }
-      const modelCatalog = JSON.parse(readMcpToolOutput(body, modelCatalogCall))
+      const modelCatalog = executionOptionCatalog(
+        body,
+        modelCatalogCall,
+        'cross-device model catalog'
+      )
       const selectedModel = modelCatalog.models?.find(
         model => model.runtime === 'codex' && model.is_default
       )
@@ -188,7 +203,11 @@ export function standInTaskFollowup({
           query: catalogProjectName,
         })
       }
-      const projectCatalog = JSON.parse(readMcpToolOutput(body, projectCatalogCall))
+      const projectCatalog = executionOptionCatalog(
+        body,
+        projectCatalogCall,
+        'cross-device project catalog'
+      )
       const selectedProject = projectCatalog.items?.find(
         project => project.key === catalogProjectKey && project.name === catalogProjectName
       )

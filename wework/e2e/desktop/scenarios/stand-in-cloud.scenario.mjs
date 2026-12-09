@@ -232,11 +232,6 @@ export function createDesktopScenario({
 
   return {
     requiresCloudEnvironment: true,
-    // The desktop Runtime must reuse its device relay. A personal API key cannot
-    // open the JWT-only Runtime namespace used by the obsolete catalog path.
-    get authToken() {
-      return deviceKey
-    },
     backendEnv: { WEGENT_E2E_TRACE_ASSIGNMENT_HISTORY: '1' },
     reviewApproval: body => assignmentFirstReview.reviewApproval(body),
     async prepareCloud(cloud) {
