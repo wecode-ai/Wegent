@@ -402,7 +402,7 @@ export async function executeVerificationControlCommand(
     }
     case 'ensureLocalModelCatalogReady': {
       const { ensureLocalModelCatalogReady } = await import('./local-model-catalog-readiness')
-      await ensureLocalModelCatalogReady()
+      await ensureLocalModelCatalogReady(command.value === 'claude_code' ? 'claude_code' : undefined)
       return { handled: true, value: '' }
     }
     case 'configurePluginNativeAuthorization': {

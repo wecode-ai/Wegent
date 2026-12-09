@@ -586,6 +586,7 @@ export async function createDesktopScenario(
 
       try {
         await control.command('ensureLocalModelCatalogReady', 'body', {
+          ...(includeCodexComparison ? {} : { value: 'claude_code' }),
           timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
         })
       } catch (localError) {
