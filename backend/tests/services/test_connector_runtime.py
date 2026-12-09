@@ -250,6 +250,7 @@ async def test_expired_grant_stays_connected_while_it_can_be_refreshed(
         granted_scopes=[],
         external_account_name=None,
         expires_at=expired,
+        oauth_registration_id=42,
     )
     connector_connection_service.save_oauth_connection(
         test_db,

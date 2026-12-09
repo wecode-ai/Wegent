@@ -27,7 +27,6 @@ use super::models::{InstalledApp, InstalledResponse, ToolSummary, connected_no_a
 /// Runtime view of one connector app (`ConnectorApp` dataclass).
 #[derive(Debug, Clone)]
 pub struct ConnectorApp {
-    #[allow(dead_code)]
     pub(crate) id: i64,
     pub slug: String,
     pub name: String,
@@ -37,16 +36,13 @@ pub struct ConnectorApp {
     pub(crate) visibility: String,
     pub(crate) allowed_roles: Vec<String>,
     pub(crate) auth_type: String,
+    pub(crate) has_legacy_refresh_client: bool,
     pub(crate) transport: String,
     pub(crate) mcp_url: String,
     pub tool_loading_mode: String,
     pub(crate) tool_allowlist: Vec<String>,
     /// `spec["providerHeadersEncrypted"]`; the administrator view decrypts it.
     pub(crate) provider_headers_encrypted: Option<String>,
-    /// `spec["oauthClientEncrypted"]`: the dynamically registered OAuth client
-    /// (`token_endpoint`, `client_id`, `resource`) an expired grant refreshes
-    /// against.
-    pub(crate) oauth_client_encrypted: Option<String>,
     pub(crate) forward_user_context_headers: bool,
     /// `list(spec.get("httpTools") or [])`; the administrator view echoes it.
     pub(crate) http_tools: Vec<OpaqueJson>,
@@ -82,6 +78,11 @@ struct AppSpec {
         deserialize_with = "brz_json::adapters::null_as_default"
     )]
     auth_type: String,
+    #[serde(rename = "legacyDcrRegistrationId")]
+    legacy_dcr_registration_id: Option<i64>,
+    #[serde(rename = "oauthClientEncrypted")]
+    #[json(presence, lenient)]
+    oauth_client_encrypted: String,
     #[serde(deserialize_with = "brz_json::adapters::null_as_default")]
     transport: String,
     #[serde(
@@ -103,10 +104,6 @@ struct AppSpec {
     #[serde(rename = "providerHeadersEncrypted")]
     #[json(presence, lenient)]
     provider_headers_encrypted: String,
-    /// `spec.get("oauthClientEncrypted")`: only a string is kept.
-    #[serde(rename = "oauthClientEncrypted")]
-    #[json(presence, lenient)]
-    oauth_client_encrypted: String,
     /// `bool(spec.get("forwardUserContextHeaders", False))`: only a JSON
     /// boolean is truthy here.
     #[serde(rename = "forwardUserContextHeaders")]
@@ -177,6 +174,11 @@ pub fn row_to_app(row: &KindRow) -> ConnectorApp {
         } else {
             spec.auth_type
         },
+        has_legacy_refresh_client: spec.legacy_dcr_registration_id.is_some_and(|id| id > 0)
+            && spec
+                .oauth_client_encrypted
+                .into_value()
+                .is_some_and(|value| !value.is_empty()),
         // `str(spec.get("transport") or "streamable-http")`.
         transport: if spec.transport.is_empty() {
             "streamable-http".to_string()
@@ -191,7 +193,6 @@ pub fn row_to_app(row: &KindRow) -> ConnectorApp {
         },
         tool_allowlist: spec.tool_allowlist,
         provider_headers_encrypted: spec.provider_headers_encrypted.into_value(),
-        oauth_client_encrypted: spec.oauth_client_encrypted.into_value(),
         forward_user_context_headers: spec
             .forward_user_context_headers
             .into_value()
@@ -286,7 +287,11 @@ where
     let connection = row.as_ref().map(ConnectorConnection::from_row);
     // `is_usable` keeps an expired grant visible while its refresh token can
     // still renew it; discovery refreshes it before the upstream call.
-    Ok(connection::is_usable(connection.as_ref()))
+    Ok(connection::is_usable(
+        &app.slug,
+        connection.as_ref(),
+        app.has_legacy_refresh_client,
+    ))
 }
 
 /// `_connected_apps`: the visible apps whose connection view is `connected`.
@@ -357,7 +362,8 @@ impl SessionError {
         match error {
             super::refresh::RefreshError::Database(error) => Self::Database(error),
             super::refresh::RefreshError::Crypto(_) => Self::Crypto,
-            super::refresh::RefreshError::Provider(message) => Self::Provider(message),
+            super::refresh::RefreshError::Provider(message)
+            | super::refresh::RefreshError::ProviderUncertain(message) => Self::Provider(message),
             _ => Self::AuthorizationRequired,
         }
     }
@@ -718,7 +724,8 @@ fn installed_app_projection(
     }
     let deferred = compact && app.tool_loading_mode == "lazy";
     let callable = if deferred {
-        app.auth_type == "none" || connection::is_usable(stored)
+        app.auth_type == "none"
+            || connection::is_usable(&app.slug, stored, app.has_legacy_refresh_client)
     } else {
         connected && !app_tools.is_empty()
     };

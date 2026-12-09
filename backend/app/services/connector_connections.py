@@ -73,6 +73,18 @@ class ConnectorConnection:
     tools_discovered_at: datetime | None
     last_error: str | None
     row: Kind
+    oauth_registration_id: int | None = None
+
+    @property
+    def can_refresh(self) -> bool:
+        return self.can_refresh_with_legacy(False)
+
+    def can_refresh_with_legacy(self, legacy_client: bool) -> bool:
+        return bool(self.refresh_token_encrypted) and (
+            self.slug == "github"
+            or self.oauth_registration_id is not None
+            or legacy_client
+        )
 
     @property
     def oauth_disconnect_id(self) -> str:
@@ -118,6 +130,7 @@ class ConnectorConnectionService:
         slug: str,
         user_id: int,
         include_inactive: bool = False,
+        refresh_snapshot: bool = False,
     ) -> ConnectorConnection | None:
         query = db.query(Kind).filter(
             Kind.kind == CONNECTOR_CONNECTION_KIND,
@@ -127,6 +140,8 @@ class ConnectorConnectionService:
         )
         if not include_inactive:
             query = query.filter(Kind.is_active)
+        if refresh_snapshot:
+            query = query.populate_existing()
         row = query.first()
         return ConnectorConnectionService._row_to_connection(row) if row else None
 
@@ -168,6 +183,9 @@ class ConnectorConnectionService:
         expected_refresh_token_encrypted: str | None = None,
         expected_access_token_encrypted: str | None = None,
         expected_oauth_disconnect_id: str | None = None,
+        preserve_usable_connection: bool = True,
+        legacy_client: bool = False,
+        oauth_registration_id: int | None = None,
     ) -> ConnectorConnection | None:
         """Persist a grant for ``slug``.
 
@@ -194,9 +212,11 @@ class ConnectorConnectionService:
         if expected_oauth_disconnect_id is not None:
             if disconnect_id != expected_oauth_disconnect_id:
                 raise ConnectorAuthorizationSuperseded()
-            if row is not None and row.is_active:
+            if preserve_usable_connection and row is not None and row.is_active:
                 connection = ConnectorConnectionService._row_to_connection(row)
-                if ConnectorConnectionService.is_usable(connection):
+                if ConnectorConnectionService.is_usable(
+                    connection, legacy_client=legacy_client
+                ):
                     db.commit()
                     return None
         spec = {
@@ -213,6 +233,8 @@ class ConnectorConnectionService:
         }
         if disconnect_id:
             spec[OAUTH_DISCONNECT_ID_KEY] = disconnect_id
+        if oauth_registration_id is not None:
+            spec["oauthRegistrationId"] = oauth_registration_id
         if row is None:
             if expected_refresh_token_encrypted is not None:
                 db.commit()
@@ -358,7 +380,9 @@ class ConnectorConnectionService:
         return ConnectorConnectionService._save_spec(db, row=row, spec=spec)
 
     @staticmethod
-    def is_usable(connection: ConnectorConnection | None) -> bool:
+    def is_usable(
+        connection: ConnectorConnection | None, *, legacy_client: bool = False
+    ) -> bool:
         """Whether the caller can use this connection right now.
 
         An expired grant still works while a refresh token can renew it: the
@@ -373,7 +397,7 @@ class ConnectorConnectionService:
             return True
         # Decryption readiness is checked by session setup. A stored grant
         # that cannot be read is a configuration fault, not missing consent.
-        return status == "expired" and bool(connection.refresh_token_encrypted)
+        return status == "expired" and connection.can_refresh_with_legacy(legacy_client)
 
     @staticmethod
     def _lock_row(db: Session, *, slug: str, user_id: int) -> Kind | None:
@@ -507,6 +531,7 @@ class ConnectorConnectionService:
     def _row_to_connection(row: Kind) -> ConnectorConnection:
         spec = dict((row.json or {}).get("spec") or {})
         expires_at = _parse_timestamp(spec.get("expiresAt"))
+        registration_id = spec.get("oauthRegistrationId")
         return ConnectorConnection(
             slug=row.name,
             user_id=row.user_id,
@@ -525,6 +550,11 @@ class ConnectorConnectionService:
             tools_discovered_at=_parse_timestamp(spec.get("toolsDiscoveredAt")),
             last_error=_parse_last_error(spec.get("lastError")),
             row=row,
+            oauth_registration_id=(
+                registration_id
+                if type(registration_id) is int and registration_id > 0
+                else None
+            ),
         )
 
 

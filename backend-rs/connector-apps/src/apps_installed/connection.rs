@@ -70,6 +70,8 @@ struct ConnectionSpec {
     /// `spec.get("refreshTokenEncrypted")`: `None` when null or absent.
     #[serde(rename = "refreshTokenEncrypted")]
     refresh_token_encrypted: Option<String>,
+    #[serde(rename = "oauthRegistrationId")]
+    oauth_registration_id: Option<i64>,
     /// `spec.get("tokenType") or "bearer"`.
     #[serde(
         rename = "tokenType",
@@ -77,7 +79,11 @@ struct ConnectionSpec {
     )]
     token_type: String,
     /// `spec.get("toolSummaries")`: the last successful tool discovery cache.
-    #[serde(rename = "toolSummaries", default)]
+    #[serde(
+        rename = "toolSummaries",
+        default,
+        deserialize_with = "brz_json::adapters::null_as_default"
+    )]
     tool_summaries: Vec<CachedToolSummary>,
     /// `spec.get("toolsDiscoveredAt")`; only a string can parse into a datetime.
     #[serde(rename = "toolsDiscoveredAt")]
@@ -106,6 +112,7 @@ pub(crate) struct ConnectorConnection {
     pub access_token_encrypted: String,
     /// `ConnectorConnection.refresh_token_encrypted`.
     pub refresh_token_encrypted: Option<String>,
+    pub oauth_registration_id: Option<i64>,
     /// `ConnectorConnection.token_type`.
     pub token_type: String,
     /// Cached tool summaries from the last successful discovery.
@@ -175,6 +182,7 @@ impl ConnectorConnection {
             refresh_token_encrypted: spec
                 .refresh_token_encrypted
                 .filter(|value| !value.is_empty()),
+            oauth_registration_id: spec.oauth_registration_id,
             token_type: if spec.token_type.is_empty() {
                 "bearer".to_string()
             } else {
@@ -278,7 +286,11 @@ pub(crate) fn default_input_schema() -> Value {
 
 /// `ConnectorConnectionService.is_usable`: a connected grant, or an expired one
 /// whose stored refresh token can still renew it.
-pub(crate) fn is_usable(connection: Option<&ConnectorConnection>) -> bool {
+pub(crate) fn is_usable(
+    slug: &str,
+    connection: Option<&ConnectorConnection>,
+    has_legacy_refresh_client: bool,
+) -> bool {
     let Some(connection) = connection else {
         return false;
     };
@@ -287,7 +299,12 @@ pub(crate) fn is_usable(connection: Option<&ConnectorConnection>) -> bool {
         // Stored authorization and decryption readiness are different states.
         // Let session setup report an unreadable credential as a configuration
         // fault rather than silently turning it into missing authorization.
-        "expired" => connection.refresh_token_encrypted.is_some(),
+        "expired" => {
+            connection.refresh_token_encrypted.is_some()
+                && (slug == "github"
+                    || connection.oauth_registration_id.is_some()
+                    || has_legacy_refresh_client)
+        }
         _ => false,
     }
 }
@@ -594,15 +611,17 @@ mod tests {
             "refreshTokenEncrypted": encrypt_sensitive_data("refresh").unwrap(),
         })));
         assert_eq!(response(Some(&expired)).status, "expired");
-        assert!(is_usable(Some(&expired)));
+        assert!(is_usable("github", Some(&expired), false));
+        assert!(!is_usable("dingtalk_docs", Some(&expired), false));
+        assert!(is_usable("dingtalk_docs", Some(&expired), true));
 
         let without_refresh = ConnectorConnection::from_row(&row(serde_json::json!({
             "status": "connected",
             "expiresAt": "2020-01-01T00:00:00",
             "accessTokenEncrypted": encrypt_sensitive_data("access").unwrap(),
         })));
-        assert!(!is_usable(Some(&without_refresh)));
-        assert!(!is_usable(None));
+        assert!(!is_usable("github", Some(&without_refresh), false));
+        assert!(!is_usable("github", None, false));
 
         let unreadable = ConnectorConnection::from_row(&row(serde_json::json!({
             "status": "connected",
@@ -610,7 +629,7 @@ mod tests {
             "accessTokenEncrypted": encrypt_sensitive_data("access").unwrap(),
             "refreshTokenEncrypted": "unreadable",
         })));
-        assert!(is_usable(Some(&unreadable)));
+        assert!(is_usable("github", Some(&unreadable), false));
         assert!(unreadable.refresh_token().is_none());
     }
 

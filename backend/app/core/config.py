@@ -304,6 +304,8 @@ class Settings(BaseSettings):
     GITHUB_OAUTH_SCOPES: str = "repo read:org workflow"
     CONNECTOR_OAUTH_STATE_SECRET: str = ""
     CONNECTOR_OAUTH_SESSION_TTL_SECONDS: int = 600
+    CONNECTOR_OAUTH_LEGACY_REDIRECT_URI: str = ""
+    CONNECTOR_OAUTH_LEGACY_SLUGS: str = ""
     CONNECTOR_OAUTH_REDIRECT_URI: str = (
         "http://localhost:8000/api/connector-apps/oauth/callback"
     )

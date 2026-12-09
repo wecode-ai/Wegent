@@ -100,7 +100,7 @@ async fn token_endpoint_transient_status_returns_before_the_body() {
         server.await.unwrap();
         assert!(matches!(
             result.expect("refresh must return without waiting for the error body"),
-            Err(RefreshError::Provider(message))
+            Err(RefreshError::Provider(message) | RefreshError::ProviderUncertain(message))
                 if message == format!("token endpoint answered {status}")
         ));
     }
@@ -264,6 +264,7 @@ fn client() -> StoredClient {
         token_endpoint: "https://provider.example.invalid/oauth/token".to_string(),
         client_id: "client-1".to_string(),
         resource: Some("https://mcp.example.invalid/doc".to_string()),
+        redirect_uri: None,
     }
 }
 
@@ -295,28 +296,13 @@ fn app_row(slug: &str, spec: Value) -> ConnectorApp {
     super::super::service::row_to_app(&row)
 }
 
-fn github_app() -> ConnectorApp {
-    app_row(
-        GITHUB_SLUG,
-        json!({
-            "name": "GitHub",
-            "mcpUrl": "https://api.githubcopilot.com/mcp/",
-            "enabled": true,
-            "authType": "oauth2",
-            "transport": "streamable-http",
-            "visibility": "all",
-            "description": "GitHub",
-            "allowedRoles": [],
-            "toolAllowlist": []
-        }),
-    )
-}
-
 fn github_config() -> OAuthConfig {
     OAuthConfig {
         github_client_id: "gh-client".to_string(),
         github_client_key: "gh-secret".to_string(),
         github_token_endpoint: GITHUB_TOKEN_URL.to_string(),
+        legacy_redirect_uri: String::new(),
+        legacy_slugs: HashSet::new(),
     }
 }
 
@@ -325,7 +311,7 @@ fn github_config() -> OAuthConfig {
 #[test]
 fn github_uses_the_first_party_client() {
     let config = github_config();
-    let request = token_request(&github_app(), &config).expect("GitHub is configured");
+    let request = github_token_request(&config).expect("GitHub is configured");
     assert_eq!(request.endpoint(&config), GITHUB_TOKEN_URL);
     assert_eq!(
         request.form("ghr_token"),
@@ -345,9 +331,11 @@ fn github_without_configuration_is_unavailable() {
         github_client_id: String::new(),
         github_client_key: "gh-secret".to_string(),
         github_token_endpoint: GITHUB_TOKEN_URL.to_string(),
+        legacy_redirect_uri: String::new(),
+        legacy_slugs: HashSet::new(),
     };
     assert!(matches!(
-        token_request(&github_app(), &config),
+        github_token_request(&config),
         Err(RefreshError::Unavailable)
     ));
 }
@@ -367,9 +355,12 @@ async fn github_exchanges_a_valid_grant_over_http() {
         github_client_id: "gh-client".to_string(),
         github_client_key: "gh-secret".to_string(),
         github_token_endpoint: endpoint,
+        legacy_redirect_uri: String::new(),
+        legacy_slugs: HashSet::new(),
     };
-    let request = token_request(&github_app(), &config).expect("GitHub is configured");
+    let request = github_token_request(&config).expect("GitHub is configured");
 
+    let started = Utc::now().naive_utc();
     let grant = request_tokens(
         "github",
         request.endpoint(&config),
@@ -380,7 +371,8 @@ async fn github_exchanges_a_valid_grant_over_http() {
 
     assert_eq!(grant.access_token, "gh-access");
     assert_eq!(grant.refresh_token.as_deref(), Some("gh-refresh-new"));
-    assert_eq!(grant.expires_in, Some(28800));
+    let ttl = ChronoDuration::seconds(28800);
+    assert!((started + ttl..=Utc::now().naive_utc() + ttl).contains(&grant.expires_at.unwrap()));
     assert_eq!(
         grant.granted_scopes,
         Some(vec!["repo".into(), "read:org".into()])
@@ -400,8 +392,10 @@ async fn github_reports_a_revoked_grant_as_rejected() {
         github_client_id: "gh-client".to_string(),
         github_client_key: "gh-secret".to_string(),
         github_token_endpoint: endpoint,
+        legacy_redirect_uri: String::new(),
+        legacy_slugs: HashSet::new(),
     };
-    let request = token_request(&github_app(), &config).expect("GitHub is configured");
+    let request = github_token_request(&config).expect("GitHub is configured");
 
     let error = request_tokens(
         "github",
@@ -415,8 +409,8 @@ async fn github_reports_a_revoked_grant_as_rejected() {
 }
 
 /// Every other app still requires its stored dynamic registration.
-#[test]
-fn other_apps_require_a_stored_registration() {
+#[tokio::test]
+async fn other_apps_require_a_stored_registration() {
     let app = app_row(
         "dingtalk_docs",
         json!({
@@ -432,7 +426,13 @@ fn other_apps_require_a_stored_registration() {
         }),
     );
     assert!(matches!(
-        token_request(&app, &github_config()),
+        token_request(
+            &crate::sql_test_support::KindQueryCapture::writing(),
+            &app,
+            &connection(Some("old")),
+            &github_config()
+        )
+        .await,
         Err(RefreshError::Unavailable)
     ));
 }
@@ -598,6 +598,7 @@ fn connection(refresh_token_encrypted: Option<&str>) -> ConnectorConnection {
         expires_at: None,
         access_token_encrypted: String::new(),
         refresh_token_encrypted: refresh_token_encrypted.map(str::to_owned),
+        oauth_registration_id: None,
         token_type: "Bearer".to_string(),
         tool_summaries: Vec::new(),
         tools_discovered_at: None,
@@ -713,7 +714,10 @@ async fn unusable_success_responses_log_safe_diagnostics() {
                 ),
             ))
             .await;
-        assert!(matches!(result, Err(RefreshError::Provider(_))));
+        assert!(matches!(
+            result,
+            Err(RefreshError::Provider(_) | RefreshError::ProviderUncertain(_))
+        ));
         let events = capture.0.lock().unwrap();
         let event = events
             .iter()
@@ -888,4 +892,24 @@ fn payload_keeps_the_sent_refresh_token_when_the_response_omits_it() {
             .unwrap(),
         "sent"
     );
+}
+
+#[tokio::test]
+async fn malformed_rotation_does_not_allow_reusing_the_sent_grant() {
+    for body in [
+        r#"{"access_token":"A1","refresh_token":{"value":"R1"}}"#,
+        r#"{"access_token":"A1","refresh_token":""}"#,
+        r#"{"access_token":"A1","refresh_token":"R1","expires_in":"invalid"}"#,
+        r#"{"access_token":"A1","refresh_token":"R1","expires_in":315576000000}"#,
+        r#"{"access_token":1,"refresh_token":"R1"}"#,
+    ] {
+        let endpoint = serve_owned_response(format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )).await;
+        assert!(matches!(
+            request_tokens("documents", &endpoint, &[("refresh_token", "R0")]).await,
+            Err(RefreshError::ProviderUncertain(_))
+        ));
+    }
 }

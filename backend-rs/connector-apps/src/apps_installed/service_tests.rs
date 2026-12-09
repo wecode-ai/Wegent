@@ -183,6 +183,7 @@ fn expired_connection_stays_visible_with_cached_tools() {
         expires_at: Some(chrono::NaiveDateTime::default()),
         access_token_encrypted: String::new(),
         refresh_token_encrypted: None,
+        oauth_registration_id: None,
         token_type: "bearer".to_string(),
         tool_summaries: vec![ToolSummary {
             name: "dingtalk__list_bases".to_string(),
@@ -315,6 +316,7 @@ fn live_tools_win_over_the_connection_cache() {
         expires_at: None,
         access_token_encrypted: String::new(),
         refresh_token_encrypted: None,
+        oauth_registration_id: None,
         token_type: "bearer".to_string(),
         tool_summaries: vec![ToolSummary {
             name: "dingtalk__cached".to_string(),
@@ -390,14 +392,21 @@ fn compact_lazy_catalog_retains_refreshable_grants_but_not_unusable_grants() {
         "records",
         serde_json::json!({"authType": "oauth2", "toolLoadingMode": "lazy"}),
     ));
-    for refresh in [None, Some("encrypted-refresh")] {
+    for (refresh, registration, callable) in [
+        (None, None, false),
+        (Some("encrypted-refresh"), None, false),
+        (Some("encrypted-refresh"), Some(42), true),
+    ] {
         let stored = ConnectorConnection::from_row(&app_row(
             15,
             "records",
-            serde_json::json!({"status": "expired", "refreshTokenEncrypted": refresh}),
+            serde_json::json!({
+                "status": "expired", "refreshTokenEncrypted": refresh,
+                "oauthRegistrationId": registration,
+            }),
         ));
         let item = installed_app_projection(&app, Some(&stored), None, true).unwrap();
-        assert_eq!(item.callable, refresh.is_some());
+        assert_eq!(item.callable, callable);
         assert!(item.tool_summaries.is_empty());
     }
 }

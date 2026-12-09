@@ -312,9 +312,13 @@ class DistributedLock:
                 self._async_redis_client = None
         return self._async_redis_client
 
-    async def acquire_async(self, lock_name: str, expire_seconds: int = 60) -> bool:
+    async def acquire_async(
+        self, lock_name: str, expire_seconds: int = 60, *, require_redis: bool = False
+    ) -> bool:
         """Acquire a distributed lock asynchronously."""
         if self.async_redis_client is None:
+            if require_redis:
+                raise DistributedLockUnavailableError("Redis client is unavailable")
             logger.debug(
                 f"[DistributedLock] Async Redis not available, allowing {lock_name}"
             )
@@ -333,6 +337,10 @@ class DistributedLock:
                 )
             return result is True
         except Exception as e:
+            if require_redis:
+                raise DistributedLockUnavailableError(
+                    "Redis lock is unavailable"
+                ) from e
             logger.error(
                 f"[DistributedLock] Failed to acquire async lock {lock_name}: {e}"
             )
@@ -375,9 +383,13 @@ class DistributedLock:
         lock_name: str,
         expire_seconds: int = 60,
         extend_interval_seconds: int = 30,
+        *,
+        require_redis: bool = False,
     ) -> AsyncGenerator[bool, None]:
         """Acquire a lock and keep extending it with an async watchdog task."""
-        acquired = await self.acquire_async(lock_name, expire_seconds)
+        acquired = await self.acquire_async(
+            lock_name, expire_seconds, require_redis=require_redis
+        )
         watchdog_task: Optional[asyncio.Task] = None
 
         if (

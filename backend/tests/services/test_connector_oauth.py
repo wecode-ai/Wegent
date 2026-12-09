@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
@@ -9,12 +10,13 @@ from sqlalchemy.orm import Session
 
 from app.core.cache import cache_manager
 from app.core.config import settings
+from app.core.distributed_lock import distributed_lock
 from app.models.user import User
 from app.schemas.connector import ConnectorAppWrite
 from app.services.connector_apps import connector_app_service
 from app.services.connector_connections import connector_connection_service
 from app.services.connector_oauth import ConnectorOAuthService
-from shared.utils.crypto import decrypt_sensitive_data
+from shared.utils.crypto import decrypt_sensitive_data, encrypt_sensitive_data
 
 
 @pytest.fixture(autouse=True)
@@ -298,12 +300,16 @@ async def test_rejected_refresh_drops_the_refresh_token(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("wework_desktop", [False, True])
+@pytest.mark.parametrize(
+    ("wework_desktop", "use_legacy_snapshot"),
+    [(False, False), (True, False), (False, True)],
+)
 async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
     test_db: Session,
     test_user: User,
     monkeypatch: pytest.MonkeyPatch,
     wework_desktop: bool,
+    use_legacy_snapshot: bool,
 ) -> None:
     """A standards-compliant MCP OAuth server can be connected without pre-registration."""
     app = connector_app_service.create_app(
@@ -336,19 +342,45 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
     )
     monkeypatch.setattr(cache_manager, "set", cache_set)
     monkeypatch.setattr(cache_manager, "get", cache_get)
+    metadata = {
+        "resource": "https://fig.example.test/mcp",
+        "issuer": "https://fig.example.test",
+        "authorization_endpoint": "https://fig.example.test/authorize",
+        "token_endpoint": "https://fig.example.test/token",
+        "registration_endpoint": "https://fig.example.test/register",
+        "scope": "figma:mcp figma:rest",
+    }
+    lock_redis = AsyncMock()
+    lock_redis.set.return_value = True
+    monkeypatch.setattr(distributed_lock, "_async_redis_client", lock_redis)
     monkeypatch.setattr(
         "app.services.connector_oauth.discover_connector_oauth",
-        AsyncMock(
-            return_value={
-                "resource": "https://fig.example.test/mcp",
-                "issuer": "https://fig.example.test",
-                "authorization_endpoint": "https://fig.example.test/authorize",
-                "token_endpoint": "https://fig.example.test/token",
-                "registration_endpoint": "https://fig.example.test/register",
-                "scope": "figma:mcp figma:rest",
-            }
-        ),
+        AsyncMock(return_value=metadata),
     )
+    expected_redirect = settings.CONNECTOR_OAUTH_REDIRECT_URI
+    encrypted = None
+    if use_legacy_snapshot:
+        expected_redirect = (
+            "https://prod.example.test/api/connector-apps/oauth/callback"
+        )
+        monkeypatch.setattr(
+            settings, "CONNECTOR_OAUTH_LEGACY_REDIRECT_URI", expected_redirect
+        )
+        monkeypatch.setattr(settings, "CONNECTOR_OAUTH_LEGACY_SLUGS", app.slug)
+        encrypted = encrypt_sensitive_data(
+            json.dumps(
+                {
+                    **metadata,
+                    "client_id": "fig-client",
+                    "redirect_uri": expected_redirect,
+                }
+            )
+        )
+        app.row.json = {
+            **app.row.json,
+            "spec": {**app.row.json["spec"], "oauthClientEncrypted": encrypted},
+        }
+        test_db.commit()
 
     class RegistrationResponse:
         status_code = 201
@@ -367,6 +399,7 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
             return None
 
         async def post(self, *_args, **_kwargs):
+            assert not use_legacy_snapshot, "The frozen client must not trigger DCR"
             return RegistrationResponse()
 
     monkeypatch.setattr(
@@ -384,9 +417,11 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
     assert query["resource"] == ["https://fig.example.test/mcp"]
     assert query["scope"] == ["figma:mcp"]
     assert query["code_challenge_method"] == ["S256"]
+    assert query["redirect_uri"] == [expected_redirect]
 
     async def exchange_dynamic_code(*, session: dict, code: str) -> dict:
         assert session["client_id"] == "fig-client"
+        assert session["redirect_uri"] == expected_redirect
         return {
             "access_token": "fig-access-token",
             "refresh_token": "fig-refresh-token",
@@ -414,5 +449,15 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
 
     refreshed = connector_app_service.get_app_by_slug(test_db, "weibo-design")
     assert refreshed is not None
-    assert refreshed.oauth_client_encrypted
-    assert refreshed.oauth_client_encrypted
+    assert refreshed.row.json["spec"]["oauthClientRegistered"] is True
+    grant = connector_connection_service.get(
+        test_db, slug=app.slug, user_id=test_user.id
+    )
+    assert grant.oauth_registration_id is not None
+    if use_legacy_snapshot:
+        from app.services.connector_oauth_registrations import freeze_legacy_client
+
+        frozen = freeze_legacy_client(test_db, refreshed, expected_redirect)
+        assert not test_db.in_transaction()
+        assert frozen["registration_id"] == grant.oauth_registration_id
+        assert refreshed.row.json["spec"]["oauthClientEncrypted"] == encrypted

@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.core.cache import cache_manager
 from app.core.config import settings
+from app.core.distributed_lock import distributed_lock
 from app.models.user import User
 from app.schemas.connector import ConnectorAppWrite
 from app.services.connector_apps import connector_app_service
@@ -180,6 +181,9 @@ def _session_cache(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict]:
     monkeypatch.setattr(cache_manager, "set", cache_set)
     monkeypatch.setattr(cache_manager, "get", cache_get)
     monkeypatch.setattr(cache_manager, "setnx", claim)
+    lock_redis = AsyncMock()
+    lock_redis.set.return_value = True
+    monkeypatch.setattr(distributed_lock, "_async_redis_client", lock_redis)
     monkeypatch.setattr(
         settings, "CONNECTOR_OAUTH_REDIRECT_URI", "http://localhost:8000/callback"
     )
@@ -281,6 +285,8 @@ async def test_each_user_keeps_their_own_credentials(
     )
     assert first is not None and second is not None
     assert first.access_token() != second.access_token()
+    assert first.oauth_registration_id == second.oauth_registration_id
+    assert first.oauth_registration_id is not None
 
 
 @pytest.mark.asyncio
@@ -301,6 +307,8 @@ async def test_expired_grant_refreshes_and_a_rejected_refresh_reauths(
         test_db, slug="loop-app", user_id=test_user.id
     )
     assert connection is not None
+    registration_id = connection.oauth_registration_id
+    assert registration_id is not None
     connector_connection_service.save_oauth_connection(
         test_db,
         slug="loop-app",
@@ -311,6 +319,7 @@ async def test_expired_grant_refreshes_and_a_rejected_refresh_reauths(
         granted_scopes=["mcp.read"],
         external_account_name=None,
         expires_at=datetime.now(timezone.utc) - timedelta(hours=1),
+        oauth_registration_id=registration_id,
     )
     # The refresh entry point rereads the row, so hand it the committed grant.
     connection = connector_connection_service.get(
@@ -334,6 +343,7 @@ async def test_expired_grant_refreshes_and_a_rejected_refresh_reauths(
         granted_scopes=["mcp.read"],
         external_account_name=None,
         expires_at=datetime.now(timezone.utc) - timedelta(hours=1),
+        oauth_registration_id=registration_id,
     )
     expired = connector_connection_service.get(
         test_db, slug="loop-app", user_id=test_user.id

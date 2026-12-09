@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -96,6 +97,15 @@ class ConnectorApp:
     created_at: datetime
     updated_at: datetime
     row: Kind
+
+    @property
+    def legacy_dcr_registration_id(self) -> int | None:
+        value = ((self.row.json or {}).get("spec") or {}).get("legacyDcrRegistrationId")
+        return value if type(value) is int and value > 0 else None
+
+    @property
+    def has_legacy_refresh_client(self) -> bool:
+        return bool(self.legacy_dcr_registration_id and self.oauth_client_encrypted)
 
 
 def _encrypt_json(value: dict[str, str]) -> str | None:
@@ -189,9 +199,6 @@ class ConnectorAppService:
         for key, value in values.items():
             current[ConnectorAppService._spec_key(key)] = value
 
-        if payload.clear_oauth_client:
-            current.pop("oauthClientEncrypted", None)
-
         if payload.provider_headers is not None:
             current["providerHeadersEncrypted"] = _encrypt_json(
                 payload.provider_headers
@@ -206,10 +213,18 @@ class ConnectorAppService:
             http_tools=list(current.get("httpTools") or []),
             tool_allowlist=list(current.get("toolAllowlist") or []),
         )
-        if previous_resource != (current.get("mcpUrl"), current.get("authType")):
+        resource_changed = previous_resource != (
+            current.get("mcpUrl"),
+            current.get("authType"),
+        )
+        if payload.clear_oauth_client or resource_changed:
+            current.pop("oauthClientEncrypted", None)
+            current.pop("oauthClientRegistered", None)
+            current.pop("legacyDcrRegistrationId", None)
+            current["oauthClientEpoch"] = uuid.uuid4().hex
+        if resource_changed:
             # Grants belong to a resource, not just a catalog slug. Never send
             # the old user's token to an administrator's replacement upstream.
-            current.pop("oauthClientEncrypted", None)
             db.query(Kind).filter(
                 Kind.kind == CONNECTOR_CONNECTION_KIND,
                 Kind.namespace == CONNECTOR_CONNECTION_NAMESPACE,
@@ -286,10 +301,17 @@ class ConnectorAppService:
 
     @staticmethod
     def get_app_by_slug(
-        db: Session, slug: str, *, include_inactive: bool = False
+        db: Session,
+        slug: str,
+        *,
+        include_inactive: bool = False,
+        refresh_snapshot: bool = False,
     ) -> ConnectorApp | None:
         row = ConnectorAppService._find_row_by_slug(
-            db, slug, include_inactive=include_inactive
+            db,
+            slug,
+            include_inactive=include_inactive,
+            refresh_snapshot=refresh_snapshot,
         )
         return ConnectorAppService._row_to_app(row) if row else None
 
@@ -317,7 +339,10 @@ class ConnectorAppService:
             allowed_roles=list(app.allowed_roles or []),
             auth_type=app.auth_type,
             oauth_scope=app.oauth_scope,
-            oauth_client_registered=bool(app.oauth_client_encrypted),
+            oauth_client_registered=bool(
+                app.oauth_client_encrypted
+                or ConnectorAppService._spec(app.row).get("oauthClientRegistered")
+            ),
             transport=app.transport,
             mcp_url=app.mcp_url,
             tool_loading_mode=app.tool_loading_mode,
@@ -372,7 +397,9 @@ class ConnectorAppService:
         for app in visible_apps:
             if app.auth_type == "none":
                 available.append(app)
-            elif connector_connection_service.is_usable(connections.get(app.slug)):
+            elif connector_connection_service.is_usable(
+                connections.get(app.slug), legacy_client=app.has_legacy_refresh_client
+            ):
                 # An expired grant with a refresh token is still usable; the
                 # runtime renews it on the next upstream call.
                 available.append(app)
@@ -444,7 +471,9 @@ class ConnectorAppService:
             connection=connection,
             can_refresh=app.auth_type == "oauth2"
             and stored_connection is not None
-            and bool(stored_connection.refresh_token_encrypted),
+            and stored_connection.can_refresh_with_legacy(
+                app.has_legacy_refresh_client
+            ),
         )
 
     @staticmethod
@@ -489,7 +518,11 @@ class ConnectorAppService:
 
     @staticmethod
     def _find_row_by_slug(
-        db: Session, slug: str, *, include_inactive: bool = False
+        db: Session,
+        slug: str,
+        *,
+        include_inactive: bool = False,
+        refresh_snapshot: bool = False,
     ) -> Kind | None:
         query = db.query(Kind).filter(
             Kind.kind == CONNECTOR_APP_KIND,
@@ -499,6 +532,8 @@ class ConnectorAppService:
         )
         if not include_inactive:
             query = query.filter(Kind.is_active)
+        if refresh_snapshot:
+            query = query.populate_existing()
         return query.first()
 
     @staticmethod

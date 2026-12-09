@@ -6,7 +6,7 @@ here: a refresh that lost the race against another refresh, a re-authorization
 or a disconnect drops its own result.
 """
 
-import json
+import asyncio
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterator
@@ -18,11 +18,12 @@ from sqlalchemy.orm import Session
 
 from app.models.user import User
 from app.schemas.connector import ConnectorAppWrite
+from app.services import connector_oauth_registrations as registrations
+from app.services import connector_refresh_lease
 from app.services.connector_apps import connector_app_service
 from app.services.connector_connections import connector_connection_service
 from app.services.connector_oauth import ConnectorOAuthService
 from app.services.connector_runtime import ConnectorRuntimeService
-from shared.utils.crypto import encrypt_sensitive_data
 
 SLUG = "race-connector"
 
@@ -40,21 +41,25 @@ def _create_app(db: Session, user: User) -> None:
         ),
         user,
     )
-    spec = dict(app.row.json["spec"])
-    spec["oauthClientEncrypted"] = encrypt_sensitive_data(
-        json.dumps(
-            {
-                "issuer": "https://race.example.test",
-                "token_endpoint": "https://race.example.test/token",
-                "client_id": "race-client",
-            }
-        )
+    registrations.save_registration(
+        db,
+        app,
+        "fixture",
+        {
+            "issuer": "https://race.example.test",
+            "resource": app.mcp_url,
+            "token_endpoint": "https://race.example.test/token",
+            "client_id": "race-client",
+            "redirect_uri": "https://callback.example.test",
+        },
     )
-    app.row.json = {**app.row.json, "spec": spec}
+    registrations.mark_registered(app)
     db.commit()
 
 
 def _connect(db: Session, user: User, *, access: str, refresh: str):
+    app = connector_app_service.get_app_by_slug(db, SLUG)
+    registration = registrations.compatible_client(db, app, "fixture")
     return connector_connection_service.save_oauth_connection(
         db,
         slug=SLUG,
@@ -66,6 +71,7 @@ def _connect(db: Session, user: User, *, access: str, refresh: str):
         external_account_name="race@example.test",
         expires_at=datetime.now(timezone.utc).replace(tzinfo=None)
         - timedelta(seconds=1),
+        oauth_registration_id=registration["registration_id"],
     )
 
 
@@ -105,6 +111,90 @@ def _install_token_endpoint(
         "app.services.connector_oauth.httpx.AsyncClient",
         lambda **_kwargs: Client(),
     )
+
+
+@pytest.mark.asyncio
+async def test_dynamic_refresh_shares_one_exchange_between_sessions(
+    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _create_app(test_db, test_user)
+    original = _connect(test_db, test_user, access="A0", refresh="R0")
+    exchange_started = asyncio.Event()
+    second_claimed = asyncio.Event()
+    actual_claim = connector_refresh_lease.claim
+    sent = []
+
+    def claim(db, connection_id, refresh):
+        result = actual_claim(db, connection_id, refresh)
+        if result[0] == "pending":
+            second_claimed.set()
+        return result
+
+    async def send(_client, request, **_kwargs):
+        sent.append(request)
+        exchange_started.set()
+        await second_claimed.wait()
+        return httpx.Response(
+            200,
+            request=request,
+            json={"access_token": "A1", "refresh_token": "R1", "expires_in": 3600},
+        )
+
+    monkeypatch.setattr(connector_refresh_lease, "claim", claim)
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+
+    async def refresh_in_another_session():
+        await exchange_started.wait()
+        with _competing_writer(test_db) as db:
+            return await ConnectorOAuthService.refresh_connection(
+                db, _current(db, test_user)
+            )
+
+    async with asyncio.timeout(3):
+        first, second = await asyncio.gather(
+            ConnectorOAuthService.refresh_connection(test_db, original),
+            refresh_in_another_session(),
+        )
+
+    assert len(sent) == 1
+    assert first.refresh_token() == second.refresh_token() == "R1"
+    assert first.oauth_registration_id == second.oauth_registration_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        {"expires_in": "invalid"},
+        {"expires_in": 315576000000},
+        {"refresh_token": {"value": "R1"}},
+        {"refresh_token": ""},
+        {"access_token": 1},
+    ],
+)
+async def test_malformed_rotation_does_not_allow_old_token_replay(
+    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch, malformed: dict
+) -> None:
+    _create_app(test_db, test_user)
+    connection = _connect(test_db, test_user, access="A0", refresh="R0")
+    sent = []
+
+    def malformed_response(form):
+        sent.append(form)
+        return {
+            "access_token": "A1",
+            "refresh_token": "R1",
+            **malformed,
+        }
+
+    _install_token_endpoint(monkeypatch, malformed_response)
+    assert await ConnectorOAuthService.refresh_connection(test_db, connection) is None
+    after_failure = _current(test_db, test_user)
+    assert after_failure.row.json["spec"]["oauthRefreshOwner"]
+    assert (
+        await ConnectorOAuthService.refresh_connection(test_db, after_failure) is None
+    )
+    assert len(sent) == 1
 
 
 @pytest.mark.asyncio
@@ -292,25 +382,24 @@ async def test_a_rejection_committed_first_still_keeps_the_rotated_grant(
     assert stale is not None
     grant = stale.refresh_token_encrypted
 
-    connector_connection_service.reject_refresh_if_current(
-        test_db,
-        connection=stale,
-        expected_refresh_token_encrypted=grant,
-        clear_refresh_token=True,
-    )
-    rejected = _current(test_db, test_user)
-    assert rejected is not None
-    assert rejected.status == "expired"
-    assert rejected.refresh_token() is None
-
-    _install_token_endpoint(
-        monkeypatch,
-        lambda _data: {
+    def reject_while_response_is_in_flight(_data):
+        with _competing_writer(test_db) as writer:
+            connector_connection_service.reject_refresh_if_current(
+                writer,
+                connection=stale,
+                expected_refresh_token_encrypted=grant,
+                clear_refresh_token=True,
+            )
+            rejected = _current(writer, test_user)
+            assert rejected.status == "expired"
+            assert rejected.refresh_token() is None
+        return {
             "access_token": "A1",
             "refresh_token": "R1",
             "expires_in": 3600,
-        },
-    )
+        }
+
+    _install_token_endpoint(monkeypatch, reject_while_response_is_in_flight)
 
     refreshed = await ConnectorOAuthService.refresh_connection(test_db, stale)
 

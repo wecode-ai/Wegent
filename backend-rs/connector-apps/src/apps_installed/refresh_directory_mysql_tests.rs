@@ -137,7 +137,7 @@ async fn unreadable_credentials_are_configuration_faults_not_missing_authorizati
                 seed_current_grant(&mysql).await;
                 mysql
                     .execute(
-                        "UPDATE kinds SET json = JSON_SET(json, ?, 'unreadable', \
+                        "UPDATE kinds SET json = JSON_SET(json, ?, 'unreadable', '$.spec.oauthRegistrationId', 42, \
                      '$.spec.expiresAt', '2020-01-01T00:00:00')",
                         (format!("$.spec.{field}"),),
                     )

@@ -121,6 +121,7 @@ def verify_rejection_expires_only_the_used_grant(engine) -> None:
 async def verify_rate_limited_refresh_recovers(engine) -> None:
     """A 429 leaves R0 available for a later successful refresh."""
     from app.services.connector_oauth import ConnectorOAuthService
+    from app.services.connector_oauth_registrations import freeze_legacy_client
     from shared.utils.crypto import encrypt_sensitive_data
 
     with Session(engine) as writer:
@@ -132,13 +133,19 @@ async def verify_rate_limited_refresh_recovers(engine) -> None:
             json.dumps(
                 {
                     "issuer": "https://connector.example.test",
+                    "resource": connector.mcp_url,
                     "token_endpoint": "https://connector.example.test/token",
                     "client_id": "integration-client",
+                    "redirect_uri": "https://prod.example.test/oauth/callback",
                 }
             )
         )
         connector.row.json = {**connector.row.json, "spec": spec}
         writer.commit()
+        frozen = freeze_legacy_client(
+            writer, connector, "https://prod.example.test/oauth/callback"
+        )
+        assert frozen is not None
         response = httpx.Response(
             429, request=httpx.Request("POST", "https://connector.example.test/token")
         )
@@ -185,6 +192,7 @@ async def verify_rate_limited_refresh_recovers(engine) -> None:
         assert renewed.status == "connected"
         assert renewed.access_token() == "A1"
         assert renewed.refresh_token() == "R1"
+        assert renewed.oauth_registration_id == frozen["registration_id"]
 
 
 @pytest.fixture(scope="module")
