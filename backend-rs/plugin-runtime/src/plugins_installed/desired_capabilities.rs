@@ -488,19 +488,32 @@ async fn load_installed_plugins<Q: MysqlQuery>(
     device_id: &str,
 ) -> Result<Vec<Value>, BuildError> {
     let rows = installed_kind_rows(query, user_id, "InstalledPlugin").await?;
-    resolve_plugin_payloads(query, user_id, device_id, rows).await
+    resolve_plugin_payloads(query, user_id, device_id, rows, None).await
 }
 
 /// `_load_installed_plugins(only_ids=...)`: the same desired-plugin payloads
 /// restricted to one id list, used by the versioned recording.
+#[allow(dead_code)]
 pub(crate) async fn load_installed_plugins_for_ids<Q: MysqlQuery>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
     only_ids: &[i64],
 ) -> Result<Vec<Value>, BuildError> {
+    load_installed_plugins_for_ids_with_devices(query, user_id, device_id, only_ids, None).await
+}
+
+/// `_load_installed_plugins(only_ids=...)` reusing a preloaded device identity
+/// snapshot so per-installation receipt persistence avoids per-plugin device scans.
+pub(crate) async fn load_installed_plugins_for_ids_with_devices<Q: MysqlQuery>(
+    query: &mut Q,
+    user_id: i64,
+    device_id: &str,
+    only_ids: &[i64],
+    devices: Option<&DeviceIdentitySnapshot>,
+) -> Result<Vec<Value>, BuildError> {
     let rows = installed_kind_rows_for_ids(query, user_id, "InstalledPlugin", only_ids).await?;
-    resolve_plugin_payloads(query, user_id, device_id, rows).await
+    resolve_plugin_payloads(query, user_id, device_id, rows, devices).await
 }
 
 /// `_device_release_overrides`: preserve an exhausted retry's actual release.
@@ -509,6 +522,7 @@ async fn device_release_overrides<Q: MysqlQuery>(
     user_id: i64,
     device_id: &str,
     installed_rows: &[InstalledKindRow],
+    devices: Option<&DeviceIdentitySnapshot>,
 ) -> Result<HashMap<i64, i64>, BuildError> {
     if device_id.is_empty() || installed_rows.is_empty() {
         return Ok(HashMap::new());
@@ -525,15 +539,22 @@ async fn device_release_overrides<Q: MysqlQuery>(
     if rows.is_empty() {
         return Ok(HashMap::new());
     }
-    let identities = rows
-        .iter()
-        .map(|row| (user_id, row.device_id.clone()))
-        .chain(std::iter::once((user_id, device_id.to_owned())))
-        .collect();
-    let mut snapshot = DeviceIdentitySnapshot::load_on(query, identities).await?;
-    let canonical_id = snapshot.resolve(user_id, device_id);
+    let owned_snapshot;
+    let snapshot = match devices {
+        Some(snapshot) => snapshot,
+        None => {
+            let identities = rows
+                .iter()
+                .map(|row| (user_id, row.device_id.clone()))
+                .chain(std::iter::once((user_id, device_id.to_owned())))
+                .collect();
+            owned_snapshot = DeviceIdentitySnapshot::load_on(query, identities).await?;
+            &owned_snapshot
+        }
+    };
+    let canonical_id = snapshot.resolve_shared(user_id, device_id);
     let selected =
-        coalesce_plugin_device_rows_resolved(rows, |owner, id| snapshot.resolve(owner, id));
+        coalesce_plugin_device_rows_resolved(rows, |owner, id| snapshot.resolve_shared(owner, id));
     let rows_by_installed: HashMap<i64, PluginDeviceInstallationRow> = selected
         .into_iter()
         .filter(|((_, canonical), _)| canonical == &canonical_id)
@@ -558,8 +579,9 @@ async fn resolve_plugin_payloads<Q: MysqlQuery>(
     user_id: i64,
     device_id: &str,
     rows: Vec<InstalledKindRow>,
+    devices: Option<&DeviceIdentitySnapshot>,
 ) -> Result<Vec<Value>, BuildError> {
-    let overrides = device_release_overrides(query, user_id, device_id, &rows).await?;
+    let overrides = device_release_overrides(query, user_id, device_id, &rows, devices).await?;
     let prepared = rows
         .iter()
         .filter_map(|row| {

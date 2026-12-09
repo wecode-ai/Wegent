@@ -602,6 +602,7 @@ pub struct RuntimeWorkRpcHandler {
         Arc<Mutex<HashMap<String, Weak<Mutex<goal_status::GoalStatusRevision>>>>>,
     cancelled_pending_sends: Arc<Mutex<HashMap<String, HashSet<String>>>>,
     stand_in_lifecycle_gate: Arc<Mutex<()>>,
+    assistant_execution_placements: Arc<Mutex<stand_in_lifecycle::ExecutionPlacements>>,
     remote_role_result_hints:
         Arc<Mutex<std::collections::VecDeque<stand_in_role_results::RemoteRoleResultHint>>>,
     remote_role_result_wakeup: Arc<tokio::sync::Notify>,
@@ -1212,6 +1213,7 @@ impl RuntimeWorkRpcHandler {
             goal_status_revisions: Arc::new(Mutex::new(HashMap::new())),
             cancelled_pending_sends: Arc::new(Mutex::new(HashMap::new())),
             stand_in_lifecycle_gate: Arc::new(Mutex::new(())),
+            assistant_execution_placements: Arc::default(),
             remote_role_result_hints: Arc::default(),
             remote_role_result_wakeup: Arc::default(),
             device_role_relay: Arc::default(),
@@ -1219,6 +1221,7 @@ impl RuntimeWorkRpcHandler {
                 let mut scheduler = RuntimeTurnScheduler::new(runtime_settings, queued_turns);
                 scheduler.bind_backend_connection(backend_connection.clone());
                 scheduler.bind_connection_owner_cache(verified_connection_owner.clone());
+                scheduler.bind_backend_device_route(backend_device_route.clone());
                 scheduler
             })),
             active_goal_turns: Arc::new(Mutex::new(active_goal_turns)),
@@ -1375,6 +1378,10 @@ impl RuntimeWorkRpcHandler {
 
     #[cfg(test)]
     pub fn with_backend_device_route(mut self, route: Arc<Mutex<Option<String>>>) -> Self {
+        self.turn_scheduler
+            .lock()
+            .expect("turn scheduler poisoned")
+            .bind_backend_device_route(Some(route.clone()));
         self.backend_device_route = Some(route);
         self
     }

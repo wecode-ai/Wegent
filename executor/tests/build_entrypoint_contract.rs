@@ -232,12 +232,12 @@ fn executor_build_entrypoints_use_rust_binary_build() {
     ));
 
     let github_pipeline = fs::read_to_string("../.github/workflows/publish-image.yml").unwrap();
-    // Two device images and one export-only connection runtime use this Dockerfile.
+    // Two device images and two export-only connection runtimes use this Dockerfile.
     assert_eq!(
         github_pipeline
             .matches("file: docker/device/Dockerfile")
             .count(),
-        3
+        4
     );
     assert!(!github_pipeline.contains("file: wecode/docker/device/Dockerfile"));
 

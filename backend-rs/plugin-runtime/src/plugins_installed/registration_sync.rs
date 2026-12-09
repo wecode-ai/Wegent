@@ -18,7 +18,6 @@
 use std::time::Duration;
 use tokio::time::Instant;
 
-use brz_mysql::FromMysqlRow;
 use serde_json::Value;
 
 use crate::PluginState;
@@ -66,10 +65,9 @@ pub async fn prepare_plugins_for_registered_device_until(
     device_id: &str,
     deadline: Instant,
 ) -> PluginPreparation {
-    let outcome = super::plugin_sync_protocol::retry_plugin_receipt(deadline, || {
-        prepare_registration_plugins(state, user_id, device_id, deadline)
-    })
-    .await;
+    let outcome =
+        super::sync_device::prepare_device_plugins_until(state, user_id, device_id, deadline, true)
+            .await;
     match outcome {
         Ok(_) => PluginPreparation::Ready,
         Err(error) if super::write_coordination::is_plugin_write_error(&error) => {
@@ -86,72 +84,6 @@ pub async fn prepare_plugins_for_registered_device_until(
             PluginPreparation::Failed
         }
     }
-}
-
-async fn prepare_registration_plugins(
-    state: &PluginState,
-    user_id: i64,
-    device_id: &str,
-    deadline: Instant,
-) -> brz_mysql::MysqlResult<()> {
-    // Catalog repair and pending device rows share the selected installation
-    // leases and commit their parent revisions in one short transaction.
-    ensure_registration_state(state, user_id, deadline).await?;
-    let mut lease = super::write_coordination::PluginWriteLease::acquire_installed_until(
-        &state.mysql,
-        state.redis.as_ref(),
-        user_id,
-        None,
-        deadline,
-    )
-    .await?;
-    lease.deadline = lease.deadline.min(deadline);
-    let outcome = tokio::time::timeout_at(
-        deadline,
-        state.mysql.with_transaction_options(
-            brz_mysql::MysqlTransactionOptions::default()
-                .with_isolation_level(brz_mysql::MysqlIsolationLevel::ReadCommitted),
-            async |transaction| {
-                let mut session = &mut *transaction;
-                let revisions = lease.read_plugin_revisions(&mut *session).await?;
-                lease.verify_owned().await?;
-                let changed = super::catalog_reconcile::reconcile_installed_catalog_refs(
-                    &mut session,
-                    state.redis.as_ref(),
-                    &state.entity_resolvers,
-                    user_id,
-                    lease.installation_ids(),
-                )
-                .await?;
-                // `ensure_pending_for_device` enters
-                // `reconcile_plugin_device_rows`, whose reentrant acquire only
-                // checks ownership again (no second SET).
-                lease.verify_owned().await?;
-                super::sync_device::ensure_pending_for_installs(
-                    &mut session,
-                    user_id,
-                    device_id,
-                    Some(&lease),
-                    lease.installation_ids(),
-                )
-                .await?;
-                if changed > 0 {
-                    super::plugin_sync_protocol::touch_desired_state(&mut session, user_id).await?;
-                }
-                lease
-                    .commit_plugin_revisions(&mut *session, revisions)
-                    .await
-            },
-        ),
-    )
-    .await
-    .unwrap_or_else(|_| {
-        Err(super::write_coordination::coordination_error(
-            "plugin_write_busy",
-        ))
-    });
-    lease.release().await;
-    outcome
 }
 
 /// Source `_record_registration_sync_result`: persist the round trip in a
@@ -177,107 +109,7 @@ pub async fn record_registration_sync_result_until(
     result: &SyncResult,
     deadline: Instant,
 ) -> brz_mysql::MysqlResult<()> {
-    ensure_registration_state(state, user_id, deadline).await?;
-    #[derive(FromMysqlRow)]
-    struct InstallationId {
-        id: i64,
-    }
-    let installations: Vec<InstallationId> = tokio::time::timeout_at(deadline, state.mysql.fetch_all(
-        "SELECT kinds.id FROM kinds WHERE kinds.user_id=? AND kinds.kind='InstalledPlugin' AND kinds.namespace='default' AND (kinds.is_active=true OR EXISTS (SELECT 1 FROM plugin_device_installations WHERE user_id=? AND installed_kind_id=kinds.id)) ORDER BY kinds.id",
-        (user_id, user_id),
-    )).await.unwrap_or_else(|_| Err(super::write_coordination::coordination_error("plugin_write_busy")))?;
-    // The MySQL pool bounds transaction concurrency; lease waits own no pool
-    // slot. Poll all receipts so a contended plugin cannot consume its peers'
-    // shared budget. join_all also drains cleanup after individual failures.
-    let writes = installations.iter().map(|installed| async {
-        let outcome = super::plugin_sync_protocol::retry_plugin_receipt(deadline, || {
-            persist_registration_result(state, user_id, result, installed.id, deadline)
-        })
-        .await;
-        (installed.id, outcome)
-    });
-    let mut failure = None;
-    for (installed_id, outcome) in futures_util::future::join_all(writes).await {
-        if let Err(error) = outcome {
-            tracing::error!(%error, user_id, installed_id, device_id=result.device_id,
-                "Registration plugin acknowledgement remains pending");
-            failure = Some(error);
-        }
-    }
-    failure.map_or(Ok(()), Err)
-}
-
-async fn ensure_registration_state(
-    state: &PluginState,
-    user_id: i64,
-    deadline: Instant,
-) -> brz_mysql::MysqlResult<()> {
-    // Pool waits share the budget too. No installation lease is held here;
-    // uncertain first initialization retains its bootstrap fence until expiry.
-    tokio::time::timeout_at(
-        deadline,
-        super::plugin_sync_protocol::ensure_sync_state(&state.mysql, state.redis.as_ref(), user_id),
-    )
-    .await
-    .unwrap_or_else(|_| {
-        Err(super::write_coordination::coordination_error(
-            "plugin_write_busy",
-        ))
-    })
-}
-
-async fn persist_registration_result(
-    state: &PluginState,
-    user_id: i64,
-    result: &SyncResult,
-    installed_id: i64,
-    deadline: Instant,
-) -> brz_mysql::MysqlResult<()> {
-    // A complete ACK still commits one installation at a time. Other plugins
-    // stay writable while this one waits for a foreground writer. Each retry
-    // revalidates current state without replaying the executed device RPC.
-    let mut lease = super::write_coordination::PluginWriteLease::acquire_installed_until(
-        &state.mysql,
-        state.redis.as_ref(),
-        user_id,
-        Some(&[installed_id]),
-        deadline,
-    )
-    .await?;
-    lease.deadline = lease.deadline.min(deadline);
-    let outcome = tokio::time::timeout_at(
-        deadline,
-        state.mysql.with_transaction_options(
-            brz_mysql::MysqlTransactionOptions::default()
-                .with_isolation_level(brz_mysql::MysqlIsolationLevel::ReadCommitted),
-            async |transaction| {
-                let mut session = &mut *transaction;
-                // Wait for this installation before the ACK locks shared account state.
-                // Both the revision and receipt roll back if the write loses its lease.
-                let revisions = lease.read_plugin_revisions(&mut *session).await?;
-                lease
-                    .commit_plugin_revisions(&mut *session, revisions)
-                    .await?;
-                super::record_sync_result::record_device_sync_result_for_installs(
-                    &mut session,
-                    user_id,
-                    result,
-                    Some(&lease),
-                    lease.installation_ids(),
-                )
-                .await?;
-                lease.verify_owned().await
-            },
-        ),
-    )
-    .await
-    .unwrap_or_else(|_| {
-        Err(super::write_coordination::coordination_error(
-            "plugin_write_busy",
-        ))
-    });
-    lease.release().await;
-    outcome
+    super::sync_device::record_sync_result_until(state, user_id, result, None, deadline).await
 }
 
 /// One capability-sync dispatch outcome for a registration-time caller.

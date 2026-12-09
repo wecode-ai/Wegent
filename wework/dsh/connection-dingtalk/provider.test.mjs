@@ -1498,7 +1498,7 @@ test('multi-page drain across 30s preserves seen and seen-cap overflow still cat
     enabledAfter: '2026-12-07T07:00:00.000Z',
   }
 
-  // Case 1: 3-page broad drain taking 30s (== PAGINATED_OVERLAP_MS, < BROAD_SOURCE_OVERLAP_MS).
+  // Case 1: A broad direct poll drains three pages before an older message becomes searchable.
   const p1Msg = {
     openMessageId: 'broad-1',
     senderOpenDingTalkId: 'peer',
@@ -1540,18 +1540,29 @@ test('multi-page drain across 30s preserves seen and seen-cap overflow still cat
   t.mock.timers.tick(15_000)
   state.scopedSearch = wrap([p3Msg], false, '0')
   const b3 = await provider.collect(ctx, { source: broadSource, checkpoint: b2.nextCheckpoint })
-  // Must remain hot (< 60s activeOverlapMs) and keep the full 60s overlapAfter and seen.
-  assert.equal(b3.nextCheckpoint.overlapAfter, '2026-12-07T07:04:00.000Z')
   assert.deepEqual(Object.keys(b3.nextCheckpoint.seen).sort(), ['broad-1', 'broad-2', 'broad-3'])
-  // Next poll 15s later re-receives broad-1..3 and deduplicates all of them.
+
   t.mock.timers.tick(15_000)
-  state.scopedSearch = wrap([p1Msg, p2Msg, p3Msg], false, '0')
+  const lateDirect = {
+    ...p3Msg,
+    openMessageId: 'broad-late',
+    content: 'Task ID and link',
+    createTime: '2026-12-07T07:03:30.000Z',
+  }
+  state.scopedSearch = ({ arguments: { start, end } }) =>
+    wrap(
+      [p3Msg, p2Msg, p1Msg, lateDirect].filter(
+        message => message.createTime >= start && message.createTime < end
+      ),
+      false,
+      '0'
+    )
   const b4 = await provider.collect(ctx, { source: broadSource, checkpoint: b3.nextCheckpoint })
-  assert.equal(
-    calls.filter(call => call.tool === 'searchMessages').at(-1).arguments.start,
-    '2026-12-07T07:04:00.000Z'
+  assert.deepEqual(
+    b4.events.map(event => [event.id, event.text]),
+    [['broad-late', lateDirect.content]]
   )
-  assert.deepEqual(b4.events, [])
+  assert.equal(b3.nextCheckpoint.overlapAfter, '2026-12-07T07:00:00.000Z')
 
   // Case 2: 4 pages totaling 301 same-timestamp messages overflow MAX_SEEN_IDS; overlapAfter must
   // stay before that timestamp so a late-indexed 302nd message with the same timestamp is caught.

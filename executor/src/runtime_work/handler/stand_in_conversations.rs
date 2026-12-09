@@ -480,7 +480,45 @@ impl RuntimeWorkRpcHandler {
                     .undo_trained_ghost(user, &device, id, version)
                     .map_err(settings_error);
             }
-            let prepared = if accept && !id.starts_with("ghost:") {
+            if let Some(action) = payload["transferAction"].as_str() {
+                let lease_id = payload["leaseId"]
+                    .as_str()
+                    .filter(|value| !value.trim().is_empty())
+                    .ok_or_else(|| AppIpcError::new("bad_request", "leaseId is required"))?;
+                return match action {
+                    "claim" => store
+                        .claim_stand_in_proposal_transfer(user, &self.device_id, id, lease_id)
+                        .map_err(settings_error),
+                    "checkpoint" => store
+                        .checkpoint_stand_in_proposal_transfer(
+                            user,
+                            id,
+                            lease_id,
+                            payload["recovery"].clone(),
+                        )
+                        .map_err(settings_error),
+                    "release" => store
+                        .release_stand_in_proposal_transfer(
+                            user,
+                            id,
+                            lease_id,
+                            payload.get("recovery").filter(|v| v.is_object()).cloned(),
+                            payload["clearRecovery"] == true,
+                        )
+                        .map_err(settings_error),
+                    _ => Err(AppIpcError::new(
+                        "bad_request",
+                        "Unsupported transferAction",
+                    )),
+                };
+            }
+            let skip_settings_save = payload["skipSettingsSave"] == true;
+            let discard_partial_transfer = payload["discardPartialTransfer"] == true;
+            let lease_id = payload["leaseId"]
+                .as_str()
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_owned);
+            let prepared = if accept && !skip_settings_save && !id.starts_with("ghost:") {
                 let previous = store
                     .personal_stand_in(user, &self.device_id)
                     .map_err(settings_error)?;
@@ -499,13 +537,18 @@ impl RuntimeWorkRpcHandler {
             };
             let connection = self.backend_connection_snapshot()?;
             let saved = store
-                .resolve_stand_in_proposal_for_backend(
+                .resolve_stand_in_proposal_with_options(
                     user,
                     &device,
                     id,
                     accept,
                     prepared,
                     connection.as_ref().map(|entry| entry.backend_url.as_str()),
+                    wegent_local_task_store::store::ProposalResolveOptions {
+                        skip_settings_save,
+                        lease_id,
+                        discard_partial_transfer,
+                    },
                 )
                 .map_err(settings_error)?;
             drop(_guard);
@@ -559,6 +602,15 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| AppIpcError::new("bad_request", "message is required"))?;
         let role_id = payload["roleId"].as_str();
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        if store
+            .assistant_is_stopped(user, role_id.unwrap_or("@primary"))
+            .map_err(settings_error)?
+        {
+            return Err(AppIpcError::new(
+                "stand_in_role_stopped",
+                "This assistant is stopped",
+            ));
+        }
         if role_id.is_none() {
             store
                 .materialize_implicit_primary(user, &self.device_id)
@@ -1075,8 +1127,17 @@ mod model_selection_tests {
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend_url = format!("http://{}", listener.local_addr().unwrap());
+        let _relay = super::super::stand_in_lifecycle::fixture_execution_placement_relay(
+            &handler,
+            backend_url.clone(),
+            7,
+            "device-1",
+            &["solo", "pipeline"],
+            true,
+        );
         handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
-            backend_url: format!("http://{}", listener.local_addr().unwrap()),
+            backend_url,
             auth_token: "test".into(),
             authenticated_user_id: Some(7),
             ..Default::default()
@@ -1131,6 +1192,27 @@ mod model_selection_tests {
                 usize::from(mode == "solo")
             );
         }
+        *handler.device_role_relay.lock().unwrap() = None;
+        let placement_request = |role: &str| {
+            let mut request = ExecutionRequest::default();
+            request.extra.insert(
+                "origin".into(),
+                json!({"type":"stand_in_identity","userId":7,"standInId":role}),
+            );
+            request
+        };
+        handler
+            .record_assistant_execution_placement(&placement_request("local-only"), "local-task")
+            .await
+            .unwrap();
+        assert_eq!(
+            handler
+                .record_assistant_execution_placement(&placement_request("solo"), "new-cloud-task")
+                .await
+                .unwrap_err()
+                .code,
+            "cloud_unavailable"
+        );
         handler
             .codex_app_server
             .request("test/stop", json!({}))
