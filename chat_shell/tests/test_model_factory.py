@@ -390,6 +390,134 @@ class TestCreateFromConfigThinkConfig:
 
 
 # ---------------------------------------------------------------------------
+# max_tokens defaults
+# ---------------------------------------------------------------------------
+
+
+class TestCreateFromConfigMaxTokens:
+    """Tests for max_tokens defaults in create_from_config."""
+
+    @staticmethod
+    def _base_config(
+        provider="anthropic", model_id="custom-claude-gateway", **overrides
+    ):
+        return {
+            "model_id": model_id,
+            "model": provider,
+            "api_key": "sk-test-key-1234567890",
+            "base_url": "https://api.example.com",
+            **overrides,
+        }
+
+    @patch("chat_shell.models.factory.add_span_event")
+    @patch("chat_shell.models.factory.trace_sync", lambda **kw: lambda fn: fn)
+    def test_anthropic_unknown_model_gets_raised_default(self, _span):
+        """Unprofiled Anthropic-protocol model id must not stay at 4096."""
+        model = LangChainModelFactory.create_from_config(self._base_config())
+        assert isinstance(model, ChatAnthropic)
+        assert model.max_tokens == 32768
+
+    @patch("chat_shell.models.factory.add_span_event")
+    @patch("chat_shell.models.factory.trace_sync", lambda **kw: lambda fn: fn)
+    def test_anthropic_configured_max_output_tokens_wins(self, _span):
+        """An explicit max_output_tokens is used as is, even when small."""
+        config = self._base_config(max_output_tokens=2048)
+        model = LangChainModelFactory.create_from_config(config)
+        assert model.max_tokens == 2048
+
+    @patch("chat_shell.models.factory.add_span_event")
+    @patch("chat_shell.models.factory.trace_sync", lambda **kw: lambda fn: fn)
+    def test_anthropic_configured_max_tokens_wins(self, _span):
+        """Legacy max_tokens key is honoured the same way."""
+        config = self._base_config(max_tokens=8192)
+        model = LangChainModelFactory.create_from_config(config)
+        assert model.max_tokens == 8192
+
+    @staticmethod
+    def _profiled_limits():
+        from langchain_anthropic.chat_models import _MODEL_PROFILES
+
+        return {
+            name: p["max_output_tokens"]
+            for name, p in _MODEL_PROFILES.items()
+            if p.get("max_output_tokens")
+        }
+
+    @patch("chat_shell.models.factory.add_span_event")
+    @patch("chat_shell.models.factory.trace_sync", lambda **kw: lambda fn: fn)
+    def test_anthropic_profiled_model_keeps_library_default(self, _span):
+        """Every model the library has a profile for keeps its own limit.
+
+        Covers both ends: ids above 32768 must not be lowered, and ids below it
+        (claude-3-haiku 4096, claude-3-5-haiku 8192, claude-opus-4 32000) must not
+        be raised past what the model accepts, or Anthropic answers 400.
+        """
+        limits = self._profiled_limits()
+        assert limits, "installed langchain-anthropic exposes no model profiles"
+        for name, expected in limits.items():
+            model = LangChainModelFactory.create_from_config(
+                self._base_config(model_id=name)
+            )
+            assert model.max_tokens == expected, name
+
+    @patch("chat_shell.models.factory.add_span_event")
+    @patch("chat_shell.models.factory.trace_sync", lambda **kw: lambda fn: fn)
+    def test_anthropic_small_limit_models_are_not_raised(self, _span):
+        """A known model with a limit below the fallback stays below it."""
+        small = {n: v for n, v in self._profiled_limits().items() if v < 32768}
+        assert small, "expected at least one profiled model under 32768"
+        for name, expected in small.items():
+            model = LangChainModelFactory.create_from_config(
+                self._base_config(model_id=name)
+            )
+            assert model.max_tokens == expected < 32768, name
+
+    @patch("chat_shell.models.factory.add_span_event")
+    @patch("chat_shell.models.factory.trace_sync", lambda **kw: lambda fn: fn)
+    def test_anthropic_profile_lookup_fails_safe_without_table(self, _span):
+        """If a future release drops the private helper, treat every id as profiled.
+
+        That makes the fallback a no-op instead of guessing a limit that could 400.
+        """
+        import sys
+
+        from chat_shell.models.factory import _anthropic_has_profile
+
+        with patch.dict(sys.modules, {"langchain_anthropic.chat_models": None}):
+            assert _anthropic_has_profile("custom-claude-gateway") is True
+        assert _anthropic_has_profile("custom-claude-gateway") is False
+
+    @patch("chat_shell.models.factory.add_span_event")
+    @patch("chat_shell.models.factory.trace_sync", lambda **kw: lambda fn: fn)
+    def test_anthropic_profile_without_output_limit_is_raised(self, _span):
+        """A profile that lacks max_output_tokens still lands on the 4096 fallback."""
+        fake = {"claude-fake": {"max_input_tokens": 200000}}
+        with patch("langchain_anthropic.chat_models._MODEL_PROFILES", fake):
+            model = LangChainModelFactory.create_from_config(
+                self._base_config(model_id="claude-fake")
+            )
+        assert model.max_tokens == 32768
+
+    @patch("chat_shell.models.factory.add_span_event")
+    @patch("chat_shell.models.factory.trace_sync", lambda **kw: lambda fn: fn)
+    def test_anthropic_lookup_is_exact_not_prefix(self, _span):
+        """Pin the library behaviour: vendor-prefixed variants are unprofiled."""
+        known = next(iter(self._profiled_limits()))
+        model = LangChainModelFactory.create_from_config(
+            self._base_config(model_id=f"anthropic/{known}")
+        )
+        assert model.max_tokens == 32768
+
+    @patch("chat_shell.models.factory.add_span_event")
+    @patch("chat_shell.models.factory.trace_sync", lambda **kw: lambda fn: fn)
+    def test_openai_unset_max_tokens_stays_unset(self, _span):
+        """OpenAI-protocol models are not touched: the server default applies."""
+        config = self._base_config(provider="openai", model_id="custom-openai-gateway")
+        model = LangChainModelFactory.create_from_config(config)
+        assert model.max_tokens is None
+
+
+# ---------------------------------------------------------------------------
 # Temperature from model_config
 # ---------------------------------------------------------------------------
 

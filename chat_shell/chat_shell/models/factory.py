@@ -40,6 +40,30 @@ _PROVIDER_THINK_KEYS: dict[str, set[str]] = {
     "google": {"thinking_level", "thinking_budget", "include_thoughts"},
 }
 
+# langchain-anthropic falls back to max_tokens=4096 for any model id it has no
+# built-in profile for (e.g. gateway aliases, vendor-prefixed ids, or third-party
+# Anthropic-compatible reasoning models). With thinking enabled, a reasoning
+# model can spend that entire 4096 budget on thinking and stop with
+# stop_reason=max_tokens and no text. Used only when max_output_tokens is unset.
+_ANTHROPIC_FALLBACK_MAX_TOKENS = 32768
+
+
+def _anthropic_has_profile(model_id: str) -> bool:
+    """Whether langchain-anthropic knows this model id's real output limit.
+
+    Uses the library's own lookup, the same one ChatAnthropic runs to pick its
+    default max_tokens, so this decision stays consistent with it. A profiled
+    model's default is already right (some are below 32768, and sending more
+    would be rejected with a 400), so only ids without a limit are raised.
+    If the private helper is missing in a future release, treat every id as
+    profiled so this fallback becomes a no-op rather than risking a 400.
+    """
+    try:
+        from langchain_anthropic.chat_models import _get_default_model_profile
+    except ImportError:
+        return True
+    return bool(_get_default_model_profile(model_id).get("max_output_tokens"))
+
 
 def _extract_think_params(provider: str, think_config: dict | None) -> dict:
     """Extract provider-specific thinking params from think_config.
@@ -325,6 +349,19 @@ class LangChainModelFactory:
             model_class = ChatOpenAIWithReasoning
 
         add_span_event("instantiating_model_class", {"class": model_class.__name__})
+        if (
+            provider == "anthropic"
+            and "max_tokens" not in params
+            and not _anthropic_has_profile(cfg["model_id"])
+        ):
+            # Not configured and the library has no limit for this id, so it would
+            # use its 4096 fallback: pass a usable default instead.
+            logger.info(
+                "No max_output_tokens for %s and no library profile, using max_tokens=%d",
+                cfg["model_id"],
+                _ANTHROPIC_FALLBACK_MAX_TOKENS,
+            )
+            params["max_tokens"] = _ANTHROPIC_FALLBACK_MAX_TOKENS
         model = model_class(**params)
         add_span_event("model_instance_created")
 
