@@ -465,3 +465,119 @@ fn task_projection_releases_delivered_snapshots_without_deleting_receipts() {
     })
     .unwrap();
 }
+
+#[test]
+fn fail_resuming_goal_operations_uses_operation_index_and_batches_projection() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.sqlite");
+    transact(&path, |state| {
+        for index in 0..2000 {
+            state["operations"][format!("history-{index}")] = json!({
+                "task_id": "task",
+                "status": "cancelled",
+                "operation_id": format!("old-op-{index}"),
+                "events": [{"text": "x".repeat(512)}],
+            });
+        }
+        state["operations"]["target-1"] = json!({
+            "task_id": "task",
+            "subscription_key": "target-1",
+            "status": "resuming_goal",
+            "operation_id": "op-1",
+        });
+        state["operations"]["target-2"] = json!({
+            "task_id": "task",
+            "subscription_key": "target-2",
+            "status": "resuming_goal",
+            "operation_id": "op-2",
+        });
+        state["operations"]["guided"] = json!({
+            "task_id": "task",
+            "subscription_key": "guided",
+            "status": "resuming_goal",
+            "operation_id": "op-guided",
+            "native_guidance": "accepted",
+        });
+        state["operations"]["reused"] = json!({
+            "task_id": "task",
+            "subscription_key": "reused",
+            "status": "resuming_goal",
+            "operation_id": "op-reused",
+            "reused_operation_id": "earlier-op",
+        });
+        state["operations"]["other-resuming"] = json!({
+            "task_id": "task",
+            "subscription_key": "other-resuming",
+            "status": "resuming_goal",
+            "operation_id": "op-other",
+        });
+        Ok(())
+    })
+    .unwrap();
+
+    // Simulate an existing v1 database opened before the operation expression index existed.
+    let connection = open(&path).unwrap();
+    connection
+        .execute("DROP INDEX IF EXISTS records_task_operation", [])
+        .unwrap();
+    drop(connection);
+
+    // Non-matching lookups lazily recreate the index (keeping user_version=1) and perform no write.
+    assert!(fail_resuming_goal_operations(
+        &path,
+        "task",
+        &["op-guided", "op-reused", "op-missing"]
+    )
+    .unwrap()
+    .is_none());
+    let connection = open(&path).unwrap();
+    let version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        version, 1,
+        "index migration must preserve rollback compatibility"
+    );
+    let mut query = connection
+        .prepare(
+            "SELECT id FROM records \
+             WHERE section='operations' AND task=?1 AND status='resuming_goal' \
+               AND json_extract(value,'$.operation_id')=?2",
+        )
+        .unwrap();
+    assert_eq!(
+        query
+            .query_row(params!["task", "op-1"], |row| row.get::<_, String>(0))
+            .unwrap(),
+        "target-1"
+    );
+    assert_eq!(query.get_status(StatementStatus::FullscanStep), 0);
+    assert!(
+        query.get_status(StatementStatus::VmStep) < 100,
+        "lookup must stay O(log n) via records_task_operation"
+    );
+    drop(query);
+    drop(connection);
+
+    let projected = fail_resuming_goal_operations(&path, "task", &["op-1", "op-2"])
+        .unwrap()
+        .expect("matching rows should return one batched task projection");
+    let projected_ops = projected["operations"].as_object().unwrap();
+    for id in ["target-1", "target-2"] {
+        assert_eq!(projected_ops[id]["status"], "needs_attention");
+        assert_eq!(projected_ops[id]["error_code"], "event_admission_failed");
+        let saved = read(&path, Scope::Row("operations", id), |state| {
+            Ok(state["operations"][id].clone())
+        })
+        .unwrap();
+        assert_eq!(saved["status"], "needs_attention");
+        assert_eq!(saved["error_code"], "event_admission_failed");
+    }
+    for untouched in ["guided", "reused", "other-resuming"] {
+        let saved = read(&path, Scope::Row("operations", untouched), |state| {
+            Ok(state["operations"][untouched].clone())
+        })
+        .unwrap();
+        assert_eq!(saved["status"], "resuming_goal");
+    }
+}
