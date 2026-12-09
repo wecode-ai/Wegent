@@ -447,6 +447,34 @@ fn task_projection_releases_delivered_snapshots_without_deleting_receipts() {
         Ok(())
     })
     .unwrap();
+    let connection = open(&path).unwrap();
+    connection
+        .execute_batch(
+            "DROP INDEX records_task_projection;
+             WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<2000)
+             INSERT INTO records
+             SELECT section, 'receipt-' || n, value, task, source, status, expires, cloud,
+                    active, metadata, waiting, consuming, consumers, stop_pending, stop_attempt
+             FROM records CROSS JOIN seq WHERE section='operations' AND id='success';",
+        )
+        .unwrap();
+    drop(connection);
+    prepare_existing(&path).unwrap();
+
+    let connection = open(&path).unwrap();
+    let mut projection = connection.prepare(TASK_PROJECTION_SQL).unwrap();
+    assert_eq!(
+        projection
+            .query_map(["task"], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap(),
+        ["failure"]
+    );
+    assert!(
+        projection.get_status(StatementStatus::VmStep) < 200,
+        "projection must not scan omitted delivery receipts"
+    );
     read(&path, Scope::TaskProjection("task"), |state| {
         let operations = state["operations"].as_object().unwrap();
         assert_eq!(operations.len(), 1);
@@ -460,7 +488,7 @@ fn task_projection_releases_delivered_snapshots_without_deleting_receipts() {
     .unwrap();
     read(&path, Scope::Task("task"), |state| {
         assert_eq!(state["operations"]["failure"], receipt);
-        assert_eq!(state["operations"].as_object().unwrap().len(), 2);
+        assert_eq!(state["operations"]["receipt-2000"]["status"], "delivered");
         Ok(())
     })
     .unwrap();
@@ -524,7 +552,7 @@ fn fail_resuming_goal_operations_uses_operation_index_and_batches_projection() {
 
     // Live recovery must never build an index on an existing database.
     assert!(fail_resuming_goal_operations(&path, "task", &["op-1"]).is_err());
-    assert!(!has_operation_index(&open(&path).unwrap()).unwrap());
+    assert!(!has_task_operation_indexes(&open(&path).unwrap()).unwrap());
     prepare_existing(&path).unwrap();
     prepare_existing(&path).unwrap();
     assert!(fail_resuming_goal_operations(
