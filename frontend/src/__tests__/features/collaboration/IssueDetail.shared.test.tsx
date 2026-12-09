@@ -1354,6 +1354,49 @@ describe('shared IssueDetail', () => {
     }
   })
 
+  it.each(['participants', 'assignee'] as const)(
+    'lists project members before outsiders in the %s directory search',
+    async picker => {
+      const outsider = { id: 7, user_name: '王五', email: 'directory-outsider@example.com' }
+      const searchUsers = jest.fn().mockResolvedValue([
+        outsider,
+        {
+          id: member.user_id,
+          user_name: member.user_name,
+          email: 'directory-member@example.com',
+        },
+      ])
+      const api = createApi({
+        members: { list: jest.fn().mockResolvedValue([member]), searchUsers },
+      })
+      renderDetail(api, { members: [member] })
+      const participants = picker === 'participants'
+      if (participants) await openIssueProperties()
+      await userEvent.click(
+        screen.getByTestId(
+          participants ? 'cloud-todo-add-collaborator' : 'cloud-todo-detail-assignee'
+        )
+      )
+      await userEvent.type(
+        screen.getByTestId(
+          participants ? 'cloud-todo-collaborator-select' : 'cloud-todo-detail-assignee-search'
+        ),
+        'directory'
+      )
+
+      const prefix = participants
+        ? 'cloud-todo-collaborator-option-'
+        : 'cloud-todo-detail-assignee-option-user:'
+      const outsideOption = await screen.findByTestId(prefix + outsider.id)
+      const memberOption = screen.getByTestId(prefix + member.user_id)
+      expect(outsideOption).toHaveTextContent('非项目成员')
+      expect(memberOption.compareDocumentPosition(outsideOption)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING
+      )
+      expect(searchUsers).toHaveBeenCalledWith('directory')
+    }
+  )
+
   it.each(['add', 'remove'] as const)(
     'ignores a collaborator %s completion after switching Issues',
     async operation => {

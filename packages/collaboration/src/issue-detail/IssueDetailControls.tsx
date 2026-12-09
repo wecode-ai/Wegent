@@ -56,15 +56,17 @@ export function IssueDetailCollaboratorPicker({
   const [selected, setSelected] = useState<Array<{ id: number; user_name: string }>>([])
   const [confirming, setConfirming] = useState(false)
   const search = useIssuePeopleSearch(query, searchUsers)
-  const matchingMembers = members.filter(member =>
-    member.user_name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
-  )
+  const normalizedQuery = query.trim().toLocaleLowerCase()
+  const directoryIds = new Set(search.users.map(user => user.id))
   const users = [
-    ...matchingMembers.map(member => ({
-      id: member.user_id,
-      user_name: member.user_name,
-    })),
-    ...search.users.filter(user => !matchingMembers.some(member => member.user_id === user.id)),
+    ...members
+      .filter(
+        member =>
+          directoryIds.has(member.user_id) ||
+          member.user_name.toLocaleLowerCase().includes(normalizedQuery)
+      )
+      .map(member => ({ id: member.user_id, user_name: member.user_name })),
+    ...search.users.filter(user => !memberIds.has(user.id)),
   ].filter(user => !excludedUserIds?.has(user.id))
   return (
     <div className={`min-w-0 ${className ?? ''}`}>
