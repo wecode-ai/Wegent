@@ -99,7 +99,15 @@ function delegatedTaskResultEvents(
       toolCallId: callId,
     }).events
   }
-  const history = JSON.parse(readMcpToolOutput(body, callId))
+  const rawOutput = readMcpToolOutput(body, callId)
+  let history
+  try {
+    history = JSON.parse(rawOutput)
+  } catch {
+    assert.fail(
+      `Completion reporting read_task(${taskId}) for ${resultId} returned non-JSON output: ${JSON.stringify(rawOutput)}`
+    )
+  }
   assert.equal(history.taskId, taskId, 'Completion reporting must read the exact child task')
   assert.ok(Array.isArray(history.messages), 'Completion reporting requires a real transcript')
   const nativeTurnId = message.match(/, lastKnownNativeTurnId="([^"]+)"\./)?.[1]

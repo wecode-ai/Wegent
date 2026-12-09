@@ -251,6 +251,18 @@ export function StandInOverviewPage({
   )
   const inbox = useStandInInbox(api, props.userId, deviceId, live)
 
+  const bindPrimaryDeviceForProposal = useStableEvent(async (device: string) => {
+    if (onBindDevice) {
+      await onBindDevice('@primary', device)
+      return
+    }
+    if (onSelectAssistantDevice) {
+      await onSelectAssistantDevice(device)
+      return
+    }
+    if (onSelectLocation) onSelectLocation(device, '@primary')
+    else state.setDeviceId(device)
+  })
   const observation = useMemo(
     () => ({
       api,
@@ -265,6 +277,11 @@ export function StandInOverviewPage({
       entryRequestKey,
       entryRoute,
       primaryDeviceId,
+      devices: props.devices,
+      onBindPrimaryDevice:
+        onBindDevice || onSelectAssistantDevice || onSelectLocation
+          ? bindPrimaryDeviceForProposal
+          : undefined,
       onSelectLocation,
       onOpenTask,
       reload,
@@ -297,6 +314,10 @@ export function StandInOverviewPage({
       entryRequestKey,
       entryRoute,
       primaryDeviceId,
+      props.devices,
+      onBindDevice,
+      onSelectAssistantDevice,
+      bindPrimaryDeviceForProposal,
       onSelectLocation,
       onOpenTask,
       reload,
@@ -540,11 +561,20 @@ export function StandInOverviewPage({
     }
     overview.draftExample(prompt)
   }
-  const applyProposal = async (accept: boolean) => {
-    const applied = await resolveProposal(accept)
-    if (!accept || !applied || !saved || !createViaChat) return
+  const applyProposal = async (accept: boolean, options?: { discardPartialTransfer?: boolean }) => {
+    const outcome = await resolveProposal(accept, options)
+    if (!accept || !outcome) return
+    if (roleId) {
+      const movedCurrent = outcome.movedRoles.find(item => item.id === roleId)
+      if (movedCurrent && movedCurrent.targetDeviceId !== deviceId) {
+        if (onSelectLocation) onSelectLocation(movedCurrent.targetDeviceId, roleId)
+        else state.setDeviceId(movedCurrent.targetDeviceId)
+        return
+      }
+    }
+    if (!saved || !createViaChat) return
     const existing = new Set(saved.roles.map(role => role.id))
-    const added = applied.roles.filter(role => !existing.has(role.id))
+    const added = outcome.saved.roles.filter(role => !existing.has(role.id))
     if (added.length === 1) chooseRole(added[0].id, added[0].executionDeviceId)
   }
   const currentProposal = proposal && (proposal.roleId ?? undefined) === roleId ? proposal : null
@@ -601,6 +631,7 @@ export function StandInOverviewPage({
     <StandInProposalCard
       {...visibleProposal}
       projects={props.projects}
+      currentDeviceId={state.currentDeviceId}
       busy={resolving}
       onResolve={applyProposal}
       api={active ? api : undefined}
