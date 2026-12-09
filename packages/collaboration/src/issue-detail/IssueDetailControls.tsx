@@ -11,11 +11,12 @@ import {
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
 import { useFocusRequest } from '../dom-events'
-import { Minus, Signal, SignalHigh, SignalLow, SignalMedium, X } from 'lucide-react'
+import { X } from 'lucide-react'
 
 import { ConfirmationDialog } from '../controls/ConfirmationDialog'
 import { MemberSearchPicker } from '../controls/MemberSearchPicker'
 import { AvatarMark } from './IssueEditorControls'
+import { IssueStatusIcon } from './IssueDetailMetadata'
 import type { CollaborationPriority, CollaborationStatus } from '../types'
 
 export function IssueDetailCollaboratorPicker({
@@ -197,9 +198,10 @@ export interface IssueDetailSelectProps<TValue extends string> {
   density?: SelectFieldProps<TValue>['density']
   appearance?: SelectFieldProps<TValue>['appearance']
   value: TValue
-  options: Array<{ value: TValue; label: string }>
+  options: Array<{ value: TValue; label: string; icon?: import('react').ReactNode; description?: string }>
   testId: string
   accessibleLabel: string
+  tooltip?: string
   triggerContent?: SelectFieldProps<TValue>['triggerContent']
   className?: string
   disabled?: boolean
@@ -213,6 +215,7 @@ export function IssueDetailSelect<TValue extends string>({
   options,
   testId,
   accessibleLabel,
+  tooltip,
   triggerContent,
   className,
   disabled,
@@ -230,6 +233,7 @@ export function IssueDetailSelect<TValue extends string>({
       density={density}
       appearance={appearance}
       accessibleLabel={accessibleLabel}
+      tooltip={tooltip}
       triggerContent={triggerContent}
       className={className}
       disabled={disabled}
@@ -250,6 +254,11 @@ export function IssueDetailStatusSelect({
       options={statuses.map(status => ({
         value: status.id,
         label: status.name,
+        icon: (
+          <span className="inline-flex shrink-0 items-center" data-status={status.id}>
+            <IssueStatusIcon status={status.id} />
+          </span>
+        ),
       }))}
     />
   )
@@ -258,31 +267,57 @@ export function IssueDetailStatusSelect({
 export function IssuePriorityIcon({
   priority,
   size = 16,
-  menu = false,
 }: {
   priority: CollaborationPriority
   size?: number
-  menu?: boolean
 }) {
-  const Icon =
-    priority === 'none'
-      ? menu
-        ? Minus
-        : Signal
-      : priority === 'low'
-        ? SignalLow
-        : priority === 'medium'
-          ? SignalMedium
-          : priority === 'high'
-            ? SignalHigh
-            : Signal
+  if (priority === 'none') {
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 16 16"
+        fill="currentColor"
+        aria-hidden="true"
+        className="issue-priority-icon shrink-0"
+        data-priority={priority}
+      >
+        <rect x="2" y="7.25" width="3" height="1.5" rx="0.75" />
+        <rect x="6.5" y="7.25" width="3" height="1.5" rx="0.75" />
+        <rect x="11" y="7.25" width="3" height="1.5" rx="0.75" />
+      </svg>
+    )
+  }
+  const activeBars =
+    priority === 'low' ? 1 : priority === 'medium' ? 2 : priority === 'high' ? 3 : 4
+  const bars = [
+    { x: 1.5, y: 10, height: 3 },
+    { x: 5.1, y: 7.7, height: 5.3 },
+    { x: 8.7, y: 5.3, height: 7.7 },
+    { x: 12.3, y: 3, height: 10 },
+  ]
   return (
-    <Icon
-      size={size}
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="currentColor"
       aria-hidden="true"
-      className="issue-priority-icon"
+      className="issue-priority-icon shrink-0"
       data-priority={priority}
-    />
+    >
+      {bars.map((bar, index) => (
+        <rect
+          key={bar.x}
+          x={bar.x}
+          y={bar.y}
+          width="2.2"
+          height={bar.height}
+          rx="0.9"
+          opacity={index < activeBars ? 1 : 0.26}
+        />
+      ))}
+    </svg>
   )
 }
 
@@ -302,7 +337,7 @@ export function IssueDetailPrioritySelect({
         .map(value => ({
           value,
           label: labels[value],
-          icon: <IssuePriorityIcon priority={value} size={15} menu />,
+          icon: <IssuePriorityIcon priority={value} size={15} />,
         }))}
     />
   )

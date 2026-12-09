@@ -151,9 +151,9 @@ export function issuePriorityLabels(t: CollaborationTranslate) {
 }
 export const columnDotClasses: Record<string, string> = {
   inbox: 'bg-zinc-400',
-  pending: 'bg-indigo-500',
-  in_progress: 'bg-amber-500',
-  in_review: 'bg-violet-500',
+  pending: 'bg-zinc-400',
+  in_progress: 'bg-blue-500',
+  in_review: 'bg-amber-500',
   completed: 'bg-emerald-500',
 }
 export function memberNameById(

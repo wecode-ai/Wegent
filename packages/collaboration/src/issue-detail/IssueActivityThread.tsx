@@ -141,6 +141,7 @@ export function groupIssueActivityThreads<
 export function IssueActivityThread({
   thread,
   renderMessage,
+  rootActions,
   composer,
   variant = "card",
   events,
@@ -152,6 +153,7 @@ export function IssueActivityThread({
 }: {
   thread: IssueActivityThreadModel<ProjectChatMessage>;
   renderMessage(message: ProjectChatMessage, root: boolean): ReactNode;
+  rootActions?: ReactNode;
   composer?: ReactNode;
   variant?: "card" | "timeline";
   events?: ReactNode;
@@ -198,9 +200,13 @@ export function IssueActivityThread({
     >
       <IssueActivityCard
         data-testid={`cloud-task-activity-card-${rootId}`}
+        data-has-replies={replies.length > 0 ? "true" : undefined}
         {...cardAttributes}
       >
-        {renderMessage(thread.root, true)}
+        <div className="task-detail-comment-root">
+          {renderMessage(thread.root, true)}
+          {rootActions}
+        </div>
         {replyDisclosure && replies.length > 0 ? (
           <CollapsibleRoot
             open={repliesOpen}

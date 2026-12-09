@@ -12,7 +12,7 @@ export const controlMenuOption =
   'min-h-11 rounded-lg text-sm font-normal outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus/40 hover:bg-muted data-[highlighted]:bg-muted data-[selected]:font-medium data-[checked]:font-medium data-[destructive]:text-destructive data-[disabled]:cursor-not-allowed data-[disabled]:opacity-40 md:min-h-8'
 export const controlOption =
   'flex min-h-11 w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm text-text-primary outline-none hover:bg-muted data-[highlighted]:bg-muted data-[selected]:font-medium data-[disabled]:cursor-not-allowed data-[disabled]:opacity-40 md:min-h-8'
-export const controlInput = `min-h-11 min-w-0 rounded-lg ${controlOutline} px-3 text-sm text-text-primary placeholder:text-text-secondary ${controlFieldState} md:min-h-9`
+export const controlInput = `min-h-11 min-w-0 rounded-lg ${controlOutline} px-3 text-sm text-text-primary placeholder:text-text-secondary focus:border-text-muted/60 ${controlFieldState} md:min-h-9`
 
 export type ControlDensity = 'default' | 'compact' | 'dense'
 export type ControlAppearance = 'outline' | 'plain'

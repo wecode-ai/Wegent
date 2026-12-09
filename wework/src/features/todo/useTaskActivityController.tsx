@@ -625,7 +625,7 @@ export function useTaskActivityController({
   )
   const separateHistory = linear && issueTimeline
   const discussionMemberNames = useMemo(
-    () => new Map(projectMembers.map(member => [member.user_id, member.user_name])),
+    () => new Map(projectMembers.map(member => [String(member.user_id), member.user_name])),
     [projectMembers]
   )
   const discussionIndex = useMemo(

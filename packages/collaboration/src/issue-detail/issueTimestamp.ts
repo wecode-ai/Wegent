@@ -36,6 +36,11 @@ function parseBackendTimestamp(value: string): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
+export function parseIssueTimestampMs(value: string): number {
+  const date = parseBackendTimestamp(value);
+  return date ? date.getTime() : Number.NaN;
+}
+
 export function formatIssueTimestamp(value: string, timeZone?: string): string {
   const date = parseBackendTimestamp(value);
   if (!date) return "--";

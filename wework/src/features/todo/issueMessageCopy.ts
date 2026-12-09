@@ -4,7 +4,7 @@ export function issueMessageMarkdownForCopy(
   message: Pick<ProjectChatMessage, 'sender' | 'content'>,
   eventOnly = false
 ): string | null {
-  if (eventOnly || message.sender.type !== 'agent') return null
+  if (eventOnly) return null
   return message.content.trim() ? message.content : null
 }
 

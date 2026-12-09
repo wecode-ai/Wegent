@@ -2532,16 +2532,19 @@
 
 .issue-priority-icon[data-priority='low'],
 .desktop-issue-property-trigger > .issue-priority-icon[data-priority='low'] {
-  color: #64748b;
+  color: rgb(var(--color-text-muted));
 }
 
 .issue-priority-icon[data-priority='medium'],
 .desktop-issue-property-trigger > .issue-priority-icon[data-priority='medium'] {
-  color: #2563eb;
+  color: rgb(var(--color-text-secondary));
 }
 
 .issue-priority-icon[data-priority='high'],
-.desktop-issue-property-trigger > .issue-priority-icon[data-priority='high'],
+.desktop-issue-property-trigger > .issue-priority-icon[data-priority='high'] {
+  color: #d97706;
+}
+
 .issue-priority-label[data-priority='high'],
 .desktop-issue-property-chip .issue-priority-label[data-priority='high'] {
   color: #b45309;
@@ -2552,16 +2555,6 @@
 .issue-priority-label[data-priority='urgent'],
 .desktop-issue-property-chip .issue-priority-label[data-priority='urgent'] {
   color: #dc2626;
-}
-
-[data-theme='dark'] .issue-priority-icon[data-priority='low'],
-[data-theme='dark'] .desktop-issue-property-trigger > .issue-priority-icon[data-priority='low'] {
-  color: #94a3b8;
-}
-
-[data-theme='dark'] .issue-priority-icon[data-priority='medium'],
-[data-theme='dark'] .desktop-issue-property-trigger > .issue-priority-icon[data-priority='medium'] {
-  color: #60a5fa;
 }
 
 [data-theme='dark'] .issue-priority-icon[data-priority='high'],

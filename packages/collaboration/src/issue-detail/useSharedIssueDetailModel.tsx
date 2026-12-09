@@ -180,6 +180,48 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
       setCommentChildren(current => [...current.filter(value => value.id !== child.id), child]),
   })
 
+  function saveScheduleRange(start: string, due: string) {
+    if (!item || !editable || isScheduleRangeInvalid(start, due)) return
+    void fieldSaves.save('schedule', source => {
+      const convert = (
+        value: string,
+        original: string | null,
+        from: typeof todoDueDateFromSource,
+        to?: (value: string, context: DueDateSourceContext) => string
+      ) =>
+        value
+          ? (to?.(value, {
+              sourceValue: original,
+              sourceInputValue: from(original),
+            }) ?? value)
+          : null
+      return persistIssueDetailFields(
+        source,
+        {
+          start_at: convert(
+            start,
+            source.start_at ?? null,
+            extensions?.startDateFromSource ?? todoDueDateFromSource,
+            extensions?.startDateToSource
+          ),
+          due_at: convert(
+            due,
+            source.due_at,
+            extensions?.dueDateFromSource ?? todoDueDateFromSource,
+            extensions?.dueDateToSource
+          ),
+        },
+        editorPort.issues
+      )
+    })
+  }
+
+  function setScheduleRange(nextStart: string, nextDue: string) {
+    setDraftField('startDate', nextStart)
+    setDraftField('dueDate', nextDue)
+    saveScheduleRange(nextStart, nextDue)
+  }
+
   function changeProperty<K extends keyof IssueDetailDraftValue>(
     field: K,
     value: SetStateAction<IssueDetailDraftValue[K]>
@@ -199,39 +241,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     if (field === 'startDate' || field === 'dueDate') {
       const start = field === 'startDate' ? (next as string) : startDate
       const due = field === 'dueDate' ? (next as string) : dueDate
-      if (isScheduleRangeInvalid(start, due)) return
-      void fieldSaves.save('schedule', source => {
-        const convert = (
-          value: string,
-          original: string | null,
-          from: typeof todoDueDateFromSource,
-          to?: (value: string, context: DueDateSourceContext) => string
-        ) =>
-          value
-            ? (to?.(value, {
-                sourceValue: original,
-                sourceInputValue: from(original),
-              }) ?? value)
-            : null
-        return persistIssueDetailFields(
-          source,
-          {
-            start_at: convert(
-              start,
-              source.start_at ?? null,
-              extensions?.startDateFromSource ?? todoDueDateFromSource,
-              extensions?.startDateToSource
-            ),
-            due_at: convert(
-              due,
-              source.due_at,
-              extensions?.dueDateFromSource ?? todoDueDateFromSource,
-              extensions?.dueDateToSource
-            ),
-          },
-          editorPort.issues
-        )
-      })
+      saveScheduleRange(start, due)
       return
     }
     const key = field === 'parentId' ? 'parent_id' : field
@@ -763,22 +773,26 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     }
   }
 
-  async function removeCollaborator(collaborator: CloudLoopItemCollaborator) {
-    if (!canEditCollaborators || !editItemId || collaboratorBusy) return
+  async function removeCollaborator(collaborator: CloudLoopItemCollaborator): Promise<boolean> {
+    if (!canEditCollaborators || !editItemId || collaboratorBusy) return false
     setCollaboratorBusy(true)
     setCollaboratorError(null)
+    const owner = collections.getOwner()
     try {
       await editorPort.collaborators.remove(editItemId, collaborator.user_id)
-      if (!collections.isActive()) return
+      if (!collections.isActive(owner)) return false
       setCollaborators(current => current.filter(entry => entry.id !== collaborator.id))
+      return true
     } catch (cause) {
+      if (!collections.isActive(owner)) return false
       setCollaboratorError(
         cause instanceof Error
           ? cause.message
           : t('todo.remove_collaborator_failed', '移除参与者失败')
       )
+      return false
     } finally {
-      setCollaboratorBusy(false)
+      if (collections.isActive(owner)) setCollaboratorBusy(false)
     }
   }
 
@@ -875,6 +889,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     setPriority,
     setDueDate,
     setStartDate,
+    setScheduleRange,
     scheduleRangeInvalid,
     setTags,
     tagSuggestions,

@@ -11,10 +11,10 @@ describe('issueMessageMarkdownForCopy', () => {
     expect(issueMessageMarkdownForCopy({ sender: { type: 'agent' }, content: ' \n ' })).toBeNull()
   })
 
-  it('does not offer user comments or execution events', () => {
-    expect(
-      issueMessageMarkdownForCopy({ sender: { type: 'user' }, content: 'Question' })
-    ).toBeNull()
+  it('returns non-empty user comments and excludes execution events', () => {
+    expect(issueMessageMarkdownForCopy({ sender: { type: 'user' }, content: 'Question' })).toBe(
+      'Question'
+    )
     expect(
       issueMessageMarkdownForCopy({ sender: { type: 'agent' }, content: 'Event' }, true)
     ).toBeNull()

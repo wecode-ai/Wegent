@@ -10,7 +10,7 @@ import { SelectContent, SelectItem, SelectRoot, SelectTrigger } from '../control
 import { normalizeSelectValue } from '../controls/selectValue'
 import { CompositedSpinner } from '../issue-detail/CompositedSpinner'
 import { Button as ControlButton } from '../markdown/Button'
-import type { ComponentProps, ReactNode } from 'react'
+import type { ComponentProps, ReactNode, UIEvent } from 'react'
 import { useRef, useState } from 'react'
 import { IssueDetailDraftProvider } from '../issue-detail/IssueDetailDraft'
 import { PersonalHome } from './PersonalHome'
@@ -57,6 +57,7 @@ export function PersonalIssuesView({
   sources,
   projects,
   userId,
+  currentUserName,
   localUserIds,
   active,
   onOpenIssue,
@@ -75,6 +76,7 @@ export function PersonalIssuesView({
   sources: SharedWorkspaceApi[]
   projects: CollaborationProject[]
   userId: number
+  currentUserName?: string
   localUserIds?: readonly (string | number)[]
   active: boolean
   onOpenIssue(issue: WorkspaceMyWorkItem): void
@@ -157,6 +159,7 @@ export function PersonalIssuesView({
   }
   const list: ComponentProps<typeof PersonalIssueList> = {
     userId,
+    currentUserName,
     localUserIds,
     state,
     unassignedUserId: independent?.userId,
@@ -187,6 +190,14 @@ export function PersonalIssuesView({
     (selected && project && renderIssueDetail) ||
     (independentId && independent?.api && renderIndependentIssue)
   )
+  const handleListScroll = (event: UIEvent<HTMLElement>) => {
+    if (!state.hasMore || !state.canLoadMore || state.error) return
+    const el = event.currentTarget
+    if (el.scrollHeight <= el.clientHeight) return
+    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 120) {
+      void state.loadMore()
+    }
+  }
   return (
     <IssueDetailDraftProvider scope={sources[0]}>
       <div
@@ -219,6 +230,7 @@ export function PersonalIssuesView({
           />
         ) : (
           <main
+            onScroll={handleListScroll}
             className={`min-h-0 min-w-0 flex-1 overflow-auto p-4 [scrollbar-gutter:stable] lg:p-5 ${detailOpen ? 'max-md:hidden' : ''}`}
             data-testid={`personal-issues-${scope}`}
           >
@@ -309,16 +321,21 @@ export function PersonalIssuesView({
                 showUnassignedEmpty={archived && Boolean(independent?.api)}
               />
               {state.hasMore ? (
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  disabled={!state.canLoadMore}
-                  data-testid="personal-issues-load-more"
-                  onClick={() => void state.loadMore()}
-                  className="min-h-11 rounded-md px-3 text-sm text-text-secondary hover:bg-muted md:min-h-8"
-                >
-                  {t('personalHome.loadMore')}
-                </ControlButton>
+                <div className="mt-2 flex justify-center border-t border-border/50 pt-4 pb-2">
+                  <ControlButton
+                    variant="unstyled"
+                    type="button"
+                    disabled={!state.canLoadMore}
+                    data-testid="personal-issues-load-more"
+                    onClick={() => void state.loadMore()}
+                    className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border bg-background px-4 text-xs font-medium text-text-secondary transition-colors hover:bg-muted hover:text-text-primary disabled:pointer-events-none disabled:opacity-60 md:min-h-8"
+                  >
+                    {!state.canLoadMore ? (
+                      <CompositedSpinner aria-hidden="true" className="size-3 text-text-muted" />
+                    ) : null}
+                    <span>{t('personalHome.loadMore')}</span>
+                  </ControlButton>
+                </div>
               ) : null}
             </div>
           </main>

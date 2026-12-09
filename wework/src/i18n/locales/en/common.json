@@ -595,7 +595,7 @@
     "task_activity_ai_execution": "AI execution",
     "task_activity_subagent_execution": "Child task execution",
     "task_activity_comment": "Comment",
-    "task_activity_expand_content": "View all",
+    "task_activity_expand_content": "Show full text",
     "task_activity_collapse_content": "Collapse",
     "task_activity_execution_count": "{{count}} execution events",
     "task_activity_execution_settings": "Execution settings",

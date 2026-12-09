@@ -12,6 +12,7 @@ import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'rea
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { Button } from '../markdown/Button'
 import { IconButton } from './IconButton'
+import { Tooltip } from './Tooltip'
 import { useCollaborationPortalTheme } from '../theme'
 import {
   controlOption,
@@ -63,6 +64,7 @@ interface SearchableSelectCommonProps<T extends string> {
   searchDescriptionId?: string
   triggerContent?: ReactNode
   triggerTitle?: string
+  tooltip?: string
   footer?: ReactNode
   contentClassName?: string
   modal?: boolean
@@ -132,6 +134,7 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
     searchDescriptionId,
     triggerContent,
     triggerTitle,
+    tooltip,
     footer,
     contentClassName,
     modal = false,
@@ -268,30 +271,47 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
         }
       }}
     >
-      {!hideTrigger && (
-        <ComboboxTrigger
-          ref={setTrigger}
-          data-testid={testId}
-          data-value={values.join(',')}
-          aria-label={accessibleLabel}
-          title={
-            triggerTitle ??
-            (selected
-              ? [selected.group, selected.label, selected.description].filter(Boolean).join(' · ')
-              : values.join(', '))
-          }
-          className={cn(selectionTriggerClasses(appearance, density), className)}
-        >
-          {triggerContent ?? (
-            <>
-              <span className="min-w-0 flex-1 truncate">
-                {selected?.label ?? searchPlaceholder}
-              </span>
-              <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0 text-text-secondary" />
-            </>
-          )}
-        </ComboboxTrigger>
-      )}
+      {!hideTrigger &&
+        (() => {
+          const triggerNode = (
+            <ComboboxTrigger
+              ref={setTrigger}
+              data-testid={testId}
+              data-value={values.join(',')}
+              aria-label={accessibleLabel}
+              title={
+                tooltip
+                  ? undefined
+                  : (triggerTitle ??
+                    (selected
+                      ? [selected.group, selected.label, selected.description]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : values.join(', ')))
+              }
+              className={cn(selectionTriggerClasses(appearance, density), className)}
+            >
+              {triggerContent ?? (
+                <>
+                  <span className="min-w-0 flex-1 truncate">
+                    {selected?.label ?? searchPlaceholder}
+                  </span>
+                  <ChevronDown
+                    aria-hidden="true"
+                    className="h-4 w-4 shrink-0 text-text-secondary"
+                  />
+                </>
+              )}
+            </ComboboxTrigger>
+          )
+          return tooltip && !disabled ? (
+            <Tooltip label={tooltip} disabled={controlledOpen ?? internalOpen} side="bottom">
+              {triggerNode}
+            </Tooltip>
+          ) : (
+            triggerNode
+          )
+        })()}
       <ComboboxContent
         ref={setContent}
         {...theme}
@@ -313,8 +333,7 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
         <div
           className={cn(
             controlInput,
-            'flex shrink-0 items-center gap-2 px-2.5 text-text-secondary',
-            'keyboard:focus-within:ring-2 keyboard:focus-within:ring-focus/40'
+            'flex shrink-0 items-center gap-2 px-2.5 text-text-secondary focus-within:border-text-muted/50 keyboard:focus-within:ring-2 keyboard:focus-within:ring-focus/40'
           )}
         >
           <Search aria-hidden="true" className="h-4 w-4 shrink-0" />
@@ -384,7 +403,7 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
                   className={cn(
                     controlOption,
                     option.section && 'mb-0.5',
-                    values.includes(option.value) && 'bg-muted font-medium'
+                    values.includes(option.value) && 'font-medium'
                   )}
                 >
                   {option.icon}

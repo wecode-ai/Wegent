@@ -1,3 +1,4 @@
+import { useRef, useState, type ReactNode } from 'react'
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '../controls/Popover'
 import { Checkbox } from '../controls/Checkbox'
 import { Button as ControlButton } from '../markdown/Button'
@@ -11,7 +12,6 @@ import { MAX_TAGS_PER_ITEM } from '../tagging'
 import {
   Bot,
   ChevronDown,
-  Circle,
   CircleUserRound,
   Flag,
   History,
@@ -31,12 +31,12 @@ import {
   type IssueAssigneeTarget,
 } from './index'
 import { TagEditor } from './TagEditor'
+import { IssueStatusIcon } from './IssueDetailMetadata'
 import { IssuePropertyRow as RailProp } from './IssuePropertyRow'
 import { formatIssueFullTimestamp } from './issueTimestamp'
 import { IssueAssignmentHistoryDisclosure } from './IssueAssignmentHistoryDisclosure'
 import {
   cn,
-  columnDotClasses,
   memberNameById,
   propChipClass,
   overlayControlClass,
@@ -53,44 +53,198 @@ import {
 
 function IssueParticipantRows({
   collaborators,
+  assigneeUserId,
+  creatorUserId,
   canEdit,
   busy,
   onRemove,
   t,
 }: {
   collaborators: IssueDetailModel['collaborators']
+  assigneeUserId: number | null
+  creatorUserId: number | null
   canEdit: boolean
   busy: boolean
-  onRemove: IssueDetailModel['removeCollaborator']
+  onRemove: (collaborator: IssueDetailModel['collaborators'][number]) => void
   t: IssueDetailModel['t']
 }) {
   return (
     <>
-      {collaborators.map((collaborator, index) => (
-        <div
-          key={collaborator.id}
-          className="flex min-h-11 min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-sm transition-colors hover:bg-muted/60 md:min-h-8"
-        >
-          <AvatarMark name={collaborator.user_name} index={index + 1} size="xs" />
-          <span className="min-w-0 flex-1 truncate">{collaborator.user_name}</span>
-          {canEdit ? (
+      {collaborators.map((collaborator, index) => {
+        const isAssignee = assigneeUserId != null && collaborator.user_id === assigneeUserId
+        const isCreator = creatorUserId != null && collaborator.user_id === creatorUserId
+        const roles: string[] = []
+        if (isAssignee) roles.push(t('todo.participant_role_assignee', '负责人'))
+        if (isCreator) roles.push(t('todo.participant_role_creator', '创建者'))
+        const removable = canEdit && !isAssignee && !isCreator
+        return (
+          <div
+            key={collaborator.id}
+            className="group flex min-h-11 min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-sm transition-colors hover:bg-muted/60 md:min-h-8"
+          >
+            <AvatarMark name={collaborator.user_name} index={index + 1} size="xs" />
+            <span className="min-w-0 flex-1 truncate">{collaborator.user_name}</span>
+            {roles.length > 0 ? (
+              <span
+                className="shrink-0 text-xs text-text-muted"
+                data-testid={'issue-participant-role-' + collaborator.id}
+              >
+                {roles.join(' · ')}
+              </span>
+            ) : null}
+            {removable ? (
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                data-testid={'issue-participant-remove-' + collaborator.id}
+                aria-label={t('todo.remove_collaborator', '移除参与者 {{name}}', {
+                  name: collaborator.user_name,
+                })}
+                disabled={busy}
+                onClick={() => onRemove(collaborator)}
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-muted transition-[opacity,color,background-color] hover:bg-muted hover:text-text-primary disabled:opacity-40 md:h-6 md:w-6 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:focus-visible:opacity-100"
+              >
+                <X size={14} aria-hidden="true" />
+              </ControlButton>
+            ) : null}
+          </div>
+        )
+      })}
+    </>
+  )
+}
+
+function IssueParticipantsPopover({
+  issueKey,
+  trigger,
+  title,
+  participantCount,
+  collaborators,
+  assigneeUserId,
+  creatorUserId,
+  hasResourceParticipants,
+  resourceParticipants,
+  canEdit,
+  busy,
+  onRemove,
+  onUndoAdd,
+  footer,
+  t,
+}: {
+  issueKey: string
+  trigger: ReactNode
+  title: string
+  participantCount: number
+  collaborators: IssueDetailModel['collaborators']
+  assigneeUserId: number | null
+  creatorUserId: number | null
+  hasResourceParticipants: boolean
+  resourceParticipants: ReactNode
+  canEdit: boolean
+  busy: boolean
+  onRemove: IssueDetailModel['removeCollaborator']
+  onUndoAdd: IssueDetailModel['addCollaborator']
+  footer: ReactNode
+  t: IssueDetailModel['t']
+}) {
+  const openSessionRef = useRef(0)
+  const [removed, setRemoved] = useState<{
+    issueKey: string
+    userId: number
+    userName: string
+  } | null>(null)
+  const activeRemoved =
+    canEdit &&
+    removed &&
+    removed.issueKey === issueKey &&
+    !collaborators.some(entry => entry.user_id === removed.userId)
+      ? removed
+      : null
+
+  async function handleRemove(collaborator: IssueDetailModel['collaborators'][number]) {
+    const session = openSessionRef.current
+    const ok = await onRemove(collaborator)
+    if (ok && openSessionRef.current === session) {
+      setRemoved({
+        issueKey,
+        userId: collaborator.user_id,
+        userName: collaborator.user_name,
+      })
+    }
+  }
+
+  async function handleUndo() {
+    if (!activeRemoved || busy || !canEdit) return
+    const target = activeRemoved
+    try {
+      await onUndoAdd([target.userId])
+      setRemoved(current =>
+        current && current.issueKey === target.issueKey && current.userId === target.userId
+          ? null
+          : current
+      )
+    } catch {
+      // Error surfaced via model collaboratorError.
+    }
+  }
+
+  return (
+    <Popover
+      onOpenChange={open => {
+        if (!open) {
+          openSessionRef.current += 1
+          setRemoved(null)
+        }
+      }}
+    >
+      {trigger}
+      <PopoverContent className="flex max-h-[min(440px,var(--available-height))] w-72 flex-col overflow-hidden p-0">
+        <div className="flex shrink-0 items-center justify-between px-3 pb-1 pt-2.5">
+          <PopoverTitle className="text-xs font-medium text-text-secondary">{title}</PopoverTitle>
+          {participantCount > 0 ? (
+            <span className="text-xs tabular-nums text-text-muted">{participantCount}</span>
+          ) : null}
+        </div>
+        {collaborators.length > 0 || hasResourceParticipants ? (
+          <div className="max-h-36 shrink-0 overflow-y-auto px-1.5 pb-1.5">
+            <IssueParticipantRows
+              collaborators={collaborators}
+              assigneeUserId={assigneeUserId}
+              creatorUserId={creatorUserId}
+              canEdit={canEdit}
+              busy={busy}
+              onRemove={collaborator => void handleRemove(collaborator)}
+              t={t}
+            />
+            {resourceParticipants ? <div className="px-1">{resourceParticipants}</div> : null}
+          </div>
+        ) : null}
+        {activeRemoved ? (
+          <div
+            role="status"
+            data-testid="issue-participant-undo-banner"
+            className="mx-2 mb-1.5 flex items-center justify-between gap-2 rounded-lg bg-muted/80 px-2.5 py-1.5 text-xs text-text-secondary"
+          >
+            <span className="min-w-0 truncate">
+              {t('todo.participant_removed_undo', '已移除 {{name}}', {
+                name: activeRemoved.userName,
+              })}
+            </span>
             <ControlButton
               variant="unstyled"
               type="button"
-              data-testid={'issue-participant-remove-' + collaborator.id}
-              aria-label={t('todo.remove_collaborator', '移除参与者 {{name}}', {
-                name: collaborator.user_name,
-              })}
+              data-testid="issue-participant-undo"
               disabled={busy}
-              onClick={() => void onRemove(collaborator)}
-              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-muted hover:text-text-primary disabled:opacity-40 md:h-6 md:w-6"
+              onClick={() => void handleUndo()}
+              className="shrink-0 font-medium text-text-primary hover:underline disabled:opacity-40"
             >
-              <X size={14} aria-hidden="true" />
+              {t('todo.undo', '撤销')}
             </ControlButton>
-          ) : null}
-        </div>
-      ))}
-    </>
+          </div>
+        ) : null}
+        {footer}
+      </PopoverContent>
+    </Popover>
   )
 }
 
@@ -139,6 +293,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     setPriority,
     setDueDate,
     setStartDate,
+    setScheduleRange,
     scheduleRangeInvalid,
     setTags,
     tagSuggestions,
@@ -408,6 +563,13 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         (isCreate ? 'cloud-todo-create-priority' : 'cloud-todo-detail-priority')
       }
       accessibleLabel={t('todo.issue_priority', '优先级')}
+      tooltip={
+        desktopPropertyChip
+          ? priority === 'none'
+            ? t('todo.set_priority', '设置优先级')
+            : `${t('todo.issue_priority', '优先级')} · ${priorityLabel}`
+          : undefined
+      }
       value={priority}
       includeNone={
         createProps?.draftForm ? Boolean(project) : !item || Boolean(item.cloud_project_id)
@@ -639,8 +801,12 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       ]}
     />
   )
+  const supportsStartDate = Boolean(
+    createProps?.draftForm ? project : !item || item.cloud_project_id
+  )
   const scheduleRangeControl = (triggerClassName: string, showLabel = true) => (
     <ScheduleRangeControl
+      issueKey={item?.id ?? 'create'}
       startDate={startDate}
       dueDate={dueDate}
       inputType={extensions?.dueDateInputType ?? 'date'}
@@ -657,25 +823,19 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         propertyTestIds?.due ??
         (isCreate ? 'cloud-todo-create-due-date' : 'cloud-todo-detail-due-date')
       }
-      onStartDateChange={
-        (createProps?.draftForm ? project : !item || item.cloud_project_id)
-          ? setStartDate
-          : undefined
-      }
+      onStartDateChange={supportsStartDate ? setStartDate : undefined}
       onDueDateChange={setDueDate}
+      onScheduleRangeChange={supportsStartDate ? setScheduleRange : undefined}
       translate={t}
     />
   )
   const statusValue = (
-    <>
-      <span
-        className={cn(
-          'h-2 w-2 shrink-0 rounded-full',
-          columnDotClasses[selectedStatus] ?? 'bg-zinc-400'
-        )}
-      />
-      {destinationStatus?.options.find(option => option.id === selectedStatus)?.name ?? statusLabel}
-    </>
+    <span className="inline-flex items-center gap-1.5" data-status={selectedStatus}>
+      <IssueStatusIcon status={selectedStatus} />
+      <span>
+        {destinationStatus?.options.find(option => option.id === selectedStatus)?.name ?? statusLabel}
+      </span>
+    </span>
   )
   const issueSecurityLabel =
     item?.security_level === 'related'
@@ -697,7 +857,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
   )
   const statusChip = (
     <span className={propChipClass}>
-      <Circle className="h-3.5 w-3.5 text-text-muted" />
       <span className="text-text-secondary">{t('todo.issue_status', '状态')}</span>
       {statusValue}
       <ChevronDown className="h-3 w-3 text-text-muted" />
@@ -750,6 +909,10 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
           : t('todo.add_tag', '添加标签')
       }
       removeLabel={tag => t('todo.remove_name', '删除 {{name}}', { name: tag })}
+      createLabel={tag => t('todo.create_tag_value', '新建标签：{{name}}', { name: tag })}
+      limitNoticeLabel={(count, max) =>
+        t('todo.tag_limit_status', '最多 {{max}} 个标签 · 已选 {{count}}/{{max}}', { count, max })
+      }
     />
   )
   const parentLabel = parentItem
@@ -840,48 +1003,43 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         valueClassName="overflow-visible"
       >
         {workspacePanel && props.desktopIssueLayout ? (
-          <Popover>
-            <PopoverTrigger
-              className="desktop-issue-participants-trigger desktop-issue-inline-action"
-              data-testid="cloud-todo-collaborators"
-              aria-label={t('todo.collaborators', '参与者')}
-            >
-              {participantFaces.length > 0 && (
-                <span className="desktop-issue-facepile" aria-hidden="true">
-                  {participantFaces.map((face, index) => (
-                    <AvatarMark key={face.key} name={face.name} index={index + 1} size="xs" />
-                  ))}
-                  {participantCount > participantFaces.length && (
-                    <span className="desktop-issue-facepile-overflow">
-                      +{participantCount - participantFaces.length}
-                    </span>
-                  )}
-                </span>
-              )}
-              <span>{participantSummary}</span>
-            </PopoverTrigger>
-            <PopoverContent className="flex max-h-[min(440px,var(--available-height))] w-72 flex-col overflow-hidden p-0">
-              <div className="flex shrink-0 items-center justify-between px-3 pb-1 pt-2.5">
-                <PopoverTitle className="text-xs font-medium text-text-secondary">
-                  {t('todo.collaborators', '参与者')}
-                </PopoverTitle>
-                {participantCount > 0 ? (
-                  <span className="text-xs tabular-nums text-text-muted">{participantCount}</span>
-                ) : null}
-              </div>
-              {collaborators.length > 0 || item?.resource_participants?.length ? (
-                <div className="max-h-36 shrink-0 overflow-y-auto px-1.5 pb-1.5">
-                  <IssueParticipantRows
-                    collaborators={collaborators}
-                    canEdit={canEditCollaborators}
-                    busy={collaboratorBusy}
-                    onRemove={removeCollaborator}
-                    t={t}
-                  />
-                  {resourceParticipants ? <div className="px-1">{resourceParticipants}</div> : null}
-                </div>
-              ) : null}
-              {(item && (item.cloud_project_id || canEditCollaborators)) ||
+          <IssueParticipantsPopover
+            issueKey={item?.id ?? 'create'}
+            title={t('todo.collaborators', '参与者')}
+            participantCount={participantCount}
+            collaborators={collaborators}
+            assigneeUserId={item?.assignee_user_id ?? null}
+            creatorUserId={item?.created_by_user_id ?? null}
+            hasResourceParticipants={Boolean(item?.resource_participants?.length)}
+            resourceParticipants={resourceParticipants}
+            canEdit={canEditCollaborators}
+            busy={collaboratorBusy}
+            onRemove={removeCollaborator}
+            onUndoAdd={addCollaborator}
+            t={t}
+            trigger={
+              <PopoverTrigger
+                className="desktop-issue-participants-trigger desktop-issue-inline-action"
+                data-testid="cloud-todo-collaborators"
+                aria-label={t('todo.collaborators', '参与者')}
+              >
+                {participantFaces.length > 0 && (
+                  <span className="desktop-issue-facepile" aria-hidden="true">
+                    {participantFaces.map((face, index) => (
+                      <AvatarMark key={face.key} name={face.name} index={index + 1} size="xs" />
+                    ))}
+                    {participantCount > participantFaces.length && (
+                      <span className="desktop-issue-facepile-overflow">
+                        +{participantCount - participantFaces.length}
+                      </span>
+                    )}
+                  </span>
+                )}
+                <span>{participantSummary}</span>
+              </PopoverTrigger>
+            }
+            footer={
+              (item && (item.cloud_project_id || canEditCollaborators)) ||
               collaboratorAvailabilityNote ||
               collaboratorError ? (
                 <div className="flex min-h-0 flex-1 flex-col border-t border-border/60 p-1.5">
@@ -922,31 +1080,42 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
                     </p>
                   ) : null}
                 </div>
-              ) : null}
-            </PopoverContent>
-          </Popover>
+              ) : null
+            }
+          />
         ) : (
           <>
             <span
               className="task-detail-property-collaborators flex min-w-0 items-center"
               data-testid="cloud-todo-collaborators"
             >
-              {collaboratorPreview.map((collaborator, index) => (
-                <ControlButton
-                  variant="unstyled"
-                  key={collaborator.id}
-                  title={collaborator.user_name}
-                  type="button"
-                  aria-label={t('todo.remove_collaborator', '移除参与者 {{name}}', {
-                    name: collaborator.user_name,
-                  })}
-                  disabled={!canEditCollaborators || collaboratorBusy}
-                  onClick={() => void removeCollaborator(collaborator)}
-                  className={cn(index > 0 && '-ml-2')}
-                >
-                  <AvatarMark name={collaborator.user_name} index={index + 1} size="sm" />
-                </ControlButton>
-              ))}
+              {collaboratorPreview.map((collaborator, index) => {
+                const protectedRole =
+                  (item?.assignee_user_id != null &&
+                    collaborator.user_id === item.assignee_user_id) ||
+                  (item?.created_by_user_id != null &&
+                    collaborator.user_id === item.created_by_user_id)
+                return (
+                  <ControlButton
+                    variant="unstyled"
+                    key={collaborator.id}
+                    title={collaborator.user_name}
+                    type="button"
+                    aria-label={
+                      protectedRole
+                        ? collaborator.user_name
+                        : t('todo.remove_collaborator', '移除参与者 {{name}}', {
+                            name: collaborator.user_name,
+                          })
+                    }
+                    disabled={!canEditCollaborators || collaboratorBusy || protectedRole}
+                    onClick={() => void removeCollaborator(collaborator)}
+                    className={cn(index > 0 && '-ml-2')}
+                  >
+                    <AvatarMark name={collaborator.user_name} index={index + 1} size="sm" />
+                  </ControlButton>
+                )
+              })}
               {collaborators.length > collaboratorPreview.length ? (
                 <span className="ml-2">+{collaborators.length - collaboratorPreview.length}</span>
               ) : null}
@@ -1157,6 +1326,8 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         label={t('todo.milestone', '里程碑')}
         searchLabel={t('todo.search_milestone')}
         emptyLabel={t('todo.no_matching_milestone')}
+        noMilestonesLabel={t('todo.no_milestones_yet', '这个项目还没有里程碑')}
+        setMilestoneLabel={t('todo.set_milestone', '设置里程碑')}
         noneLabel={t('todo.not_set', '未设置')}
         errorLabel={t('todo.milestone_error', '里程碑操作失败，请重试')}
         retryLabel={t('todo.milestone_retry', '重试')}

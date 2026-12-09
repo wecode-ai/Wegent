@@ -1,7 +1,6 @@
 import { SearchableSelect } from '../controls/SearchableSelect'
-import { Tooltip } from '../controls/Tooltip'
 import { Button as ControlButton } from '../markdown/Button'
-import { Flag, ChevronDown } from 'lucide-react'
+import { Milestone, ChevronDown } from 'lucide-react'
 import { useCallback, useState, useSyncExternalStore } from 'react'
 import { getIdleResourceSnapshot } from '@wegent/chat-core/async-resource'
 import type { MilestonesApi } from './types'
@@ -26,6 +25,8 @@ export function MilestonePicker({
   allLabel,
   searchLabel = label,
   emptyLabel = noneLabel,
+  noMilestonesLabel,
+  setMilestoneLabel,
   testId = 'issue-milestone',
 }: {
   api?: MilestonesApi
@@ -46,6 +47,8 @@ export function MilestonePicker({
   allLabel?: string
   searchLabel?: string
   emptyLabel?: string
+  noMilestonesLabel?: string
+  setMilestoneLabel?: string
   testId?: string
 }) {
   const propertyChip = appearance === 'chip'
@@ -71,74 +74,80 @@ export function MilestonePicker({
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
   if (!api) return null
+  const visibleMilestones = query.items.filter(
+    item => allLabel || item.state === 'open' || item.id === value
+  )
+  const hasNoSelectableMilestones = !allLabel && !value && visibleMilestones.length === 0
   return (
     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-sm leading-normal">
       {!compact && !property && !allLabel ? (
         <span className="shrink-0 text-text-secondary">{label}</span>
       ) : null}
-      <Tooltip label={selectedTitle} side="bottom" className="min-w-0 max-w-full shrink">
-        <SearchableSelect
-          testId={testId}
-          accessibleLabel={label}
-          appearance={propertyChip ? 'chip' : property && compact ? 'property' : 'outline'}
-          density={compact || property ? 'dense' : 'default'}
-          value={value === undefined ? null : (value ?? '')}
-          disabled={disabled || busy || query.loading || query.error}
-          searchPlaceholder={searchLabel}
-          emptyLabel={emptyLabel}
-          className={
-            propertyChip
-              ? undefined
-              : (triggerClassName ??
-                (property
-                  ? 'task-detail-state-assignee'
-                  : (allLabel ? 'milestone-picker-filter project-board-compact-action ' : '') +
-                    'inline-flex min-h-8 min-w-0 max-w-full items-center gap-2 rounded-lg border border-border bg-background px-3 text-xs text-text-secondary hover:bg-muted max-md:min-h-11'))
-          }
-          triggerContent={
-            <>
-              {property ? <Flag aria-hidden="true" size={16} /> : null}
-              {allLabel && !property ? (
-                <Flag className="project-board-action-icon h-4 w-4" aria-hidden="true" />
-              ) : null}
-              <span
-                className={
-                  propertyChip
-                    ? 'desktop-issue-property-label'
-                    : `${allLabel && !property ? 'project-board-action-label ' : ''}max-w-40 truncate`
-                }
-                title={selectedTitle}
-              >
-                {selectedTitle}
-              </span>
-              {!propertyChip && (
-                <ChevronDown
-                  className={`${allLabel && !property ? 'project-board-action-chevron ' : ''}h-3 w-3 shrink-0`}
-                  aria-hidden="true"
-                />
-              )}
-            </>
-          }
-          options={[
-            ...(allLabel ? [{ value: 'all', label: allLabel }] : []),
-            { value: '', label: noneLabel },
-            ...(value && value !== 'all' && !query.items.some(item => item.id === value)
-              ? [{ value, label }]
-              : []),
-            ...query.items
-              .filter(item => allLabel || item.state === 'open' || item.id === value)
-              .map(item => ({ value: item.id, label: item.title })),
-          ]}
-          onChange={next => {
-            setBusy(true)
-            setFailed(false)
-            void Promise.resolve()
-              .then(() => onChange(next || null))
-              .catch(() => setFailed(true))
-              .finally(() => setBusy(false))
-          }}
-        />
-      </Tooltip>
+      <SearchableSelect
+        testId={testId}
+        accessibleLabel={label}
+        tooltip={propertyChip && !value ? (setMilestoneLabel ?? selectedTitle) : selectedTitle}
+        appearance={propertyChip ? 'chip' : property && compact ? 'property' : 'outline'}
+        density={compact || property ? 'dense' : 'default'}
+        value={value === undefined ? null : (value ?? '')}
+        disabled={disabled || busy || query.loading || query.error}
+        searchPlaceholder={searchLabel}
+        emptyLabel={
+          hasNoSelectableMilestones ? (noMilestonesLabel ?? emptyLabel) : emptyLabel
+        }
+        className={
+          propertyChip
+            ? undefined
+            : (triggerClassName ??
+              (property
+                ? 'task-detail-state-assignee'
+                : (allLabel ? 'milestone-picker-filter project-board-compact-action ' : '') +
+                  'inline-flex min-h-8 min-w-0 max-w-full items-center gap-2 rounded-lg border border-border bg-background px-3 text-xs text-text-secondary hover:bg-muted max-md:min-h-11'))
+        }
+        triggerContent={
+          <>
+            {property ? <Milestone aria-hidden="true" size={16} /> : null}
+            {allLabel && !property ? (
+              <Milestone className="project-board-action-icon h-4 w-4" aria-hidden="true" />
+            ) : null}
+            <span
+              className={
+                propertyChip
+                  ? 'desktop-issue-property-label'
+                  : `${allLabel && !property ? 'project-board-action-label ' : ''}max-w-40 truncate`
+              }
+            >
+              {selectedTitle}
+            </span>
+            {!propertyChip && (
+              <ChevronDown
+                className={`${allLabel && !property ? 'project-board-action-chevron ' : ''}h-3 w-3 shrink-0`}
+                aria-hidden="true"
+              />
+            )}
+          </>
+        }
+        options={
+          hasNoSelectableMilestones
+            ? []
+            : [
+                ...(allLabel ? [{ value: 'all', label: allLabel }] : []),
+                { value: '', label: noneLabel },
+                ...(value && value !== 'all' && !query.items.some(item => item.id === value)
+                  ? [{ value, label }]
+                  : []),
+                ...visibleMilestones.map(item => ({ value: item.id, label: item.title })),
+              ]
+        }
+        onChange={next => {
+          setBusy(true)
+          setFailed(false)
+          void Promise.resolve()
+            .then(() => onChange(next || null))
+            .catch(() => setFailed(true))
+            .finally(() => setBusy(false))
+        }}
+      />
       {query.error || failed ? (
         <span role="alert" className="text-destructive">
           {errorLabel}

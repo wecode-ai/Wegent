@@ -4535,10 +4535,14 @@ button.collaboration-project-offline:hover {
   min-width: 65.5rem;
 }
 
+.collaboration-issue-table:not(:has(thead)) .collaboration-issue-table-col-status {
+  width: 116px;
+}
+
 @container issue-list (max-width: 56rem) {
   .collaboration-issue-table:not(:has(thead)) .collaboration-issue-table-col-status,
   .collaboration-issue-table:not(:has(thead)) .collaboration-issue-table-col-assignee {
-    width: min(24cqi, 7rem);
+    width: min(24cqi, 7.25rem);
   }
 }
 
@@ -4741,6 +4745,57 @@ button.collaboration-project-offline:hover {
 .collaboration-issue-table tbody tr:hover,
 .collaboration-issue-table tbody tr[aria-current='true'] {
   background: rgb(var(--color-bg-hover));
+}
+
+.collaboration-issue-table:not(:has(thead)) td {
+  padding-block: 10px;
+}
+
+.collaboration-issue-table:not(:has(thead)) td.collaboration-issue-table-status,
+.collaboration-issue-table:not(:has(thead)) td.collaboration-issue-table-assignee {
+  padding-inline: 10px;
+}
+
+.collaboration-issue-table-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin-top: 4px;
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  color: rgb(var(--color-text-secondary));
+}
+
+.collaboration-issue-table-status-cell,
+.collaboration-issue-table-assignee-cell {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: rgb(var(--color-text-primary));
+}
+
+.personal-home-status-icon {
+  color: rgb(var(--color-text-secondary));
+}
+
+.personal-home-status-icon[data-status='inbox'],
+.personal-home-status-icon[data-status='cancelled'] {
+  color: rgb(var(--color-text-muted));
+}
+
+.personal-home-status-icon[data-status='in_progress'] {
+  color: rgb(var(--color-focus));
+}
+
+.personal-home-status-icon[data-status='in_review'] {
+  color: rgb(var(--color-warning, 217 119 6));
+}
+
+.personal-home-status-icon[data-status='completed'] {
+  color: rgb(var(--color-success));
 }
 
 .collaboration-issue-table-select {

@@ -595,7 +595,7 @@
     "task_activity_ai_execution": "AI 执行",
     "task_activity_subagent_execution": "子任务执行",
     "task_activity_comment": "评论",
-    "task_activity_expand_content": "查看全部",
+    "task_activity_expand_content": "展开全文",
     "task_activity_collapse_content": "收起",
     "task_activity_execution_count": "{{count}} 条运行动态",
     "task_activity_execution_settings": "执行设置",

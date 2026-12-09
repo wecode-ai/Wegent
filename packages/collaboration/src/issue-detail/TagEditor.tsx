@@ -1,4 +1,4 @@
-import { Tag, X } from 'lucide-react'
+import { Check, Plus, Tag, X } from 'lucide-react'
 import { useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import {
   Combobox,
@@ -26,6 +26,8 @@ interface TagEditorProps {
   propertyChip?: boolean
   placeholder?: string
   removeLabel?: (tag: string) => string
+  createLabel?: (tag: string) => string
+  limitNoticeLabel?: (count: number, max: number) => string
   lengthErrorLabel: string
   tagLimit?: { max: number; errorLabel: string }
   // Existing project tags offered as combobox candidates.
@@ -35,7 +37,7 @@ interface TagEditorProps {
 }
 
 // Inline chip-style tag editor: Enter or comma commits, Backspace on an empty
-// input removes the last tag, and existing tags are offered as suggestions.
+// input removes the last tag, and existing tags are offered as multi-select checkboxes.
 export function TagEditor({
   tags,
   onChange,
@@ -45,6 +47,8 @@ export function TagEditor({
   propertyChip = false,
   placeholder = '添加标签',
   removeLabel = (tag) => `移除标签 ${tag}`,
+  createLabel = (tag) => `新建标签：${tag}`,
+  limitNoticeLabel = (count, max) => `最多 ${max} 个标签 · 已选 ${count}/${max}`,
   lengthErrorLabel,
   tagLimit,
   suggestions = [],
@@ -60,31 +64,38 @@ export function TagEditor({
   const inputRef = useRef<HTMLInputElement>(null)
   const containerRef = useRef<HTMLSpanElement>(null)
   const composingRef = useRef(false)
-  const normalizedDraft = draft.trim().toLowerCase()
+  const selectedSet = new Set(tags)
+  const trimmedDraft = draft.trim().replace(/,/g, '')
+  const normalizedDraft = trimmedDraft.toLowerCase()
   const tooLong = isTagNameTooLong(draft.replace(/,/g, ''))
   const exceedsLimit = (tag: string) =>
-    Boolean(tagLimit && new Set([...tags, tag]).size > tagLimit.max)
-  const tooMany =
-    Boolean(draft.trim()) && exceedsLimit(draft.trim().replace(/,/g, ''))
+    Boolean(tagLimit && !selectedSet.has(tag) && selectedSet.size >= tagLimit.max)
+  const tooMany = Boolean(trimmedDraft) && exceedsLimit(trimmedDraft)
   const errorLabel = tooLong
     ? lengthErrorLabel
     : tooMany
       ? tagLimit?.errorLabel
       : null
-  const candidates = suggestions.filter(
+  const allKnownTags = Array.from(new Set([...tags, ...suggestions]))
+  const candidates = allKnownTags.filter(
     (suggestion) =>
-      !tags.includes(suggestion) &&
-      !exceedsLimit(suggestion) &&
       !isTagNameTooLong(suggestion) &&
+      (selectedSet.has(suggestion) || !exceedsLimit(suggestion)) &&
       (!normalizedDraft || suggestion.toLowerCase().includes(normalizedDraft)),
   )
-  const showSuggestions = open && candidates.length > 0
+  const canCreateDraft =
+    Boolean(trimmedDraft) &&
+    !tooLong &&
+    !tooMany &&
+    !allKnownTags.some((existing) => existing.toLowerCase() === normalizedDraft)
+  const showSuggestions =
+    open && !errorLabel && (candidates.length > 0 || canCreateDraft)
   const hideOverflow = propertyChip && !disabled
   const hiddenTagCount = hideOverflow ? Math.max(0, tags.length - 2) : 0
 
   function add(tag: string) {
     if (isTagNameTooLong(tag) || exceedsLimit(tag)) return
-    if (!tags.includes(tag)) onChange([...tags, tag])
+    if (!selectedSet.has(tag)) onChange([...tags, tag])
     setDraft('')
   }
 
@@ -126,11 +137,15 @@ export function TagEditor({
       filter={false}
       autoHighlight
       onValueChange={(next) => {
-        const added = next.find((tag) => !tags.includes(tag))
-        if (added) add(added)
-        setOpen(false)
+        const filtered = next.filter(
+          (tag) => selectedSet.has(tag) || (!isTagNameTooLong(tag) && !exceedsLimit(tag)),
+        )
+        if (tagLimit && filtered.length > tagLimit.max) return
+        onChange(filtered)
+        setDraft('')
       }}
       onQueryChange={(value, details) => {
+        if (details.reason !== 'input-change' && details.reason !== 'clear-press') return
         if (value.endsWith(',') && !composingRef.current) commit(value)
         else setDraft(value)
         if (details.reason === 'input-change') setOpen(true)
@@ -223,21 +238,55 @@ export function TagEditor({
         {showSuggestions && (
           <ComboboxContent
             {...portalTheme}
-            className={cn(portalTheme.className, controlPopup, 'min-w-36')}
+            className={cn(portalTheme.className, controlPopup, 'min-w-52')}
             data-testid={`${testIdPrefix}-suggestions`}
           >
             <ComboboxList>
-              {candidates.map((candidate) => (
-                <ComboboxItem
-                  key={candidate}
-                  value={candidate}
-                  data-testid={`${testIdPrefix}-suggestion-${candidate}`}
-                  className={controlOption}
-                >
-                  {candidate}
-                </ComboboxItem>
-              ))}
+              {candidates.map((candidate) => {
+                const selected = selectedSet.has(candidate)
+                return (
+                  <ComboboxItem
+                    key={candidate}
+                    value={candidate}
+                    data-testid={`${testIdPrefix}-suggestion-${candidate}`}
+                    className={controlOption}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        'inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors',
+                        selected
+                          ? 'border-text-primary bg-text-primary text-background'
+                          : 'border-border bg-background'
+                      )}
+                    >
+                      {selected ? <Check className="h-3 w-3" /> : null}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">{candidate}</span>
+                  </ComboboxItem>
+                )
+              })}
             </ComboboxList>
+            {canCreateDraft && (
+              <div className={candidates.length > 0 ? 'mt-1 border-t border-border/60 pt-1' : undefined}>
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid={`${testIdPrefix}-create`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => commit(trimmedDraft)}
+                  className={cn(controlOption, 'text-text-primary')}
+                >
+                  <Plus aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-text-muted" />
+                  <span className="min-w-0 flex-1 truncate">{createLabel(trimmedDraft)}</span>
+                </ControlButton>
+              </div>
+            )}
+            {tagLimit && (
+              <div className="mt-1 border-t border-border/60 px-2.5 py-1.5 text-xs text-text-muted">
+                {limitNoticeLabel(tags.length, tagLimit.max)}
+              </div>
+            )}
           </ComboboxContent>
         )}
       </span>

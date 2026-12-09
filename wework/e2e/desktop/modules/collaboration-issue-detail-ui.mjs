@@ -97,7 +97,7 @@ export async function verifyIssueDetailPropertyUi(control, scope, timeoutMs) {
   const status = scope('[data-testid="cloud-todo-detail-status"]')
   await control.command('hover', status, { visible: true })
   await control.command('waitFor', '[role="tooltip"]', {
-    text: '表示 Issue 当前所处的处理阶段',
+    text: '修改状态',
     timeoutMs,
   })
 }

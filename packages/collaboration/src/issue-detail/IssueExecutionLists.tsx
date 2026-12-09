@@ -23,13 +23,13 @@ type CompactPanel = { open: boolean; toggle(): void }
 type ProgressSegment = { count: number; state: 'approval' | 'active' | 'idle' | 'done' }
 
 function ExecutionProgress({ segments }: { segments: readonly ProgressSegment[] }) {
+  const activeSegments = segments.filter(segment => segment.count > 0)
+  if (activeSegments.length <= 1) return null
   return (
     <span className="desktop-issue-work-progress" aria-hidden="true">
-      {segments
-        .filter(segment => segment.count > 0)
-        .map(segment => (
-          <i key={segment.state} data-state={segment.state} style={{ flexGrow: segment.count }} />
-        ))}
+      {activeSegments.map(segment => (
+        <i key={segment.state} data-state={segment.state} style={{ flexGrow: segment.count }} />
+      ))}
     </span>
   )
 }

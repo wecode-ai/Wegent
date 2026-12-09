@@ -39,9 +39,10 @@ export function useCommentChildIssue({
     let child = progress.current.get(key)
     if (!child) {
       const draft = issueDraftFromText(input.body)
+      const resolvedTitle = input.title?.trim() || draft.title
       child = await port.issues.create(projectId, {
         request_id: input.requestId,
-        title: Array.from(draft.title).slice(0, 255).join(''),
+        title: Array.from(resolvedTitle).slice(0, 255).join(''),
         description: project
           ? `${draft.description}\n\n[$#${parent.sequence_number} ${parent.title.replaceAll('[', '').replaceAll(']', '')}](wework-issue://${encodeURIComponent(project.id)}/${encodeURIComponent(parent.id)})`
           : draft.description,

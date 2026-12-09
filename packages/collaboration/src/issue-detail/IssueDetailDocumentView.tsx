@@ -330,7 +330,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                   <span>
                     {descriptionExpanded
                       ? t('todo.collapse', '收起')
-                      : t('todo.expand_description', '展开描述')}
+                      : t('todo.expand_description', '展开全文')}
                   </span>
                   <ChevronDown
                     className={cn(

@@ -84,6 +84,7 @@ export function WeworkPersonalHome({
   active = true,
   entryRequestKey,
   userId,
+  currentUserName,
   localUserIds,
   projects,
   sources,
@@ -98,6 +99,7 @@ export function WeworkPersonalHome({
   active?: boolean
   entryRequestKey?: number
   userId: number
+  currentUserName?: string
   localUserIds?: readonly (string | number)[]
   projects: CollaborationProject[]
   sources: SharedWorkspaceApi[]
@@ -397,6 +399,7 @@ export function WeworkPersonalHome({
           }
           list={{
             userId,
+            currentUserName,
             localUserIds,
             projects,
             state,

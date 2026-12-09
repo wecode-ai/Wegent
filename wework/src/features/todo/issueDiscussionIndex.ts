@@ -24,7 +24,7 @@ function discussionGroups(): Record<DiscussionMode, Discussion[]> {
   return { all: [], mentions: [], unread: [] }
 }
 
-function discussionAuthorLabel(message: Message, memberNames?: ReadonlyMap<number, string>) {
+function discussionAuthorLabel(message: Message, memberNames?: ReadonlyMap<string, string>) {
   const ownerId =
     message.sender.type === 'agent' && message.sender.id.startsWith('stand-in:')
       ? message.actorUserId
@@ -39,7 +39,7 @@ export function indexIssueDiscussion(
   activities: readonly IssueActivity[],
   ownIds: ReadonlySet<string>,
   readSequence: number,
-  memberNames?: ReadonlyMap<number, string>
+  memberNames?: ReadonlyMap<string, string>
 ) {
   const groups = discussionGroups()
   const byAuthor = new Map<string, ReturnType<typeof discussionGroups>>()

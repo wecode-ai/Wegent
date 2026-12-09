@@ -1,4 +1,4 @@
-import { useCallback, useState, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import {
   createPersonalHomeIssuesSource,
   type PersonalHomeIssueOrder,
@@ -21,10 +21,14 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
   creation?: PersonalHomeCreationNotice,
   subscribeChanges?: SubscribePersonalIssueChanges
 ) {
+  type SourceSnapshot = ReturnType<
+    ReturnType<typeof createPersonalHomeIssuesSource<Source>>['getSnapshot']
+  >
   const queryKey = JSON.stringify([scope, includeCompleted, viewerIds, order])
   const [owner, setOwner] = useState(() => ({
     sources: [...sources],
     queryKey,
+    cache: new Map<string, SourceSnapshot>(),
     source: createPersonalHomeIssuesSource(
       sources,
       { scope, includeCompleted, viewerIds: [...viewerIds], order },
@@ -32,19 +36,45 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
       subscribeChanges
     ),
   }))
-  if (
-    owner.queryKey !== queryKey ||
+  const sourcesChanged =
     owner.sources.length !== sources.length ||
     owner.sources.some((api, index) => api !== sources[index])
-  ) {
+  if (owner.queryKey !== queryKey || sourcesChanged) {
     const previous = owner.source.getSnapshot()
+    const nextCache = sourcesChanged
+      ? new Map<string, SourceSnapshot>()
+      : new Map<string, SourceSnapshot>(owner.cache)
+    if (!sourcesChanged) {
+      const validRows = previous.rows.filter(row => !row.loading && !row.error)
+      if (validRows.length > 0) {
+        nextCache.delete(owner.queryKey)
+        nextCache.set(owner.queryKey, { rows: validRows, revision: previous.revision })
+        if (nextCache.size > 8) {
+          const oldestKey = nextCache.keys().next().value
+          if (oldestKey !== undefined) nextCache.delete(oldestKey)
+        }
+      }
+    }
+    const cachedEntry = sourcesChanged ? undefined : nextCache.get(queryKey)
+    const cached =
+      cachedEntry && cachedEntry.revision === previous.revision ? cachedEntry : undefined
+    const initial =
+      owner.queryKey === queryKey
+        ? previous
+        : cached
+          ? {
+              rows: cached.rows.map(row => ({ ...row, loading: true, error: false })),
+              revision: previous.revision,
+            }
+          : { rows: [], revision: previous.revision }
     setOwner({
       sources: [...sources],
       queryKey,
+      cache: nextCache,
       source: createPersonalHomeIssuesSource(
         sources,
         { scope, includeCompleted, viewerIds: [...viewerIds], order },
-        owner.queryKey === queryKey ? previous : { rows: [], revision: previous.revision },
+        initial,
         subscribeChanges
       ),
     })
@@ -66,16 +96,36 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
     owner.source.getSnapshot
   )
   const current = snapshot.rows.map(row => ({ ...row, loading: active && row.loading }))
+  const items = useMemo(() => snapshot.rows.flatMap(row => row.items), [snapshot.rows])
+  const replaceIssue = useCallback(
+    (updated: Parameters<typeof owner.source.replaceIssue>[0]) => {
+      owner.source.replaceIssue(updated)
+      for (const [key, entry] of owner.cache) {
+        owner.cache.set(key, {
+          ...entry,
+          rows: entry.rows.map(row => ({
+            ...row,
+            items: row.items.map(item =>
+              item.id === updated.id && item.cloud_project_id === updated.cloud_project_id
+                ? { ...item, ...updated }
+                : item
+            ),
+          })),
+        })
+      }
+    },
+    [owner]
+  )
   return {
     sourceSnapshots: current,
     revision: snapshot.revision,
-    items: current.flatMap(row => row.items),
+    items,
     loading: current.some(row => row.loading),
     error: current.some(row => row.error),
     hasMore: current.some(row => row.nextCursor !== null),
     canLoadMore: current.some(row => row.nextCursor !== null && !row.loading),
     reload: owner.source.reload,
     loadMore: owner.source.loadMore,
-    replaceIssue: owner.source.replaceIssue,
+    replaceIssue,
   }
 }

@@ -3,9 +3,25 @@ import type { CollaborationProject } from '../types'
 import type { WorkspaceMyWorkItem, WorkspaceTaskBinding } from '../ports/SharedWorkspaceApi'
 import { composerMarkdownText } from '../composer'
 import { resolveIssueCardAssignee } from '../issue-card/model'
+import { AvatarMark } from '../issue-detail/IssueEditorControls'
+import { IssuePriorityIcon } from '../issue-detail/IssueDetailControls'
+import { formatIssueTimestamp } from '../issue-detail/issueTimestamp'
 import { ProjectIssueTable } from './ProjectIssueTable'
 import { Button as ControlButton } from '../markdown/Button'
-import { Bell, FolderOpen } from 'lucide-react'
+import {
+  Bell,
+  Bot,
+  CheckCircle2,
+  ChevronDown,
+  Circle,
+  CircleDashed,
+  CircleDot,
+  CircleSlash,
+  Cloud,
+  Contrast,
+  FolderOpen,
+  GitPullRequest,
+} from 'lucide-react'
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { useClock } from '../clock'
 import { personalHomeAssignmentAt, personalHomeAssignmentDuration } from './personalHomeAssignment'
@@ -21,65 +37,31 @@ type IssueActivityProps = {
   active: boolean
 }
 
-export function PersonalIssueList({
+export function personalHomeGroupKey(project: CollaborationProject | null): string {
+  return project ? String(project.id) : 'unassigned'
+}
+
+export function collectPersonalHomeGroups({
+  items,
+  projects,
   userId,
   localUserIds,
-  state,
-  unassignedUserId,
-  showUnassignedEmpty,
-  projects,
-  showCompleted,
   assignedOnly,
-  onOpenIssue,
-  onOpenProject,
-  selectedIssue,
-  active,
-  onOpenTask,
+  showCompleted,
+  showUnassignedEmpty,
   recentIssue,
-  hideEmpty = false,
-  emptyState,
   order,
-  language,
-  translate: t,
-  renderActivity,
 }: {
+  items: readonly WorkspaceMyWorkItem[]
+  projects: readonly CollaborationProject[]
   userId: number
   localUserIds?: readonly (string | number)[]
-  active: boolean
-  onOpenTask?(issue: WorkspaceMyWorkItem, binding: WorkspaceTaskBinding): void
-  hideEmpty?: boolean
-  emptyState?: ReactNode
+  assignedOnly: boolean
+  showCompleted: boolean
+  showUnassignedEmpty?: boolean
   recentIssue?: WorkspaceMyWorkItem
   order: PersonalHomeIssueOrder
-  state: ReturnType<typeof usePersonalHomeIssues>
-  unassignedUserId?: number
-  showUnassignedEmpty?: boolean
-  projects: CollaborationProject[]
-  showCompleted: boolean
-  assignedOnly: boolean
-  onOpenIssue(issue: WorkspaceMyWorkItem): void
-  onOpenProject?(project: CollaborationProject): void
-  selectedIssue?: Pick<WorkspaceMyWorkItem, 'id' | 'cloud_project_id'>
-  language: string
-  translate(key: string, options?: Record<string, string | number>): string
-  renderActivity?(props: IssueActivityProps): ReactNode
-}) {
-  const nowMs = useClock(active, { resolutionMs: 60_000 })
-  const recentCard = useRef<HTMLTableRowElement>(null)
-  const revealedIssue = useRef<string | null>(null)
-  useLayoutEffect(() => {
-    if (!recentIssue || !recentCard.current || revealedIssue.current === recentIssue.id) return
-    revealedIssue.current = recentIssue.id
-    recentCard.current.scrollIntoView?.({ block: 'nearest' })
-    recentCard.current.animate?.(
-      [
-        { backgroundColor: 'color-mix(in srgb, currentColor 8%, transparent)' },
-        { backgroundColor: 'transparent' },
-      ],
-      { duration: 1600 }
-    )
-  }, [recentIssue])
-  const items = state.items
+}): Array<{ project: CollaborationProject | null; items: WorkspaceMyWorkItem[] }> {
   const visibleItems = recentIssue
     ? [
         items.find(
@@ -91,7 +73,7 @@ export function PersonalIssueList({
             item.id !== recentIssue.id || item.cloud_project_id !== recentIssue.cloud_project_id
         ),
       ]
-    : items
+    : [...items]
   const compareItems = (left: WorkspaceMyWorkItem, right: WorkspaceMyWorkItem) => {
     if (left.id === right.id && left.cloud_project_id === right.cloud_project_id) return 0
     if (left.id === recentIssue?.id) return -1
@@ -111,9 +93,9 @@ export function PersonalIssueList({
   const itemsByProject = new Map<string, WorkspaceMyWorkItem[]>()
   for (const item of orderedItems) {
     const key = String(item.cloud_project_id)
-    const items = itemsByProject.get(key) ?? []
-    items.push(item)
-    itemsByProject.set(key, items)
+    const bucket = itemsByProject.get(key) ?? []
+    bucket.push(item)
+    itemsByProject.set(key, bucket)
   }
   const groups: Array<{ project: CollaborationProject | null; items: WorkspaceMyWorkItem[] }> =
     projects
@@ -146,6 +128,147 @@ export function PersonalIssueList({
   const unassignedItems = visibleItems.filter(item => !item.cloud_project_id)
   if (showUnassignedEmpty || unassignedItems.length)
     groups.unshift({ project: null, items: unassignedItems })
+  return groups
+}
+
+const SUMMARY_CR_URL_PATTERN =
+  /https?:\/\/[A-Za-z0-9.-]+(?::\d+)?\/[A-Za-z0-9._~:/?#[\]@!$&'*+,;=%-]*?\/(?:pull\/(\d+)|-\/merge_requests\/(\d+))(?:\/(?:files|commits|checks|diffs|changes))?(?:[?#][A-Za-z0-9._~:/?#[\]@!$&'*+,;=%-]*)?(?![A-Za-z0-9_~/%-])/gi
+
+export function parseSummaryChangeRequests(text: string): {
+  refs: string[]
+  cleaned: string
+} {
+  if (!text) return { refs: [], cleaned: '' }
+  const seen = new Set<string>()
+  const refs: string[] = []
+  const stripped = text.replace(SUMMARY_CR_URL_PATTERN, (match, prNum?: string, mrNum?: string) => {
+    const label = prNum ? `PR #${prNum}` : mrNum ? `MR !${mrNum}` : ''
+    if (!label) return match
+    if (seen.has(label)) return ''
+    if (refs.length >= 2) return match
+    seen.add(label)
+    refs.push(label)
+    return ''
+  })
+  if (!refs.length) return { refs, cleaned: text }
+  const cleaned = stripped
+    .replace(/[（(]\s*[)）]/g, '')
+    .replace(/^(?:关联\s*)?(?:pr|mr)(?:\s*[:：]\s*|\s+|$)/i, '')
+    .replace(/^[,，、;；·\-\s]+/, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+  return { refs, cleaned }
+}
+
+function PersonalIssueStatusIcon({ status }: { status: string }) {
+  const Icon =
+    status === 'completed'
+      ? CheckCircle2
+      : status === 'in_progress'
+        ? Contrast
+        : status === 'in_review'
+          ? CircleDot
+          : status === 'cancelled'
+            ? CircleSlash
+            : status === 'inbox'
+              ? CircleDashed
+              : Circle
+  return (
+    <Icon
+      aria-hidden="true"
+      data-status={status}
+      className="personal-home-status-icon h-3.5 w-3.5 shrink-0"
+    />
+  )
+}
+
+export function PersonalIssueList({
+  userId,
+  currentUserName,
+  localUserIds,
+  state,
+  unassignedUserId,
+  showUnassignedEmpty,
+  projects,
+  showCompleted,
+  assignedOnly,
+  onOpenIssue,
+  onOpenProject,
+  selectedIssue,
+  active,
+  onOpenTask,
+  recentIssue,
+  hideEmpty = false,
+  emptyState,
+  order,
+  language,
+  translate: t,
+  renderActivity,
+  groups: precomputedGroups,
+  collapsedGroupKeys,
+  onToggleGroup,
+}: {
+  userId: number
+  currentUserName?: string
+  localUserIds?: readonly (string | number)[]
+  active: boolean
+  onOpenTask?(issue: WorkspaceMyWorkItem, binding: WorkspaceTaskBinding): void
+  hideEmpty?: boolean
+  emptyState?: ReactNode
+  recentIssue?: WorkspaceMyWorkItem
+  order: PersonalHomeIssueOrder
+  state: ReturnType<typeof usePersonalHomeIssues>
+  unassignedUserId?: number
+  showUnassignedEmpty?: boolean
+  projects: CollaborationProject[]
+  showCompleted: boolean
+  assignedOnly: boolean
+  onOpenIssue(issue: WorkspaceMyWorkItem): void
+  onOpenProject?(project: CollaborationProject): void
+  selectedIssue?: Pick<WorkspaceMyWorkItem, 'id' | 'cloud_project_id'>
+  language: string
+  translate(key: string, options?: Record<string, string | number>): string
+  renderActivity?(props: IssueActivityProps): ReactNode
+  groups?: ReturnType<typeof collectPersonalHomeGroups>
+  collapsedGroupKeys?: ReadonlySet<string>
+  onToggleGroup?(groupKey: string): void
+}) {
+  const nowMs = useClock(active, { resolutionMs: 60_000 })
+  const recentCard = useRef<HTMLTableRowElement>(null)
+  const revealedIssue = useRef<string | null>(null)
+  const recentGroupKey = recentIssue
+    ? recentIssue.cloud_project_id
+      ? String(recentIssue.cloud_project_id)
+      : 'unassigned'
+    : undefined
+  const recentGroupCollapsed = Boolean(recentGroupKey && collapsedGroupKeys?.has(recentGroupKey))
+  useLayoutEffect(() => {
+    if (!recentIssue || recentGroupCollapsed || !recentCard.current || revealedIssue.current === recentIssue.id) {
+      return
+    }
+    revealedIssue.current = recentIssue.id
+    recentCard.current.scrollIntoView?.({ block: 'nearest' })
+    recentCard.current.animate?.(
+      [
+        { backgroundColor: 'color-mix(in srgb, currentColor 8%, transparent)' },
+        { backgroundColor: 'transparent' },
+      ],
+      { duration: 1600 }
+    )
+  }, [recentIssue, recentGroupCollapsed])
+  const groups =
+    precomputedGroups ??
+    collectPersonalHomeGroups({
+      items: state.items,
+      projects,
+      userId,
+      localUserIds,
+      assignedOnly,
+      showCompleted,
+      showUnassignedEmpty,
+      recentIssue,
+      order,
+    })
   return (
     <>
       {!hideEmpty &&
@@ -155,133 +278,289 @@ export function PersonalIssueList({
         (emptyState ?? (
           <p className="py-8 text-sm text-text-secondary">{t('personalHome.empty')}</p>
         ))}
-      {groups.map(({ project, items }) => (
-        <section
-          key={project?.id ?? 'unassigned'}
-          className="mb-4"
-          data-testid={project ? `personal-home-project-${project.id}` : 'independent-issue-list'}
-        >
-          <h3 className="mb-1 flex items-center gap-2 text-base font-medium text-text-secondary">
-            <FolderOpen aria-hidden="true" className="h-4 w-4 text-text-muted" />
-            {project && onOpenProject ? (
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid={`personal-issues-project-${project.id}`}
-                className="min-h-11 min-w-11 truncate text-left hover:underline md:min-h-0 md:min-w-0"
-                onClick={() => onOpenProject(project)}
-              >
-                {project.name}
-              </ControlButton>
-            ) : (
-              (project?.name ?? t('independentIssues.independent'))
-            )}
-            <span className="rounded-md bg-muted px-1.5 py-0.5 text-xs font-normal text-text-secondary">
-              {items.length}
-            </span>
-          </h3>
-          {!items.length && !state.loading && !state.error ? (
-            <p className="py-3 text-sm text-text-secondary">{t('personalHome.empty')}</p>
-          ) : null}
-          {!!items.length && (
-            <ProjectIssueTable
-              issues={items}
-              emptyLabel={t('personalHome.empty')}
-              issueLabel={t('todo.issue_column')}
-              statusLabel={t('todo.status')}
-              assignmentsLabel={t('todo.assignee')}
-              tagLabel={t('todo.tags')}
-              startAtLabel={t('todo.start_date')}
-              dueAtLabel={t('todo.end_date')}
-              updatedLabel={t('todo.updated_at')}
-              showIssueKey={Boolean(project)}
-              selectable={false}
-              showControls={false}
-              statusName={status => {
-                const name = project?.board_config?.statuses.find(item => item.id === status)?.name
-                return name
-                  ? localizeStandardStatusName(status, name, (key, fallback) =>
-                      t(key, { defaultValue: fallback ?? status })
-                    )
-                  : t(`todo.status_${status}`, { defaultValue: status })
-              }}
-              onOpen={onOpenIssue}
-              getRowOptions={item => {
-                const viewerIds =
-                  project?.project_store === 'local'
-                    ? (localUserIds ?? [userId])
-                    : [project ? (project.current_user_id ?? userId) : (unassignedUserId ?? userId)]
-                const assignedAt = personalHomeAssignmentAt(item, viewerIds)
-                const waiting =
-                  pendingIssueHumanRequests(item).length > 0 && issueNeedsUser(item, viewerIds)
-                const text = composerMarkdownText(item.description)
-                const title = item.title.trim().replace(/\s+/g, ' ')
-                const following = text.charAt(title.length)
-                const summaryText =
-                  !title.endsWith('…') &&
-                  text.startsWith(title) &&
-                  (!following || /\s/.test(following))
-                    ? text.slice(title.length).trim()
-                    : text
-                const summary = summaryText && (
-                  <p className="line-clamp-1 whitespace-pre-wrap text-text-secondary">
-                    {summaryText}
-                  </p>
-                )
-                return {
-                  buttonTestId: `${project ? 'personal-home-issue' : 'independent-issue'}-${item.id}`,
-                  assigneeName:
-                    resolveIssueCardAssignee(item).assigneeName ??
-                    (item.assignee_user_id != null &&
+      {groups.map(({ project, items }) => {
+        const groupKey = personalHomeGroupKey(project)
+        const groupName = project?.name ?? t('independentIssues.independent')
+        const GroupIcon = project && project.project_store !== 'local' ? Cloud : FolderOpen
+        const collapsed = Boolean(collapsedGroupKeys?.has(groupKey))
+        const panelId = `personal-home-group-panel-${groupKey}`
+        const toggleTestId = project
+          ? `personal-home-project-toggle-${project.id}`
+          : 'independent-issue-list-toggle'
+        return (
+          <section
+            key={groupKey}
+            className="mb-4"
+            data-collapsed={collapsed ? 'true' : undefined}
+            data-testid={project ? `personal-home-project-${project.id}` : 'independent-issue-list'}
+          >
+            <h3 className="mb-1 flex items-center gap-1 text-xs font-medium text-text-secondary">
+              {project && onOpenProject ? (
+                <>
+                  {onToggleGroup ? (
+                    <ControlButton
+                      variant="unstyled"
+                      type="button"
+                      data-testid={toggleTestId}
+                      aria-expanded={!collapsed}
+                      aria-controls={panelId}
+                      aria-label={t('personalHome.toggleGroup', { name: groupName })}
+                      onClick={() => onToggleGroup(groupKey)}
+                      className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-muted hover:text-text-primary md:h-7 md:w-7"
+                    >
+                      <ChevronDown
+                        aria-hidden="true"
+                        className={`h-3.5 w-3.5 transition-transform ${collapsed ? '-rotate-90' : ''}`}
+                      />
+                    </ControlButton>
+                  ) : null}
+                  <GroupIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-text-muted" />
+                  <ControlButton
+                    variant="unstyled"
+                    type="button"
+                    data-testid={`personal-issues-project-${project.id}`}
+                    className="min-h-11 min-w-11 truncate text-left text-xs font-medium text-text-secondary hover:text-text-primary hover:underline md:min-h-0 md:min-w-0"
+                    onClick={() => onOpenProject(project)}
+                  >
+                    {groupName}
+                  </ControlButton>
+                  <span className="ml-1 rounded-full bg-muted px-1.5 py-px text-xs font-normal tabular-nums text-text-secondary">
+                    {items.length}
+                  </span>
+                </>
+              ) : onToggleGroup ? (
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid={toggleTestId}
+                  aria-expanded={!collapsed}
+                  aria-controls={panelId}
+                  onClick={() => onToggleGroup(groupKey)}
+                  className="-mx-1.5 flex min-h-11 w-[calc(100%+12px)] items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-xs font-medium text-text-secondary transition-colors hover:bg-muted/70 hover:text-text-primary md:min-h-7"
+                >
+                  <ChevronDown
+                    aria-hidden="true"
+                    className={`h-3.5 w-3.5 shrink-0 text-text-muted transition-transform ${collapsed ? '-rotate-90' : ''}`}
+                  />
+                  <GroupIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-text-muted" />
+                  <span className="min-w-0 truncate">{groupName}</span>
+                  <span className="rounded-full bg-muted px-1.5 py-px text-xs font-normal tabular-nums text-text-secondary">
+                    {items.length}
+                  </span>
+                </ControlButton>
+              ) : (
+                <>
+                  <GroupIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-text-muted" />
+                  <span className="min-w-0 truncate">{groupName}</span>
+                  <span className="rounded-full bg-muted px-1.5 py-px text-xs font-normal tabular-nums text-text-secondary">
+                    {items.length}
+                  </span>
+                </>
+              )}
+            </h3>
+            <div id={panelId} hidden={collapsed}>
+            {!collapsed && !items.length && !state.loading && !state.error ? (
+              <p className="py-3 text-sm text-text-secondary">{t('personalHome.empty')}</p>
+            ) : null}
+            {!collapsed && !!items.length && (
+              <ProjectIssueTable
+                issues={items}
+                emptyLabel={t('personalHome.empty')}
+                issueLabel={t('todo.issue_column')}
+                statusLabel={t('todo.status')}
+                assignmentsLabel={t('todo.assignee')}
+                tagLabel={t('todo.tags')}
+                startAtLabel={t('todo.start_date')}
+                dueAtLabel={t('todo.end_date')}
+                updatedLabel={t('todo.updated_at')}
+                showIssueKey={Boolean(project)}
+                selectable={false}
+                showControls={false}
+                statusName={status => {
+                  const name = project?.board_config?.statuses.find(
+                    entry => entry.id === status
+                  )?.name
+                  return name
+                    ? localizeStandardStatusName(status, name, (key, fallback) =>
+                        t(key, { defaultValue: fallback ?? status })
+                      )
+                    : t(`todo.status_${status}`, { defaultValue: status })
+                }}
+                onOpen={onOpenIssue}
+                getRowOptions={item => {
+                  const viewerIds =
+                    project?.project_store === 'local'
+                      ? (localUserIds ?? [userId])
+                      : [
+                          project
+                            ? (project.current_user_id ?? userId)
+                            : (unassignedUserId ?? userId),
+                        ]
+                  const assignedAt = personalHomeAssignmentAt(item, viewerIds)
+                  const waiting =
+                    pendingIssueHumanRequests(item).length > 0 && issueNeedsUser(item, viewerIds)
+                  const text = composerMarkdownText(item.description)
+                  const title = item.title.trim().replace(/\s+/g, ' ')
+                  const following = text.charAt(title.length)
+                  const rawSummaryText =
+                    !title.endsWith('…') &&
+                    text.startsWith(title) &&
+                    (!following || /\s/.test(following))
+                      ? text.slice(title.length).trim()
+                      : text
+                  const parsedSummary = parseSummaryChangeRequests(rawSummaryText)
+                  const summary = parsedSummary.cleaned ? (
+                    <p className="line-clamp-1 whitespace-pre-wrap text-xs text-text-secondary">
+                      {parsedSummary.cleaned}
+                    </p>
+                  ) : null
+                  const resolvedAssignee = resolveIssueCardAssignee(item)
+                  const assignedToViewer =
+                    item.assignee_user_id != null &&
                     viewerIds.some(id => String(id) === String(item.assignee_user_id))
-                      ? t('personalHome.me')
-                      : null),
-                  active:
-                    selectedIssue?.id === item.id &&
-                    selectedIssue.cloud_project_id === item.cloud_project_id,
-                  ref:
-                    item.id === recentIssue?.id
-                      ? row => {
-                          recentCard.current = row
-                        }
-                      : undefined,
-                  titleTrailing: (
-                    <>
-                      {waiting && (
-                        <span className="inline-flex items-center gap-1 text-xs text-text-secondary">
-                          <Bell aria-hidden="true" className="h-3.5 w-3.5" />
-                          {t('personalHome.needsInput')}
+                  const isAgentAssignee = resolvedAssignee.assigneeKind === 'agent'
+                  const canFallbackToViewer =
+                    assignedToViewer &&
+                    (resolvedAssignee.assigneeKind === null ||
+                      resolvedAssignee.assigneeKind === 'user')
+                  const trimmedCurrentUser = currentUserName?.trim() || ''
+                  const assigneeName =
+                    resolvedAssignee.assigneeName ??
+                    (canFallbackToViewer ? trimmedCurrentUser || t('personalHome.me') : null)
+                  const assigneeAvatar = assigneeName ? (
+                    isAgentAssignee ? (
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-text-primary text-background"
+                      >
+                        <Bot className="h-3 w-3" />
+                      </span>
+                    ) : (
+                      <AvatarMark name={assigneeName} size="xs" />
+                    )
+                  ) : undefined
+                  const showPriority = item.priority === 'urgent' || item.priority === 'high'
+                  const metaItems: ReactNode[] = []
+                  if (project) {
+                    metaItems.push(
+                      <span
+                        key="ref"
+                        data-testid={`cloud-todo-card-reference-${item.id}`}
+                        className="font-mono text-xs tabular-nums text-text-muted"
+                      >
+                        #{item.sequence_number}
+                      </span>
+                    )
+                  }
+                  if (showPriority) {
+                    metaItems.push(
+                      <span
+                        key="priority"
+                        className="inline-flex items-center gap-1 text-xs font-medium"
+                      >
+                        <IssuePriorityIcon priority={item.priority} size={12} />
+                        <span className="issue-priority-label" data-priority={item.priority}>
+                          {t(`todo.priority_${item.priority}`, { defaultValue: item.priority })}
                         </span>
-                      )}
-                      {assignedAt && (
-                        <time
-                          dateTime={assignedAt}
-                          data-testid={`personal-home-assignment-age-${item.id}`}
-                          title={new Date(assignedAt).toLocaleString(language)}
-                          className="block text-xs text-text-secondary"
+                      </span>
+                    )
+                  }
+                  if (waiting) {
+                    metaItems.push(
+                      <span
+                        key="waiting"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-text-primary"
+                      >
+                        <Bell aria-hidden="true" className="h-3 w-3" />
+                        {t('personalHome.needsInput')}
+                      </span>
+                    )
+                  }
+                  if (assignedAt) {
+                    metaItems.push(
+                      <time
+                        key="assigned"
+                        dateTime={assignedAt}
+                        data-testid={`personal-home-assignment-age-${item.id}`}
+                        title={new Date(assignedAt).toLocaleString(language)}
+                        className="text-xs text-text-secondary"
+                      >
+                        {t('personalHome.assignedFor', {
+                          duration: personalHomeAssignmentDuration(assignedAt, language, nowMs),
+                        })}
+                      </time>
+                    )
+                  }
+                  if (item.created_at) {
+                    metaItems.push(
+                      <time
+                        key="created"
+                        dateTime={item.created_at}
+                        className="text-xs tabular-nums text-text-muted"
+                      >
+                        {formatIssueTimestamp(item.created_at)}
+                      </time>
+                    )
+                  }
+                  const meta = (
+                    <>
+                      {metaItems.map((entry, index) => (
+                        <span key={index} className="inline-flex items-center gap-1.5">
+                          {index > 0 ? (
+                            <span aria-hidden="true" className="text-text-muted/60">
+                              ·
+                            </span>
+                          ) : null}
+                          {entry}
+                        </span>
+                      ))}
+                      {parsedSummary.refs.map(ref => (
+                        <span
+                          key={ref}
+                          className="inline-flex items-center gap-1 rounded border border-border bg-surface px-1.5 py-px text-xs text-text-secondary"
                         >
-                          {t('personalHome.assignedFor', {
-                            duration: personalHomeAssignmentDuration(assignedAt, language, nowMs),
-                          })}
-                        </time>
-                      )}
+                          <GitPullRequest
+                            aria-hidden="true"
+                            className="h-3 w-3 shrink-0 text-text-muted"
+                          />
+                          {ref}
+                        </span>
+                      ))}
                     </>
-                  ),
-                  details:
-                    renderActivity?.({
-                      summary,
-                      assignment: item.assignment_context,
-                      bindings: item.task_bindings,
-                      onOpenTask: onOpenTask && (binding => onOpenTask(item, binding)),
-                      issueId: item.id,
-                      active,
-                    }) ?? summary,
-                }
-              }}
-            />
-          )}
-        </section>
-      ))}
+                  )
+                  return {
+                    buttonTestId: `${project ? 'personal-home-issue' : 'independent-issue'}-${item.id}`,
+                    assigneeName,
+                    assigneeAvatar,
+                    statusIcon: <PersonalIssueStatusIcon status={item.status} />,
+                    hideInlineReference: true,
+                    meta,
+                    active:
+                      selectedIssue?.id === item.id &&
+                      selectedIssue.cloud_project_id === item.cloud_project_id,
+                    ref:
+                      item.id === recentIssue?.id
+                        ? row => {
+                            recentCard.current = row
+                          }
+                        : undefined,
+                    details:
+                      renderActivity?.({
+                        summary,
+                        assignment: item.assignment_context,
+                        bindings: item.task_bindings,
+                        onOpenTask: onOpenTask && (binding => onOpenTask(item, binding)),
+                        issueId: item.id,
+                        active,
+                      }) ?? summary,
+                  }
+                }}
+              />
+            )}
+            </div>
+          </section>
+        )
+      })}
     </>
   )
 }

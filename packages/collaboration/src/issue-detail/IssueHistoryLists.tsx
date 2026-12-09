@@ -41,16 +41,20 @@ export function IssueStatusActivity({
   index,
   labels,
   memberName,
+  dateGroup,
 }: Pick<
   ComponentProps<typeof IssueStatusHistoryList>,
   "labels" | "memberName"
 > & {
   entry: IssueStatusHistoryEntry;
   index: number;
+  dateGroup?: "same" | "new";
 }) {
   return (
     <div
       data-testid={`cloud-task-status-event-${index}`}
+      data-history-same-day={dateGroup === "same" ? "true" : undefined}
+      data-history-new-day={dateGroup === "new" ? "true" : undefined}
       className="task-detail-timeline-system-event"
     >
       <span className="task-detail-timeline-marker" aria-hidden="true" />
