@@ -25,6 +25,7 @@ use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 const OFFICIAL_CATALOG: &str = "wework-official";
 
+pub(super) mod history_cache;
 mod legacy;
 pub(super) use legacy::manual_installations_on as legacy_manual_installations_on;
 
@@ -238,6 +239,7 @@ struct Snapshot {
     plugins: Vec<PluginRow>,
     releases: BTreeMap<i64, PluginReleaseRow>,
     installations: BTreeMap<String, InstalledKindRow>,
+    history: history_cache::History,
 }
 
 async fn load_snapshot<Q: MysqlQuery>(query: &mut Q, user_id: i64) -> MysqlResult<Snapshot> {
@@ -256,22 +258,18 @@ async fn load_snapshot<Q: MysqlQuery>(query: &mut Q, user_id: i64) -> MysqlResul
         .into_iter()
         .map(|release| (release.id, release))
         .collect();
-    let history_names = legacy::installation_names();
-    let catalog_names = legacy::catalog_names();
-    let history_marks = vec!["?"; history_names.len()].join(",");
-    let catalog_marks = vec!["?"; catalog_names.len()].join(",");
-    let args = std::iter::once(Int(user_id))
-        .chain(history_names.into_iter().map(Str))
-        .chain(catalog_names.into_iter().map(Str))
-        .collect::<Vec<_>>();
-    let rows: Vec<InstalledKindRow> = query.fetch_all(format!(
-        "SELECT {KIND_COLUMNS} FROM kinds WHERE namespace='default' AND ((user_id=? AND kind='InstalledPlugin' AND name IN ({history_marks})) OR (user_id=0 AND kind='PluginMarketplaceItem' AND name IN ({catalog_marks})))"
-    ), args).await?;
+    let mut history = history_cache::load(query, user_id).await?;
+    let catalogs = legacy::referenced_catalogs(query, &history.rows).await?;
+    let rows = std::mem::take(&mut history.rows)
+        .into_iter()
+        .chain(catalogs)
+        .collect();
     let installations = legacy::installations(&plugins, rows);
     Ok(Snapshot {
         plugins,
         releases,
         installations,
+        history,
     })
 }
 
@@ -409,13 +407,27 @@ async fn reconcile<M: Mysql, R: brz_redis::Redis>(
     if !owned_cloud_record(&mut &*mysql, user_id, device_id, device_record_id).await? {
         return Err(coordination_error("BUILTIN_CLOUD_DEVICE_REQUIRED"));
     }
-    let snapshot = load_snapshot(&mut &*mysql, user_id).await?;
+    let deadline = Instant::now() + WRITE_BUDGET;
+    let snapshot = tokio::time::timeout_at(
+        deadline,
+        retry_plugin_receipt(deadline, || async {
+            let snapshot = load_snapshot(&mut &*mysql, user_id).await?;
+            history_cache::publish(mysql, redis, user_id, &snapshot.history).await?;
+            Ok(snapshot)
+        }),
+    )
+    .await
+    .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")))?;
     let (pending, response) = plan(&snapshot)?;
     if pending.is_empty() {
         return Ok(response);
     }
-    let deadline = Instant::now() + WRITE_BUDGET;
-    super::plugin_sync_protocol::ensure_sync_state(mysql, redis, user_id).await?;
+    tokio::time::timeout_at(
+        deadline,
+        super::plugin_sync_protocol::ensure_sync_state(mysql, redis, user_id),
+    )
+    .await
+    .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")))?;
     let lease = acquire_reconcile_lease(
         redis,
         user_id,
@@ -457,8 +469,13 @@ async fn reconcile<M: Mysql, R: brz_redis::Redis>(
                     write_mutations(tx, user_id, &mutations).await?;
                     if !mutations.is_empty() {
                         let mut query = &mut *tx;
-                        super::plugin_sync_protocol::touch_desired_state(&mut query, user_id)
-                            .await?;
+                        history_cache::commit(
+                            &mut query,
+                            user_id,
+                            snapshot.history.stamp.epoch,
+                            response.created_count > 0,
+                        )
+                        .await?;
                     }
                     lease.verify_owned().await?;
                     Ok(response)

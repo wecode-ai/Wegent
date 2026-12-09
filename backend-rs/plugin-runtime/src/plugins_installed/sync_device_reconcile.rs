@@ -422,11 +422,19 @@ async fn refresh_catalog_snapshot(
                         ));
                     }
                 };
-                if changed > 0 {
+                if changed.count > 0 {
                     lease
                         .commit_plugin_revisions(&mut *session, revisions)
                         .await?;
-                    touch_desired_state(&mut session, user_id).await?;
+                    if changed.renamed {
+                        super::super::builtin_cloud::history_cache::invalidate(
+                            &mut session,
+                            user_id,
+                        )
+                        .await?;
+                    } else {
+                        touch_desired_state(&mut session, user_id).await?;
+                    }
                 }
                 Ok(payload)
             },

@@ -62,6 +62,10 @@ def replace_installed_kind(
         )
         if updated != 1:
             raise PluginWriteError("plugin_write_conflict")
+        if name is not None and name != row.name:
+            db.info.setdefault("plugin_history_membership_changed", set()).add(
+                row.user_id
+            )
         db.info["plugin_desired_changed"] = True
         expected = db.info.get("plugin_installation_write_revisions", {}).get(row.id)
         if expected is not None and name is not None:

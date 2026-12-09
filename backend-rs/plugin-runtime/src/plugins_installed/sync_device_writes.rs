@@ -281,7 +281,10 @@ async fn prepare_installation_group(
                 lease
                     .commit_plugin_revisions(&mut *session, revisions)
                     .await?;
-                if repaired > 0 {
+                if repaired.renamed {
+                    super::super::builtin_cloud::history_cache::invalidate(&mut session, user_id)
+                        .await?;
+                } else if repaired.count > 0 {
                     super::super::plugin_sync_protocol::touch_desired_state(&mut session, user_id)
                         .await?;
                 }

@@ -82,6 +82,42 @@ def advance_creation_revision(db: Session, expected: PluginCreationRevision) -> 
     expected.revision += 1
 
 
+def advance_history_membership(db: Session, user_id: int) -> None:
+    """Invalidate the ID index after all installation parent writes finish."""
+    from app.services.device.plugin_sync_protocol import lock_plugin_sync_state
+
+    state = lock_plugin_sync_state(db, user_id, merge=True)
+    epoch = func.coalesce(
+        Kind.json["spec"]["historyMembershipRevision"].as_integer(), 0
+    )
+    revision = func.coalesce(Kind.json["spec"]["revision"].as_integer(), 0)
+    updated = (
+        db.query(Kind)
+        .filter(
+            Kind.id == state.id,
+            Kind.user_id == user_id,
+            Kind.kind == "PluginSyncState",
+            Kind.namespace == "plugin-sync",
+            Kind.name == "account",
+            Kind.is_active.is_(True),
+        )
+        .update(
+            {
+                Kind.json: func.json_set(
+                    Kind.json,
+                    "$.spec.historyMembershipRevision",
+                    epoch + 1,
+                    "$.spec.revision",
+                    revision + 1,
+                )
+            },
+            synchronize_session=False,
+        )
+    )
+    if updated != 1:
+        raise PluginWriteError("plugin_write_conflict")
+
+
 def write_revision(document: dict) -> int:
     if not isinstance(document, dict) or not isinstance(document.get("spec", {}), dict):
         raise PluginWriteError("plugin_write_conflict")

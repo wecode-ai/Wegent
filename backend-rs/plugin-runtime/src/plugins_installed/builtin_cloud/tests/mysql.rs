@@ -54,7 +54,7 @@ pub(crate) async fn mysql_contract() {
             let observed = crate::plugins_installed::test_support::ObservedMysql::new(mysql.clone());
             let unchanged = reconcile(&observed,Some(&redis),7,"runtime-route",9001).await.unwrap();
             assert_eq!(unchanged.created_count+unchanged.updated_count,0);
-            assert_eq!(observed.take_reads().len(),4,"no-op query count is independent of unrelated account installations");
+            assert_eq!(observed.take_reads().len(),5,"no-op query count is independent of unrelated account installations");
         }
         let snapshot = load_snapshot(&mut &mysql,7).await.unwrap();
         let installed = snapshot.installations.values().next().unwrap();
@@ -111,6 +111,7 @@ pub(crate) async fn mysql_contract() {
         assert_eq!(skipped.created_count+skipped.updated_count,0,"registration must preserve uninstall intent");
         legacy_manual_history_contract(&mysql,&redis,installed_id).await;
         large_batch_documents_preserve_json_and_fences(&mysql).await;
+        super::cache::history_cache_contract(&mysql,&redis).await;
     }).await;
 }
 

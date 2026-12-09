@@ -525,6 +525,12 @@ async fn repair_current_account_auth<Q: MysqlQuery>(
     Ok(true)
 }
 
+#[derive(Default)]
+pub(super) struct CatalogChanges {
+    pub count: usize,
+    pub renamed: bool,
+}
+
 /// Source `reconcile_stale_installed_catalog_refs`. Returns the changed count.
 pub(super) async fn reconcile_installed_catalog_refs<Q, R>(
     mysql: &mut Q,
@@ -532,7 +538,7 @@ pub(super) async fn reconcile_installed_catalog_refs<Q, R>(
     resolvers: &EntityResolvers<R>,
     user_id: i64,
     installed_ids: Option<&[i64]>,
-) -> MysqlResult<usize>
+) -> MysqlResult<CatalogChanges>
 where
     Q: MysqlQuery + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
@@ -543,7 +549,7 @@ where
                 .fetch_all(sql(LIST_INSTALLED_QUERY, KIND_COLUMNS), (user_id,))
                 .await?
         }
-        Some([]) => return Ok(0),
+        Some([]) => return Ok(CatalogChanges::default()),
         Some(ids) => {
             let (filter, id_arguments) = crate::sql_support::id_in_clause("kinds.id", ids);
             let statement = format!(
@@ -557,7 +563,7 @@ where
         }
     };
     if rows.is_empty() {
-        return Ok(0);
+        return Ok(CatalogChanges::default());
     }
     let retained_legacy =
         super::builtin_cloud::legacy_manual_installations_on(mysql, &rows).await?;
@@ -676,7 +682,32 @@ where
     // typed transaction early (`brz-mysql` rejects transaction control through
     // `execute`), and on the pooled caller autocommit already persisted each
     // write. Returning `changed` lets the caller keep the source's outcome.
-    Ok(changed)
+    let renamed = if changed == 0 {
+        false
+    } else {
+        #[derive(brz_mysql::FromMysqlRow)]
+        struct CurrentName {
+            id: i64,
+            name: String,
+        }
+        let old_names: std::collections::BTreeMap<_, _> =
+            rows.iter().map(|row| (row.id, row.name.as_str())).collect();
+        let ids: Vec<_> = old_names.keys().copied().collect();
+        let (filter, args) = crate::sql_support::id_in_clause("id", &ids);
+        let names: Vec<CurrentName> = mysql
+            .fetch_all(
+                format!("SELECT id,name FROM kinds FORCE INDEX(PRIMARY) WHERE {filter}"),
+                args,
+            )
+            .await?;
+        names
+            .iter()
+            .any(|row| old_names.get(&row.id).copied() != Some(row.name.as_str()))
+    };
+    Ok(CatalogChanges {
+        count: changed,
+        renamed,
+    })
 }
 
 #[cfg(test)]

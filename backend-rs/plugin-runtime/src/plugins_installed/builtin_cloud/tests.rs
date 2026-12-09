@@ -13,6 +13,11 @@ fn snapshot() -> Snapshot {
         plugins: vec![plugin],
         releases: BTreeMap::from([(12, release_row(12, 1))]),
         installations: BTreeMap::new(),
+        history: history_cache::History {
+            rows: vec![],
+            stamp: Default::default(),
+            cold_ids: None,
+        },
     }
 }
 
@@ -257,6 +262,7 @@ async fn hidden_cloud_installs_use_one_query_for_marked_batches() {
     }
 }
 
+mod cache;
 mod history;
 mod mysql;
 pub(crate) use mysql::mysql_contract;

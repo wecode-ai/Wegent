@@ -184,14 +184,14 @@ pub(in crate::plugins_installed) async fn manual_installations_on<Q: MysqlQuery>
     if candidates.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let names: BTreeSet<_> = candidates
-        .iter()
-        .map(|candidate| kind_name(&candidate.key))
-        .collect();
-    let marks = vec!["?"; names.len()].join(",");
-    let catalogs: Vec<InstalledKindRow> = query.fetch_all(format!(
-        "SELECT {KIND_COLUMNS} FROM kinds WHERE user_id=0 AND kind='PluginMarketplaceItem' AND namespace='default' AND name IN ({marks})"
-    ), names.into_iter().map(Str).collect::<Vec<_>>()).await?;
+    let catalogs = referenced_catalog_ids(
+        query,
+        candidates
+            .iter()
+            .map(|candidate| candidate.catalog_id)
+            .collect(),
+    )
+    .await?;
     let catalogs = catalog_identities(&catalogs);
     Ok(candidates
         .into_iter()
@@ -200,4 +200,44 @@ pub(in crate::plugins_installed) async fn manual_installations_on<Q: MysqlQuery>
                 .then_some(candidate.installed_id)
         })
         .collect())
+}
+
+/// Resolve only the system catalog IDs actually cited by candidate installation rows.
+pub(super) async fn referenced_catalogs<Q: MysqlQuery>(
+    query: &mut Q,
+    rows: &[InstalledKindRow],
+) -> MysqlResult<Vec<InstalledKindRow>> {
+    let names = catalog_names();
+    let ids = rows
+        .iter()
+        .filter(|row| names.contains(&row.name))
+        .filter_map(|row| {
+            let spec = row.json.0.project::<LegacyDocument>()?.spec;
+            if spec.plugin_id.is_some()
+                || spec.release_id.is_some()
+                || spec.source.kind != "marketplace"
+                || spec.source.provider_key != "wegent-marketplace"
+                || !builtin_plugin_names().contains(&spec.source.plugin_key)
+            {
+                return None;
+            }
+            spec.source
+                .catalog_item_id
+                .parse::<i64>()
+                .ok()
+                .filter(|id| *id > 0)
+        })
+        .collect();
+    referenced_catalog_ids(query, ids).await
+}
+
+async fn referenced_catalog_ids<Q: MysqlQuery>(
+    query: &mut Q,
+    ids: BTreeSet<i64>,
+) -> MysqlResult<Vec<InstalledKindRow>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let marks = vec!["?"; ids.len()].join(",");
+    query.fetch_all(format!("SELECT {KIND_COLUMNS} FROM kinds FORCE INDEX(PRIMARY) WHERE id IN ({marks}) AND user_id=0 AND kind='PluginMarketplaceItem' AND namespace='default' ORDER BY id"),ids.into_iter().map(Int).collect::<Vec<_>>()).await
 }

@@ -52,7 +52,7 @@ pub(super) async fn legacy_manual_history_contract(
             .await
             .unwrap();
         assert_eq!(
-            changed, 0,
+            changed.count, 0,
             "ordinary catalog repair must not infer a modern release by name"
         );
         let retained: InstalledKindRow = mysql.fetch_one(format!("SELECT {KIND_COLUMNS} FROM kinds WHERE user_id=7 AND kind='InstalledPlugin' AND namespace='default' AND id=78002"),()).await.unwrap();
