@@ -975,11 +975,13 @@ export function createDesktopScenario({
         })
         const legacyDetail = `${ACTIVE} [data-testid="collaboration-issue-detail"]`
         const legacyActivity = `${legacyDetail} [data-testid="cloud-task-activity-${localIssue.id}"]`
-        await control.command('scrollIntoView', legacyActivity, {
+        const legacyConclusion = `${legacyActivity} [data-testid="task-activity-content-${conclusion.message_id}"]`
+        await control.command('scrollIntoView', legacyConclusion, {
           visible: true,
+          text: PUBLIC,
           timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
         })
-        await control.command('waitFor', legacyActivity, {
+        await control.command('waitFor', legacyConclusion, {
           visible: true,
           text: PUBLIC,
         })
