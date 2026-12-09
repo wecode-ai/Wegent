@@ -1,12 +1,10 @@
 use super::*;
-use crate::{
-    runtime_work::{
-        handler::stand_in_role_delegation::{
-            delegation_metadata, denied, AssistantTaskReservation, ISSUE_GRANT, OWNER_GRANT,
-        },
-        reader::RuntimeReader,
+use crate::runtime_work::{
+    handler::stand_in_role_delegation::{
+        delegation_metadata, denied, role_issue_budget, AssistantTaskReservation, ISSUE_GRANT,
+        OWNER_GRANT,
     },
-    workbench_control::read_budget::ReadBudget,
+    reader::RuntimeReader,
 };
 
 fn model_catalog(mut native: Value, cloud: Vec<Value>, query: Option<&str>) -> Value {
@@ -357,12 +355,7 @@ impl RuntimeWorkRpcHandler {
         let connection = self.assistant_dispatch_connection(identity.user).await?;
         self.control_assert_device_available(&context, device)
             .await?;
-        let budget = if kind == "projects" {
-            ReadBudget::catalog()
-        } else {
-            ReadBudget::new(Duration::from_secs(20))
-        };
-        let relay = RuntimeReader::connect_account(&connection, budget).await?;
+        let relay = RuntimeReader::connect_account(&connection, role_issue_budget(None)).await?;
         let native = relay.request(device, "runtime.runner.catalog", payload);
         let result = if kind == "models" {
             let (native, cloud) = tokio::join!(
@@ -652,12 +645,11 @@ async fn serve_execution_options_socket(
         assert_eq!(request["device_id"], "remote-device");
         assert_eq!(request["method"], "runtime.runner.catalog");
         let timeout_seconds = request["timeout_seconds"].as_u64().unwrap();
+        assert!((25..=35).contains(&timeout_seconds));
         let result = if request["params"].get("codeProjects").is_some() {
-            assert!(timeout_seconds <= 10);
             assert_eq!(request["params"]["codeProjects"]["query"], "wegent");
             json!({"items":[{"key":"wegent","name":"Wegent","workspace_path":"/code/Wegent"}],"total":1})
         } else {
-            assert!(timeout_seconds <= 20);
             assert_eq!(request["params"], json!({}));
             json!({"models":[{"model_id":"deepseek-local","label":"DeepSeek Local"},{"model_id":"other"}]})
         };
