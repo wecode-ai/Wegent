@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { open, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -174,11 +174,35 @@ export async function verifyPluginAuthSourceRecovery({
       enabled: true,
     })
     await control.command('click', '[data-testid="plugin-connector-source-cancel"]')
+    // Expire the same source's held claim without waiting for wall-clock lease expiry.
+    // Its eventual needs_auth receipt must not clear the durable recovery request.
+    await cloud.queryDatabase(
+      `UPDATE kinds SET json=JSON_SET(json, '$.spec.authRecovery.claim_expires_at', 1)
+       WHERE user_id=1 AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=%s`,
+      [account.id]
+    )
+    await writeFile(join(homePath, 'account-auth-export-rejected'), 'reject held source export')
     await rm(gate)
+    await until(
+      () => notificationLog.received(claimed.request_id, 'plugin auth source recovery deferred'),
+      Boolean,
+      'The actual source Executor did not finish its expired recovery claim'
+    )
+    const expired = await slot()
+    assert.equal(expired.state, 'claimed', 'An expired same-source receipt ended recovery')
+    assert.equal(expired.claim_id, claimed.claim_id)
+    const [queued] = await cloud.queryDatabase(
+      `SELECT COUNT(*) AS n FROM kinds WHERE user_id=1 AND kind='ConnectorRecoveryPending'
+       AND namespace='plugin-auth' AND name=%s`,
+      [claimed.queue_name]
+    )
+    assert.equal(Number(queued.n), 1, 'An expired same-source receipt deleted the pending queue')
+    await rm(join(homePath, 'account-auth-export-rejected'))
+    await signalAutomaticRetry()
     await until(
       slot,
       value => value?.state === 'completed',
-      'Source recovery never completed with reason:null'
+      'The source audit did not persist replacement credentials after the expired receipt'
     )
     const current = await connectionFor('mail')
     assert.ok(current.revision > account.revision)
@@ -206,6 +230,35 @@ export async function verifyPluginAuthSourceRecovery({
     )
     await invokeCloud('cloud-account-read')
     assert.equal(notices.length, 0, 'The unrelated device received a delayed recovery notification')
+    const lifecycle = data =>
+      observer.timeout(10_000).emitWithAck('plugin.auth.local_lifecycle', {
+        installed_plugin_id: installedId,
+        connector_slug: 'mail',
+        ...data,
+      })
+    const older = {
+      action: 'login',
+      account_id: current.account_id,
+      authorization_attempt_id: 'c'.repeat(64),
+    }
+    const newer = { ...older, authorization_attempt_id: 'd'.repeat(64) }
+    assert.equal((await lifecycle(older)).success, true)
+    assert.equal((await lifecycle(newer)).success, true)
+    assert.equal((await lifecycle(newer)).success, true, 'Current pending login lost idempotence')
+    assert.equal(
+      (await lifecycle(older)).error,
+      'plugin_auth_migration_expired',
+      'An older login attempt replaced a newer pending login'
+    )
+    assert.equal((await lifecycle({ action: 'logout' })).success, true)
+    for (const attempt of [older, newer]) {
+      assert.equal(
+        (await lifecycle(attempt)).error,
+        'plugin_auth_migration_expired',
+        'A delayed login attempt re-enabled synchronization after logout'
+      )
+    }
+    assert.equal((await lifecycle({ action: 'status' })).managedState, 'disabled')
     await writeFile(
       join(resultDir, 'plugin-auth-source-recovery.json'),
       JSON.stringify(
@@ -214,6 +267,8 @@ export async function verifyPluginAuthSourceRecovery({
           unrelatedClaimsRejected: true,
           lateForeignResultsRejected: true,
           expiredSourceEnrollmentRejected: true,
+          expiredSameSourceReceiptRejected: true,
+          interleavedLoginReplayRejected: true,
           businessSucceededAfterRecovery: true,
           credentialOutputRedacted: true,
         },
@@ -227,24 +282,47 @@ export async function verifyPluginAuthSourceRecovery({
     await rm(gate, { force: true })
     await rm(`${gate}.next`, { force: true })
     await rm(expected, { force: true })
+    await rm(join(homePath, 'account-auth-export-rejected'), { force: true })
   }
 }
 
-async function observeSourceNotification(path) {
-  const file = await open(path, 'r')
+export async function observeSourceNotification(path) {
+  let file = await open(path, 'r')
   let offset = (await file.stat()).size
   let remainder = ''
   const buffer = Buffer.alloc(64 * 1024)
+  const observed = new Set()
   return {
-    async received(requestId) {
+    async received(requestId, event = 'plugin auth source recovery notification received') {
       const { bytesRead } = await file.read(buffer, 0, buffer.length, offset)
       offset += bytesRead
       const lines = (remainder + buffer.toString('utf8', 0, bytesRead)).split('\n')
       remainder = lines.pop().slice(-512)
-      return lines.some(
-        line =>
-          line.includes('plugin auth source recovery notification received') &&
-          line.includes(`request_id=${requestId}`)
+      for (const line of lines) {
+        const id = line.match(/request_id=([a-f0-9]{64})/)?.[1]
+        if (
+          id &&
+          (line.includes('plugin auth source recovery notification received') ||
+            line.includes('plugin auth source recovery deferred'))
+        ) {
+          if (observed.size === 64) observed.delete(observed.values().next().value)
+          observed.add(
+            `${line.includes('notification received') ? 'notification' : 'deferred'}:${id}`
+          )
+        }
+      }
+      if (bytesRead < buffer.length) {
+        const current = await stat(path)
+        const opened = await file.stat()
+        if (current.ino !== opened.ino || current.dev !== opened.dev) {
+          await file.close()
+          file = await open(path, 'r')
+          offset = 0
+          remainder = ''
+        }
+      }
+      return observed.has(
+        `${event.includes('notification received') ? 'notification' : 'deferred'}:${requestId}`
       )
     },
     close: () => file.close(),

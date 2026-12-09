@@ -53,7 +53,9 @@ pub(super) fn parse_local_auth_connector(connector: &Value) -> Result<LocalAuthS
         .as_str()
         .map(str::to_owned);
     if local_auth.get("managedRecovery").is_some_and(|value| {
-        value.as_object().map(|object| object.len()) != Some(1)
+        kind != "browser_oauth"
+            || connector["accountAuth"]["credentialType"] != "oauth2"
+            || value.as_object().map(|object| object.len()) != Some(1)
             || managed_recovery_environment.as_deref().is_none_or(|name| {
                 connector["accountAuth"]["localEnvironment"][name]["type"] != "directory"
             })

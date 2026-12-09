@@ -100,6 +100,37 @@ fn managed_recovery_retains_only_a_declared_source_directory() {
         parsed.components["connectors"][0]["localAuth"]["managedRecovery"]["sourceDirectoryEnvironment"],
         "GLAB_CONFIG_DIR"
     );
+    let cases: Vec<Value> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../shared/protocol/plugin_managed_recovery_cases.json"
+    )))
+    .unwrap();
+    for case in cases {
+        let mut candidate = manifest.clone();
+        let connector = &mut candidate["connectors"][0];
+        connector["localAuth"]["kind"] = case["kind"].clone();
+        connector["localAuth"]["poll"] = json!(["auth.py", "poll"]);
+        connector["accountAuth"]["credentialType"] = case["credentialType"].clone();
+        if case["credentialType"] != "oauth2" {
+            connector["accountAuth"]
+                .as_object_mut()
+                .unwrap()
+                .remove("oauth2");
+            connector["accountAuth"]
+                .as_object_mut()
+                .unwrap()
+                .remove("exportMode");
+        }
+        if case["directory"] != true {
+            connector["accountAuth"]["localEnvironment"] = json!({});
+        }
+        assert_eq!(
+            parse(&build(&candidate)).is_ok(),
+            case["valid"] == true,
+            "{}",
+            case["name"]
+        );
+    }
     let mut invalid = manifest;
     invalid["connectors"][0]["accountAuth"]["localEnvironment"] = json!({});
     assert!(parse(&build(&invalid)).is_err());

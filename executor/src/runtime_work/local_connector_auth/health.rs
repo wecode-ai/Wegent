@@ -10,12 +10,12 @@ pub async fn health(payload: Value) -> Result<Value, AppIpcError> {
         return github_cli::health().await;
     }
     let (plugin_root, spec) = resolve_request(&payload).await?;
-    if spec.account_auth && payload["purpose"] == "managed_recovery" {
+    if spec.account_auth && !is_local_auth(&payload) && payload["purpose"] == "managed_recovery" {
         return managed_health(&plugin_root, &spec, &payload).await;
     }
     // Locally owned credentials remain usable independently of cloud availability.
     let local = probe_local_health(&plugin_root, &spec, payload["prepareRuntime"] == true).await;
-    if local.as_ref().is_ok_and(|result| result["status"] == "ok") {
+    if is_local_auth(&payload) || local.as_ref().is_ok_and(|result| result["status"] == "ok") {
         return local;
     }
     if let Some(mut status) = account_lifecycle(&plugin_root, &spec, "status").await? {

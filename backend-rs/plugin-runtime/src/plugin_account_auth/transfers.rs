@@ -28,6 +28,10 @@ use super::credential_cipher::CredentialCipher;
 use super::migrations::{MigrationCreate, MigrationOperation, MigrationResponse};
 use super::{DEVICE_NOT_FOUND, DEVICE_UPGRADE_REQUIRED, migrations, native_credential, route};
 
+mod validation;
+use validation::validate_binding_and_plugin;
+pub(super) use validation::validated;
+
 /// `_query(db, user_id).filter(installed_plugin_id == ..., connector_slug == ...)`
 /// ordered by primary-key insertion order; SQLAlchemy's `.all()` keeps the
 /// database's natural order because the query declares no `ORDER BY`.
@@ -829,7 +833,11 @@ async fn source_sync_target<T: MysqlTransaction>(
     if disabled || revoked {
         return Err(AuthFailure::Refusal("plugin_auth_connection_disabled"));
     }
-    validate_current_plugin(transaction, user_id, &current).await?;
+    let updated_definition = (spec["local_login"] == true
+        && spec["login_generation"].is_string()
+        && current["installedPluginId"] == spec["installed_plugin_id"])
+        .then_some(&spec["auth_definition"]);
+    validate_current_plugin(transaction, user_id, &current, updated_definition).await?;
     let refresh = &current["oauthRefresh"];
     if refresh["state"] == "in_flight"
         && refresh["expiresAt"]
@@ -853,6 +861,7 @@ async fn validate_current_plugin<T: MysqlTransaction>(
     transaction: &mut T,
     user_id: i64,
     current: &Value,
+    updated_definition: Option<&Value>,
 ) -> Result<(), AuthFailure> {
     let plugin_id = current
         .get("installedPluginId")
@@ -871,7 +880,8 @@ async fn validate_current_plugin<T: MysqlTransaction>(
         .ok_or(AuthFailure::Internal)?;
     let identity_matches = Value::String(connections::source_identity(source))
         == *current.get("sourceIdentity").unwrap_or(&Value::Null);
-    if !identity_matches || definition != *current.get("authDefinition").unwrap_or(&Value::Null) {
+    if !identity_matches || &definition != updated_definition.unwrap_or(&current["authDefinition"])
+    {
         return Err(AuthFailure::Refusal("plugin_auth_definition_changed"));
     }
     Ok(())
@@ -924,62 +934,6 @@ async fn check_target<T: MysqlTransaction>(
         return Err(AuthFailure::Refusal("plugin_auth_revocation_pending"));
     }
     Ok(())
-}
-
-/// `PluginAuthTransferService._validated` (without `allow_aborted`).
-pub(super) async fn validated<T: MysqlTransaction>(
-    transaction: &mut T,
-    user_id: i64,
-    device_id: &str,
-    spec: &Value,
-) -> Result<(DeviceKindRow, Value), AuthFailure> {
-    validate_binding_and_plugin(transaction, user_id, device_id, spec, false).await
-}
-
-async fn validate_binding_and_plugin<T: MysqlTransaction>(
-    transaction: &mut T,
-    user_id: i64,
-    device_id: &str,
-    spec: &Value,
-    allow_aborted: bool,
-) -> Result<(DeviceKindRow, Value), AuthFailure> {
-    super::recovery::validate_intent(transaction, user_id, spec).await?;
-    super::local_lifecycle::validate_authorization(transaction, user_id, spec).await?;
-    let binding = route::device_binding_on(transaction, user_id, device_id)
-        .await
-        .map_err(binding_failure)?;
-    if spec["device_id"] != binding.logical_device_id
-        || Some(&binding.document) != spec.get("binding")
-    {
-        return Err(AuthFailure::Refusal(
-            "plugin_auth_migration_device_mismatch",
-        ));
-    }
-    if !allow_aborted && spec["state"] == "aborted" {
-        return Err(AuthFailure::Refusal("plugin_auth_source_changed"));
-    }
-    let plugin_id = spec
-        .get("installed_plugin_id")
-        .and_then(Value::as_i64)
-        .ok_or(AuthFailure::Internal)?;
-    let connector_slug = spec
-        .get("connector_slug")
-        .and_then(Value::as_str)
-        .ok_or(AuthFailure::Internal)?;
-    let (plugin, definition) =
-        connections::plugin(transaction, user_id, plugin_id, connector_slug).await?;
-    let source = plugin
-        .json
-        .get("spec")
-        .and_then(|spec| spec.get("source"))
-        .ok_or(AuthFailure::Internal)?;
-    if Value::String(connections::source_identity(source))
-        != *spec.get("source_identity").unwrap_or(&Value::Null)
-        || definition != *spec.get("auth_definition").unwrap_or(&Value::Null)
-    {
-        return Err(AuthFailure::Refusal("plugin_auth_plugin_mismatch"));
-    }
-    Ok((plugin, definition))
 }
 
 #[cfg(test)]

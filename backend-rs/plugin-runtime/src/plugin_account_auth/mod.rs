@@ -19,6 +19,7 @@ mod execution;
 mod lifecycle_state;
 pub(crate) mod local_http;
 pub(crate) mod local_lifecycle;
+mod login_attempts;
 mod migrations;
 mod native_credential;
 mod notifications;
@@ -502,6 +503,7 @@ pub async fn exchange(
                         result.response
                     })
                 } else if operation == RECOVERY {
+                    connections::owner_row(transaction, user_id).await.map_err(auth_exchange_error)?;
                     recovery_socket(transaction, user_id, runtime_id, data).await.map(|result| {
                         let (mut response,replayed)=result;
                         response["success"] = json!(true);

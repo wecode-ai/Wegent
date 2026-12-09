@@ -342,13 +342,14 @@ async fn target(
     p: &Principal,
     pkg: &Package,
     account: &str,
+    explicit_login: bool,
     fresh_login: bool,
     recovery: bool,
 ) -> MysqlResult<Option<Row>> {
     let name = credentials::digest(&json!([pkg.source(), pkg.slug, account]));
     let row = get(tx, p.user_id, "ConnectorConnection", &name, true).await?;
     if let Some(row) = &row {
-        if row.json["spec"]["authDefinition"] == pkg.definition || !fresh_login {
+        if row.json["spec"]["authDefinition"] == pkg.definition || !explicit_login {
             validate_connection(pkg, &row.json["spec"])?;
         } else if row.json["spec"]["installedPluginId"] != pkg.id
             || row.json["spec"]["sourceIdentity"] != pkg.source()
@@ -396,6 +397,7 @@ async fn activate(
         p,
         pkg,
         &input.account_id,
+        !intent["loginGeneration"].is_null(),
         fresh_login(intent, &pkg.definition),
         intent["recovery_request_id"].is_string(),
     )
@@ -622,6 +624,7 @@ async fn stage(
         p,
         &pkg,
         &input.account_id,
+        !row.json["spec"]["loginGeneration"].is_null(),
         fresh_login(&row.json["spec"], &pkg.definition),
         row.json["spec"]["recovery_request_id"].is_string(),
     )
@@ -728,6 +731,7 @@ async fn transfer(
                 p,
                 &pkg,
                 text(&s, "account_id")?,
+                !s["loginGeneration"].is_null(),
                 fresh_login(&s, &pkg.definition),
                 s["recovery_request_id"].is_string(),
             )

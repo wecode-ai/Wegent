@@ -45,6 +45,7 @@ export function renderInstalledPluginWorkspace({
   openPackablePublish,
   t,
   pluginDetailActionError,
+  retryConnectorHealth,
   withdrawingPublicationId,
   openPublishedEnterprisePlugin,
   openPublicationProgress,
@@ -145,11 +146,13 @@ export function renderInstalledPluginWorkspace({
           backLabel={t('workbench.plugins_back_to_marketplace', '返回插件市场')}
           actionError={pluginDetailActionErrorMessage(pluginDetailActionError, selectedPlugin.id)}
           onRetryAction={
-            pluginDetailActionError?.source === 'detail-read' ||
-            selectedPlugin.raw.spec.components.configuration?.errorCode ===
-              'plugin_configuration_read_failed'
-              ? () => setMarketplaceDetailRevision(revision => revision + 1)
-              : undefined
+            pluginDetailActionError?.source === 'auth-health'
+              ? retryConnectorHealth
+              : pluginDetailActionError?.source === 'detail-read' ||
+                  selectedPlugin.raw.spec.components.configuration?.errorCode ===
+                    'plugin_configuration_read_failed'
+                ? () => setMarketplaceDetailRevision(revision => revision + 1)
+                : undefined
           }
           usableOnThisDevice={pluginDetailReadyToTry(selectedPlugin, ownedMarketplace)}
           primaryActionLabel={

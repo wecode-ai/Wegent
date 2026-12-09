@@ -185,6 +185,9 @@ def validate_connectors(root: Path, value: Any) -> list[str]:
                 if (
                     not isinstance(recovery, dict)
                     or set(recovery) != {"sourceDirectoryEnvironment"}
+                    or local.get("kind", "local_qr") != "browser_oauth"
+                    or not isinstance(account_auth, dict)
+                    or account_auth.get("credentialType") != "oauth2"
                     or not isinstance(source, str)
                     or not isinstance(settings, dict)
                     or settings.get(source) != {"type": "directory"}

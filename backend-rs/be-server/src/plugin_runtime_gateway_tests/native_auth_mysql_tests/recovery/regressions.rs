@@ -37,6 +37,21 @@ async fn verify_targets(socket: &SocketAuth<'_>) -> anyhow::Result<()> {
             .await;
         socket.call(ENROLL, json!({"migration_id":intent,"account_id":account,"credential":"{\"username\":\"fixture\",\"password\":\"fixture-password\"}"}), None).await;
     }
+    let mut older = target.clone();
+    older["action"] = json!("login");
+    older["account_id"] = json!("second");
+    older["authorization_attempt_id"] = json!(proof);
+    let mut newer = older.clone();
+    newer["authorization_attempt_id"] = json!("d".repeat(64));
+    socket.call(LOCAL_LIFECYCLE, newer.clone(), None).await;
+    socket.call(LOCAL_LIFECYCLE, newer, None).await;
+    socket
+        .call(
+            LOCAL_LIFECYCLE,
+            older,
+            Some("plugin_auth_migration_expired"),
+        )
+        .await;
     let mut logout = target.clone();
     logout["action"] = json!("logout");
     logout["account_id"] = json!("account");
@@ -102,9 +117,62 @@ async fn verify_refresh_queue_failure(socket: &SocketAuth<'_>) -> anyhow::Result
         mysql
             .execute("DROP TRIGGER socket_recovery_fault", ())
             .await?;
-        let repaired = socket.call(OAUTH_FINISH, finish, None).await;
+        if succeeded {
+            let pending = socket
+                .call(RECOVERY, json!({"action":"pending"}), None)
+                .await;
+            assert!(
+                pending["requests"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|request| request["connection_id"] != connection["id"]),
+                "a failed queue cleanup must not advertise superseded credentials"
+            );
+        }
+        let repaired = socket.call(OAUTH_FINISH, finish.clone(), None).await;
         assert_eq!(repaired["replayed"], true);
         if succeeded {
+            #[derive(brz_mysql::FromMysqlRow)]
+            struct QueueCount {
+                n: i64,
+            }
+            let remaining: QueueCount = mysql.fetch_one("SELECT COUNT(*) AS n FROM kinds WHERE user_id=? AND kind='ConnectorRecoveryPending' AND namespace='plugin-auth' AND JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.connection_id'))=?",(OWNER,connection["id"].as_str().unwrap())).await?;
+            assert_eq!(
+                remaining.n, 0,
+                "replayed finish must remove the retired queue"
+            );
+            let next = socket.call(RECOVERY, json!({"action":"request","installed_plugin_id":id,"connector_slug":slug,"connection_id":connection["id"],"account_id":"account","credential_generation":2}), None).await;
+            assert_eq!(next["state"], "pending");
+            socket.call(OAUTH_FINISH, finish, None).await;
+            let duplicate = mysql.execute("INSERT INTO kinds (user_id,kind,name,namespace,json,is_active,created_at,updated_at) SELECT user_id,kind,name,namespace,json,is_active,NOW(),NOW() FROM kinds WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=? LIMIT 1", (OWNER,connection["id"].as_str().unwrap())).await?.last_insert_id;
+            let pending = socket
+                .call(RECOVERY, json!({"action":"pending"}), None)
+                .await;
+            mysql
+                .execute(
+                    "DELETE FROM kinds WHERE id=? AND user_id=?",
+                    (duplicate, OWNER),
+                )
+                .await?;
+            assert_eq!(
+                pending["requests"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|request| request["request_id"] == next["request_id"])
+                    .count(),
+                1,
+                "a duplicate connection must not multiply a queue page"
+            );
+            assert!(
+                pending["requests"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|request| request["request_id"] == next["request_id"]),
+                "an old refresh receipt removed newer recovery"
+            );
             let business = socket.call(EXECUTE, target, None).await;
             assert_eq!(
                 serde_json::from_str::<Value>(business["credential"].as_str().unwrap())?["access_token"],
@@ -126,6 +194,13 @@ async fn verify_refresh_queue_failure(socket: &SocketAuth<'_>) -> anyhow::Result
                             && request["connection_id"] == connection["id"]
                     })
             );
+            mysql
+                .execute("UPDATE users SET is_active=0 WHERE id=?", (OWNER,))
+                .await?;
+            socket.call(RECOVERY, json!({"action":"claim","connection_id":connection["id"],"request_id":ticket["request_id"]}), Some("plugin_auth_owner_unavailable")).await;
+            mysql
+                .execute("UPDATE users SET is_active=1 WHERE id=?", (OWNER,))
+                .await?;
             let claim = socket.call(RECOVERY, json!({"action":"claim","connection_id":connection["id"],"request_id":ticket["request_id"]}), None).await;
             assert_eq!(claim["owns_claim"], true);
             socket.call(RECOVERY, json!({"action":"finish","connection_id":connection["id"],"request_id":ticket["request_id"],"claim_id":claim["claim_id"],"state":"unavailable","reason":"plugin_auth_invalid_package"}), None).await;
@@ -138,26 +213,43 @@ async fn verify_refresh_queue_failure(socket: &SocketAuth<'_>) -> anyhow::Result
 }
 
 async fn verify_old_transfer(socket: &SocketAuth<'_>) -> anyhow::Result<()> {
-    let slug = "socket-old-transfer";
-    let id = seed(&socket.state.mysql, slug, json!({"protocolVersion":1,"credentialType":"oauth2","adapter":"auth.py","exportMode":"exclusive","oauth2":["refresh"]})).await?;
-    socket.login(id, slug, None).await;
-    let intent = socket.intent(id, slug).await;
-    socket.call(TRANSFER_STAGE, json!({"migration_id":intent,"account_id":"account","credential":"{\"access_token\":\"escrow\",\"refresh_token\":\"escrow-refresh\"}"}), None).await;
-    socket.login(id, slug, Some(&"f".repeat(64))).await;
-    socket
-        .call(TRANSFER_FINISH, json!({"migration_id":intent}), None)
-        .await;
-    let next = socket.intent(id, slug).await;
-    assert_ne!(
-        next, intent,
-        "old transfer must not consume the newer login generation"
-    );
-    #[derive(brz_mysql::FromMysqlRow)]
-    struct Document {
-        json: Value,
+    for proven in [false, true] {
+        let slug = if proven {
+            "socket-proof-transfer"
+        } else {
+            "socket-old-transfer"
+        };
+        let id = seed(&socket.state.mysql, slug, json!({"protocolVersion":1,"credentialType":"oauth2","adapter":"auth.py","exportMode":"exclusive","oauth2":["refresh"]})).await?;
+        let original = "a".repeat(64);
+        socket
+            .login(id, slug, proven.then_some(original.as_str()))
+            .await;
+        let intent = socket.intent(id, slug).await;
+        socket.call(TRANSFER_STAGE, json!({"migration_id":intent,"account_id":"account","credential":"{\"access_token\":\"escrow\",\"refresh_token\":\"escrow-refresh\"}"}), None).await;
+        socket.login(id, slug, Some(&"f".repeat(64))).await;
+        socket
+            .call(TRANSFER_FINISH, json!({"migration_id":intent}), None)
+            .await;
+        let next = socket.intent(id, slug).await;
+        assert_ne!(
+            next, intent,
+            "old transfer must not consume the newer login generation"
+        );
+        #[derive(brz_mysql::FromMysqlRow)]
+        struct Document {
+            json: Value,
+        }
+        let row: Document = socket.state.mysql.fetch_one("SELECT json FROM kinds WHERE user_id=? AND kind='ConnectorMigration' AND namespace='plugin-auth' AND name=?", (OWNER,next)).await?;
+        assert_eq!(row.json["spec"]["local_login"], true);
+        assert_eq!(row.json["spec"]["authorization_attempt_id"], "f".repeat(64));
+        // Legacy clients can reconnect after an adapter-only update without attesting a new grant.
+        socket.state.mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.components.connectors[0].accountAuth.adapter','updated-auth.py') WHERE user_id=? AND id=?",(OWNER,id)).await?;
+        socket.login(id, slug, None).await;
+        let legacy = socket.intent(id, slug).await;
+        socket.call(TRANSFER_STAGE, json!({"migration_id":legacy,"account_id":"account","credential":"{\"access_token\":\"legacy-new\",\"refresh_token\":\"legacy-new-refresh\"}"}), None).await;
+        socket
+            .call(TRANSFER_FINISH, json!({"migration_id":legacy}), None)
+            .await;
     }
-    let row: Document = socket.state.mysql.fetch_one("SELECT json FROM kinds WHERE user_id=? AND kind='ConnectorMigration' AND namespace='plugin-auth' AND name=?", (OWNER,next)).await?;
-    assert_eq!(row.json["spec"]["local_login"], true);
-    assert_eq!(row.json["spec"]["authorization_attempt_id"], "f".repeat(64));
     Ok(())
 }

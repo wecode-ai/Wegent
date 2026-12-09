@@ -3112,6 +3112,7 @@
     "plugins_local_browser_verifying": "Verifying the local login…",
     "plugins_local_browser_device_only": "Secure local sign-in",
     "plugins_local_browser_failed": "Browser authorization did not complete. Try again.",
+    "plugins_managed_login_pending_retry": "Local authorization is complete, but the cloud connection is not ready. Retry the connection.",
     "plugins_local_browser_start_failed": "Could not start browser authorization",
     "plugins_local_browser_retry": "Authorize again",
     "connector_auth_description": "After you finish logging in, the current task continues automatically. You do not need to type “continue” in chat.",

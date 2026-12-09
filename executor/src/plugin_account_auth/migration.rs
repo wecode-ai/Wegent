@@ -56,7 +56,7 @@ pub(super) async fn migrate_prepared_from_entry<T: super::PluginAuthTransport>(
     migration_id: &str,
     expected: &PreparedPackage,
     entry: &Value,
-    expected_account: &str,
+    expected_account: Option<&str>,
 ) -> Result<ConnectionMetadata, AuthError> {
     migrate_inner(
         transport,
@@ -73,7 +73,7 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
     executor_home: &Path,
     migration_id: &str,
     expected: Option<&PreparedPackage>,
-    indexed: Option<(&Value, &str)>,
+    indexed: Option<(&Value, Option<&str>)>,
 ) -> Result<ConnectionMetadata, AuthError> {
     if migration_id.len() != 64
         || !migration_id
@@ -91,7 +91,9 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
     let gateway = NativeAuthGateway::new(transport.clone());
     let prepared = gateway.prepare(migration_id).await?;
     let package = prepared.package;
-    if indexed.is_some() && matches!(prepared.operation, EnrollmentOperation::Authorize) {
+    if indexed.is_some_and(|(_, account)| account.is_some())
+        && matches!(prepared.operation, EnrollmentOperation::Authorize)
+    {
         return Err(AuthError("plugin_auth_oauth_source_unavailable"));
     }
     let gateway = if expected.is_none() {
@@ -182,7 +184,10 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
             .ok_or(AuthError("plugin_auth_invalid_response"))?,
         EnrollmentOperation::Transfer => unreachable!(),
     };
-    if indexed.is_some_and(|(_, account)| account != exported.account_id) {
+    if indexed
+        .and_then(|(_, account)| account)
+        .is_some_and(|account| account != exported.account_id)
+    {
         return Err(AuthError("plugin_auth_account_mismatch"));
     }
     if context

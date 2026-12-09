@@ -192,19 +192,31 @@ async fn replayed_login(
     let Some(attempt) = target["authorization_attempt_id"].as_str() else {
         return Ok(false);
     };
+
     let row: Option<LocalPolicyRow> = tx
         .fetch_optional(policy_query(), (user, policy_name(source, slug)))
         .await
         .map_err(|_| AuthFailure::Internal)?;
-    let Some(row) = row else {
-        return Ok(false);
-    };
-    let spec = &row.json["spec"];
+    let spec = row
+        .as_ref()
+        .map(|row| &row.json["spec"])
+        .unwrap_or(&Value::Null);
     if spec["lastAuthorizationAttempts"][&binding.logical_device_id] != attempt {
+        super::login_attempts::reserve(
+            tx,
+            user,
+            source,
+            slug,
+            &json!({"kind":"device","id":binding.logical_device_id}),
+            attempt,
+        )
+        .await?;
         return Ok(false);
     }
     if spec["enabled"] != true
-        || !login_pending(&row.json, &binding.logical_device_id, &binding.document)
+        || !row.as_ref().is_some_and(|row| {
+            login_pending(&row.json, &binding.logical_device_id, &binding.document)
+        })
         || spec["pendingAuthorizationAttempts"][&binding.logical_device_id]["id"] != attempt
     {
         return Err(AuthFailure::Refusal("plugin_auth_migration_expired"));
@@ -251,7 +263,7 @@ async fn record_authorization(
         .as_object_mut()
         .ok_or(AuthFailure::Internal)?
         .remove(&binding.logical_device_id);
-    if let (Some(id), Some(account)) = (target["authorization_attempt_id"].as_str(), account) {
+    if let Some(id) = target["authorization_attempt_id"].as_str() {
         if !spec["lastAuthorizationAttempts"].is_object() {
             spec["lastAuthorizationAttempts"] = json!({});
         }
@@ -260,7 +272,7 @@ async fn record_authorization(
                 json!({"id":id,"account_id":account,"binding":binding.document});
             spec["lastAuthorizationAttempts"][&binding.logical_device_id] = json!(id);
         } else if previous_proof["id"] == id
-            && previous_proof["account_id"] == account
+            && previous_proof["account_id"].as_str() == account
             && previous_proof["binding"] == binding.document
         {
             spec["pendingAuthorizationAttempts"][&binding.logical_device_id] = previous_proof;
@@ -406,7 +418,7 @@ pub(super) async fn exchange_on<T: MysqlTransaction>(
         )
         .await?
         {
-            return Ok(json!({"success":true,"status":"ok"}));
+            return Ok(json!({"success":true,"status":"ok","replayed":true}));
         }
         set_policy(transaction, lease, user_id, &source, slug, Some(&binding)).await?;
         record_authorization(

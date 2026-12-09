@@ -32,11 +32,13 @@ export async function createAccountAuthFixture({
   oauthSecret,
   transferSecret,
   recordPythonRuntime = false,
+  recordQrScopes = false,
   accountConnectorSlugs,
 }) {
   await mkdir(join(fixtureRoot, '.codex-plugin'), { recursive: true })
   await mkdir(join(fixtureRoot, 'scripts'), { recursive: true })
   if (recordPythonRuntime) await createNativeAccountFixture(resultDir, fixtureRoot)
+  if (recordQrScopes) await createQrScopeFixture(fixtureRoot, homePath)
   await writeFile(
     join(fixtureRoot, 'scripts/legacy-auth.py'),
     `import json, os, sys
@@ -92,6 +94,26 @@ print(json.dumps(result))
         shortDescription: 'Synthetic provider',
       },
       connectors: [
+        ...(recordQrScopes
+          ? [
+              {
+                slug: 'scoped-qr',
+                authPolicy: 'optional',
+                localAuth: {
+                  kind: 'local_qr',
+                  health: ['node', 'scripts/scoped-qr.mjs', 'health'],
+                  start: ['node', 'scripts/scoped-qr.mjs', 'start'],
+                  poll: ['node', 'scripts/scoped-qr.mjs', 'poll'],
+                  logout: ['node', 'scripts/scoped-qr.mjs', 'logout'],
+                },
+                accountAuth: {
+                  protocolVersion: 1,
+                  credentialType: 'password',
+                  adapter: 'scripts/scoped-qr-auth.py',
+                },
+              },
+            ]
+          : []),
         ...(recordPythonRuntime
           ? [
               {
@@ -221,6 +243,9 @@ def export():
             if time.monotonic() >= deadline:
                 raise TimeoutError("Synthetic credential export was not released")
             time.sleep(0.05)
+    if (Path.home() / "account-auth-export-rejected").exists():
+        from wegent_plugin_auth import AuthError
+        raise AuthError("plugin_auth_source_missing", stage="export", credential_effect="none")
     return credential
 def execute(credential, arguments):
     expected = Path(${JSON.stringify(join(resultDir, 'account-provider-current-password'))})
@@ -404,4 +429,36 @@ raise SystemExit(result)
   )
 
   return { sourceAuth, oauthSource, transferSource, transferReceipt, transferFence }
+}
+
+async function createQrScopeFixture(root, home) {
+  await writeFile(
+    join(root, 'scripts/scoped-qr.mjs'),
+    `import { existsSync, writeFileSync, rmSync } from 'node:fs'
+const approved = ${JSON.stringify(join(home, 'scoped-qr-approved'))}
+const action = process.argv[2]
+if (action === 'start') console.log(JSON.stringify({ status: 'waiting_scan' }))
+else {
+  if (action === 'poll') writeFileSync(approved, process.env.WEGENT_PLUGIN_AUTH_CONTEXT ?? 'local')
+  if (action === 'logout') rmSync(approved, { force: true })
+  console.log(JSON.stringify({ status: existsSync(approved) || action === 'logout' ? 'ok' : 'need_login' }))
+}
+`
+  )
+  await writeFile(
+    join(root, 'scripts/scoped-qr-auth.py'),
+    `import sys
+from pathlib import Path
+import provider
+from wegent_plugin_auth import AccountAuthAdapter, AuthError
+def export():
+    if not (Path.home() / "scoped-qr-approved").exists():
+        raise AuthError("plugin_auth_source_missing", stage="export", credential_effect="none")
+    (Path.home() / "scoped-qr-exported").write_text("exported")
+    return provider.export()
+adapter = AccountAuthAdapter(connector_slug="scoped-qr", credential_type="password", export=export,
+    account_id=lambda value:value["username"], execute=provider.execute, allowed_commands=("read",))
+raise SystemExit(adapter.main(sys.argv[1:]))
+`
+  )
 }

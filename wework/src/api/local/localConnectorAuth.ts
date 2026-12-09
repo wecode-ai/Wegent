@@ -50,6 +50,7 @@ export interface LocalConnectorAuthResult {
   finalUrl?: string | null
   sessionId?: string | null
   accountRevoked?: boolean
+  retryable?: boolean
   connected?: boolean
   errorCode?: string
   verificationUrl?: string | null

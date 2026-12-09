@@ -137,7 +137,7 @@ async fn run_ordinary<T: super::super::PluginAuthTransport>(
         interval,
         inventory_updates,
     } = ordinary;
-    let mut inventory = crate::services::capability_activation::subscribe_changes();
+    let mut inventory = crate::services::capability_activation::subscribe_plugin_changes();
     let mut reconciler =
         Reconciler::new(pending_logins.clone(), cloud).with_inventory_updates(inventory_updates);
     let mut audit = tokio::time::Instant::now();
@@ -154,6 +154,7 @@ async fn run_ordinary<T: super::super::PluginAuthTransport>(
         enum Trigger {
             Audit,
             Inventory,
+            Published(Vec<crate::services::capability_activation::PluginInventoryChange>),
             Requests(Vec<ReconciliationRequest>),
             Retry,
         }
@@ -172,9 +173,23 @@ async fn run_ordinary<T: super::super::PluginAuthTransport>(
                 Trigger::Requests(events)
             },
             _ = tokio::time::sleep_until(audit) => Trigger::Audit,
-            changed = inventory.changed() => {
-                if changed.is_err() { break; }
-                Trigger::Inventory
+            changed = inventory.recv() => {
+                match changed {
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    Ok(Some(first)) => {
+                        let mut changes = vec![first];
+                        let mut complete = true;
+                        for _ in 0..127 {
+                            match inventory.try_recv() {
+                                Ok(Some(change)) => changes.push(change),
+                                Ok(None) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => complete = false,
+                                Err(_) => break,
+                            }
+                        }
+                        if complete { Trigger::Published(changes) } else { Trigger::Inventory }
+                    }
+                    _ => Trigger::Inventory,
+                }
             },
             _ = wait_for_retry(retry) => Trigger::Retry,
         };
@@ -210,6 +225,7 @@ async fn run_ordinary<T: super::super::PluginAuthTransport>(
                 match trigger {
                     Trigger::Audit => reconciler.reconcile(transport.clone(), home).await,
                     Trigger::Inventory => reconciler.reconcile_changes(transport.clone(), home).await,
+                    Trigger::Published(changes) => reconciler.reconcile_published(transport.clone(), home, changes).await,
                     Trigger::Requests(events) => {
                         reconcile_requested(&mut reconciler, transport.clone(), home, events).await
                     },

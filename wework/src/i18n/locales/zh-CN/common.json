@@ -3103,6 +3103,7 @@
     "plugins_local_browser_verifying": "正在验证本机登录状态…",
     "plugins_local_browser_device_only": "本机安全授权",
     "plugins_local_browser_failed": "浏览器授权未完成，请重试。",
+    "plugins_managed_login_pending_retry": "本机授权已完成，云端连接尚未就绪。请重试连接。",
     "plugins_local_browser_start_failed": "无法启动浏览器授权",
     "plugins_local_browser_retry": "重新授权",
     "connector_auth_description": "登录完成后会自动继续当前任务，无需在对话里输入“继续”。",

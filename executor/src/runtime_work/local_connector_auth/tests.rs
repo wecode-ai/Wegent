@@ -730,3 +730,55 @@ fn reject_unsafe_plugin_key() {
         assert_eq!(result.unwrap_err().code, "bad_request");
     }
 }
+
+#[test]
+fn shared_managed_recovery_declarations_match_publishers() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../shared/protocol/plugin_managed_recovery_cases.json"
+    )))
+    .unwrap();
+    for case in cases {
+        let connector = json!({"slug":"test", "localAuth":{
+            "kind":case["kind"], "health":["auth.py","health"], "start":["auth.py","start"], "poll":["auth.py","poll"],
+            "managedRecovery":{"sourceDirectoryEnvironment":"AUTH_DIR"}},
+            "accountAuth":{"credentialType":case["credentialType"],"localEnvironment":if case["directory"] == true {json!({"AUTH_DIR":{"type":"directory"}})} else {json!({})}}});
+        assert_eq!(
+            spec::parse_local_auth_connector(&connector).is_ok(),
+            case["valid"] == true,
+            "{}",
+            case["name"]
+        );
+    }
+}
+
+#[test]
+fn completed_managed_login_returns_a_terminal_retryable_result_until_cloud_is_ready() {
+    for target in [
+        json!({"purpose":"local","actionScope":"managed"}),
+        json!({"purpose":"managed_recovery","actionScope":"local"}),
+    ] {
+        assert!(is_local_auth(&target));
+    }
+    assert!(!is_local_auth(
+        &json!({"purpose":"managed_recovery","actionScope":"managed"})
+    ));
+    for status in [
+        "need_login",
+        "recovering",
+        "waiting_source",
+        "refreshing",
+        "refresh_required",
+    ] {
+        let response = completed_managed_result(
+            json!({"status":status,"managedState":"recovering","reasonCode":"plugin_auth_recovery_pending"}),
+        );
+        assert_eq!(response["status"], "error");
+        assert_eq!(response["managedState"], "recovering");
+        assert_eq!(response["retryable"], true);
+    }
+    assert_eq!(
+        completed_managed_result(json!({"status":"ok"}))["status"],
+        "ok"
+    );
+}

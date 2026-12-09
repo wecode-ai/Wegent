@@ -67,9 +67,14 @@ pub(super) fn parse_connectors(manifest: &Value) -> Result<Value, FastApiError> 
             let definition = account_auth
                 .as_ref()
                 .ok_or_else(|| bad_request("managedRecovery requires accountAuth"))?;
-            if definition["localEnvironment"][environment]["type"] != "directory" {
+            if local_auth
+                .as_ref()
+                .is_none_or(|auth| auth["kind"] != "browser_oauth")
+                || definition["credentialType"] != "oauth2"
+                || definition["localEnvironment"][environment]["type"] != "directory"
+            {
                 return Err(bad_request(
-                    "managedRecovery requires a declared local directory",
+                    "managedRecovery requires browser OAuth and a declared OAuth source directory",
                 ));
             }
             let auth = local_auth

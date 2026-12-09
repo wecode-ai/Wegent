@@ -1,0 +1,37 @@
+[
+  {
+    "name": "browser OAuth directory",
+    "kind": "browser_oauth",
+    "credentialType": "oauth2",
+    "directory": true,
+    "valid": true
+  },
+  {
+    "name": "QR cannot attest isolated browser recovery",
+    "kind": "local_qr",
+    "credentialType": "oauth2",
+    "directory": true,
+    "valid": false
+  },
+  {
+    "name": "password cannot declare OAuth recovery",
+    "kind": "browser_oauth",
+    "credentialType": "password",
+    "directory": true,
+    "valid": false
+  },
+  {
+    "name": "bearer cannot declare OAuth recovery",
+    "kind": "browser_oauth",
+    "credentialType": "bearer",
+    "directory": true,
+    "valid": false
+  },
+  {
+    "name": "undeclared directory",
+    "kind": "browser_oauth",
+    "credentialType": "oauth2",
+    "directory": false,
+    "valid": false
+  }
+]

@@ -139,6 +139,31 @@ class ConnectorValidationTests(unittest.TestCase):
                 }
                 self.assertTrue(validator.validate_connectors(self.root, [connector]))
 
+    def test_shared_managed_recovery_contract(self) -> None:
+        cases = json.loads(
+            (
+                ROOT.parents[1] / "shared/protocol/plugin_managed_recovery_cases.json"
+            ).read_text()
+        )
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                connector = copy.deepcopy(self.connector)
+                connector["accountAuth"]["credentialType"] = case["credentialType"]
+                connector["accountAuth"]["localEnvironment"] = (
+                    {"AUTH_DIR": {"type": "directory"}} if case["directory"] else {}
+                )
+                connector["localAuth"] = {
+                    "kind": case["kind"],
+                    "health": ["scripts/account-auth.py", "health"],
+                    "start": ["scripts/account-auth.py", "start"],
+                    "poll": ["scripts/account-auth.py", "poll"],
+                    "managedRecovery": {"sourceDirectoryEnvironment": "AUTH_DIR"},
+                }
+                self.assertEqual(
+                    not validator.validate_connectors(self.root, [connector]),
+                    case["valid"],
+                )
+
     def test_standard_validator_receives_original_root_and_all_standard_fields(
         self,
     ) -> None:

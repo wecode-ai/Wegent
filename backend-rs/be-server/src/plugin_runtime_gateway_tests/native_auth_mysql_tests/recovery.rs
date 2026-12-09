@@ -115,6 +115,11 @@ pub(super) async fn verify_native_account_selection_and_connector_logout(
     .await;
     let unscoped = intent(api, token, id, slug).await;
     api.call(token, "plugin.auth.enroll", json!({"migration_id":unscoped,"account_id":"second-account","credential":json!({"access_token":"second-access","refresh_token":"second-refresh","expires_at":chrono::Utc::now().timestamp()+600}).to_string()}), 200).await;
+    mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.components.connectors[0].accountAuth.adapter','updated-auth.py') WHERE user_id=? AND id=?",(OWNER,id)).await?;
+    api.call(token, "plugin.auth.local_lifecycle", json!({"installed_plugin_id":id,"connector_slug":slug,"action":"login","account_id":"account"}), 200).await;
+    let legacy = intent(api, token, id, slug).await;
+    api.call(token, "plugin.auth.enroll", json!({"migration_id":legacy,"account_id":"account","credential":json!({"access_token":"legacy-reconnect","refresh_token":"legacy-reconnect-refresh","expires_at":chrono::Utc::now().timestamp()+600}).to_string()}), 200).await;
+
     api.call(token, "plugin.auth.local_lifecycle", json!({"installed_plugin_id":id,"connector_slug":slug,"action":"login","account_id":"account"}), 200).await;
     let scoped = intent(api, token, id, slug).await;
     let refused = api.call(token, "plugin.auth.enroll", json!({"migration_id":scoped,"account_id":"second-account","credential":json!({"access_token":"wrong-target","refresh_token":"second-refresh","expires_at":chrono::Utc::now().timestamp()+600}).to_string()}), 409).await;
@@ -135,6 +140,16 @@ pub(super) async fn verify_native_account_selection_and_connector_logout(
     let proof = json!({"installed_plugin_id":id,"connector_slug":slug,"action":"login","account_id":"account","authorization_attempt_id":attempt});
     api.call(token, "plugin.auth.local_lifecycle", proof.clone(), 200)
         .await;
+    api.call(token, "plugin.auth.local_lifecycle", proof.clone(), 200)
+        .await;
+    let mut newer = proof.clone();
+    newer["authorization_attempt_id"] = json!("d".repeat(64));
+    api.call(token, "plugin.auth.local_lifecycle", newer.clone(), 200)
+        .await;
+    let stale = api
+        .call(token, "plugin.auth.local_lifecycle", proof.clone(), 409)
+        .await;
+    assert_eq!(stale["detail"], "plugin_auth_migration_expired");
     api.call(
         token,
         "plugin.auth.local_lifecycle",
@@ -142,6 +157,10 @@ pub(super) async fn verify_native_account_selection_and_connector_logout(
         200,
     )
     .await;
+    let late_newer = api
+        .call(token, "plugin.auth.local_lifecycle", newer, 409)
+        .await;
+    assert_eq!(late_newer["detail"], "plugin_auth_migration_expired");
     let late = api
         .call(token, "plugin.auth.local_lifecycle", proof, 409)
         .await;
@@ -319,6 +338,34 @@ pub(super) async fn verify_refresh_relogin(
             .call(token, "plugin.auth.recovery", finish.clone(), 409)
             .await;
         assert_eq!(premature["detail"], "plugin_auth_recovery_not_completed");
+        mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.authRecovery.claim_expires_at',1) WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?",(OWNER,connection["id"].as_str().unwrap())).await?;
+        let mut expired = finish.clone();
+        expired["state"] = json!("needs_auth");
+        let denied = api
+            .call(token, "plugin.auth.recovery", expired.clone(), 409)
+            .await;
+        assert_eq!(denied["detail"], "plugin_auth_recovery_mismatch");
+        let still_pending = api
+            .call(
+                token,
+                "plugin.auth.recovery",
+                json!({"action":"pending"}),
+                200,
+            )
+            .await;
+        assert!(
+            still_pending["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["request_id"] == ticket["request_id"])
+        );
+        mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.authRecovery.claim_expires_at',?,'$.spec.revision',CAST(JSON_EXTRACT(json,'$.spec.revision') AS SIGNED)+1) WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?",(chrono::Utc::now().timestamp()+90,OWNER,connection["id"].as_str().unwrap())).await?;
+        let denied = api
+            .call(token, "plugin.auth.recovery", expired.clone(), 409)
+            .await;
+        assert_eq!(denied["detail"], "plugin_auth_recovery_mismatch");
+
         api.call(token,"plugin.auth.local_lifecycle",json!({"installed_plugin_id":id,"connector_slug":slug,"action":"login","account_id":"account","connection_id":connection["id"]}),200).await;
         let ordinary = intent(api, token, id, slug).await;
         let denied = api
@@ -341,6 +388,8 @@ pub(super) async fn verify_refresh_relogin(
         ));
         let completed = api.call(token, "plugin.auth.recovery", finish, 200).await;
         assert_eq!(completed["state"], "completed");
+        let replayed = api.call(token, "plugin.auth.recovery", expired, 200).await;
+        assert_eq!(replayed["state"], "completed");
         let pending = api
             .call(
                 token,
@@ -779,7 +828,8 @@ pub(super) async fn verify_transfer(
     let stage = json!({"migration_id":migration,"account_id":"account","credential":json!({"access_token":"only-copy","refresh_token":"only-refresh"}).to_string()});
     api.call(token, "plugin.auth.transfer.stage", stage.clone(), 200)
         .await;
-    login(api, token, id, "exclusive").await;
+    let newer_attempt = "d".repeat(64);
+    api.call(token,"plugin.auth.local_lifecycle",json!({"installed_plugin_id":id,"connector_slug":"exclusive","action":"login","account_id":"account","authorization_attempt_id":newer_attempt}),200).await;
     mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.enabled',false) WHERE user_id=? AND kind='ConnectorAuthPolicy' AND namespace='plugin-auth' AND name='account'",(OWNER,)).await?;
     let recovery = api
         .call(
@@ -831,6 +881,17 @@ pub(super) async fn verify_transfer(
     assert_eq!(
         pending.n, 1,
         "old escrow completion must retain the newer pending login"
+    );
+    let next = intent(api, token, id, "exclusive").await;
+    #[derive(brz_mysql::FromMysqlRow)]
+    struct IntentDocument {
+        json: Value,
+    }
+    let next_row: IntentDocument = mysql.fetch_one("SELECT json FROM kinds WHERE user_id=? AND kind='ConnectorMigration' AND namespace='plugin-auth' AND name=?",(OWNER,next)).await?;
+    assert_eq!(next_row.json["spec"]["expected_account_id"], "account");
+    assert_eq!(
+        next_row.json["spec"]["authorization_attempt_id"],
+        newer_attempt
     );
     Ok(())
 }

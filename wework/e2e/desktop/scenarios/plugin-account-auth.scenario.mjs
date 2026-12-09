@@ -136,6 +136,7 @@ export async function createDesktopScenario({
       oauthSecret,
       transferSecret,
       recordPythonRuntime: checkpoint === 'plugin-account-auth-password',
+      recordQrScopes: checkpoint === 'plugin-account-auth-conversation',
       // The row-lock probe observes an installation, not a connector. Keep its
       // sole account adapter identical to the mail recovery assertion.
       accountConnectorSlugs:

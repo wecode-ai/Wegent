@@ -20,6 +20,13 @@ struct PendingRow {
     json: Value,
 }
 
+#[derive(FromMysqlRow)]
+struct PendingPageRow {
+    name: String,
+    json: Value,
+    connection_json: Option<Value>,
+}
+
 pub(super) fn native_source(id: &str) -> Value {
     json!({"kind":"native","id":id})
 }
@@ -350,9 +357,9 @@ pub(super) async fn pending(
     let upper = format!("{prefix}g");
     // The existing name-leading index serves a bounded range. Completed rows
     // are deleted, so historical attempts cannot turn a page into a table scan.
-    let rows: Vec<PendingRow> = tx.fetch_all(
-        "SELECT id,name,json FROM kinds FORCE INDEX (idx_kinds_name_kind_ns_active) WHERE user_id=? AND kind=? AND namespace='plugin-auth' AND name>? AND name<? ORDER BY name LIMIT 64",
-        (user,KIND,after,upper.as_str()),
+    let rows: Vec<PendingPageRow> = tx.fetch_all(
+        "SELECT p.name,p.json,(SELECT c.json FROM kinds c WHERE c.user_id=? AND c.kind='ConnectorConnection' AND c.namespace='plugin-auth' AND c.name=JSON_UNQUOTE(JSON_EXTRACT(p.json,'$.spec.connection_id')) AND c.is_active=1 LIMIT 1) AS connection_json FROM (SELECT name,json FROM kinds FORCE INDEX (idx_kinds_name_kind_ns_active) WHERE user_id=? AND kind=? AND namespace='plugin-auth' AND name>? AND name<? ORDER BY name LIMIT 64) p ORDER BY p.name",
+        (user,user,KIND,after,upper.as_str()),
     ).await.map_err(|_| AuthFailure::Internal)?;
     let next = (rows.len() == PAGE_SIZE).then(|| rows.last().expect("full page").name.clone());
     let now = revocations::unix_seconds() as i64;
@@ -360,6 +367,12 @@ pub(super) async fn pending(
         .into_iter()
         .filter_map(|row| {
             let slot = &row.json["spec"];
+            let current = row.connection_json.as_ref()?.get("spec")?;
+            if superseded(current, slot)
+                || current["authRecovery"]["request_id"] != slot["request_id"]
+            {
+                return None;
+            }
             if &slot["source"] != source || slot["next_attempt_at"].as_i64().unwrap_or(0) > now {
                 return None;
             }
@@ -620,6 +633,12 @@ pub(super) async fn finish(
     let replaced = generation > slot["credential_generation"].as_i64().unwrap_or(0);
     if slot["state"] == "completed" && replaced {
         return Ok((summary(&slot), true));
+    }
+    if slot["state"] == "claimed"
+        && (slot["claim_expires_at"].as_i64().unwrap_or(0) <= revocations::unix_seconds() as i64
+            || row.json["spec"]["revision"] != slot["expected_revision"])
+    {
+        return Err(refused("plugin_auth_recovery_mismatch"));
     }
     if requested == "completed" && !replaced {
         return Err(refused("plugin_auth_recovery_not_completed"));

@@ -512,7 +512,11 @@ async fn lifecycle(
             {
                 return Err(invalid());
             }
-            let selected = lifecycle_connections_target(tx, p, &pkg, &input).await?;
+            let selected = if input.connection_id.is_some() {
+                lifecycle_connections_target(tx, p, &pkg, &input).await?
+            } else {
+                Vec::new()
+            };
             if input.connection_id.is_some() && selected.is_empty() {
                 return Err(fail("plugin_auth_connection_not_found"));
             }
@@ -544,6 +548,16 @@ async fn lifecycle(
                 if !policy["lastNativeAuthorizationAttempts"].is_object() {
                     policy["lastNativeAuthorizationAttempts"] = json!({});
                 }
+                crate::plugin_account_auth::login_attempts::reserve(
+                    tx,
+                    p.user_id,
+                    &pkg.source(),
+                    &pkg.slug,
+                    &json!({"kind":"native","id":p.thumbprint}),
+                    attempt,
+                )
+                .await
+                .map_err(credentials::failure)?;
                 policy["lastNativeAuthorizationAttempts"][&p.thumbprint] = json!(attempt);
             }
             policy["enabled"] = json!(true);

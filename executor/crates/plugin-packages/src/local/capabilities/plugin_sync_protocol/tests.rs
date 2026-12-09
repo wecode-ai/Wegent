@@ -692,3 +692,42 @@ async fn account_switch_during_download_prevents_old_publication() {
         }
     }
 }
+
+#[tokio::test]
+async fn published_inventory_deltas_retain_each_installation_and_its_removal() {
+    let (_root, handler) = fixture();
+    let mut updates = crate::services::capability_activation::subscribe_plugin_changes();
+    handler
+        .apply_sync(delta(1, vec![plugin("delta-index-a", 910001)], vec![]))
+        .await
+        .unwrap();
+    handler
+        .apply_sync(delta(2, vec![plugin("delta-index-b", 910002)], vec![]))
+        .await
+        .unwrap();
+    handler
+        .apply_sync(delta(3, vec![], vec![plugin("delta-index-a", 910001)]))
+        .await
+        .unwrap();
+    let mut first = Vec::new();
+    let mut second = Vec::new();
+    while let Ok(event) = updates.try_recv() {
+        if let Some(event) = event {
+            if let Some(entry) = event.entries.get(&910001) {
+                first.push(entry.clone());
+            }
+            if let Some(entry) = event.entries.get(&910002) {
+                second.push(entry.clone());
+            }
+        }
+    }
+    assert_eq!(first.len(), 2, "publish and removal must both be delivered");
+    assert!(first[0].is_some());
+    assert!(first[1].is_none());
+    assert_eq!(
+        second.len(),
+        1,
+        "a different plugin delta must not overwrite this publication"
+    );
+    assert_eq!(second[0].as_ref().unwrap()["name"], "delta-index-b");
+}

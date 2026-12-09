@@ -83,9 +83,12 @@ async fn lifecycle_and_inventory_events_run_before_the_long_audit() {
         next(&mut received).await["installed_plugin_ids"],
         json!([43])
     );
-    plugins["c"] = json!({"installed_plugin_id":44,"managed":true,"enabled":true});
-    std::fs::write(&manifest, json!({"plugins":plugins}).to_string()).unwrap();
-    crate::services::capability_activation::notify_changed();
+    {
+        let _activation = crate::services::capability_activation::activate().await;
+        plugins["c"] = json!({"installed_plugin_id":44,"managed":true,"enabled":true});
+        std::fs::write(&manifest, json!({"plugins":plugins}).to_string()).unwrap();
+        crate::services::capability_activation::notify_changed();
+    }
     assert_eq!(
         next(&mut received).await["installed_plugin_ids"],
         json!([44])

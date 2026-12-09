@@ -82,4 +82,44 @@ export async function verifyAccountConversationChecks({
     })(),
   })
   await verifyLocalPluginLogin({ control, homePath, resultDir })
+  await verifyScopedQrLogin({ control, slug, homePath })
+}
+
+async function verifyScopedQrLogin({ control, slug, homePath }) {
+  const target = { pluginKey: slug, connectorSlug: 'scoped-qr' }
+  const call = async (action, scope) =>
+    JSON.parse(
+      await control.command('localConnectorAuth', 'body', {
+        value: JSON.stringify({
+          ...target,
+          action,
+          purpose: scope === 'local' ? 'local' : 'managed_recovery',
+          actionScope: scope,
+        }),
+      })
+    )
+  await call('logout', 'managed')
+  const localStart = await call('start', 'local')
+  assert.equal(localStart.status, 'waiting_scan')
+  const localResult = await call('poll', 'local')
+  assert.equal(localResult.status, 'ok', 'Explicit local QR login did not complete locally')
+  assert.equal(await readFile(join(homePath, 'scoped-qr-approved'), 'utf8'), 'local')
+  await assert.rejects(readFile(join(homePath, 'scoped-qr-exported')), { code: 'ENOENT' })
+  assert.equal(
+    (await call('health', 'managed')).managedState,
+    'disabled',
+    'Explicit local QR login enabled managed synchronization'
+  )
+  assert.equal((await call('health', 'local')).status, 'ok')
+  assert.equal((await call('start', 'managed')).status, 'waiting_scan')
+  const managedResult = await call('poll', 'managed')
+  assert.equal(
+    managedResult.status,
+    'ok',
+    'Managed QR login returned before cloud registration was ready'
+  )
+  assert.equal(managedResult.managedState, 'ready')
+  assert.equal(await readFile(join(homePath, 'scoped-qr-exported'), 'utf8'), 'exported')
+  await call('logout', 'managed')
+  assert.equal((await call('health', 'managed')).managedState, 'disabled')
 }

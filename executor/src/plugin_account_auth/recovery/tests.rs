@@ -200,7 +200,7 @@ async fn duplicate_events_share_one_claim_and_owner_change_cancels_inflight_work
             None,
             logins.clone(),
             hint(),
-            crate::services::capability_activation::revision(),
+            crate::services::capability_activation::inventory_revision(),
         );
     }
     tokio::time::timeout(Duration::from_secs(2), transport.started.notified())
@@ -259,6 +259,7 @@ async fn a_temporarily_missing_package_retains_the_source_ticket_for_retry() {
 
 #[tokio::test]
 async fn audit_resolves_the_inventory_after_the_pending_response_arrives() {
+    let _activation = crate::services::capability_activation::activate().await;
     let home = tempfile::tempdir().unwrap();
     let root = home
         .path()
@@ -284,19 +285,16 @@ async fn audit_resolves_the_inventory_after_the_pending_response_arrives() {
         json!({"success":true,"requests":[{"installed_plugin_id":42,"connection_id":"a".repeat(64),"request_id":"b".repeat(64)}],"next_cursor":null}),
     );
     let logins = Arc::new(PendingLogins::default());
-    let activation = crate::services::capability_activation::revision();
-    let (updates, inventory) = tokio::sync::watch::channel(Some((
-        logins.revision(),
-        activation,
-        Arc::new(HashMap::new()),
-    )));
+    let activation = crate::services::capability_activation::inventory_revision();
+    let (updates, inventory) =
+        tokio::sync::watch::channel(Some((logins.revision(), activation, HashMap::new().into())));
     let mut coordinator = Coordinator::new(logins.revision());
     let change = async {
         transport.started.notified().await;
         updates.send_replace(Some((
             logins.revision(),
             activation,
-            Arc::new(HashMap::from([(42, entry)])),
+            HashMap::from([(42, entry)]).into(),
         )));
         transport.pending_release.notify_one();
     };

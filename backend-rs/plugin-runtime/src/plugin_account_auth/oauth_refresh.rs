@@ -29,7 +29,7 @@ pub(super) fn finished(spec: &Value, replayed: bool) -> FinishResult {
     let recovery = &spec["authRecovery"];
     let maintenance = if spec["status"] != "connected" {
         None
-    } else if state == "finished" && recovery["queue_name"].is_string() {
+    } else if state == "finished" && completed_recovery(spec) {
         Some(MaintenancePlan::Cleanup)
     } else if state == "uncertain"
         && (!recovery["request_id"].is_string()
@@ -46,6 +46,15 @@ pub(super) fn finished(spec: &Value, replayed: bool) -> FinishResult {
         maintenance,
         replayed,
     }
+}
+
+fn completed_recovery(spec: &Value) -> bool {
+    let recovery = &spec["authRecovery"];
+    recovery["queue_name"].is_string()
+        && recovery["state"] == "completed"
+        && recovery["credential_generation"]
+            .as_i64()
+            .is_some_and(|generation| generation < super::lifecycle_state::generation(spec))
 }
 
 pub(super) struct MaintenanceResult {
@@ -300,7 +309,7 @@ async fn maintain_on(
         return Ok(None);
     }
     match (plan, spec["oauthRefresh"]["state"].as_str()) {
-        (MaintenancePlan::Cleanup, Some("finished")) => {
+        (MaintenancePlan::Cleanup, Some("finished")) if completed_recovery(spec) => {
             super::recovery::retire_pending(tx, user_id, spec).await?;
             let mut document = row.json;
             document["spec"]["authRecovery"]
@@ -341,6 +350,21 @@ fn has_refresh_token(payload: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_refresh_receipt_only_cleans_recovery_completed_by_a_newer_credential() {
+        let mut spec = json!({"status":"connected","credentialGeneration":2,
+            "oauthRefresh":{"state":"finished"},
+            "authRecovery":{"queue_name":"queue","credential_generation":1,"state":"completed"}});
+        assert!(matches!(
+            finished(&spec, true).maintenance,
+            Some(MaintenancePlan::Cleanup)
+        ));
+        spec["authRecovery"]["credential_generation"] = json!(2);
+        spec["authRecovery"]["state"] = json!("pending");
+        assert!(finished(&spec, true).maintenance.is_none());
+        assert!(!completed_recovery(&spec));
+    }
 
     #[test]
     fn oauth_refresh_requires_the_same_account_and_a_usable_replacement() {

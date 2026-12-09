@@ -15,6 +15,7 @@ mod automation;
 pub mod broker;
 mod execution;
 mod gateway;
+mod inventory;
 pub(crate) mod local_http;
 mod transport;
 pub use execution::{execute, ExecutionRequest};

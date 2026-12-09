@@ -1,3 +1,4 @@
+import copy
 import io
 import json
 import subprocess
@@ -78,6 +79,27 @@ def test_managed_recovery_preserves_and_validates_its_declared_source():
     parser = PluginPackageParser()
     parsed = parser._parse_connectors({"connectors": [connector]})
     assert parsed[0].model_dump()["localAuth"]["managedRecovery"] == recovery
+
+    cases = json.loads(
+        (
+            Path(__file__).resolve().parents[3]
+            / "shared/protocol/plugin_managed_recovery_cases.json"
+        ).read_text()
+    )
+    for case in cases:
+        candidate = copy.deepcopy(connector)
+        candidate["localAuth"]["kind"] = case["kind"]
+        candidate["localAuth"]["poll"] = ["scripts/auth.sh", "poll"]
+        candidate["accountAuth"]["credentialType"] = case["credentialType"]
+        if case["credentialType"] != "oauth2":
+            candidate["accountAuth"].pop("exportMode")
+        if not case["directory"]:
+            candidate["accountAuth"]["localEnvironment"] = {}
+        if case["valid"]:
+            assert parser._parse_connectors({"connectors": [candidate]})
+        else:
+            with pytest.raises(HTTPException):
+                parser._parse_connectors({"connectors": [candidate]})
 
     connector["accountAuth"]["localEnvironment"] = {
         "GLAB_CONFIG_DIR": {"type": "enum", "values": ["1"]}

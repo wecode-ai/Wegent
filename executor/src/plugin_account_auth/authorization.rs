@@ -69,7 +69,7 @@ pub(super) fn directory(home: &Path, scope: &Value) -> PathBuf {
 }
 
 mod projection;
-pub(super) use projection::{project_inventory, project_root};
+pub(super) use projection::{project_inventory, project_root, Projection};
 
 fn scoped_directory() -> Result<PathBuf, AuthError> {
     let home = super::broker::runtime_home().ok_or(AuthError("plugin_auth_broker_unavailable"))?;
@@ -392,7 +392,12 @@ pub(crate) fn remember(
     {
         return Err(AuthError("plugin_auth_execution_cancelled"));
     }
-    project_root(home, scope, root, id)?;
+    if let Err(error) = project_root(home, scope, root, id) {
+        crate::logging::log_executor_event(
+            "plugin auth routing projection deferred after status",
+            &[("code", error.0.to_owned())],
+        );
+    }
     let path = directory(home, scope)
         .join("bindings")
         .join(target_name(id, slug)?);

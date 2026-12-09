@@ -70,7 +70,7 @@ export function createPluginConnectorHealthState(key: string) {
     snapshot = { ...snapshot, ...patch }
     observers.forEach(listener => listener())
   }
-  const refresh = (): Promise<HealthReadReceipt | null> => {
+  const refresh = (bypassCache = false): Promise<HealthReadReceipt | null> => {
     const latest = input
     if (!latest || !observers.size) return Promise.resolve(null)
     const read = ++request
@@ -102,7 +102,7 @@ export function createPluginConnectorHealthState(key: string) {
     const pending: Promise<HealthReadReceipt | null> = Promise.all(
       connectors.map(async ({ connector, target }) => {
         try {
-          const health = await localConnectorAuthHealth(target)
+          const health = await localConnectorAuthHealth(target, { bypassCache })
           const state = localConnectorAuthDisplayState(health)
           if (state === null)
             throw new Error(
@@ -237,10 +237,10 @@ export function usePluginConnectorHealth(
     [source, observation]
   )
   const snapshot = useSyncExternalStore(subscribe, source.getSnapshot, source.getSnapshot)
-  const refresh = () => {
+  const refresh = (bypassCache = false) => {
     const observedError = input.actionError
     const isCurrent = input.captureScope()
-    void source.refresh().then(receipt => {
+    void source.refresh(bypassCache).then(receipt => {
       if (
         !receipt?.isCurrent() ||
         !isCurrent() ||
@@ -251,7 +251,7 @@ export function usePluginConnectorHealth(
       input.setActionError(current => (current === observedError ? null : current))
     })
   }
-  useWindowEvent('focus', refresh)
-  useDOMEvent('window', LOCAL_CONNECTOR_AUTH_CHANGED_EVENT, refresh)
-  return { source, snapshot }
+  useWindowEvent('focus', () => refresh())
+  useDOMEvent('window', LOCAL_CONNECTOR_AUTH_CHANGED_EVENT, () => refresh())
+  return { source, snapshot, retry: () => refresh(true) }
 }

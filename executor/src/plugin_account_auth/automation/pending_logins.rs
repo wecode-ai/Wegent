@@ -3,7 +3,7 @@
 
 use super::{retry_delay, DISCOVERY_BATCH_SIZE};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -120,7 +120,7 @@ struct PendingLoginState {
     entries: HashMap<Target, PendingLogin>,
     processing: HashSet<Target>,
     actions: HashMap<u64, Weak<ActionState>>,
-    registered: HashMap<Target, Instant>,
+    registered: BTreeMap<Target, Instant>,
 }
 
 struct PendingLogin {
@@ -290,9 +290,11 @@ impl PendingLogins {
     pub(super) fn invalidate_registrations(&self, revision: u64, id: Option<u64>) {
         let mut state = self.state.lock().expect("pending plugin logins");
         if state.revision == revision {
-            state
-                .registered
-                .retain(|(target, _), _| id.is_some_and(|id| *target != id));
+            if let Some(id) = id {
+                super::super::inventory::remove_installation(&mut state.registered, id);
+            } else {
+                state.registered.clear();
+            }
         }
     }
 

@@ -3,7 +3,7 @@ use super::{directory, write, AuthError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -140,30 +140,140 @@ pub(in crate::plugin_account_auth) fn project_inventory(
     home: &Path,
     scope: Option<Value>,
     inventory: &HashMap<u64, Value>,
-) -> Result<(), AuthError> {
+    current: Option<&dyn Fn() -> Result<(), AuthError>>,
+) -> Result<Projection, AuthError> {
     let Some(scope) = scope else {
-        return Ok(());
+        return Ok(Projection::default());
     };
+    let roots = discover_roots(home, &scope, inventory)?;
+    reconcile(&directory(home, &scope).join("bindings"), &roots, current)?;
+    Ok(Projection::from_roots(roots))
+}
+
+fn discover_roots(
+    home: &Path,
+    scope: &Value,
+    inventory: &HashMap<u64, Value>,
+) -> Result<HashMap<u64, Vec<String>>, AuthError> {
     let mut author_runtime = None;
-    let roots: HashMap<u64, Vec<String>> = inventory
+    inventory
         .iter()
         .map(|(id, entry)| {
-            let mut keys = super::super::migration::projection_roots(
-                home,
-                entry,
-                &scope,
-                &mut author_runtime,
-            )?
-            .iter()
-            .map(|root| key(root))
-            .collect::<Result<Vec<_>, _>>()?;
+            let mut keys =
+                super::super::migration::projection_roots(home, entry, scope, &mut author_runtime)?
+                    .iter()
+                    .map(|root| key(root))
+                    .collect::<Result<Vec<_>, _>>()?;
             keys.sort_unstable();
             keys.dedup();
             Ok((*id, keys))
         })
-        .collect::<Result<_, AuthError>>()?;
-    reconcile(&directory(home, &scope).join("bindings"), &roots)?;
-    Ok(())
+        .collect()
+}
+
+#[derive(Default)]
+pub(in crate::plugin_account_auth) struct Projection {
+    owners: HashMap<u64, Vec<String>>,
+    targets: HashMap<String, BTreeSet<u64>>,
+    dirty_owners: BTreeSet<u64>,
+    dirty_roots: BTreeSet<String>,
+}
+
+impl Projection {
+    fn from_roots(owners: HashMap<u64, Vec<String>>) -> Self {
+        let mut projection = Self {
+            owners,
+            ..Default::default()
+        };
+        for (id, keys) in &projection.owners {
+            for key in keys {
+                projection
+                    .targets
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(*id);
+            }
+        }
+        projection
+    }
+
+    pub(in crate::plugin_account_auth) fn apply(
+        &mut self,
+        home: &Path,
+        scope: &Value,
+        changes: &BTreeMap<u64, Option<Value>>,
+        current: Option<&dyn Fn() -> Result<(), AuthError>>,
+    ) -> Result<(), AuthError> {
+        let entries = changes
+            .iter()
+            .filter_map(|(id, value)| {
+                value
+                    .as_ref()
+                    .filter(|entry| entry["managed"] == true && entry["enabled"] == true)
+                    .map(|entry| (*id, entry.clone()))
+            })
+            .collect();
+        // Validate the entire changed set before treating any absent root as authoritative.
+        let mut roots = discover_roots(home, scope, &entries)?;
+        let directory = directory(home, scope).join("bindings");
+        let _guard = WRITER
+            .lock()
+            .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
+        if let Some(current) = current {
+            current()?;
+        }
+        for id in changes.keys() {
+            self.dirty_roots.extend(owned(&directory, *id)?);
+            for old in self.owners.remove(id).unwrap_or_default() {
+                if let Some(owners) = self.targets.get_mut(&old) {
+                    owners.remove(id);
+                    if owners.is_empty() {
+                        self.targets.remove(&old);
+                    }
+                }
+                self.dirty_roots.insert(old);
+            }
+            let next = roots.remove(id).unwrap_or_default();
+            for root in &next {
+                self.targets.entry(root.clone()).or_default().insert(*id);
+                self.dirty_roots.insert(root.clone());
+            }
+            self.owners.insert(*id, next);
+            self.dirty_owners.insert(*id);
+        }
+        self.flush(&directory)
+    }
+
+    fn flush(&mut self, directory: &Path) -> Result<(), AuthError> {
+        while let Some(id) = self.dirty_owners.first().copied() {
+            let roots = &self.owners[&id];
+            if roots.is_empty() {
+                remove(&owner_path(directory, id))?;
+            } else {
+                changed(&owner_path(directory, id), &json!(roots))?;
+            }
+            if roots.is_empty() {
+                self.owners.remove(&id);
+            }
+            self.dirty_owners.remove(&id);
+        }
+        while let Some(root) = self.dirty_roots.first() {
+            let path = root_path(directory, root);
+            match self.targets.get(root) {
+                None => {
+                    remove(&path)?;
+                }
+                Some(ids) if ids.len() == 1 => {
+                    changed(&path, &json!({"installed_plugin_id":ids.first()}))?;
+                }
+                Some(_) => {
+                    changed(&path, &json!({"ambiguous":true}))?;
+                }
+            }
+            self.dirty_roots.pop_first();
+        }
+        Ok(())
+    }
 }
 
 /// Enumerate only the durable installation registry during inventory maintenance.
@@ -198,7 +308,11 @@ fn registered(directory: &Path) -> Result<Vec<u64>, AuthError> {
     Ok(ids)
 }
 
-fn reconcile(directory: &Path, owners: &HashMap<u64, Vec<String>>) -> Result<usize, AuthError> {
+fn reconcile(
+    directory: &Path,
+    owners: &HashMap<u64, Vec<String>>,
+    current: Option<&dyn Fn() -> Result<(), AuthError>>,
+) -> Result<usize, AuthError> {
     let mut targets = HashMap::<String, Option<u64>>::new();
     for (id, keys) in owners {
         if keys.len() > MAX_ROOTS {
@@ -224,6 +338,9 @@ fn reconcile(directory: &Path, owners: &HashMap<u64, Vec<String>>) -> Result<usi
         let _guard = WRITER
             .lock()
             .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
+        if let Some(current) = current {
+            current()?;
+        }
         let next = owners.get(&id).map(Vec::as_slice).unwrap_or_default();
         for old in owned(directory, id)? {
             if !targets.contains_key(&old) {
@@ -240,6 +357,9 @@ fn reconcile(directory: &Path, owners: &HashMap<u64, Vec<String>>) -> Result<usi
         let _guard = WRITER
             .lock()
             .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
+        if let Some(current) = current {
+            current()?;
+        }
         let value = owner.map_or_else(
             || json!({"ambiguous":true}),
             |id| json!({"installed_plugin_id":id}),
@@ -252,6 +372,71 @@ fn reconcile(directory: &Path, owners: &HashMap<u64, Vec<String>>) -> Result<usi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_one_owner_restores_a_shared_root_without_reading_unrelated_owners() {
+        let home = tempfile::tempdir().unwrap();
+        let scope = json!({"user_id":1});
+        let directory = directory(home.path(), &scope).join("bindings");
+        let shared = "a".repeat(64);
+        let unrelated = "b".repeat(64);
+        let owners = HashMap::from([
+            (1, vec![shared.clone()]),
+            (2, vec![shared.clone()]),
+            (3, vec![unrelated]),
+        ]);
+        reconcile(&directory, &owners, None).unwrap();
+        let mut projection = Projection::from_roots(owners);
+        fs::write(owner_path(&directory, 3), "unreadable unrelated owner").unwrap();
+        projection
+            .apply(home.path(), &scope, &BTreeMap::from([(1, None)]), None)
+            .unwrap();
+        assert_eq!(
+            read(&root_path(&directory, &shared)).unwrap(),
+            Some(json!({"installed_plugin_id":2}))
+        );
+        assert!(!owner_path(&directory, 1).exists());
+        assert_eq!(
+            fs::read_to_string(owner_path(&directory, 3)).unwrap(),
+            "unreadable unrelated owner"
+        );
+    }
+
+    #[test]
+    fn stale_full_and_incremental_jobs_check_the_epoch_under_the_writer_before_mutation() {
+        let home = tempfile::tempdir().unwrap();
+        let scope = json!({"user_id":1});
+        let directory = directory(home.path(), &scope).join("bindings");
+        let root = "a".repeat(64);
+        let owners = HashMap::from([(1, vec![root.clone()])]);
+        reconcile(&directory, &owners, None).unwrap();
+        let current = || {
+            assert!(
+                WRITER.try_lock().is_err(),
+                "the epoch must be checked after acquiring the writer"
+            );
+            Err(AuthError("plugin_auth_execution_cancelled"))
+        };
+        let mut projection = Projection::from_roots(owners);
+        assert_eq!(
+            projection.apply(
+                home.path(),
+                &scope,
+                &BTreeMap::from([(1, None)]),
+                Some(&current)
+            ),
+            Err(AuthError("plugin_auth_execution_cancelled"))
+        );
+        assert_eq!(
+            reconcile(&directory, &HashMap::new(), Some(&current)),
+            Err(AuthError("plugin_auth_execution_cancelled"))
+        );
+        assert_eq!(
+            read(&root_path(&directory, &root)).unwrap(),
+            Some(json!({"installed_plugin_id":1}))
+        );
+        assert!(owner_path(&directory, 1).exists());
+    }
 
     #[test]
     fn unreadable_author_configuration_preserves_existing_root_bindings() {
@@ -268,7 +453,8 @@ mod tests {
         assert!(project_inventory(
             home.path(),
             Some(scope.clone()),
-            &HashMap::from([(42, entry)])
+            &HashMap::from([(42, entry)]),
+            None
         )
         .is_err());
         let directory = directory(home.path(), &scope).join("bindings");
@@ -294,7 +480,7 @@ mod tests {
             read(&root_path(&directory, &key)).unwrap(),
             Some(json!({"ambiguous":true}))
         );
-        reconcile(&directory, &HashMap::from([(2, vec![key.clone()])])).unwrap();
+        reconcile(&directory, &HashMap::from([(2, vec![key.clone()])]), None).unwrap();
         assert_eq!(
             read(&root_path(&directory, &key)).unwrap(),
             Some(json!({"installed_plugin_id":2}))
@@ -308,19 +494,22 @@ mod tests {
             let owners: HashMap<_, _> = (1..=count)
                 .map(|id| (id, vec![format!("{id:064x}")]))
                 .collect();
-            assert_eq!(reconcile(home.path(), &owners).unwrap(), count as usize * 2);
+            assert_eq!(
+                reconcile(home.path(), &owners, None).unwrap(),
+                count as usize * 2
+            );
             fs::write(
                 home.path().join("root-owners/.tmp-crashed-writer"),
                 "incomplete",
             )
             .unwrap();
-            assert_eq!(reconcile(home.path(), &owners).unwrap(), 0);
+            assert_eq!(reconcile(home.path(), &owners, None).unwrap(), 0);
             let old = owners[&1][0].clone();
             let mut next = owners;
             next.insert(1, vec!["e".repeat(64)]);
-            assert_eq!(reconcile(home.path(), &next).unwrap(), 2);
+            assert_eq!(reconcile(home.path(), &next, None).unwrap(), 2);
             assert!(!root_path(home.path(), &old).exists());
-            reconcile(home.path(), &HashMap::new()).unwrap();
+            reconcile(home.path(), &HashMap::new(), None).unwrap();
             assert_eq!(fs::read_dir(home.path().join("roots")).unwrap().count(), 0);
             assert!(registered(home.path()).unwrap().is_empty());
         }

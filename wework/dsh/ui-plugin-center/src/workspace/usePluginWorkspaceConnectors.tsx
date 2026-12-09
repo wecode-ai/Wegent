@@ -248,13 +248,13 @@ export function usePluginWorkspaceConnectors({
   ) => {
     const detailScopeIsCurrent = capturePluginScope()
     const detailIsCurrent = () => detailScopeIsCurrent() && connectorHealth.isCurrent()
-    const reportDetailError = (message: string) => {
+    const reportDetailError = (message: string, source?: 'auth-health') => {
       const pluginId =
         selectedMarketplacePluginId ??
         selectedPluginId ??
         (plugin && 'id' in plugin ? plugin.id : null)
       if (pluginId == null || !detailIsCurrent()) return
-      setPluginDetailActionError({ pluginId, message })
+      setPluginDetailActionError({ pluginId, message, source })
     }
     const connectors =
       plugin && 'raw' in plugin
@@ -317,7 +317,8 @@ export function usePluginWorkspaceConnectors({
                 ? t(`workbench.${health.errorCode || 'gh_health_failed'}`, {
                     defaultValue: t('workbench.gh_health_failed'),
                   })
-                : t('workbench.plugins_local_auth_health_failed')
+                : t('workbench.plugins_local_auth_health_failed'),
+              'auth-health'
             )
             return
           }
@@ -333,7 +334,7 @@ export function usePluginWorkspaceConnectors({
         } catch (error) {
           if (!detailIsCurrent()) return
           if (isPythonRuntimeUnavailableError(error)) {
-            reportDetailError(t('workbench.plugin_python_failed'))
+            reportDetailError(t('workbench.plugin_python_failed'), 'auth-health')
             return
           }
           reportDetailError(
@@ -344,7 +345,8 @@ export function usePluginWorkspaceConnectors({
                   ? 'workbench.gh_health_failed'
                   : 'workbench.plugins_local_auth_health_failed'
               )
-            )
+            ),
+            'auth-health'
           )
           return
         }

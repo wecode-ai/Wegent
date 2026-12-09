@@ -282,7 +282,7 @@ pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
     let qr_image = read_qr_image(&result, &spec.qr_field)?;
     let response = normalize_status_response(&result, &spec, qr_image);
     if response["status"] == "ok" {
-        account_lifecycle(&plugin_root, &spec, "login").await?;
+        return Ok(complete_registration(&plugin_root, &spec, &payload, None, response, "").await);
     }
     Ok(response)
 }
@@ -313,7 +313,7 @@ pub async fn poll(payload: Value) -> Result<Value, AppIpcError> {
     let qr_image = read_qr_image(&result, &spec.qr_field).ok().flatten();
     let response = normalize_status_response(&result, &spec, qr_image);
     if response["status"] == "ok" {
-        account_lifecycle(&plugin_root, &spec, "login").await?;
+        return Ok(complete_registration(&plugin_root, &spec, &payload, None, response, "").await);
     }
     Ok(response)
 }
@@ -343,7 +343,7 @@ pub async fn logout(payload: Value) -> Result<Value, AppIpcError> {
                     && session.marketplace_id == marketplace_id))
     })
     .await;
-    if payload["actionScope"] == "local" || !spec.account_auth {
+    if is_local_auth(&payload) || !spec.account_auth {
         return logout_local_with_scope(&plugin_root, &spec, "local").await;
     }
     logout_with_spec(&plugin_root, &spec).await
@@ -545,6 +545,10 @@ fn active_browser_auth_state(
     }
 }
 
+fn is_local_auth(payload: &Value) -> bool {
+    payload["purpose"] == "local" || payload["actionScope"] == "local"
+}
+
 fn browser_auth_target(payload: &Value) -> Value {
     let purpose = payload["purpose"].as_str().unwrap_or("local");
     let scope = payload["actionScope"]
@@ -589,7 +593,10 @@ async fn start_browser_auth(
         drop(sessions);
         return Ok(state.lock().await.clone());
     }
-    let authorization_context = if spec.account_auth && payload["purpose"] == "managed_recovery" {
+    let authorization_context = if spec.account_auth
+        && !is_local_auth(&payload)
+        && payload["purpose"] == "managed_recovery"
+    {
         spec.managed_recovery_environment
             .as_deref()
             .map(|name| {
@@ -626,7 +633,7 @@ async fn start_browser_auth(
                         "Completing the pending authorization",
                         &task_session_id,
                     );
-                    let mut response = complete_browser_registration(
+                    let mut response = complete_registration(
                         &plugin_root,
                         &spec,
                         &lifecycle_target,
@@ -734,7 +741,7 @@ async fn start_browser_auth(
             }
         };
         if final_state["status"] == "ok" {
-            final_state = complete_browser_registration(
+            final_state = complete_registration(
                 &plugin_root,
                 &spec,
                 &lifecycle_target,
@@ -782,7 +789,7 @@ async fn start_browser_auth(
     ))
 }
 
-async fn complete_browser_registration(
+async fn complete_registration(
     root: &Path,
     spec: &LocalAuthSpec,
     target: &Value,
@@ -791,6 +798,9 @@ async fn complete_browser_registration(
     session_id: &str,
 ) -> Value {
     let result = async {
+        if is_local_auth(target) || !spec.account_auth {
+            return Ok(fallback);
+        }
         if let Some(proof) = proof {
             crate::plugin_account_auth::local_lifecycle::exchange_authorized(
                 root,
@@ -805,15 +815,13 @@ async fn complete_browser_registration(
                 .map_err(|error| AppIpcError::new(error.0, error.0))?;
             return account_lifecycle_target(root, spec, "status", target)
                 .await?
+                .map(completed_managed_result)
                 .ok_or_else(|| {
                     AppIpcError::new(
                         "plugin_auth_invalid_response",
                         "plugin_auth_invalid_response",
                     )
                 });
-        }
-        if target["purpose"] == "local" || !spec.account_auth {
-            return Ok(fallback);
         }
         account_lifecycle_target(root, spec, "login", target)
             .await?
@@ -828,6 +836,7 @@ async fn complete_browser_registration(
             .map_err(|error| AppIpcError::new(error.0, error.0))?;
         account_lifecycle_target(root, spec, "status", target)
             .await?
+            .map(completed_managed_result)
             .ok_or_else(|| {
                 AppIpcError::new(
                     "plugin_auth_invalid_response",
@@ -839,6 +848,23 @@ async fn complete_browser_registration(
     result.unwrap_or_else(|error: AppIpcError| {
         browser_session_state("error", &error.code, session_id)
     })
+}
+
+/// Registration tasks have ended; a non-ready cloud result must not keep the UI polling.
+fn completed_managed_result(mut response: Value) -> Value {
+    response["localAvailable"] = json!(true);
+    if response["status"] != "ok" {
+        response["status"] = json!("error");
+        response["retryable"] = json!(true);
+        response["hint"] = response["reasonCode"]
+            .as_str()
+            .filter(|code| !code.is_empty())
+            .map_or_else(
+                || json!("plugin_auth_backend_unavailable"),
+                |code| json!(code),
+            );
+    }
+    response
 }
 
 async fn poll_browser_auth(payload: &Value) -> Result<Value, AppIpcError> {

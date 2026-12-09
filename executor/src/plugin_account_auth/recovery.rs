@@ -57,7 +57,7 @@ struct Claimed {
     migration_id: String,
 }
 
-pub(super) type Inventory = Option<(u64, u64, Arc<HashMap<u64, Value>>)>;
+pub(super) type Inventory = Option<(u64, u64, super::inventory::InventoryEntries)>;
 
 /// Directed events and the existing audit watch share the same maintained index.
 pub(super) async fn run<T: PluginAuthTransport>(
@@ -81,11 +81,11 @@ pub(super) async fn run<T: PluginAuthTransport>(
                 let Some(hint) = hint else { break; };
                 let indexed = inventory.borrow().clone();
                 if let Some((revision, activation, entries)) = indexed.filter(|(revision, activation, _)|
-                    *revision == logins.revision() && *activation == crate::services::capability_activation::revision()) {
+                    *revision == logins.revision() && *activation == crate::services::capability_activation::inventory_revision()) {
                     coordinator.sync_owner(revision);
                     if transport.available(connected.load(std::sync::atomic::Ordering::Acquire)) {
                         coordinator.enqueue(transport.clone(), &home,
-                            entries.get(&hint.installed_plugin_id).cloned(), logins.clone(), hint, activation);
+                            entries.get(&hint.installed_plugin_id), logins.clone(), hint, activation);
                     }
                 }
             },
@@ -93,7 +93,7 @@ pub(super) async fn run<T: PluginAuthTransport>(
                 if changed.is_err() { break; }
                 let indexed = inventory.borrow_and_update().clone();
                 if let Some((_, _, _)) = indexed.filter(|(revision, activation, _)|
-                    *revision == logins.revision() && *activation == crate::services::capability_activation::revision()) {
+                    *revision == logins.revision() && *activation == crate::services::capability_activation::inventory_revision()) {
                     if transport.available(connected.load(std::sync::atomic::Ordering::Acquire)) {
                         let result = tokio::select! {
                             biased;
@@ -185,7 +185,7 @@ impl Coordinator {
             .clone()
             .filter(|(revision, activation, _)| {
                 *revision == logins.revision()
-                    && *activation == crate::services::capability_activation::revision()
+                    && *activation == crate::services::capability_activation::inventory_revision()
             })
             .ok_or(AuthError("plugin_auth_package_sync_required"))?;
         let requests = response["requests"]
@@ -203,7 +203,7 @@ impl Coordinator {
             self.enqueue(
                 transport.clone(),
                 home,
-                entries.get(&hint.installed_plugin_id).cloned(),
+                entries.get(&hint.installed_plugin_id),
                 logins.clone(),
                 hint,
                 activation,
@@ -245,7 +245,7 @@ impl Coordinator {
                     if logins.revision() != revision {
                         return Err(AuthError("plugin_auth_execution_cancelled"));
                     }
-                    if crate::services::capability_activation::revision() != activation {
+                    if crate::services::capability_activation::inventory_revision() != activation {
                         return Err(AuthError("plugin_auth_package_sync_required"));
                     }
                     let gate = logins.action_gate(revision, hint.installed_plugin_id)
@@ -254,14 +254,14 @@ impl Coordinator {
                     if logins.revision() != revision {
                         return Err(AuthError("plugin_auth_execution_cancelled"));
                     }
-                    if crate::services::capability_activation::revision() != activation {
+                    if crate::services::capability_activation::inventory_revision() != activation {
                         return Err(AuthError("plugin_auth_package_sync_required"));
                     }
                     recover(transport, &home, entry.as_ref(), &hint).await
                 } => {
                     if let Err(error) = result {
                         crate::logging::log_executor_event("plugin auth source recovery deferred",
-                            &[("code", error.0.to_owned())]);
+                            &[("code", error.0.to_owned()), ("request_id", request_id.clone())]);
                     }
                 }
             }
@@ -388,7 +388,7 @@ async fn recover_claim<T: PluginAuthTransport>(
         &claim.migration_id,
         &claim.package,
         entry,
-        &claim.account_id,
+        Some(&claim.account_id),
     )
     .await?;
     if connection.id != claim.connection_id || connection.account_id != claim.account_id {

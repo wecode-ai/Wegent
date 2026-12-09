@@ -1,23 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 
-#[test]
-fn failed_projection_retries_the_same_inventory_after_storage_recovers() {
+#[tokio::test]
+async fn failed_projection_retries_the_same_inventory_after_storage_recovers() {
+    let _activation = crate::services::capability_activation::activate().await;
     let home = tempfile::tempdir().unwrap();
     let scope = json!({"user_id":1});
-    let mut reconciler = Reconciler::default();
-    reconciler.project_changed_roots(home.path(), Some(scope.clone()), &HashMap::new());
+    let mut reconciler = Reconciler {
+        inventory_revision: crate::services::capability_activation::inventory_revision(),
+        ..Default::default()
+    };
+    reconciler
+        .project_changed_roots(home.path(), Some(scope.clone()), HashMap::new())
+        .await
+        .unwrap();
     assert!(reconciler.projected_inventory);
     let directory = super::super::authorization::directory(home.path(), &scope).join("bindings");
     fs::create_dir_all(&directory).unwrap();
     let blocked = directory.join("root-owners");
     fs::write(&blocked, "blocked").unwrap();
     let inventory = HashMap::from([(1, json!({"managed":false}))]);
-    reconciler.project_changed_roots(home.path(), Some(scope.clone()), &inventory);
+    reconciler
+        .project_changed_roots(home.path(), Some(scope.clone()), inventory.clone())
+        .await
+        .unwrap();
     assert!(!reconciler.projected_inventory);
-    reconciler.inventory = Arc::new(inventory.clone());
+    reconciler.inventory = inventory.clone().into();
     fs::remove_file(blocked).unwrap();
-    reconciler.project_changed_roots(home.path(), Some(scope), &inventory);
+    reconciler
+        .project_changed_roots(home.path(), Some(scope), inventory)
+        .await
+        .unwrap();
     assert!(reconciler.projected_inventory);
 }
 use crate::local::backend::{EventHandler, LocalBackendConfig};
@@ -207,6 +220,7 @@ async fn an_installation_waiting_on_background_does_not_take_the_foreground_slot
     let lane = RegistrationLane {
         actions: Arc::new(Semaphore::new(1)),
         foreground: true,
+        indexed: None,
         pending_logins: logins,
         revision: 0,
     };
@@ -235,12 +249,14 @@ async fn ordinary_capacity_wait_does_not_block_foreground_on_the_same_installati
     let ordinary = RegistrationLane {
         actions: Arc::new(Semaphore::new(ORDINARY_CONCURRENCY)),
         foreground: false,
+        indexed: None,
         pending_logins: logins.clone(),
         revision: 0,
     };
     let foreground = RegistrationLane {
         actions: Arc::new(Semaphore::new(1)),
         foreground: true,
+        indexed: None,
         pending_logins: logins,
         revision: 0,
     };
@@ -291,6 +307,7 @@ async fn a_new_connector_can_prepare_during_another_write_on_the_same_installati
     let lane = RegistrationLane {
         actions: Arc::new(Semaphore::new(1)),
         foreground: true,
+        indexed: None,
         pending_logins: logins.clone(),
         revision: waiting.revision,
     };
@@ -487,7 +504,7 @@ fn e2e_retry_signal_clears_cooldowns_only_when_it_changes() {
     let signal = home.path().join("retry.signal");
     let key = (12, "mail".to_owned());
     let mut reconciler = Reconciler {
-        retries: HashMap::from([(key.clone(), Instant::now() + Duration::from_secs(60))]),
+        retries: BTreeMap::from([(key.clone(), Instant::now() + Duration::from_secs(60))]),
         retry_signal: Some(signal.clone()),
         ..Reconciler::default()
     };

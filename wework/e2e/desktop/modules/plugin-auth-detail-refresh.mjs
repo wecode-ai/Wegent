@@ -105,6 +105,16 @@ export async function verifyPluginAuthDetailRefresh({
     await control.command('waitFor', '[data-testid="local-connector-auth-dialog"]', {
       visible: false,
     })
+    await rm(failure)
+    await control.command('clickWhenEnabled', '[data-testid="plugin-detail-load-retry"]')
+    await control.command('waitFor', '[data-testid="plugin-detail-action-error"]', {
+      visible: false,
+    })
+    assert.equal(
+      await starts(),
+      startsBefore,
+      'Retrying a health check must not launch a new login'
+    )
     console.log('[desktop-e2e-account] failed manage health did not start a second login')
   } finally {
     await rm(failure, { force: true })

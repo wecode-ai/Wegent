@@ -7,7 +7,28 @@ use std::sync::{
     OnceLock,
 };
 
+use serde_json::Value;
+use std::collections::BTreeMap;
 use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+#[derive(Clone, Debug)]
+pub struct PluginInventoryChange {
+    pub revision: u64,
+    pub account_scope: Value,
+    pub entries: BTreeMap<u64, Option<Value>>,
+}
+
+fn plugin_changes() -> &'static tokio::sync::broadcast::Sender<Option<PluginInventoryChange>> {
+    static CHANGES: OnceLock<tokio::sync::broadcast::Sender<Option<PluginInventoryChange>>> =
+        OnceLock::new();
+    CHANGES.get_or_init(|| tokio::sync::broadcast::channel(128).0)
+}
+
+/// Lagged subscribers rebuild from the authoritative manifest; known deltas are never overwritten.
+pub fn subscribe_plugin_changes() -> tokio::sync::broadcast::Receiver<Option<PluginInventoryChange>>
+{
+    plugin_changes().subscribe()
+}
 
 // Protect capability preparation and native session initialization, not model work.
 // Keep one read lease per startup; nested reads can deadlock behind a writer.
@@ -53,6 +74,11 @@ pub fn subscribe_changes() -> tokio::sync::watch::Receiver<u64> {
     inventory_changes().subscribe()
 }
 
+/// Includes cache-only notifications that do not require restarting native sessions.
+pub fn inventory_revision() -> u64 {
+    *inventory_changes().borrow()
+}
+
 pub async fn begin_execution() -> RwLockReadGuard<'static, ()> {
     ACTIVATION.begin_execution().await
 }
@@ -75,8 +101,23 @@ pub fn mark_changed() {
     notify_changed();
 }
 
+pub fn mark_plugins_changed(account_scope: Value, entries: BTreeMap<u64, Option<Value>>) {
+    ACTIVATION.mark_changed();
+    signal_changed();
+    let _ = plugin_changes().send(Some(PluginInventoryChange {
+        revision: inventory_revision(),
+        account_scope,
+        entries,
+    }));
+}
+
 /// Signal an inventory change that may require application-owned preparation.
 pub fn notify_changed() {
+    signal_changed();
+    let _ = plugin_changes().send(None);
+}
+
+fn signal_changed() {
     CHANGED.notify_one();
     inventory_changes().send_modify(|value| *value = value.wrapping_add(1));
 }
@@ -89,6 +130,16 @@ pub async fn changed() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cache_notifications_invalidate_inventory_without_restarting_native_sessions() {
+        let _writer = activate().await;
+        let native = revision();
+        let inventory = inventory_revision();
+        notify_changed();
+        assert_eq!(revision(), native);
+        assert_eq!(inventory_revision(), inventory + 1);
+    }
 
     #[tokio::test]
     async fn activation_waits_for_every_session_preparation() {
