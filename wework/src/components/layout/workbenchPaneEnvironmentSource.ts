@@ -306,7 +306,7 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
         deviceId: snapshot.workspaceTarget?.deviceId,
         devices: input.devices,
         onReconnect: () => {
-          void load({ force: true, showLoading: true, shareInflight: false })
+          if (input.autoLoad) void load({ force: true, showLoading: true, shareInflight: false })
         },
       })
       const wasRefreshActive = refreshActive
@@ -327,7 +327,7 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
       } else if (queryChanged) {
         requestSequence += 1
         void resolveTarget()
-      } else if (wasRefreshActive && !active) {
+      } else if (wasRefreshActive && !active && input.autoLoad) {
         void load({ force: true, showLoading: false })
       }
       return () => {

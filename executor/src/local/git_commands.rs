@@ -21,7 +21,7 @@ use tokio::{process::Command, time};
 
 use crate::{
     local::command::{build_env, CommandResult, GIT_CURRENT_BRANCH_ARGV},
-    local::native_git::run_git_capture,
+    local::native_git::{run_git_capture, run_git_capture_with_input},
     process::hide_windows_console,
 };
 
@@ -145,24 +145,34 @@ async fn resolve_diff_base(
         timeout,
     )
     .await;
-    for candidate in diff_base_candidates(upstream_head, origin_head) {
-        if git_probe_succeeds(
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("{candidate}^{{commit}}"),
-            ],
-            cwd,
-            env,
-            timeout,
-        )
-        .await
-        {
-            return Some(candidate);
-        }
+    let candidates = diff_base_candidates(upstream_head, origin_head);
+    let input: String = candidates
+        .iter()
+        .map(|candidate| format!("{candidate}^{{commit}}\n"))
+        .collect();
+    // Use the same revision expressions as rev-parse, including Git's DWIM
+    // lookup and tag peeling, and keep the original precedence by input order.
+    let capture = run_git_capture_with_input(
+        &owned_args(&["cat-file", "--batch-check=%(objecttype)", "--buffer"]),
+        input.as_bytes(),
+        cwd,
+        env,
+        timeout,
+        256 * 1024,
+    )
+    .await
+    .ok()?;
+    if !capture.success || capture.truncated {
+        return None;
     }
-    None
+    let output = String::from_utf8_lossy(&capture.stdout);
+    if output.lines().count() != candidates.len() {
+        return None;
+    }
+    candidates
+        .into_iter()
+        .zip(output.lines())
+        .find_map(|(candidate, object_type)| (object_type == "commit").then_some(candidate))
 }
 
 async fn head_commit_exists(
@@ -911,6 +921,53 @@ mod tests {
 
     fn empty_env() -> HashMap<String, String> {
         HashMap::new()
+    }
+
+    #[tokio::test]
+    async fn diff_base_preserves_git_revision_resolution_and_candidate_order() {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let repo = directory.path();
+        init_repo_with_commit(repo);
+        let env = git_setup_env(repo);
+        run_git_setup(repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        run_git_setup(repo, &["update-ref", "refs/remotes/upstream/main", "HEAD"]);
+        run_git_setup(repo, &["update-ref", "refs/remotes/upstream/trunk", "HEAD"]);
+        run_git_setup(
+            repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/upstream/HEAD",
+                "refs/remotes/upstream/trunk",
+            ],
+        );
+
+        assert_eq!(
+            resolve_diff_base(Some(repo), &env, GIT_CALL_TIMEOUT)
+                .await
+                .as_deref(),
+            Some("upstream/trunk")
+        );
+
+        run_git_setup(
+            repo,
+            &["symbolic-ref", "--delete", "refs/remotes/upstream/HEAD"],
+        );
+        run_git_setup(repo, &["tag", "-a", "upstream/main", "-m", "annotated"]);
+        assert_eq!(
+            resolve_diff_base(Some(repo), &env, GIT_CALL_TIMEOUT)
+                .await
+                .as_deref(),
+            Some("upstream/main")
+        );
+
+        // DWIM lookup finds the tag before the remote-tracking branch.
+        run_git_setup(repo, &["tag", "-f", "upstream/main", "HEAD:tracked.txt"]);
+        assert_eq!(
+            resolve_diff_base(Some(repo), &env, GIT_CALL_TIMEOUT)
+                .await
+                .as_deref(),
+            Some("origin/main")
+        );
     }
 
     #[tokio::test]

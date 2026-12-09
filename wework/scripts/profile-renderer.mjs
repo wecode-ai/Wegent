@@ -1028,8 +1028,6 @@ async function measureConcurrentTasks({
   )
   const databaseIssueCount = await seedIssueHistory(rpc, executorHome)
   await rpc('runtime.settings.update', { maxConcurrentTasks: concurrentTaskCount })
-  // Trace setup cannot consume any of the concurrent model requests' time budget.
-  await pendingTrace?.start()
   const taskIds = []
   let deviceId
   for (let i = 1; i <= concurrentTaskCount; i++) {
@@ -1105,6 +1103,8 @@ async function measureConcurrentTasks({
   assert.ok([...concurrentResponses.values()].every(response => !response.destroyed))
   const foregroundBefore = await windowState()
   const foregroundStartMetrics = await readRendererMetrics?.()
+  // Start after creating the tasks and before releasing any of the measured streams.
+  await pendingTrace?.start()
   await mark('concurrent-conversation-start')
   const foregroundSamples = [await sampleCpu()]
   startConcurrent.resolve()
@@ -1569,7 +1569,9 @@ export function createDesktopScenario({
         return result.value
       }
       const mark = phase =>
-        (capture || (enforceBudgets && /^(idle|single-task|concurrent-pending)-/.test(phase))) &&
+        (capture ||
+          (enforceBudgets &&
+            /^(idle|single-task|concurrent-conversation|concurrent-pending)-/.test(phase))) &&
         evaluate(`{
           performance.mark(${JSON.stringify(`wework-profile:${phase}`)});
           globalThis[Symbol.for('wework:component-render-diagnostics')]?.phase(${JSON.stringify(phase)});
@@ -1707,6 +1709,7 @@ export function createDesktopScenario({
       let probingTurnUpdates = false
       let performanceMetricsEnabled = false
       let verificationFailed = false
+      let reportWritten = false
       let rendererNativeSample
       try {
         // Bundled plugin synchronization can restart the shared app-server during warmup.
@@ -2169,6 +2172,7 @@ export function createDesktopScenario({
           )
         }
         await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), report)
+        reportWritten = true
         console.log('[renderer-profile]', JSON.stringify(measurements))
         assert.ok(validPresentation, 'The presentation path changed during the run')
         if (recording) {
@@ -2192,6 +2196,17 @@ export function createDesktopScenario({
           await singleTaskTrace?.cleanup()
           await pendingTrace?.stop()
           await pendingTrace?.cleanup()
+          if (enforceBudgets && verificationFailed && !reportWritten) {
+            await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), {
+              incomplete: true,
+              idleTrace: idleGcTrace?.result,
+              singleTaskTrace: singleTaskTrace?.result,
+              pendingRendererTrace: pendingTrace?.result,
+              concurrentCpuSamples: concurrentCpuEvidence,
+            }).catch(error =>
+              console.warn('[renderer-profile] Partial performance report unavailable:', error.name)
+            )
+          }
           await allocationSampling?.cleanup()
           if (performanceMetricsEnabled) {
             try {

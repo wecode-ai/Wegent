@@ -86,10 +86,12 @@ export function useWorkbenchPaneEnvironment({
   pane,
   projectWork,
   environmentRefreshActive = false,
+  presentationActive = true,
 }: {
   pane: WorkbenchPaneIdentity
   projectWork: ProjectWorkControls
   environmentRefreshActive?: boolean
+  presentationActive?: boolean
 }): WorkbenchPaneEnvironment {
   const {
     services,
@@ -243,7 +245,7 @@ export function useWorkbenchPaneEnvironment({
       devices: state.devices,
       workspaceRoots,
       apiOwner: services,
-      autoLoad: Boolean(activeConversationProject || currentRuntimeTask),
+      autoLoad: presentationActive && Boolean(activeConversationProject || currentRuntimeTask),
     }),
     [
       workspaceProject,
@@ -256,6 +258,7 @@ export function useWorkbenchPaneEnvironment({
       workspaceRoots,
       services,
       activeConversationProject,
+      presentationActive,
     ]
   )
   const [scope, setScope] = useState(() => ({
@@ -266,9 +269,10 @@ export function useWorkbenchPaneEnvironment({
     setScope({ key: ownerKey, source: createWorkbenchPaneEnvironmentSource(sourceInput) })
   }
   const source = scope.source
+  const shouldPoll = presentationActive && environmentRefreshActive
   const subscribe = useCallback(
-    (listener: () => void) => source.subscribe(listener, sourceInput, environmentRefreshActive),
-    [source, sourceInput, environmentRefreshActive]
+    (listener: () => void) => source.subscribe(listener, sourceInput, shouldPoll),
+    [source, sourceInput, shouldPoll]
   )
   const {
     environmentInfo,
@@ -314,7 +318,7 @@ export function useWorkbenchPaneEnvironment({
       : null)
   const sharedChangeRequestSnapshot = useTaskChangeRequest(
     changeRequestStatusEnabled ? changeRequestMonitor : null,
-    changeRequestStatusEnabled ? displayedChangeRequestTarget : null
+    presentationActive && changeRequestStatusEnabled ? displayedChangeRequestTarget : null
   )
   const selectedWorktreeDeviceId = worktreeWorkspaceDeviceId(selectedProjectDeviceWorkspace)
   const selectedWorktreeDevice = findWorkbenchDevice(state.devices, selectedWorktreeDeviceId)

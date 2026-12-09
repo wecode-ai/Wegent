@@ -178,6 +178,9 @@ export function summarizeRendererPhaseTrace(formatted, phase) {
         'Latest timing events include instant timers. Thread metadata and fixed phase markers each retain 128 entries separately; discardedMetadata counts their combined loss. Window and turn summaries use all sanitized events.',
     },
     threadCpu: threadCpuLowerBounds(events, window),
+    ...(phase === 'concurrent-pending' && {
+      foregroundThreadCpu: threadCpuLowerBounds(events, formatted.concurrentConversationWindowUs),
+    }),
     turnTasks,
     cpuAccounting:
       'Per-thread CPU intervals are unioned within the reported marker window, which differs from process CPU sample boundaries. Clock spans and unions are lower bounds, not exclusive categories; missing clocks and boundary events are excluded.',
