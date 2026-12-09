@@ -96,7 +96,12 @@
 
 .composer-prosemirror-editor[data-composer-focus-visible]
   .composer-empty-caret {
-  animation: local-skill-caret-blink 1s step-end infinite;
+  opacity: 1;
+}
+
+.composer-prosemirror-editor[data-composer-focus-visible][data-composer-caret-hidden]
+  .composer-empty-caret {
+  opacity: 0;
 }
 
 /* Soft pad only when dark theme shows a light logo without logoDark. */

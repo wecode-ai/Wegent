@@ -17,7 +17,7 @@ import { ConfirmationDialog } from '../controls/ConfirmationDialog'
 import { MemberSearchPicker } from '../controls/MemberSearchPicker'
 import { AvatarMark } from './IssueEditorControls'
 import { IssueStatusIcon } from './IssueDetailMetadata'
-import type { CollaborationPriority, CollaborationStatus } from '../types'
+import type { CollaborationMember, CollaborationPriority, CollaborationStatus } from '../types'
 
 export function IssueDetailCollaboratorPicker({
   members,
@@ -38,7 +38,7 @@ export function IssueDetailCollaboratorPicker({
 }: {
   projectMemberIds?: ReadonlySet<number>
   excludedUserIds?: ReadonlySet<number>
-  members: ReadonlyArray<{ user_id: number; user_name: string }>
+  members: ReadonlyArray<Pick<CollaborationMember, 'user_id' | 'user_name' | 'email'>>
   onAdd(ids: number[]): Promise<void>
   busy: boolean
   label: string
@@ -59,15 +59,18 @@ export function IssueDetailCollaboratorPicker({
   const [selected, setSelected] = useState<Array<{ id: number; user_name: string }>>([])
   const [confirming, setConfirming] = useState(false)
   const search = useIssuePeopleSearch(query, searchUsers)
-  const matchingMembers = members.filter(member =>
-    member.user_name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
-  )
+  const normalizedQuery = query.trim().toLocaleLowerCase()
+  const directoryIds = new Set(search.users.map(user => user.id))
   const users = [
-    ...matchingMembers.map(member => ({
-      id: member.user_id,
-      user_name: member.user_name,
-    })),
-    ...search.users.filter(user => !matchingMembers.some(member => member.user_id === user.id)),
+    ...members
+      .filter(
+        member =>
+          directoryIds.has(member.user_id) ||
+          member.user_name.toLocaleLowerCase().includes(normalizedQuery) ||
+          member.email?.toLocaleLowerCase().includes(normalizedQuery)
+      )
+      .map(member => ({ id: member.user_id, user_name: member.user_name })),
+    ...search.users.filter(user => !memberIds.has(user.id)),
   ].filter(user => !excludedUserIds?.has(user.id))
   return (
     <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${className ?? ''}`}>

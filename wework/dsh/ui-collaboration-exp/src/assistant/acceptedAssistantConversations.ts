@@ -12,11 +12,13 @@ export function recordAcceptedAssistantConversation(
   accountKey: string,
   ownerUserId: number,
   address: RuntimeTaskAddress,
-  title: string
+  title: string,
+  roleId = '@primary'
 ) {
   const conversation: ExperiencePrivateConversation = {
     key: JSON.stringify([address.deviceId, address.taskId]),
     ownerUserId,
+    assistantRoleId: roleId,
     address,
     title,
     bindingIds: [],

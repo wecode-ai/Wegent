@@ -489,9 +489,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     ]
   }, [props.initialTaskBindings, tasks])
 
-  const availableCollaborators = projectMembers.filter(
-    member => !collaborators.some(collaborator => collaborator.user_id === member.user_id)
-  )
   const excludedParentIds = item ? descendantIds(allItems, item.id) : new Set<string>()
   if (item) excludedParentIds.add(item.id)
   const parentOptions = allItems.filter(candidate => !excludedParentIds.has(candidate.id))
@@ -956,7 +953,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     allAttachments,
     visibleAttachments,
     effectiveTasks,
-    availableCollaborators,
     parentOptions,
     childItems,
     displayedTasks,

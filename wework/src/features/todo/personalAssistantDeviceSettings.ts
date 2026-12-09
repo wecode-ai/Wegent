@@ -227,34 +227,111 @@ function applyDefinitions(
   )
 }
 
-function projectProposalDefinitions(
+function projectPortableSettings(
+  existing: PersonalAssistantDefinitionSettings | undefined,
+  before: StandInIdentity | StandInRole | undefined,
+  next: StandInIdentity | StandInRole | undefined,
+  pick: 'before' | 'next'
+): PersonalAssistantDefinitionSettings | undefined {
+  if (!existing || !before || !next) return existing
+  const beforePortable = assistantPortableSettings(before)
+  const nextPortable = assistantPortableSettings(next)
+  if (!beforePortable || !nextPortable) return existing
+  const chosen = pick === 'before' ? beforePortable : nextPortable
+  const merged: Record<string, unknown> = { ...existing }
+  for (const key of [
+    'enabled',
+    'preferences',
+    'goalMode',
+    'channelTaskPolicy',
+    'collaborationPolicy',
+    'calendarPolicy',
+  ] as const) {
+    if (!dequal(beforePortable[key], nextPortable[key])) {
+      if (chosen[key] === undefined) delete merged[key]
+      else merged[key] = chosen[key]
+    }
+  }
+  return merged as PersonalAssistantDefinitionSettings
+}
+
+function projectProposalDefinitionMap(
   account: PersonalAssistantAccount,
   before: PersonalStandInSettings,
-  next: PersonalStandInSettings
+  next: PersonalStandInSettings,
+  pick: 'before' | 'next'
 ) {
   const definitions = definitionInputs(account)
   const primary = definitions.get('@primary')
-  if (primary && next.primary && before.primary?.prompt !== next.primary.prompt)
-    primary.prompt = next.primary.prompt
+  if (primary && next.primary) {
+    if (before.primary?.prompt !== next.primary.prompt) {
+      primary.prompt = pick === 'before' ? (before.primary?.prompt ?? '') : next.primary.prompt
+    }
+    primary.settings = projectPortableSettings(primary.settings, before.primary, next.primary, pick)
+  }
   const previous = new Map(before.roles.map(role => [role.id, role]))
   const retired = new Set(account.retiredRoleIds)
   for (const role of next.roles) {
     const old = previous.get(role.id)
     previous.delete(role.id)
     const existing = definitions.get(role.id)
-    if ((old && !existing) || (!old && existing)) continue
-    if (retired.has(role.id) || (old?.name === role.name && old.prompt === role.prompt)) continue
+    if (!old) {
+      if (pick === 'before') {
+        definitions.delete(role.id)
+        continue
+      }
+      if (existing || retired.has(role.id)) continue
+      definitions.set(role.id, {
+        roleId: role.id,
+        name: role.name,
+        prompt: role.prompt,
+        executionDeviceId: role.executionDeviceId,
+        taskPermissions: undefined,
+        settings: undefined,
+      })
+      continue
+    }
+    if (!existing || retired.has(role.id)) continue
+    const nameChanged = old.name !== role.name
+    const promptChanged = old.prompt !== role.prompt
+    const deviceChanged = old.executionDeviceId !== role.executionDeviceId
+    const nextSettings = projectPortableSettings(existing.settings, old, role, pick)
+    const settingsChanged = !dequal(nextSettings, existing.settings)
+    if (!nameChanged && !promptChanged && !deviceChanged && !settingsChanged) continue
     definitions.set(role.id, {
       roleId: role.id,
-      name: existing && old?.name === role.name ? existing.name : role.name,
-      prompt: existing && old?.prompt === role.prompt ? existing.prompt : role.prompt,
-      executionDeviceId: existing?.executionDeviceId ?? role.executionDeviceId,
-      taskPermissions: existing?.taskPermissions,
-      settings: existing?.settings,
+      name: nameChanged ? (pick === 'before' ? old.name : role.name) : existing.name,
+      prompt: promptChanged ? (pick === 'before' ? old.prompt : role.prompt) : existing.prompt,
+      executionDeviceId: deviceChanged
+        ? pick === 'before'
+          ? old.executionDeviceId
+          : role.executionDeviceId
+        : (existing.executionDeviceId ??
+          (pick === 'before' ? old.executionDeviceId : role.executionDeviceId)),
+      taskPermissions: existing.taskPermissions,
+      settings: nextSettings,
     })
   }
-  for (const id of previous.keys()) definitions.delete(id)
+  if (pick === 'next') {
+    for (const id of previous.keys()) definitions.delete(id)
+  }
   return definitions
+}
+
+function projectProposalDefinitions(
+  account: PersonalAssistantAccount,
+  before: PersonalStandInSettings,
+  next: PersonalStandInSettings
+) {
+  return projectProposalDefinitionMap(account, before, next, 'next')
+}
+
+function projectProposalBaseDefinitions(
+  account: PersonalAssistantAccount,
+  before: PersonalStandInSettings,
+  next: PersonalStandInSettings
+) {
+  return projectProposalDefinitionMap(account, before, next, 'before')
 }
 
 function definitionInputs(account: PersonalAssistantAccount) {
@@ -268,19 +345,6 @@ function definitionInputs(account: PersonalAssistantAccount) {
       },
     ])
   )
-}
-
-export async function initializePersonalAssistantOnDevice(
-  api: NonNullable<WorkbenchServices['personalAssistantAccountApi']>,
-  name: string,
-  deviceId: string
-) {
-  const account = (await api.get()) ?? (await api.initialize(name, undefined, deviceId))
-  const definitions = definitionInputs(account)
-  const primary = definitions.get('@primary')
-  if (!primary || primary.executionDeviceId === deviceId) return account
-  primary.executionDeviceId = deviceId
-  return api.updateDefinitions(account.revision, cloudDefinitionUpdates(definitions))
 }
 
 function cloudDefinitionUpdates(
@@ -444,20 +508,56 @@ export function personalAssistantDeviceSettings(
   }
   const retirementPrefix = (userId: number, deviceId: string) =>
     `wework.assistant-retirement.${JSON.stringify([backendUrl, userId, deviceId])}.`
+  const parseRetirementIntent = (raw: string) => {
+    const parsed: unknown = JSON.parse(raw)
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !('version' in parsed) ||
+      typeof parsed.version !== 'number' ||
+      !('cloudRevision' in parsed) ||
+      typeof parsed.cloudRevision !== 'string' ||
+      !('hadCloudDefinition' in parsed) ||
+      typeof parsed.hadCloudDefinition !== 'boolean'
+    ) {
+      return null
+    }
+    return parsed as {
+      version: number
+      cloudRevision: string
+      hadCloudDefinition: boolean
+    }
+  }
   const recoverRetirements = async (
     settings: PersonalStandInSettings,
     account: PersonalAssistantAccount,
-    prefix: string
+    prefix: string,
+    deviceId: string
   ) => {
-    for (const [key, raw] of Object.entries(await readRetirements(prefix))) {
+    let entries: Record<string, string>
+    try {
+      entries = await readRetirements(prefix)
+    } catch (cause) {
+      reportStandInError('recover-assistant-retirement', cause, deviceId)
+      return readAccount() ?? account
+    }
+    account = readAccount() ?? account
+    for (const [key, raw] of Object.entries(entries)) {
       const roleId = key.slice(prefix.length)
       if (!account.retiredRoleIds.includes(roleId)) {
         if (settings.roles.some(role => role.id === roleId)) continue
-        const intent: {
-          version: number
-          cloudRevision: string
-          hadCloudDefinition: boolean
-        } = JSON.parse(raw)
+        let intent: ReturnType<typeof parseRetirementIntent>
+        try {
+          intent = parseRetirementIntent(raw)
+        } catch (cause) {
+          reportStandInError('recover-assistant-retirement', cause, deviceId)
+          await acknowledgeRetirement(key, raw).catch(() => {})
+          continue
+        }
+        if (!intent) {
+          await acknowledgeRetirement(key, raw).catch(() => {})
+          continue
+        }
         const definitions = definitionInputs(account)
         // A concurrent edit to this role requires a fresh deletion confirmation.
         if (
@@ -467,12 +567,24 @@ export function personalAssistantDeviceSettings(
         )
           continue
         definitions.delete(roleId)
-        await syncDefinitions(account, settings, definitions, roleId)
-        account = readAccount() ?? account
+        try {
+          await syncDefinitions(account, settings, definitions, roleId)
+          account = readAccount() ?? account
+        } catch (cause) {
+          reportStandInError('recover-assistant-retirement', cause, deviceId)
+          account = readAccount() ?? account
+          // Stop further cloud mutations so a later role cannot advance the revision
+          // and invalidate this pending intent before the next retry.
+          break
+        }
       }
-      if (account.retiredRoleIds.includes(roleId)) await acknowledgeRetirement(key, raw)
+      if (account.retiredRoleIds.includes(roleId)) {
+        await acknowledgeRetirement(key, raw).catch(cause =>
+          reportStandInError('recover-assistant-retirement', cause, deviceId)
+        )
+      }
     }
-    return account
+    return readAccount() ?? account
   }
   return {
     ...services,
@@ -482,10 +594,26 @@ export function personalAssistantDeviceSettings(
         const proposal = await executor.proposal(userId, deviceId, roleId)
         const account = readAccount()
         if (!proposal || !account) return proposal
-        const before = await executor.personalGet(userId, deviceId)
-        const definitions = projectProposalDefinitions(account, before, proposal.settings)
+        const rawBefore =
+          proposal.baseSettings ??
+          proposal.transferRecovery?.originalBefore ??
+          (await executor.personalGet(userId, deviceId))
+        const definitions = projectProposalDefinitions(account, rawBefore, proposal.settings)
+        const baseDefinitions = projectProposalBaseDefinitions(
+          account,
+          rawBefore,
+          proposal.settings
+        )
         return {
           ...proposal,
+          baseSettings: applyDefinitionInputs(
+            rawBefore,
+            account,
+            baseDefinitions,
+            isKnownDevice,
+            false,
+            bindingDevice
+          ),
           settings: applyDefinitionInputs(
             proposal.settings,
             account,
@@ -496,17 +624,42 @@ export function personalAssistantDeviceSettings(
           ),
         }
       },
-      async resolveProposal(userId, deviceId, proposalId, accept, undoVersion) {
+      async resolveProposal(userId, deviceId, proposalId, accept, undoVersion, options) {
         const account = readAccount()
         if (!accept || !account)
-          return executor.resolveProposal(userId, deviceId, proposalId, accept, undoVersion)
+          return executor.resolveProposal(
+            userId,
+            deviceId,
+            proposalId,
+            accept,
+            undoVersion,
+            options
+          )
+        if (options?.skipSettingsSave) {
+          const saved = await executor.resolveProposal(
+            userId,
+            deviceId,
+            proposalId,
+            accept,
+            undoVersion,
+            options
+          )
+          return applyDefinitions(
+            saved,
+            readAccount() ?? account,
+            isKnownDevice,
+            false,
+            bindingDevice
+          )
+        }
         const before = await executor.personalGet(userId, deviceId)
         const saved = await executor.resolveProposal(
           userId,
           deviceId,
           proposalId,
           accept,
-          undoVersion
+          undoVersion,
+          options
         )
         return syncDefinitions(account, saved, projectProposalDefinitions(account, before, saved))
       },
@@ -531,7 +684,12 @@ export function personalAssistantDeviceSettings(
         }
         if (!account) return settings
         if (!options?.deviceSettingsOnly && !options?.roleDirectory)
-          account = await recoverRetirements(settings, account, retirementPrefix(userId, deviceId))
+          account = await recoverRetirements(
+            settings,
+            account,
+            retirementPrefix(userId, deviceId),
+            deviceId
+          )
         await preserveConflictingDefinitions(
           settings,
           account,
@@ -559,7 +717,18 @@ export function personalAssistantDeviceSettings(
       ) {
         const { cloudDefinitionRevision, ...deviceSettings } = settings
         const account = readAccount()
-        if (!account || (transferRoleId && !definitionChange)) {
+        if (!account) {
+          if (definitionChange?.cloudOnly) return settings
+          return executor.personalSave(
+            userId,
+            deviceSettings,
+            deviceId,
+            transferRoleId,
+            definitionChange,
+            portableTeam
+          )
+        }
+        if (transferRoleId && !definitionChange) {
           return executor.personalSave(
             userId,
             deviceSettings,
@@ -578,6 +747,34 @@ export function personalAssistantDeviceSettings(
             {
               code: 'cloud_definition_version_conflict',
             }
+          )
+        }
+        if (definitionChange?.cloudOnly) {
+          const nextDefinitions = updateDefinitionInputs(account, settings, definitionChange)
+          if (definitionChange.kind === 'create') {
+            if (
+              account.retiredRoleIds.includes(definitionChange.roleId) ||
+              (account.definitions.some(role => role.roleId === definitionChange.roleId) &&
+                !matchesDefinitions(account, nextDefinitions))
+            ) {
+              throw Object.assign(
+                new PersonalAssistantSavePreflightError('Cloud assistant definition changed'),
+                { code: 'version_conflict' }
+              )
+            }
+          }
+          return syncDefinitions(
+            account,
+            deviceSettings,
+            nextDefinitions,
+            definitionChange.kind === 'delete' ? definitionChange.roleId : undefined,
+            !definitionChange.executionDeviceOnly && definitionChange.kind === 'create'
+              ? definitionChange.roleId
+              : undefined,
+            !definitionChange.executionDeviceOnly &&
+              (definitionChange.settingsChanged || definitionChange.kind === 'create')
+              ? definitionChange.roleId
+              : undefined
           )
         }
         let promotedRoleId: string | undefined

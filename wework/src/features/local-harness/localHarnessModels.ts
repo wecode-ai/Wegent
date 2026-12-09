@@ -1,5 +1,5 @@
 import type { LocalHarnessId } from '@/lib/local-harness'
-import { getDefaultModelOptions } from '@/lib/model-ui'
+import { getDefaultModelOptions, getModelDisplayLabel } from '@/lib/model-ui'
 import type { ModelOptions, UnifiedModel } from '@/types/api'
 import type { HarnessContextRegistration } from '@/features/harness-apps/harnessContext'
 
@@ -53,7 +53,7 @@ export function listLocalHarnessModelOptions(
       if (modelKind !== 'model-interface') continue
       options.push({
         key: localHarnessModelOptionKey(model),
-        label: model.displayName?.trim() || model.modelId?.trim() || model.name,
+        label: getModelDisplayLabel(model),
         source: 'local',
         model,
         options:
@@ -72,7 +72,7 @@ export function listLocalHarnessModelOptions(
     }
     options.push({
       key: localHarnessModelOptionKey(model),
-      label: model.displayName?.trim() || model.modelId?.trim() || model.name,
+      label: getModelDisplayLabel(model),
       source: 'cloud',
       model,
       options:

@@ -115,12 +115,21 @@ async fn packaged_worker_routes_personal_events_once_and_queues_during_original_
         },
         VecDeque::new(),
     )));
-    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+    let connection = ConnectionConfig {
         backend_url: "http://127.0.0.1:1".into(),
         auth_token: "fixture-session".into(),
         authenticated_user_id: Some(7),
         ..Default::default()
-    });
+    };
+    let _relay = super::super::stand_in_lifecycle::fixture_execution_placement_relay(
+        &handler,
+        connection.backend_url.clone(),
+        7,
+        "mac",
+        &["default"],
+        false,
+    );
+    *handler.backend_connection.lock().unwrap() = Some(connection);
     settings["roles"][0]["prompt"] = json!("Investigate incoming deployment questions");
     settings["roles"][0]["connections"][0]["policy"]["immediate"] = json!(true);
     let saved = store.save_personal_stand_in(7, "mac", settings).unwrap();

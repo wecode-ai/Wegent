@@ -167,9 +167,76 @@ import {
   type PersonalStandInSettings,
   type StandInDelegationRoute,
   type StandInHandlingPolicy,
+  type StandInRole,
   type StandInSourceConnection,
   type StandInTaskPermissions,
 } from './personalStandIn'
+
+export interface StandInProposalTransferLease {
+  leaseId: string
+  claimedAt: number
+  expiresAt: number
+}
+
+export type StandInProposalInFlightStep =
+  | {
+      kind: 'move_role'
+      roleId: string
+      sourceDeviceId: string
+      sourceVersion: number
+      sourceSnapshot: PersonalStandInSettings
+      sourceDeviceSnapshot?: PersonalStandInSettings
+      targetDeviceId: string
+      targetVersion: number
+      migrationSource: string
+      hadPreviousOnSource: boolean
+      sameBackendDevice?: boolean
+      role: StandInRole
+      definitionChange?: Parameters<StandInExecutorApi['personalSave']>[4]
+    }
+  | {
+      kind: 'local_primary'
+      deviceId: string
+      sourceVersion: number
+      sourceSnapshot: PersonalStandInSettings
+      sourceDeviceSnapshot?: PersonalStandInSettings
+      primary: PersonalStandInSettings['primary']
+    }
+  | {
+      kind: 'local_role'
+      deviceId: string
+      sourceVersion: number
+      sourceSnapshot: PersonalStandInSettings
+      sourceDeviceSnapshot?: PersonalStandInSettings
+      roleId: string
+      role: StandInRole
+      hadPrevious: boolean
+    }
+  | {
+      kind: 'remove_local_role'
+      deviceId: string
+      sourceVersion: number
+      sourceSnapshot: PersonalStandInSettings
+      sourceDeviceSnapshot?: PersonalStandInSettings
+      roleId: string
+    }
+  | {
+      kind: 'bind_primary'
+      sourceDeviceId: string
+      targetDeviceId: string
+      cloudDefinitionRevision?: string
+    }
+
+export interface StandInProposalTransferRecovery {
+  originalBefore: PersonalStandInSettings
+  expectedDeviceVersions: Record<string, number>
+  movedRoles: Record<string, StandInRole>
+  appliedPrimary: boolean
+  appliedLocalRoleIds: string[]
+  removedLocalRoleIds: string[]
+  primaryBound: boolean
+  inFlight?: StandInProposalInFlightStep | null
+}
 
 export interface StandInProposal {
   createdAt?: string
@@ -188,9 +255,21 @@ export interface StandInProposal {
     }>
   }
   roleId?: string | null
+  targetPrimaryDeviceId?: string
+  transferLease?: StandInProposalTransferLease | null
+  transferRecovery?: StandInProposalTransferRecovery | null
+  baseSettings?: PersonalStandInSettings
   settings: PersonalStandInSettings
   status: 'pending' | 'accepted' | 'rejected'
 }
+
+export interface StandInProposalResolveOptions {
+  skipSettingsSave?: boolean
+  leaseId?: string
+  discardPartialTransfer?: boolean
+}
+
+export type StandInProposalTransferAction = 'claim' | 'checkpoint' | 'release'
 
 export interface StandInGhostRevision {
   id: string
@@ -449,6 +528,13 @@ export interface StandInExecutorApi {
     operation: 'start' | 'stop',
     expectedVersion?: number
   ): Promise<PersonalStandInSettings>
+  assistantLifecycle(
+    userId: number,
+    deviceId: string,
+    roleId: string,
+    operation: 'startAssistant' | 'stopAssistant',
+    accountRevision: string
+  ): Promise<{ roleId: string; stopped: boolean }>
   taskCommands: RuntimeTaskCommandsApi
   setTaskPermissions(
     userId: number,
@@ -608,8 +694,17 @@ export interface StandInExecutorApi {
     deviceId: string,
     proposalId: string,
     accept: boolean,
-    undoVersion?: number
+    undoVersion?: number,
+    options?: StandInProposalResolveOptions
   ): Promise<PersonalStandInSettings>
+  proposalTransfer(
+    userId: number,
+    deviceId: string,
+    proposalId: string,
+    action: StandInProposalTransferAction,
+    leaseId: string,
+    recovery?: StandInProposalTransferRecovery | null
+  ): Promise<StandInProposal>
   notifyAssignment(
     projectId: string,
     issueId: string,
@@ -645,6 +740,7 @@ export interface StandInExecutorApi {
       }
       settingsChanged?: boolean
       executionDeviceOnly?: boolean
+      cloudOnly?: boolean
     },
     portableTeam?: PersonalStandInSettings['portableTeam']
   ): Promise<PersonalStandInSettings>
@@ -954,15 +1050,37 @@ export function createStandInExecutorApi(
       }
       return report
     },
-    resolveProposal: async (userId, deviceId, proposalId, accept, undoVersion) => {
+    resolveProposal: async (userId, deviceId, proposalId, accept, undoVersion, options) => {
       const saved = await request<PersonalStandInSettings>(
         'runtime.stand_in.proposal.resolve',
-        { userId, proposalId, accept, ...(undoVersion !== undefined ? { undoVersion } : {}) },
+        {
+          userId,
+          proposalId,
+          accept,
+          ...(undoVersion !== undefined ? { undoVersion } : {}),
+          ...(options?.skipSettingsSave ? { skipSettingsSave: true } : {}),
+          ...(options?.leaseId ? { leaseId: options.leaseId } : {}),
+          ...(options?.discardPartialTransfer ? { discardPartialTransfer: true } : {}),
+        },
         deviceId
       )
       publishPersonalStandIn(saved)
       return saved
     },
+    proposalTransfer: async (userId, deviceId, proposalId, action, leaseId, recovery) =>
+      request<StandInProposal>(
+        'runtime.stand_in.proposal.resolve',
+        {
+          userId,
+          proposalId,
+          accept: true,
+          transferAction: action,
+          leaseId,
+          ...(recovery ? { recovery } : {}),
+          ...(action === 'release' && recovery === null ? { clearRecovery: true } : {}),
+        },
+        deviceId
+      ),
     notifyAssignment: async (projectId, itemId, assignmentId, recipientUserId, deviceId) => {
       await request(
         'runtime.stand_in.assignment',
@@ -1050,6 +1168,12 @@ export function createStandInExecutorApi(
     },
     binding: (deviceId, operation = 'get', version, target) =>
       request('runtime.stand_in.binding', { operation, version, target }, deviceId),
+    assistantLifecycle: (userId, deviceId, roleId, operation, accountRevision) =>
+      request(
+        'runtime.stand_in.personal.lifecycle',
+        { userId, roleId, operation, accountRevision },
+        deviceId
+      ),
     lifecycle: async (userId, deviceId, operation, expectedVersion) => {
       const saved = await request<PersonalStandInSettings>(
         'runtime.stand_in.personal.lifecycle',
