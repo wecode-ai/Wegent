@@ -26,6 +26,7 @@ from app.services.device.plugin_sync_protocol import (
     register_plugin_snapshot_intent,
     supports_plugin_sync_v2,
 )
+from app.services.device.runtime_route import RuntimeRoute
 from app.services.plugin_write_errors import PluginWriteError
 
 
@@ -450,8 +451,10 @@ def _wire_ack(payload):
 
 
 def _wire_route(*, versioned):
-    return SimpleNamespace(
+    return RuntimeRoute(
+        logical_device_id="device",
         runtime_device_id="runtime-device",
+        runtime_instance_id="wire-runtime",
         device_type=DeviceType.LOCAL,
         socket_id="socket-device",
         online_info={

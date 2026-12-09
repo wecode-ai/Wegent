@@ -261,17 +261,19 @@ function assertBuiltinSnapshot(snapshot, expected, offline) {
 async function readSnapshot(cloud, target, expected, after, registrationRequest) {
   const ids = new Set(expected.map(plugin => plugin.pluginId))
   const byInstalledId = new Map(expected.map(plugin => [plugin.id, plugin]))
-  const [inventory, text, kinds, receipts] = await Promise.all([
+  const [inventory, text, [kinds, receipts]] = await Promise.all([
     pluginApi(cloud, '/plugins/installed'),
     readFile(join(target.home, 'capabilities/manifest-v2.json'), 'utf8'),
-    cloud.queryDatabase(
-      `SELECT id, name, is_active, JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.installState')) AS install_state FROM kinds WHERE user_id=%s AND namespace=%s AND kind=%s AND name IN (${expected.map(() => '%s').join(',')})`,
-      [1, 'default', 'InstalledPlugin', ...expected.map(plugin => plugin.kindName)]
-    ),
-    cloud.queryDatabase(
-      `SELECT installed_kind_id, state, desired_release_id, actual_release_id, error_code FROM plugin_device_installations WHERE user_id=%s AND device_id=%s AND installed_kind_id IN (${expected.map(() => '%s').join(',')})`,
-      [1, target.persistedDeviceId, ...expected.map(plugin => plugin.id)]
-    ),
+    cloud.executeDatabaseTransaction([
+      {
+        sql: `SELECT id, name, is_active, JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.installState')) AS install_state FROM kinds WHERE user_id=%s AND namespace=%s AND kind=%s AND name IN (${expected.map(() => '%s').join(',')})`,
+        params: [1, 'default', 'InstalledPlugin', ...expected.map(plugin => plugin.kindName)],
+      },
+      {
+        sql: `SELECT installed_kind_id, state, desired_release_id, actual_release_id, error_code FROM plugin_device_installations WHERE user_id=%s AND device_id=%s AND installed_kind_id IN (${expected.map(() => '%s').join(',')})`,
+        params: [1, target.persistedDeviceId, ...expected.map(plugin => plugin.id)],
+      },
+    ]),
   ])
   const manifest = JSON.parse(text)
   const runtimes = Object.entries(manifest.plugins ?? {})
@@ -653,17 +655,23 @@ export async function verifyBuiltinLifecycle({
   })
   const retired = { snapshot: retiredSnapshot, stoppedAt: Date.now() }
   evidence.push({ case: 'builtin-runtime-stopped-after-persisted-installation-acks', ...retired })
-  const releases = []
-  for (const name of Object.values(STATES)) {
-    const source = await nextReleaseSource(resources, resultDir, byName.get(name))
-    const published = await cloud.publishPluginRelease(source)
+  const sources = await Promise.all(
+    Object.values(STATES).map(name => nextReleaseSource(resources, resultDir, byName.get(name)))
+  )
+  const publications = await cloud.publishPluginSources(
+    [...sources, sources[0]].map(source => source.packageRoot),
+    ['--visibility', 'public']
+  )
+  assert.equal(publications.length, sources.length + 1)
+  const releases = sources.map((source, index) => ({ source, published: publications[index] }))
+  for (const { source, published } of releases) {
+    const name = source.slug
     assert.equal(
       published.pluginId,
       byName.get(name).pluginId,
       'Official publication created another plugin identity'
     )
     assert.notEqual(published.releaseId, byName.get(name).releaseId)
-    releases.push({ source, published })
     if (name === STATES.auto || name === STATES.disabled) {
       Object.assign(byName.get(name), {
         releaseId: published.releaseId,
@@ -672,7 +680,7 @@ export async function verifyBuiltinLifecycle({
       })
     }
   }
-  const duplicate = await cloud.publishPluginRelease(releases[0].source)
+  const duplicate = publications.at(-1)
   assert.equal(
     duplicate.sha256,
     releases[0].published.sha256,

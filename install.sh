@@ -2243,16 +2243,16 @@ print_completion() {
         local compose_env=""
         if [[ "$IS_SOURCE_BUILD" == "1" ]]; then
             compose_args="-f docker-compose.yml -f docker-compose.build.yml"
-            compose_env="WEWORK_SOURCE_SHA=${WEWORK_SOURCE_SHA} "
+            compose_env='WEWORK_SOURCE_SHA=$(git rev-parse HEAD) '
         else
             compose_args="-f docker-compose.yml"
         fi
 
         echo -e "  ${MUTED}# View logs${NC}"
-        echo -e "  ${YELLOW}${compose_env}$COMPOSE_CMD $compose_args logs -f${NC}"
+        echo -e "  ${YELLOW}$COMPOSE_CMD $compose_args logs -f${NC}"
         echo ""
         echo -e "  ${MUTED}# Stop services${NC}"
-        echo -e "  ${YELLOW}${compose_env}$COMPOSE_CMD $compose_args down${NC}"
+        echo -e "  ${YELLOW}$COMPOSE_CMD $compose_args down${NC}"
         echo ""
         echo -e "  ${MUTED}# Start services${NC}"
         echo -e "  ${YELLOW}${compose_env}$COMPOSE_CMD $compose_args up -d${NC}"

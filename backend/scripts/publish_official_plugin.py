@@ -69,10 +69,13 @@ def publish_release(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Publish one official plugin through Marketplace V2"
+        description="Publish official plugins through Marketplace V2"
     )
     parser.add_argument(
-        "source", type=Path, help="Plugin source directory or prebuilt ZIP"
+        "source",
+        type=Path,
+        nargs="+",
+        help="Plugin source directories or prebuilt ZIPs",
     )
     parser.add_argument(
         "--prebuilt", action="store_true", help="Publish the exact CI-built ZIP"
@@ -101,10 +104,23 @@ def main() -> int:
         parser.error("--prebuilt requires --sha256")
     if args.sha256 and not args.prebuilt:
         parser.error("--sha256 requires --prebuilt")
+    outputs = [publish_source(source, args) for source in args.source]
+    print(
+        json.dumps(
+            outputs[0] if len(outputs) == 1 else outputs,
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+def publish_source(source: Path, args: argparse.Namespace) -> dict:
+    """Keep each release transaction independent while reusing one CLI process."""
     built = (
-        official_plugin_publisher.load_archive(args.source, expected_sha256=args.sha256)
+        official_plugin_publisher.load_archive(source, expected_sha256=args.sha256)
         if args.prebuilt
-        else official_plugin_publisher.build_package(args.source)
+        else official_plugin_publisher.build_package(source)
     )
     output = {
         "name": built.name,
@@ -132,8 +148,7 @@ def main() -> int:
                 "storageKey": result.release.storage_key,
             }
         )
-    print(json.dumps(output, ensure_ascii=False, sort_keys=True))
-    return 0
+    return output
 
 
 if __name__ == "__main__":

@@ -19,12 +19,16 @@ from app.schemas.device import (
     DeviceCapabilitySyncResult,
     DeviceType,
 )
-from app.services.device.plugin_sync_protocol import load_versioned_plugin_payload
+from app.services.device.plugin_sync_protocol import (
+    load_versioned_plugin_payload,
+    supports_plugin_sync_v2,
+)
 from app.services.device.plugin_targets import project_plugin_installs
 from shared.telemetry.decorators import trace_async
 
 if TYPE_CHECKING:
     from app.services.device.capability_sync_service import DeviceCapabilitySyncService
+    from app.services.device.runtime_route import RuntimeRoute
 
 logger = logging.getLogger(__name__)
 # Tasks live only for a round trip. Persisted account/device rows remain the retry source.
@@ -95,15 +99,29 @@ async def sync_plugin_change(
     installed_plugin_ids: list[int],
     versioned: bool | None = None,
     device_type: DeviceType | None = None,
+    route: RuntimeRoute | None = None,
+    persisted: bool = False,
 ) -> DeviceCapabilitySyncResult:
+    if route is not None:
+        device_type = route.device_type
     device_types = {device_id: device_type} if device_type is not None else {}
     if versioned is None:
-        versioned = await service.supports_plugin_delta(
-            user_id, device_id, device_types=device_types
+        versioned = (
+            supports_plugin_sync_v2(route.online_info.get("runtime_features"))
+            if route is not None
+            else await service.supports_plugin_delta(
+                user_id,
+                device_id,
+                device_types=device_types,
+                **({"persisted": True} if persisted else {}),
+            )
         )
     if not versioned:
         return await service.sync_current_device_capabilities(
-            user_id=user_id, device_id=device_id
+            user_id=user_id,
+            device_id=device_id,
+            **({"route": route} if route is not None else {}),
+            **({"persisted": True} if persisted else {}),
         )
 
     def load() -> dict[str, Any]:
@@ -125,6 +143,8 @@ async def sync_plugin_change(
         user_id=user_id,
         device_id=device_id,
         load_payload=load,
+        route=route,
+        persisted=persisted,
     )
 
 
@@ -216,6 +236,8 @@ async def dispatch_snapshot(
     device_id: str,
     payload: dict[str, Any],
     timeout_seconds: int,
+    route: RuntimeRoute | None = None,
+    persisted: bool = False,
 ) -> DeviceCapabilitySyncResult:
     from app.services.device.capability_sync_service import capability_snapshot
 
@@ -225,10 +247,16 @@ async def dispatch_snapshot(
             device_id=device_id,
             payload=payload,
             timeout_seconds=timeout_seconds,
+            **({"route": route} if route is not None else {}),
+            **({"persisted": True} if persisted else {}),
         )
     key = (
         user_id,
-        device_id,
+        (
+            ("canonical", route.logical_device_id, route.runtime_instance_id)
+            if route is not None
+            else ("canonical" if persisted else "alias", device_id)
+        ),
         payload["plugin_sync"]["generation"],
         json.dumps(capability_snapshot(payload), sort_keys=True),
         tuple(
@@ -245,6 +273,8 @@ async def dispatch_snapshot(
                 device_id=device_id,
                 payload=payload,
                 timeout_seconds=timeout_seconds,
+                **({"route": route} if route is not None else {}),
+                **({"persisted": True} if persisted else {}),
             )
         )
         _dispatches[key] = task
@@ -385,19 +415,12 @@ async def sync_changed_plugin_to_devices(
     )
     current = None
     if current_device_id:
-        current = next(
-            (
-                target
-                for target in targets
-                if plugin_device_id(db, user_id, target)
-                == plugin_device_id(db, user_id, current_device_id)
-            ),
-            current_device_id,
-        )
+        current = plugin_device_id(db, user_id, current_device_id)
     # Release the request connection before waiting for any executor RPC.
     db.close()
     current_uses_delta = bool(
-        current and await service.supports_plugin_delta(user_id, current)
+        current
+        and await service.supports_plugin_delta(user_id, current, persisted=True)
     )
     if current_uses_delta:
         schedule_other_devices(
@@ -411,6 +434,7 @@ async def sync_changed_plugin_to_devices(
                 user_id=user_id,
                 device_id=current,
                 installed_plugin_ids=[installed_plugin_id],
+                persisted=True,
             )
         ]
     else:
@@ -421,6 +445,7 @@ async def sync_changed_plugin_to_devices(
                         user_id=user_id,
                         device_id=target,
                         installed_plugin_ids=[installed_plugin_id],
+                        persisted=True,
                     )
                     for target in targets
                 )
@@ -471,6 +496,7 @@ async def _sync_and_record(
             user_id=user_id,
             device_id=device_id,
             installed_plugin_ids=installed_plugin_ids,
+            persisted=True,
         )
         await run_plugin_operation(
             plugin_device_installation_service.record_device_sync_result,

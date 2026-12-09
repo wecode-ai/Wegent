@@ -46,7 +46,7 @@ services:
       context: .
       dockerfile: docker/backend/Dockerfile
       args:
-        WEWORK_SOURCE_SHA: ${WEWORK_SOURCE_SHA:?Set WEWORK_SOURCE_SHA to the full source commit SHA}
+        WEWORK_SOURCE_SHA: ${WEWORK_SOURCE_SHA:-}
     environment:
       DATABASE_URL: mysql+pymysql://root:test123@mysql-test:3306/wegent_e2e
       REDIS_URL: redis://redis-test:6379/0

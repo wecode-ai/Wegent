@@ -662,7 +662,8 @@ async def test_sync_user_global_capabilities_replaces_all_online_devices(
     async def fake_online_devices(db, user_id):
         return [{"device_id": "device-a"}, {"device_id": "device-b"}]
 
-    async def resolve_route(*, user_id, submitted_device_id):
+    async def resolve_route(*, user_id, submitted_device_id, persisted=False):
+        assert persisted
         return _runtime_route(logical_device_id=submitted_device_id)
 
     monkeypatch.setattr(
@@ -704,10 +705,12 @@ async def test_sync_user_global_capabilities_uses_cloud_socket_device_id(
     async def fake_online_devices(db, user_id):
         return [{"device_id": "sandbox-1", "socket_device_id": "executor-device-1"}]
 
-    async def resolve_route(*, user_id, submitted_device_id):
-        assert submitted_device_id == "executor-device-1"
+    async def resolve_route(*, user_id, submitted_device_id, persisted=False):
+        assert persisted
+        assert submitted_device_id == "sandbox-1"
         return _runtime_route(
             logical_device_id=submitted_device_id,
+            runtime_device_id="executor-device-1",
             socket_id="socket-cloud",
         )
 
@@ -733,6 +736,7 @@ async def test_sync_user_global_capabilities_uses_cloud_socket_device_id(
 
     assert result.synced == 1
     assert fake_sio.calls[0]["to"] == "socket-cloud"
+    assert fake_sio.calls[0]["payload"]["device_id"] == "executor-device-1"
 
 
 @pytest.mark.anyio

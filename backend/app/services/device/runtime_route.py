@@ -16,6 +16,8 @@ from app.services.device.identity import (
     device_kind_type,
     record_route_id,
     resolve_owned_device_alias,
+    resolve_owned_persisted_device,
+    unambiguous_runtime_device,
 )
 from app.services.device.plugin_sync_io import run_plugin_sync_db
 from app.services.device_service import device_service
@@ -145,6 +147,28 @@ def normalize_execution_device_id(
     return identity.runtime_device_id if identity is not None else None
 
 
+def resolve_persisted_runtime_route_identity(
+    db: Session, *, user_id: int, device_id: str
+) -> RuntimeRouteIdentity | None:
+    device = resolve_owned_persisted_device(db, user_id=user_id, device_id=device_id)
+    identity = identity_from_device(device) if device is not None else None
+    if identity is not None and identity.device_type in {
+        DeviceType.CLOUD,
+        DeviceType.REMOTE,
+    }:
+        devices = (
+            db.query(Kind)
+            .filter_by(
+                user_id=user_id, kind="Device", namespace="default", is_active=True
+            )
+            .all()
+        )
+        resolved = unambiguous_runtime_device(devices, identity.runtime_device_id)
+        if resolved is None or resolved.id != device.id:
+            return None
+    return identity
+
+
 class RuntimeRouteResolver:
     """Resolve current Runtime sockets without trusting client-side route IDs."""
 
@@ -165,8 +189,13 @@ class RuntimeRouteResolver:
         self,
         user_id: int,
         submitted_device_id: str,
+        persisted: bool = False,
     ) -> RuntimeRouteIdentity | None:
         with self._session_factory() as db:
+            if persisted:
+                return resolve_persisted_runtime_route_identity(
+                    db, user_id=user_id, device_id=submitted_device_id
+                )
             return resolve_runtime_route_identity(
                 db,
                 user_id=user_id,
@@ -186,6 +215,7 @@ class RuntimeRouteResolver:
         *,
         user_id: int,
         submitted_device_id: str,
+        persisted: bool = False,
     ) -> RuntimeRoute:
         """Resolve and validate one owned, online Runtime route."""
 
@@ -193,6 +223,7 @@ class RuntimeRouteResolver:
             self._resolve_identity,
             user_id,
             submitted_device_id,
+            persisted,
         )
         if identity is None:
             raise RuntimeRouteError(

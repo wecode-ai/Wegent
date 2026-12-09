@@ -10,7 +10,7 @@ services:
     build:
       dockerfile: docker/backend/Dockerfile
       args:
-        WEWORK_SOURCE_SHA: ${WEWORK_SOURCE_SHA:?Set WEWORK_SOURCE_SHA to the full source commit SHA}
+        WEWORK_SOURCE_SHA: ${WEWORK_SOURCE_SHA:-}
     pull_policy: build
 
   frontend:

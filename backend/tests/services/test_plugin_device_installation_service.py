@@ -29,8 +29,9 @@ def mysql_error(code: int) -> OperationalError:
 
 
 @pytest.mark.parametrize("operation", ["registration", "broadcast", "removal"])
+@pytest.mark.parametrize("colliding_alias", [False, True])
 def test_builtin_cloud_pending_and_removal_target_only_cloud_devices(
-    test_db, test_user, operation
+    test_db, test_user, operation, colliding_alias
 ):
     from app.services.device.plugin_removal_sync import prepare_plugin_removal
 
@@ -52,7 +53,16 @@ def test_builtin_cloud_pending_and_removal_target_only_cloud_devices(
                 namespace="default",
                 name=device_type,
                 is_active=True,
-                json={"spec": {"deviceType": device_type}},
+                json={
+                    "spec": {
+                        "deviceType": device_type,
+                        **(
+                            {"deviceId": "cloud"}
+                            if colliding_alias and device_type == "app"
+                            else {}
+                        ),
+                    }
+                },
             )
         )
     test_db.commit()

@@ -99,6 +99,7 @@ class CapabilityPayloadResolver:
             user_id=user_id,
             device_id=device_id,
             installed_rows=rows,
+            device_type=device_type,
         )
         return [
             self._plugin_payload(
@@ -254,7 +255,11 @@ class CapabilityPayloadResolver:
             release_overrides
             if release_overrides is not None
             else self._device_release_overrides(
-                db, user_id=user_id, device_id=device_id, installed_rows=installed_rows
+                db,
+                user_id=user_id,
+                device_id=device_id,
+                installed_rows=installed_rows,
+                device_type=device_type,
             )
         )
         return [
@@ -475,11 +480,16 @@ class CapabilityPayloadResolver:
         user_id: int,
         device_id: str | None,
         installed_rows: list[Kind],
+        device_type: DeviceType | None = None,
     ) -> dict[int, int]:
         if not device_id or not installed_rows:
             return {}
         rows_by_installed_id = plugin_device_rows(
-            db, user_id, device_id, installed_ids=[row.id for row in installed_rows]
+            db,
+            user_id,
+            device_id,
+            installed_ids=[row.id for row in installed_rows],
+            persisted=device_type is not None and device_type != DeviceType.APP,
         )
         overrides: dict[int, int] = {}
         for installed in installed_rows:

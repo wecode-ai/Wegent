@@ -23,6 +23,7 @@ from app.schemas.device import (
     DeviceType,
 )
 from app.schemas.installed_plugin import PluginDeviceReportItem
+from app.services.device.identity import owned_device_target_id
 from app.services.device.plugin_sync_protocol import lock_plugin_sync_state
 from app.services.device.plugin_targets import (
     builtin_cloud_target_ids,
@@ -31,9 +32,12 @@ from app.services.device.plugin_targets import (
 )
 from app.services.device_service import device_service
 from app.services.plugin_device_identity import (
+    persisted_plugin_device_id,
     plugin_device_id,
     reconcile_plugin_device_rows,
+    sync_result_device_id,
 )
+from app.services.plugin_device_snapshot import PluginDeviceSnapshot
 from app.services.plugin_kind_revision import kind_revision
 from app.services.plugin_personal_source import owns_personal_plugin
 from app.services.plugin_write_coordination import (
@@ -71,10 +75,13 @@ class PluginDeviceInstallationService:
         ]
         if exclude_device_id:
             excluded = plugin_device_id(db, user_id, exclude_device_id)
+            targets = PluginDeviceSnapshot.load(
+                db, ((user_id, item) for item in device_ids)
+            )
             device_ids = [
                 target
                 for target in device_ids
-                if plugin_device_id(db, user_id, target) != excluded
+                if targets.resolve_persisted(user_id, target) != excluded
             ]
         # Enumeration must not leave a request transaction open during the write.
         db.close()
@@ -136,9 +143,12 @@ class PluginDeviceInstallationService:
                 return
         reconcile_plugin_device_rows(db, user_id, installed_ids=[installed_kind_id])
         reconciled = time.monotonic()
+        devices = PluginDeviceSnapshot.load(
+            db, ((user_id, item) for item in device_ids)
+        )
         seen_device_ids: set[str] = set()
         for submitted_device_id in device_ids:
-            device_id = plugin_device_id(db, user_id, submitted_device_id)
+            device_id = devices.resolve_persisted(user_id, submitted_device_id)
             if not device_id or device_id in seen_device_ids:
                 continue
             seen_device_ids.add(device_id)
@@ -353,7 +363,7 @@ class PluginDeviceInstallationService:
             return
         for result in response.results:
             result = result.model_copy(
-                update={"device_id": plugin_device_id(db, user_id, result.device_id)}
+                update={"device_id": sync_result_device_id(db, user_id, result)}
             )
             item_result = next(
                 (
@@ -481,7 +491,7 @@ class PluginDeviceInstallationService:
             acquire_plugin_write_locks(db, ((user_id, item) for item in installed_ids))
             reconcile_plugin_device_rows(db, user_id, installed_ids=installed_ids)
         result = result.model_copy(
-            update={"device_id": plugin_device_id(db, user_id, result.device_id)}
+            update={"device_id": sync_result_device_id(db, user_id, result)}
         )
         snapshot = result.desired_plugin_snapshot
         if snapshot is not None and snapshot.get("plugin_sync"):
@@ -736,7 +746,7 @@ class PluginDeviceInstallationService:
         scope = [installed_kind_id]
         acquire_plugin_write_lock(db, user_id, installed_id=installed_kind_id)
         reconcile_plugin_device_rows(db, user_id, installed_ids=scope)
-        normalized_device_id = plugin_device_id(db, user_id, device_id)
+        normalized_device_id = persisted_plugin_device_id(db, user_id, device_id)
         installs = self._desired_installs(db, user_id, installed_ids=scope)
         if builtin_cloud_allowed is None:
             installs = project_plugin_installs(
@@ -875,11 +885,7 @@ class PluginDeviceInstallationService:
         )
 
     def _device_id(self, device: dict) -> str | None:
-        for key in ("device_id", "deviceId", "id"):
-            value = device.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-        return None
+        return owned_device_target_id(device)
 
     def _response_scopes(
         self,
