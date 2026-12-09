@@ -568,8 +568,8 @@ async fn execution_statuses(
     let values = parse_status_query(body)?;
 
     // `require_cloud_project_role(db, project_id, user_id, Viewer)`.
-    let Some((_project, priority)) =
-        crate::cloud_projects::project_access(&state.mysql, project_number, user_id)
+    let Some(priority) =
+        crate::cloud_projects::project_access_priority(&state.mysql, project_number, user_id)
             .await
             .map_err(internal_error)?
     else {

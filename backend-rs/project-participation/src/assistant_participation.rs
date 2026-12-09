@@ -298,7 +298,7 @@ async fn backfill_project_assistant_participations(
             "Invalid backfill body",
         )
     })?;
-    let access = cloud_projects::project_access(
+    let priority = cloud_projects::project_access_priority(
         &state.mysql,
         cloud_projects::parse_project_id(project_id)?,
         user.id,
@@ -306,7 +306,7 @@ async fn backfill_project_assistant_participations(
     .await
     .map_err(HttpError::internal)?
     .ok_or_else(HttpError::cloud_project_not_found)?;
-    let role = cloud_projects::role_for_priority(access.1)
+    let role = cloud_projects::role_for_priority(priority)
         .ok_or_else(HttpError::insufficient_permission)?;
     if !has_permission(role, "Maintainer") {
         return Err(HttpError::insufficient_permission().into());
@@ -354,11 +354,11 @@ async fn project_role(
         .cloud_project_id
         .parse::<i64>()
         .map_err(|_| HttpError::cloud_project_not_found())?;
-    let access = cloud_projects::project_access(&state.mysql, project_id, user_id)
+    let priority = cloud_projects::project_access_priority(&state.mysql, project_id, user_id)
         .await
         .map_err(HttpError::internal)?
         .ok_or_else(HttpError::cloud_project_not_found)?;
-    cloud_projects::role_for_priority(access.1)
+    cloud_projects::role_for_priority(priority)
         .map(str::to_string)
         .ok_or_else(|| HttpError::insufficient_permission().into())
 }
