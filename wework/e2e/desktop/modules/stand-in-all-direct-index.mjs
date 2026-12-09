@@ -142,6 +142,18 @@ export async function verifyAllDirectDelayedIndex({ database, rpc, root, userId,
       20_000,
       'The overlapping search checkpoint must advance'
     )
+    await storyUntil(
+      () => readTask(`stand-in-chat-${userId}-role-${ROLE}`),
+      value =>
+        value.task?.status === 'done' &&
+        value.messages?.some(
+          item =>
+            item.role === 'assistant' &&
+            item.content?.includes(`任务 ${work.taskId}（done）：Handled ${REQUEST}`)
+        ),
+      30_000,
+      'The all-contact assistant must report the late-indexed task before removing the assistant'
+    )
   } finally {
     await rm(path, { force: true })
     const current = await rpc('runtime.stand_in.personal.get', { userId })
