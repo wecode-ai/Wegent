@@ -18,6 +18,10 @@ pub(in crate::runtime_work::handler) fn fixture() -> (
     handler.task_store_path = Arc::new(directory.path().join("tasks.sqlite"));
     handler.turn_queue_path = Arc::new(directory.path().join("queue.json"));
     handler.store = RuntimeWorkStore::new(directory.path().join("runtime.json"));
+    // The constructor restores queue state before the fixture replaces its paths.
+    handler.turn_scheduler.lock().unwrap().queued_turns.clear();
+    handler.command_journal.lock().unwrap().clear();
+    handler.active_goal_turns.lock().unwrap().clear();
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
     let project = store
         .create_project(serde_json::from_value(json!({"name":"Protocol"})).unwrap())

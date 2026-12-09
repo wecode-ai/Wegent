@@ -1257,15 +1257,36 @@ mod model_selection_tests {
 
     #[test]
     fn account_conversation_keeps_team_and_bot_instructions_in_their_own_scope() {
-        let _lock = crate::test_env::lock();
+        const CHILD: &str = "WEGENT_TEST_ACCOUNT_CONVERSATION_INSTRUCTIONS_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            // Project-state readers use the process-wide executor and Codex homes.
+            let home = tempfile::tempdir().unwrap();
+            let thread = std::thread::current();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", thread.name().unwrap()])
+                .env(CHILD, "1")
+                .env("CODEX_HOME", home.path().join("codex"))
+                .env("WEGENT_CODEX_HOME", home.path().join("codex"))
+                .env("WEGENT_NATIVE_CODEX_HOME", home.path().join("codex"))
+                .env("WEGENT_EXECUTOR_HOME", home.path().join("executor"))
+                .env(
+                    "WEGENT_STANDALONE_WORKSPACE_ROOT",
+                    home.path().join("workspaces"),
+                )
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            home.close().unwrap();
+            return;
+        }
         let (handler, root) =
             super::super::tests::isolated_runtime_work_handler("account-conversation");
-        let _homes = [
-            "WEGENT_EXECUTOR_HOME",
-            "WEGENT_CODEX_HOME",
-            "WEGENT_STANDALONE_WORKSPACE_ROOT",
-        ]
-        .map(|key| super::super::tests::ScalarEnv::set(key, root.to_str().unwrap()));
         // Drop the runtime before removing directories that background tasks can write.
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
