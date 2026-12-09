@@ -196,3 +196,56 @@ export function saveStoredCloudConnection(connection: StoredCloudConnection): vo
 export function clearStoredCloudConnection(): void {
   localStorage.removeItem(CLOUD_CONNECTION_STORAGE_KEY)
 }
+
+const CLOUD_CONNECTION_INVALIDATED_AT_KEY = 'wework.cloudConnection.invalidatedAt'
+
+export function markCloudConnectionPreferenceInvalidated(
+  referenceConnectedAt?: string | null
+): void {
+  let existingMs = 0
+  try {
+    const raw = localStorage.getItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY)
+    const parsed = raw ? Number(raw) : Number.NaN
+    if (Number.isFinite(parsed)) {
+      existingMs = parsed
+    }
+  } catch {
+    // Ignore browser storage availability failures; caller still attempts desktop clear.
+  }
+  const referenceMs = referenceConnectedAt ? Date.parse(referenceConnectedAt) : Number.NaN
+  const invalidatedAt = Math.max(
+    existingMs,
+    Date.now(),
+    Number.isFinite(referenceMs) ? referenceMs : 0
+  )
+  try {
+    localStorage.setItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY, String(invalidatedAt))
+  } catch {
+    // Ignore browser storage quota/availability failures; caller still attempts desktop clear.
+  }
+}
+
+export function clearCloudConnectionPreferenceInvalidated(): void {
+  try {
+    localStorage.removeItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY)
+  } catch {
+    // Ignore browser storage availability failures.
+  }
+}
+
+export function isCloudConnectionPreferenceInvalidated(
+  stored: Pick<StoredCloudConnection, 'connectedAt'>
+): boolean {
+  let raw: string | null
+  try {
+    raw = localStorage.getItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY)
+  } catch {
+    return false
+  }
+  if (!raw) return false
+  const invalidatedAt = Number(raw)
+  if (!Number.isFinite(invalidatedAt)) return true
+  const connectedAtMs = Date.parse(stored.connectedAt)
+  // Fail closed when a stored record has an unparseable timestamp or predates invalidation.
+  return !Number.isFinite(connectedAtMs) || connectedAtMs <= invalidatedAt
+}

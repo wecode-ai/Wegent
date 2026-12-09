@@ -26,4 +26,4 @@ Follow `../AGENTS.md` first. For visual, layout, accessibility, and responsive r
 
 - Prepare releases in isolated slots, switch host + bundled components atomically under launcher supervision (requiring runtime + renderer health), and snapshot migration data only after writers stop. Incompatible rollback requires explicit confirmation and never restores user repos, cloud records, or personal credentials.
 - Preserve active Goal recovery journals on executor/app-server stop; never finalize an active Goal from an earlier turn's outcome.
-- For desktop verification (when requested, or on update/rollback/migration/packaging changes), use isolated `pnpm --filter wework ai:verify` (`start`, `snapshot`, `wait-for`, `stop`), never a personal window; inspect `test-results/ai-verify/` on failure.
+- For desktop verification (when requested, or on update/rollback/migration/packaging changes), use isolated `pnpm --filter wework ai:verify` (`start`, `snapshot`, `wait-for`, `stop`), never a personal window; inspect `test-results/ai-verify/` on failure. Track unresolved visual/design QA blockers in `wework/design-qa.md`.

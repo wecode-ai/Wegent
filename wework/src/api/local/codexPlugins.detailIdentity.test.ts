@@ -10,9 +10,19 @@ import {
   createLocalCodexPluginApi,
   peekLocalCodexPluginsReadState,
 } from './codexPlugins'
+import {
+  recordBundledPluginManifestUpdate,
+  resetBundledPluginManifestGenerationForTests,
+} from '@/desktop/bundledPluginManifestGeneration'
 import { verifyReconciledPluginInventory } from '@/features/plugins/pluginRefreshReconciliation'
 
-const mocks = vi.hoisted(() => ({ request: vi.fn(), personalPath: '' }))
+const mocks = vi.hoisted(() => ({
+  request: vi.fn(),
+  personalPath: '',
+  defaultPluginNames: [] as string[],
+  bundledUpdatedResult: undefined as boolean | undefined,
+  onEnsureBundledPluginInstalled: null as (() => void) | null,
+}))
 
 vi.mock('@/api/local/runtimeAuthStatus', () => ({
   getLocalCodexAuthStatus: vi.fn().mockResolvedValue({ sha256: 'test-account' }),
@@ -27,11 +37,20 @@ vi.mock('@/desktop/localExecutor', () => ({
   ensureLocalExecutorStarted: async () => ({ deviceId: 'device' }),
   ensureBundledPluginMarketplaceRegistered: async () => undefined,
   initializeBundledPluginMarketplace: async () => null,
-  ensureBundledPluginInstalled: async () => undefined,
+  ensureBundledPluginInstalled: async () => {
+    mocks.onEnsureBundledPluginInstalled?.()
+    return mocks.bundledUpdatedResult
+  },
   withBundledPluginUpdatesPaused: (_name: string, mutation: () => Promise<unknown>) => mutation(),
   resumeBundledPluginUpdates: vi.fn(),
   getInitializedBundledPluginMarketplace: () =>
-    mocks.personalPath ? { id: 'wework-personal', path: mocks.personalPath } : null,
+    mocks.personalPath
+      ? {
+          id: 'wework-personal',
+          path: mocks.personalPath,
+          defaultPluginNames: mocks.defaultPluginNames,
+        }
+      : null,
   getKnownLocalExecutorDeviceId: () => 'device',
   getKnownLocalExecutorRuntimeInstanceId: () => 'test-runtime',
   requestLocalExecutor: (...args: unknown[]) => mocks.request(...args),
@@ -71,6 +90,10 @@ beforeEach(() => {
   clearLocalCodexPluginsReadStateCache()
   mocks.request.mockReset()
   mocks.personalPath = ''
+  mocks.defaultPluginNames = []
+  resetBundledPluginManifestGenerationForTests()
+  mocks.bundledUpdatedResult = undefined
+  mocks.onEnsureBundledPluginInstalled = null
   mocks.request.mockImplementation(async (method: string, params?: { method?: string }) => {
     if (method === 'executor.plugins.personal.list')
       return {
@@ -244,4 +267,95 @@ describe('installed plugin detail identity', () => {
       ).rejects.toThrow(`Provenance unavailable: ${failingMethod}`)
     }
   )
+
+  test('reloads trial plugin metadata when a background bundled update completes before ensureBundledPluginInstalled checks ready', async () => {
+    const api = createLocalCodexPluginApi()
+    mocks.personalPath = '/executor/personal'
+    mocks.defaultPluginNames = ['tianhe-direct']
+    mocks.bundledUpdatedResult = false
+
+    let installedVersion = '1.0.0'
+    let pluginInstalledCalls = 0
+    const baseImpl = mocks.request.getMockImplementation()!
+    mocks.request.mockImplementation(async (method: string, params?: { method?: string }) => {
+      if (method === 'executor.plugins.personal.list') {
+        return {
+          marketplaceId: 'wework-personal',
+          marketplacePath: personal.path,
+          plugins: [
+            {
+              name: membership.name,
+              pluginPath: `${personal.path}/plugins/${membership.name}`,
+              version: installedVersion,
+            },
+          ],
+        }
+      }
+      if (method === 'executor.plugins.manifest.read') {
+        return { version: installedVersion }
+      }
+      if (method === 'codex.app_server_request' && params?.method === 'plugin/installed') {
+        pluginInstalledCalls += 1
+        return {
+          marketplaces: [
+            {
+              ...personal,
+              plugins: [
+                {
+                  ...membership,
+                  interface: { displayName: `Tianhe ${installedVersion}` },
+                  source: { source: 'local', path: `./plugins/tianhe-direct-${installedVersion}` },
+                },
+              ],
+            },
+          ],
+        }
+      }
+      if (method === 'codex.app_server_request' && params?.method === 'plugin/read') {
+        return {
+          plugin: {
+            marketplaceName: 'wework-personal',
+            marketplacePath: '/executor/personal',
+            summary: {
+              ...membership,
+              interface: { displayName: `Tianhe ${installedVersion}` },
+              source: { source: 'local', path: `./plugins/tianhe-direct-${installedVersion}` },
+            },
+            skills: [],
+            apps: [],
+            mcpServers: [],
+          },
+        }
+      }
+      return baseImpl(method, params)
+    })
+
+    // Initial manifest cached at generation 0 with v1.0.0.
+    await api.readState({ mergeAllMarketplaces: true })
+    expect(pluginInstalledCalls).toBe(1)
+
+    // Background bundled update completes to v2.0.0 before ensureBundledPluginInstalled returns false (already ready).
+    mocks.onEnsureBundledPluginInstalled = () => {
+      installedVersion = '2.0.0'
+      recordBundledPluginManifestUpdate('tianhe-direct')
+    }
+    const trial = await api.readInstalledPluginForTrial('tianhe-direct@wework-personal')
+    expect(pluginInstalledCalls).toBe(2)
+    expect(trial.spec.displayName).toBe('Tianhe 2.0.0')
+    expect(trial.spec.version).toBe('2.0.0')
+    expect(trial.spec.source.pluginKey).toBe('tianhe-direct')
+
+    // A subsequent bundled update must not be masked by reuseInstalledInventory TTL caching.
+    installedVersion = '3.0.0'
+    recordBundledPluginManifestUpdate('tianhe-direct')
+    mocks.onEnsureBundledPluginInstalled = null
+    await api.readState({
+      mergeAllMarketplaces: true,
+      refresh: true,
+      reuseInstalledInventory: true,
+    })
+    const latestTrial = await api.readInstalledPluginForTrial('tianhe-direct@wework-personal')
+    expect(latestTrial.spec.displayName).toBe('Tianhe 3.0.0')
+    expect(latestTrial.spec.version).toBe('3.0.0')
+  })
 })

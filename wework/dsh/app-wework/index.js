@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createReadStream, readFileSync, statSync } from 'node:fs'
-import { lstat, readlink, realpath, stat } from 'node:fs/promises'
+import { lstat, readFile, readlink, realpath, stat } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
@@ -16,7 +16,9 @@ const PROXY_IDLE_TIMEOUT_MS = 60_000
 const DEEP_LINK_PARAMETER = '__wework_route'
 const HOT_RELOAD_BUILD_ID_FILE = '.wework-build-id'
 const ASSET_ETAG_CACHE_MAX_ENTRIES = 256
+const ASSET_INLINE_BUFFER_MAX_BYTES = 16 * 1024 * 1024
 const assetEtagCache = new Map()
+const assetEtagInFlight = new Map()
 const configuredWebRoot = process.env.WEWORK_APP_WEB_ROOT?.trim()
 const webRoot = configuredWebRoot
   ? resolve(configuredWebRoot)
@@ -138,7 +140,9 @@ export async function serveWeworkApp(req, res, options = {}) {
   }
 
   const cacheControl = weworkAssetCacheControl(relativePath, environment)
-  const etag = cacheControl === 'no-cache' ? await assetEtag(asset, metadata) : null
+  const resolvedAsset =
+    cacheControl === 'no-cache' ? await resolveAssetEtag(asset, metadata, options) : null
+  const etag = resolvedAsset?.etag ?? null
   if (etag && matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
     res.writeHead(304, {
       'cache-control': cacheControl,
@@ -148,15 +152,20 @@ export async function serveWeworkApp(req, res, options = {}) {
     return
   }
 
+  const body = resolvedAsset?.body ?? null
   const headers = {
     'content-type': MIME_TYPES[extname(asset)] ?? 'application/octet-stream',
     'cache-control': cacheControl,
-    'content-length': Number(metadata.size),
+    'content-length': body ? body.length : Number(metadata.size),
   }
   if (etag) headers.etag = etag
   res.writeHead(200, headers)
   if (req.method === 'HEAD') {
     res.end()
+    return
+  }
+  if (body) {
+    res.end(body)
     return
   }
   createReadStream(asset).pipe(res)
@@ -248,25 +257,11 @@ export function matchesIfNoneMatch(headerValue, etag) {
   return false
 }
 
-async function assetEtag(assetPath, metadata) {
-  const cached = assetEtagCache.get(assetPath)
-  if (
-    cached &&
-    cached.ino === metadata.ino &&
-    cached.mtimeNs === metadata.mtimeNs &&
-    cached.ctimeNs === metadata.ctimeNs &&
-    cached.size === metadata.size
-  ) {
-    return cached.etag
-  }
-  const hash = createHash('sha256')
-  await new Promise((resolveHash, rejectHash) => {
-    const stream = createReadStream(assetPath)
-    stream.on('data', chunk => hash.update(chunk))
-    stream.on('end', resolveHash)
-    stream.on('error', rejectHash)
-  })
-  const etag = `W/"${hash.digest('hex').slice(0, 32)}"`
+function assetMetadataKey(assetPath, metadata) {
+  return `${assetPath}\0${metadata.ino}\0${metadata.mtimeNs}\0${metadata.ctimeNs}\0${metadata.size}`
+}
+
+function storeCachedAssetEtag(assetPath, metadata, etag) {
   if (assetEtagCache.size >= ASSET_ETAG_CACHE_MAX_ENTRIES && !assetEtagCache.has(assetPath)) {
     const oldestKey = assetEtagCache.keys().next().value
     if (oldestKey !== undefined) assetEtagCache.delete(oldestKey)
@@ -278,7 +273,49 @@ async function assetEtag(assetPath, metadata) {
     size: metadata.size,
     etag,
   })
-  return etag
+}
+
+async function resolveAssetEtag(assetPath, metadata, options = {}) {
+  const cached = assetEtagCache.get(assetPath)
+  if (
+    cached &&
+    cached.ino === metadata.ino &&
+    cached.mtimeNs === metadata.mtimeNs &&
+    cached.ctimeNs === metadata.ctimeNs &&
+    cached.size === metadata.size
+  ) {
+    return { etag: cached.etag, body: null }
+  }
+  const versionKey = assetMetadataKey(assetPath, metadata)
+  const inflight = assetEtagInFlight.get(versionKey)
+  if (inflight) return inflight
+
+  const readAssetFile = options.readAssetFile ?? readFile
+  const pending = (async () => {
+    if (Number(metadata.size) <= ASSET_INLINE_BUFFER_MAX_BYTES) {
+      const body = await readAssetFile(assetPath)
+      const etag = `W/"${createHash('sha256').update(body).digest('hex').slice(0, 32)}"`
+      storeCachedAssetEtag(assetPath, metadata, etag)
+      return { etag, body }
+    }
+    const hash = createHash('sha256')
+    await new Promise((resolveHash, rejectHash) => {
+      const stream = createReadStream(assetPath)
+      stream.on('data', chunk => hash.update(chunk))
+      stream.on('end', resolveHash)
+      stream.on('error', rejectHash)
+    })
+    const etag = `W/"${hash.digest('hex').slice(0, 32)}"`
+    storeCachedAssetEtag(assetPath, metadata, etag)
+    return { etag, body: null }
+  })().finally(() => {
+    if (assetEtagInFlight.get(versionKey) === pending) {
+      assetEtagInFlight.delete(versionKey)
+    }
+  })
+
+  assetEtagInFlight.set(versionKey, pending)
+  return pending
 }
 
 export function injectRuntimeConfig(html, environment = process.env, windowLabel = 'main') {

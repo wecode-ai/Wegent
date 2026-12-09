@@ -242,7 +242,15 @@ class TestBackendRouteOwnership(unittest.TestCase):
                 "    transport_path='/sse',\n"
                 "    rust_owned_public_path=True,\n"
                 ")\n"
-                "MCP_APP_SPECS = (_SYSTEM, _CONNECTORS)\n",
+                "MCP_APP_SPECS = (_SYSTEM, _CONNECTORS)\n"
+                "def _build_mcp_app(spec):\n"
+                "    routes = [\n"
+                "        Route('/health', health, methods=['GET']),\n"
+                "        Route(spec.transport_path, transport, methods=spec.transport_methods),\n"
+                "    ]\n"
+                "    if spec.include_root_metadata and spec.transport_path != '/':\n"
+                "        routes.append(Route('/', meta, methods=['GET']))\n"
+                "    return Starlette(routes=routes)\n",
             )
             _write(
                 root,
@@ -309,6 +317,14 @@ class TestBackendRouteOwnership(unittest.TestCase):
                 "    transport_path='/sse',\n"
                 ")\n"
                 "MCP_APP_SPECS = (_SUB,)\n"
+                "def _build_mcp_app(spec):\n"
+                "    routes = [\n"
+                "        Route('/health', health, methods=['GET']),\n"
+                "        Route(spec.transport_path, transport, methods=spec.transport_methods),\n"
+                "    ]\n"
+                "    if spec.include_root_metadata and spec.transport_path != '/':\n"
+                "        routes.append(Route('/', meta, methods=['GET']))\n"
+                "    return Starlette(routes=routes)\n"
                 "def _apply_mount_prefix(spec, prefix):\n"
                 "    effective_spec = replace(spec, mount_path=f'{prefix}{spec.mount_path}')\n"
                 "    if effective_spec.mount_path == f'/api{SUBSCRIPTION_MCP_MOUNT_PATH}':\n"
@@ -484,6 +500,42 @@ class TestBackendRouteOwnership(unittest.TestCase):
                 MOD.check_python_route_freeze(root, baseline, base_ref=protected_ref),
                 [],
             )
+
+    def test_mcp_shared_builder_route_changes_are_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(
+                root,
+                "backend/app/main.py",
+                "from fastapi import FastAPI\n"
+                "from app.mcp_server.server import register_mcp_apps\n"
+                "app = FastAPI()\n"
+                "register_mcp_apps(app)\n",
+            )
+            _write(
+                root,
+                "backend/app/mcp_server/server.py",
+                "from starlette.routing import Route\n"
+                "MCP_TRANSPORT_METHODS = ['GET', 'POST']\n"
+                "_SPEC = McpAppSpec(mount_path='/mcp/demo', transport_path='/http', include_root_metadata=True)\n"
+                "MCP_APP_SPECS = (_SPEC,)\n"
+                "def _build_mcp_app(spec):\n"
+                "    routes = [\n"
+                "        Route('/health', health_check, methods=['GET', 'POST']),\n"
+                "        Route('/metrics', metrics_handler, methods=['GET']),\n"
+                "        Route(spec.transport_path, endpoint=x, methods=list(spec.transport_methods)),\n"
+                "    ]\n"
+                "    if spec.include_root_metadata and spec.transport_path != '/':\n"
+                "        routes.insert(0, Route('/', root_metadata, methods=['GET']))\n"
+                "    return Starlette(routes=routes)\n",
+            )
+            routes = set(MOD.extract_python_routes(root))
+            self.assertIn("GET /mcp/demo/metrics", routes)
+            self.assertIn("POST /mcp/demo/health", routes)
+            self.assertIn("GET /mcp/demo/health", routes)
+            self.assertIn("GET /mcp/demo/http", routes)
+            self.assertIn("POST /mcp/demo/http", routes)
+            self.assertIn("GET /mcp/demo", routes)
 
 
 if __name__ == "__main__":

@@ -485,3 +485,49 @@ i18next.init({
     `Expected undeclared fr directory error, got:\n${errors.join("\n")}`,
   );
 });
+
+test("reports declared frontend namespace whose files are missing across all languages", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "i18n-parity-missing-ns-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  write(
+    root,
+    "frontend/src/i18n/setup.ts",
+    `export const supportedLanguages = ['en', 'zh-CN']
+async function loadTranslations() {
+  const namespaces = ['common', 'missingEverywhere']
+}
+i18next.init({
+  ns: ['common', 'missingEverywhere'],
+})
+`,
+  );
+  write(
+    root,
+    "frontend/src/i18n/locales/en/common.json",
+    JSON.stringify({ ok: "OK" }),
+  );
+  write(
+    root,
+    "frontend/src/i18n/locales/zh-CN/common.json",
+    JSON.stringify({ ok: "确定" }),
+  );
+
+  const errors = checkFrontendI18n(root);
+  assert.ok(
+    errors.some((e) =>
+      e.includes(
+        'Missing locale file for declared namespace "missingEverywhere": frontend/src/i18n/locales/en/missingEverywhere.json',
+      ),
+    ),
+    `Expected missing en namespace error, got:\n${errors.join("\n")}`,
+  );
+  assert.ok(
+    errors.some((e) =>
+      e.includes(
+        'Missing locale file for declared namespace "missingEverywhere": frontend/src/i18n/locales/zh-CN/missingEverywhere.json',
+      ),
+    ),
+    `Expected missing zh-CN namespace error, got:\n${errors.join("\n")}`,
+  );
+});

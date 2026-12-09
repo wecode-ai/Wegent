@@ -15,16 +15,19 @@ Read only when working in the matching area:
 - Wework UI layout, visual design, or component styling: `wework/DESIGN.md` (look up only the relevant section).
 - Wework Mobile (iOS/Android): `wework-mobile/AGENTS.md`.
 
-## Performance, loading, and fault isolation
+## Performance review, loading, and fault isolation
 
 - Keep per-operation time complexity `O(log n)` or better as collections grow; never scan all conversations/items on hot paths.
 - Batch MySQL statements and avoid per-item round trips inside loops or repeated JSON parse/serialize in hot paths. Preserve existing UI feedback and animations when optimizing.
+- Before completing changes that affect performance-sensitive paths (startup/first paint, provider initialization, message streaming, repeated UI updates, synchronization, or request/IPC/DB/storage work scaling with data size or concurrency), delegate to the project subagent `performance-review` (`.codex/agents/performance-review.toml`) with the diff, affected flows, and available measurements. Review critical paths, `O(log n)` bounds, query/RPC fan-out, payload serialization, and resource lifetimes; verify actionable findings (citing file/line, flow, evidence, and fix), and report if the subagent cannot run.
 - Scope page/tab data loading, loading indicators, errors, and retries to the active content (`frontend/`, `packages/collaboration/`, and Wework hosts): never block an unrelated section with `Promise.all` or hide valid same-scope data during refresh.
 - Wework startup failures (corrupted data, missing credentials, failed updates) must isolate only the affected capability and keep an operable window open without wiping user data or weakening permissions.
 
 ## Verification and security
 
 - Run E2E and `ai:verify` only when explicitly requested (except desktop update, rollback, migration, or packaging changes).
-- Mock only model/external services in integration/E2E tests; synchronize waits on observable state, never fixed sleeps. Keep unit tests minimal and focused on core logic, state transitions, and failure boundaries.
+- E2E tests may mock only model services; every other component and integration must be real, except explicit protocol integration tests (DingTalk group/document flows and the `builtin-web-search` desktop checkpoint, which must be labeled as protocol tests with unverified external compatibility noted).
+- Modify existing E2E tests only when a complete chain of log evidence proves the original test logic is wrong. Never weaken assertions, skip scenarios, or use retries or fixed sleeps to hide failures; synchronize waits on observable state.
+- Keep unit tests minimal and focused on core logic, state transitions, and failure boundaries.
 - Preserve existing `data-testid` attributes and add descriptive ones to new interactive elements.
 - Preserve CP01–CP20 collaboration permission invariants unless explicitly authorized. Never log or commit secrets, tokens, or session files.

@@ -12,6 +12,12 @@ import { resolveLocalCodexProxyUrl } from './systemProxy'
 import { createModelLoadingTrace, traceModelLoading } from '@/lib/model-loading-diagnostics'
 import { gateRuntimeResponse } from '@/e2e/runtime-transport-gates'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import {
+  getBundledPluginManifestGeneration,
+  recordBundledPluginManifestUpdate,
+  resetBundledPluginManifestGenerationForTests,
+} from './bundledPluginManifestGeneration'
+export { getBundledPluginManifestGeneration }
 import { flushDesktopLocalStoragePersistence } from './localStoragePersistence'
 import {
   hasNativeModelReference,
@@ -189,7 +195,10 @@ async function synchronizeBundledPlugin(
       if (epoch !== bundledPluginUpdateEpoch || pausedBundledPluginUpdates.has(name)) return false
       setBundledPluginUpdateState(name, { status: result.status })
       if (result.status === 'deferred') scheduleDeferredBundledPlugins()
-      if (result.updated) window.dispatchEvent(new Event(BUNDLED_PLUGIN_UPDATED_EVENT))
+      if (result.updated) {
+        recordBundledPluginManifestUpdate(name)
+        window.dispatchEvent(new Event(BUNDLED_PLUGIN_UPDATED_EVENT))
+      }
       return result.updated === true
     })
     .catch((error: unknown) => {
@@ -670,6 +679,7 @@ export function resetLocalExecutorStateForTests(): void {
   backendConnectionWrite = Promise.resolve()
   localExecutorIdentityEpoch += 1
   bundledPluginUpdateEpoch += 1
+  resetBundledPluginManifestGenerationForTests()
   bundledPluginRetryMs = bundledPluginInitialRetryMs
   if (bundledPluginRetryTimer) clearTimeout(bundledPluginRetryTimer)
   bundledPluginRetryTimer = null

@@ -406,7 +406,103 @@ def _extract_mcp_app_routes(
             ):
                 ext_starlette_routes.append((method, local_path))
 
+    # Extract real Starlette Route(...) registrations inside _build_mcp_app
+    # rather than hardcoding paths/methods, so any route or method change in the
+    # shared builder is immediately reflected in the Python route inventory.
+    _SPEC_TRANSPORT_PATH = object()
+    _SPEC_TRANSPORT_METHODS = object()
+
+    def _is_spec_attr(expr: ast.AST | None, attr_name: str) -> bool:
+        if expr is None:
+            return False
+        if isinstance(expr, ast.Attribute) and expr.attr == attr_name:
+            return True
+        if (
+            isinstance(expr, ast.Call)
+            and isinstance(expr.func, ast.Name)
+            and expr.func.id in {"list", "tuple", "set"}
+            and len(expr.args) == 1
+        ):
+            return _is_spec_attr(expr.args[0], attr_name)
+        return False
+
+    def _if_guards_root_metadata(test_node: ast.AST) -> bool:
+        if isinstance(test_node, ast.UnaryOp) and isinstance(test_node.op, ast.Not):
+            return False
+        if isinstance(test_node, ast.BoolOp) and isinstance(test_node.op, ast.And):
+            return any(_if_guards_root_metadata(value) for value in test_node.values)
+        return (
+            isinstance(test_node, ast.Attribute)
+            and test_node.attr == "include_root_metadata"
+        )
+
+    builder_route_templates: list[tuple[object, object, bool]] = []
+    for fn in server_tree.body:
+        if not (isinstance(fn, ast.FunctionDef) and fn.name == "_build_mcp_app"):
+            continue
+
+        def _visit_builder(node: ast.AST, root_metadata_guarded: bool) -> None:
+            if isinstance(node, ast.If):
+                guarded = root_metadata_guarded or _if_guards_root_metadata(node.test)
+                for child in node.body:
+                    _visit_builder(child, guarded)
+                for child in node.orelse:
+                    _visit_builder(child, root_metadata_guarded)
+                return
+            if isinstance(node, ast.Call):
+                fn_name = (
+                    node.func.id
+                    if isinstance(node.func, ast.Name)
+                    else (
+                        node.func.attr if isinstance(node.func, ast.Attribute) else None
+                    )
+                )
+                if fn_name in {"Route", "add_route", "Mount", "WebSocketRoute"}:
+                    path_expr = (
+                        node.args[0]
+                        if node.args
+                        else next(
+                            (kw.value for kw in node.keywords if kw.arg == "path"),
+                            None,
+                        )
+                    )
+                    methods_expr = next(
+                        (kw.value for kw in node.keywords if kw.arg == "methods"),
+                        None,
+                    )
+                    if _is_spec_attr(path_expr, "transport_path"):
+                        path_template: object = _SPEC_TRANSPORT_PATH
+                    else:
+                        path_template = _path_from_expr(
+                            path_expr, local_consts, server_mod
+                        )
+                    if fn_name == "Mount":
+                        methods_template: object = ["MOUNT"]
+                    elif fn_name == "WebSocketRoute":
+                        methods_template = ["WEBSOCKET"]
+                    elif _is_spec_attr(methods_expr, "transport_methods"):
+                        methods_template = _SPEC_TRANSPORT_METHODS
+                    else:
+                        method_kind = "add_route" if fn_name == "add_route" else "Route"
+                        methods_template = _extract_methods_from_call(
+                            method_kind,
+                            node,
+                            local_consts,
+                            server_list_consts,
+                            server_mod,
+                        )
+                    builder_route_templates.append(
+                        (path_template, methods_template, root_metadata_guarded)
+                    )
+            for child in ast.iter_child_nodes(node):
+                _visit_builder(child, root_metadata_guarded)
+
+        for stmt in fn.body:
+            _visit_builder(stmt, False)
+
     mcp_routes: set[str] = set()
+    if specs_list and not builder_route_templates:
+        mcp_routes.add(f"DYNAMIC <dynamic:{server_mod}:missing-_build_mcp_app>")
     for prefix in mount_prefixes:
         for spec in specs_list:
             if prefix and spec["rust_owned_public_path"]:
@@ -417,16 +513,28 @@ def _extract_mcp_app_routes(
                 mount_path, list(spec["transport_methods"])  # type: ignore[arg-type]
             )
             mcp_routes.add(f"MOUNT {mount_path}")
-            mcp_routes.add(f"GET {_normalize_path(mount_path, '/health')}")
-            if transport_path == "/":
-                for method in methods:
-                    mcp_routes.add(f"{method} {mount_path}")
-            else:
-                full_transport = _normalize_path(mount_path, transport_path)
-                for method in methods:
-                    mcp_routes.add(f"{method} {full_transport}")
-                if spec["include_root_metadata"]:
-                    mcp_routes.add(f"GET {mount_path}")
+            for (
+                path_template,
+                methods_template,
+                root_metadata_guarded,
+            ) in builder_route_templates:
+                if root_metadata_guarded and not (
+                    spec["include_root_metadata"] and transport_path != "/"
+                ):
+                    continue
+                local_path = (
+                    transport_path
+                    if path_template is _SPEC_TRANSPORT_PATH
+                    else str(path_template)
+                )
+                route_methods = (
+                    methods
+                    if methods_template is _SPEC_TRANSPORT_METHODS
+                    else list(methods_template)  # type: ignore[arg-type]
+                )
+                full_path = _normalize_path(mount_path, local_path)
+                for method in route_methods:
+                    mcp_routes.add(f"{method} {full_path}")
 
         for custom_spec in custom_specs:
             mount_path = _normalize_path(prefix, str(custom_spec["mount_path"]))
@@ -436,17 +544,8 @@ def _extract_mcp_app_routes(
         if ext_mount:
             full_ext = _normalize_path(prefix, ext_mount)
             mcp_routes.add(f"MOUNT {full_ext}")
-            if ext_starlette_routes:
-                for method, local_path in ext_starlette_routes:
-                    mcp_routes.add(f"{method} {_normalize_path(full_ext, local_path)}")
-            else:
-                ext_transport = mod_str_consts[server_mod].get(
-                    "EXTERNAL_KNOWLEDGE_MCP_TRANSPORT_PATH"
-                )
-                if ext_transport:
-                    full_ext_transport = _normalize_path(full_ext, ext_transport)
-                    for method in default_methods:
-                        mcp_routes.add(f"{method} {full_ext_transport}")
+            for method, local_path in ext_starlette_routes:
+                mcp_routes.add(f"{method} {_normalize_path(full_ext, local_path)}")
 
     return mcp_routes
 

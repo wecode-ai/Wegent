@@ -533,4 +533,174 @@ describe('createCloudConnectionSession', () => {
       unsubscribe()
     }
   })
+
+  it('does not restore a stale legacy account on restart when switching fails to persist or clear disk preferences', async () => {
+    const legacyExpiry = Date.now() + 3_600_000
+    const staleLegacyPreference = {
+      backendUrl: 'http://127.0.0.1:8000',
+      apiBaseUrl: 'http://127.0.0.1:8000/api',
+      socketBaseUrl: 'http://127.0.0.1:8000',
+      socketPath: '/socket.io',
+      webUrl: 'http://127.0.0.1:3000',
+      credentialMode: 'legacy_access_token' as const,
+      token: 'unexpired-legacy-token',
+      tokenExpiresAt: legacyExpiry,
+      user: TEST_USER,
+      connectedAt: new Date(Date.now() - 60_000).toISOString(),
+    }
+    const secondUser: User = {
+      ...TEST_USER,
+      id: 13,
+      user_name: 'switch-target-user',
+      email: 'switch-target@example.test',
+    }
+    let diskPreference: Record<string, unknown> | null = staleLegacyPreference
+    let diskWritable = false
+    getAppPreferencesMock.mockImplementation(async () => ({
+      cloudConnection: diskPreference,
+    }))
+    updateAppPreferencesMock.mockImplementation(
+      async (patch: { cloudConnection?: Record<string, unknown> | null }) => {
+        if (!diskWritable) {
+          throw new Error('disk read-only')
+        }
+        diskPreference = patch.cloudConnection ?? null
+        return {}
+      }
+    )
+    fetchCloudUserMock.mockResolvedValueOnce(TEST_USER).mockResolvedValueOnce(secondUser)
+
+    // Start from the existing legacy account on disk.
+    const firstSession = createCloudConnectionSession(translate)
+    const unsubscribeFirst = firstSession.subscribe(() => {}, translate)
+    try {
+      await vi.waitFor(() => {
+        expect(firstSession.getSnapshot().isConnected).toBe(true)
+      })
+      expect(firstSession.getSnapshot().user).toEqual(TEST_USER)
+
+      // Account switch fails both persisting Account B and clearing app-preferences.json.
+      await expect(
+        firstSession.getSnapshot().connectWithAuthorization('http://127.0.0.1:8007')
+      ).rejects.toThrow('disk read-only')
+      expect(firstSession.getSnapshot().isConnected).toBe(false)
+      expect(clearDesktopCloudCredentialsMock).toHaveBeenCalledTimes(1)
+      expect(diskPreference).toEqual(staleLegacyPreference)
+    } finally {
+      unsubscribeFirst()
+    }
+
+    // Simulated restart while stale legacy preference is still on disk: must stay disconnected
+    // and heal disk preferences once writable instead of reconnecting as the old user.
+    diskWritable = true
+    const restartedSession = createCloudConnectionSession(translate)
+    const unsubscribeRestarted = restartedSession.subscribe(() => {}, translate)
+    try {
+      await vi.waitFor(() => {
+        expect(diskPreference).toBeNull()
+      })
+      expect(restartedSession.getSnapshot().isConnected).toBe(false)
+      expect(restartedSession.getSnapshot().status).toBe('disconnected')
+      expect(restartedSession.getSnapshot().user).toBeNull()
+      expect(readStoredCloudConnection()).toBeNull()
+    } finally {
+      unsubscribeRestarted()
+    }
+  })
+
+  it('still rolls back the earlier committed credentials when a concurrent newer native commit fails', async () => {
+    const secondUser: User = {
+      ...TEST_USER,
+      id: 14,
+      user_name: 'concurrent-failing-user',
+      email: 'concurrent-failing@example.test',
+    }
+    const firstWrite = deferred<Record<string, unknown>>()
+    const secondCommit = deferred<void>()
+    let writeCalls = 0
+    updateAppPreferencesMock.mockImplementation(() => {
+      writeCalls += 1
+      if (writeCalls === 1) return firstWrite.promise
+      return Promise.resolve({})
+    })
+    let commitCalls = 0
+    commitDesktopCloudAuthorizationMock.mockImplementation(() => {
+      commitCalls += 1
+      if (commitCalls === 2) return secondCommit.promise
+      return Promise.resolve()
+    })
+    fetchCloudUserMock.mockResolvedValueOnce(TEST_USER).mockResolvedValueOnce(secondUser)
+
+    const session = createCloudConnectionSession(translate)
+    const unsubscribe = session.subscribe(() => {}, translate)
+    try {
+      const firstLogin = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8000')
+      await vi.waitFor(() => {
+        expect(writeCalls).toBe(1)
+      })
+
+      // Second login enters native commit concurrently and fails before firstLogin's write settles.
+      const secondLogin = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8008')
+      await vi.waitFor(() => {
+        expect(commitCalls).toBe(2)
+      })
+      secondCommit.reject(new Error('native commit failed'))
+      await expect(secondLogin).rejects.toThrow('native commit failed')
+
+      // First login's preference write now fails: even though commitSequence advanced to 2,
+      // firstLogin is still the active native credential owner and must roll back credentials.
+      firstWrite.reject(new Error('disk full'))
+      await expect(firstLogin).rejects.toThrow('disk full')
+      expect(clearDesktopCloudCredentialsMock).toHaveBeenCalledTimes(1)
+      expect(updateAppPreferencesMock).toHaveBeenLastCalledWith({ cloudConnection: null })
+      expect(session.getSnapshot().isConnected).toBe(false)
+      expect(session.getSnapshot().user).toBeNull()
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('rejects connectWithAuthorization if disconnect arrives while a failed write rollback is queued', async () => {
+    const firstWrite = deferred<Record<string, unknown>>()
+    const secondCommit = deferred<void>()
+    updateAppPreferencesMock.mockImplementationOnce(() => firstWrite.promise)
+    let commitCalls = 0
+    commitDesktopCloudAuthorizationMock.mockImplementation(() => {
+      commitCalls += 1
+      if (commitCalls === 2) return secondCommit.promise
+      return Promise.resolve()
+    })
+    fetchCloudUserMock.mockResolvedValue(TEST_USER)
+
+    const session = createCloudConnectionSession(translate)
+    const unsubscribe = session.subscribe(() => {}, translate)
+    try {
+      const firstLogin = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8000')
+      await vi.waitFor(() => {
+        expect(updateAppPreferencesMock).toHaveBeenCalledTimes(1)
+      })
+
+      // Block the native credential queue with a second native commit attempt.
+      const secondLogin = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8009')
+      await vi.waitFor(() => {
+        expect(commitCalls).toBe(2)
+      })
+
+      // First login's preference write fails and queues rollback behind the in-flight native commit.
+      firstWrite.reject(new Error('disk full'))
+      await Promise.resolve()
+
+      // Disconnect arrives before the queued rollback executes.
+      const disconnectPromise = session.getSnapshot().disconnect()
+      secondCommit.reject(new Error('cancelled'))
+
+      await expect(firstLogin).rejects.toThrow('Cloud connection was cancelled')
+      await expect(secondLogin).rejects.toThrow()
+      await disconnectPromise
+      expect(session.getSnapshot().isConnected).toBe(false)
+      expect(session.getSnapshot().user).toBeNull()
+    } finally {
+      unsubscribe()
+    }
+  })
 })

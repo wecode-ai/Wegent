@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Writable } from 'node:stream'
@@ -133,6 +133,50 @@ test('revalidates stable plugin entry points via ETag across reloads and package
     assert.equal(hotReload.status, 200)
     assert.equal(hotReload.headers['cache-control'], 'no-store')
     assert.equal(hotReload.headers.etag, undefined)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('cold stable asset loads and concurrent misses read and hash the file only once', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-app-etag-dedupe-'))
+  try {
+    const assetPath = join(directory, 'stable.js')
+    await writeFile(assetPath, 'export const version = 1;\n')
+    let readCalls = 0
+    let releaseRead
+    const readStarted = new Promise(resolve => {
+      releaseRead = resolve
+    })
+    let finishRead
+    const gate = new Promise(resolve => {
+      finishRead = resolve
+    })
+    const readAssetFile = async path => {
+      readCalls += 1
+      releaseRead()
+      await gate
+      return readFile(path)
+    }
+    const firstPromise = requestAsset(
+      '/wework/app/stable.js',
+      {},
+      { webRoot: directory, environment: {}, readAssetFile }
+    )
+    await readStarted
+    const secondPromise = requestAsset(
+      '/wework/app/stable.js',
+      {},
+      { webRoot: directory, environment: {}, readAssetFile }
+    )
+    finishRead()
+    const [first, second] = await Promise.all([firstPromise, secondPromise])
+    assert.equal(readCalls, 1)
+    assert.equal(first.status, 200)
+    assert.equal(second.status, 200)
+    assert.equal(first.body, 'export const version = 1;\n')
+    assert.equal(second.body, 'export const version = 1;\n')
+    assert.equal(first.headers.etag, second.headers.etag)
   } finally {
     await rm(directory, { recursive: true, force: true })
   }

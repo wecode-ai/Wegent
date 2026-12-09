@@ -8,18 +8,32 @@ interface PendingStorageUpdate {
   changes: Map<string, string | null>
 }
 
-type QueuedStorageOperation =
-  | {
-      kind: 'batch'
-      update: PendingStorageUpdate
-    }
-  | {
-      kind: 'commit'
-      key: string
-      value: string
-      resolve: () => void
-      reject: (error: unknown) => void
-    }
+interface BatchOperationNode {
+  kind: 'batch'
+  maxSeq: number
+  update: PendingStorageUpdate
+  next: QueuedStorageOperation | null
+}
+
+interface CommitOperationNode {
+  kind: 'commit'
+  seq: number
+  key: string
+  value: string
+  resolve: () => void
+  reject: (error: unknown) => void
+  next: QueuedStorageOperation | null
+}
+
+type QueuedStorageOperation = BatchOperationNode | CommitOperationNode
+
+interface WriteBarrier {
+  targetSeq: number
+  rejectOnFailure: boolean
+  resolve: () => void
+  reject: (error: unknown) => void
+  next: WriteBarrier | null
+}
 
 interface StorageMethods {
   setItem: Storage['setItem']
@@ -30,13 +44,23 @@ interface StorageMethods {
 const STORAGE_METHODS = Symbol.for('wework.desktop.localStoragePersistence.methods')
 
 let installed = false
-const queuedOperations: QueuedStorageOperation[] = []
-let activeCommitKey: string | null = null
+let queueHead: QueuedStorageOperation | null = null
+let queueTail: QueuedStorageOperation | null = null
+let queuedCommitCount = 0
+const pendingCommitsByKey = new Map<string, number>()
+let queuedBatchClearCount = 0
+const queuedBatchCountByKey = new Map<string, number>()
+
+let barrierHead: WriteBarrier | null = null
+let barrierTail: WriteBarrier | null = null
+
+let nextWriteSeq = 0
+let settledWriteSeq = 0
 let flushScheduled = false
 let drainActive = false
-let writeQueue: Promise<void> = Promise.resolve()
 let writeFailure: unknown = null
 let retryUpdate: PendingStorageUpdate | null = null
+let retryMaxSeq = 0
 
 export async function initializeDesktopLocalStoragePersistence(): Promise<void> {
   if (!isElectronRuntime() || installed) return
@@ -59,16 +83,24 @@ export async function initializeDesktopLocalStoragePersistence(): Promise<void> 
 
 export async function flushDesktopLocalStoragePersistence(): Promise<void> {
   if (flushScheduled) flushPendingChanges()
-  else if (hasPendingUpdate() || retryUpdate !== null || writeFailure !== null) startDrain()
-  await writeQueue
-  if (writeFailure !== null) throw writeFailure
+  const targetSeq = prepareBarrierTargetSeq()
+  if (targetSeq === null) {
+    if (writeFailure !== null) throw writeFailure
+    return
+  }
+  startDrain()
+  await waitForWriteBoundary(targetSeq, true)
 }
 
 /** Durable commands read the host snapshot, not another window's pending browser cache. */
 export async function readCommittedLocalStorageValue(key: string): Promise<string | null> {
   if (!isElectronRuntime()) return localStorage.getItem(key)
-  if (flushScheduled || hasPendingUpdate() || retryUpdate !== null) flushPendingChanges()
-  await writeQueue
+  if (flushScheduled) flushPendingChanges()
+  const targetSeq = prepareBarrierTargetSeq()
+  if (targetSeq !== null) {
+    startDrain()
+    await waitForWriteBoundary(targetSeq, false)
+  }
   const entries = await invokeDesktopHost<Record<string, string>>('rendererStorage.initialize', {
     entries: {},
   })
@@ -82,12 +114,15 @@ export async function commitLocalStorageValue(key: string, value: string): Promi
     return
   }
   const commit = new Promise<void>((resolve, reject) => {
-    queuedOperations.push({
+    const seq = ++nextWriteSeq
+    enqueueOperation({
       kind: 'commit',
+      seq,
       key,
       value,
       resolve,
       reject,
+      next: null,
     })
   })
   flushScheduled = false
@@ -186,36 +221,97 @@ function storagePrototype(storage: Storage): Storage & {
   }
 }
 
-function queueChange(key: string, value: string | null): void {
-  const tail = queuedOperations.at(-1)
-  if (tail?.kind === 'batch') {
-    tail.update.changes.set(key, value)
+function incrementKeyCount(map: Map<string, number>, key: string): void {
+  map.set(key, (map.get(key) ?? 0) + 1)
+}
+
+function decrementKeyCount(map: Map<string, number>, key: string): void {
+  const nextCount = (map.get(key) ?? 0) - 1
+  if (nextCount > 0) map.set(key, nextCount)
+  else map.delete(key)
+}
+
+function enqueueOperation(operation: QueuedStorageOperation): void {
+  if (queueTail) {
+    queueTail.next = operation
+    queueTail = operation
   } else {
-    queuedOperations.push({
+    queueHead = operation
+    queueTail = operation
+  }
+  if (operation.kind === 'commit') {
+    queuedCommitCount += 1
+    incrementKeyCount(pendingCommitsByKey, operation.key)
+  } else {
+    if (operation.update.clear) queuedBatchClearCount += 1
+    for (const key of operation.update.changes.keys()) {
+      incrementKeyCount(queuedBatchCountByKey, key)
+    }
+  }
+}
+
+function dequeueOperation(): QueuedStorageOperation | null {
+  const head = queueHead
+  if (!head) return null
+  queueHead = head.next
+  if (!queueHead) queueTail = null
+  head.next = null
+  if (head.kind === 'commit') {
+    queuedCommitCount -= 1
+  } else {
+    if (head.update.clear) queuedBatchClearCount -= 1
+    for (const key of head.update.changes.keys()) {
+      decrementKeyCount(queuedBatchCountByKey, key)
+    }
+  }
+  return head
+}
+
+function queueChange(key: string, value: string | null): void {
+  const seq = ++nextWriteSeq
+  if (queueTail?.kind === 'batch') {
+    if (!queueTail.update.changes.has(key)) {
+      incrementKeyCount(queuedBatchCountByKey, key)
+    }
+    queueTail.update.changes.set(key, value)
+    queueTail.maxSeq = seq
+  } else {
+    enqueueOperation({
       kind: 'batch',
+      maxSeq: seq,
       update: {
         clear: false,
         changes: new Map([[key, value]]),
       },
+      next: null,
     })
   }
   scheduleFlush()
 }
 
 function queueClear(): void {
-  const tail = queuedOperations.at(-1)
-  if (tail?.kind === 'batch') {
-    tail.update = {
+  const seq = ++nextWriteSeq
+  if (queueTail?.kind === 'batch') {
+    for (const key of queueTail.update.changes.keys()) {
+      decrementKeyCount(queuedBatchCountByKey, key)
+    }
+    if (!queueTail.update.clear) {
+      queuedBatchClearCount += 1
+    }
+    queueTail.update = {
       clear: true,
       changes: new Map(),
     }
+    queueTail.maxSeq = seq
   } else {
-    queuedOperations.push({
+    enqueueOperation({
       kind: 'batch',
+      maxSeq: seq,
       update: {
         clear: true,
         changes: new Map(),
       },
+      next: null,
     })
   }
   scheduleFlush()
@@ -228,7 +324,7 @@ function scheduleFlush(): void {
 }
 
 function hasPendingUpdate(): boolean {
-  return queuedOperations.length > 0
+  return queueHead !== null
 }
 
 function flushPendingChanges(): void {
@@ -237,41 +333,88 @@ function flushPendingChanges(): void {
   startDrain()
 }
 
+function prepareBarrierTargetSeq(): number | null {
+  if (retryUpdate !== null && !hasPendingUpdate() && !drainActive) {
+    retryMaxSeq = ++nextWriteSeq
+    return retryMaxSeq
+  }
+  if (!hasPendingUpdate() && retryUpdate === null && !drainActive) {
+    return null
+  }
+  return Math.max(nextWriteSeq, retryMaxSeq)
+}
+
+function waitForWriteBoundary(targetSeq: number, rejectOnFailure: boolean): Promise<void> {
+  if (settledWriteSeq >= targetSeq) {
+    if (rejectOnFailure && writeFailure !== null) {
+      return Promise.reject(writeFailure)
+    }
+    return Promise.resolve()
+  }
+  return new Promise<void>((resolve, reject) => {
+    const barrier: WriteBarrier = {
+      targetSeq,
+      rejectOnFailure,
+      resolve,
+      reject,
+      next: null,
+    }
+    if (barrierTail) {
+      barrierTail.next = barrier
+      barrierTail = barrier
+    } else {
+      barrierHead = barrier
+      barrierTail = barrier
+    }
+  })
+}
+
+function settleBarriersUpTo(seq: number, failure: unknown): void {
+  if (seq > settledWriteSeq) settledWriteSeq = seq
+  while (barrierHead && barrierHead.targetSeq <= settledWriteSeq) {
+    const barrier = barrierHead
+    barrierHead = barrier.next
+    if (!barrierHead) barrierTail = null
+    barrier.next = null
+    if (failure !== null && barrier.rejectOnFailure) {
+      barrier.reject(failure)
+    } else {
+      barrier.resolve()
+    }
+  }
+}
+
 function isCommitSupersededInBrowser(key: string): boolean {
-  return queuedOperations.some(
-    operation =>
-      operation.kind === 'batch' && (operation.update.clear || operation.update.changes.has(key))
-  )
+  return queuedBatchClearCount > 0 || (queuedBatchCountByKey.get(key) ?? 0) > 0
 }
 
 function hasQueuedCommit(): boolean {
-  return queuedOperations.some(operation => operation.kind === 'commit')
+  return queuedCommitCount > 0
 }
 
 function hasPendingCommitForKey(key: string): boolean {
-  return (
-    activeCommitKey === key ||
-    queuedOperations.some(operation => operation.kind === 'commit' && operation.key === key)
-  )
+  return (pendingCommitsByKey.get(key) ?? 0) > 0
 }
 
 function foldLeadingBatchesIntoRetry(): void {
-  while (queuedOperations[0]?.kind === 'batch') {
-    const nextBatch = queuedOperations.shift()
+  while (queueHead?.kind === 'batch') {
+    const nextBatch = dequeueOperation()
     if (nextBatch?.kind !== 'batch') break
     retryUpdate = retryUpdate ? mergeUpdates(retryUpdate, nextBatch.update) : nextBatch.update
+    if (nextBatch.maxSeq > retryMaxSeq) retryMaxSeq = nextBatch.maxSeq
   }
 }
 
 function startDrain(): void {
   if (drainActive) return
   drainActive = true
-  writeQueue = writeQueue.then(async () => {
+  void (async () => {
     try {
-      while (queuedOperations.length > 0 || retryUpdate !== null) {
-        const nextOperation = queuedOperations.shift()
+      while (queueHead !== null || retryUpdate !== null) {
+        const nextOperation = dequeueOperation()
         if (!nextOperation) {
           const persistedUpdate = retryUpdate
+          const persistedSeq = retryMaxSeq
           if (!persistedUpdate) break
           retryUpdate = null
           try {
@@ -280,12 +423,16 @@ function startDrain(): void {
               changes: Object.fromEntries(persistedUpdate.changes),
             })
             writeFailure = null
+            retryMaxSeq = 0
+            settleBarriersUpTo(persistedSeq, null)
           } catch (error) {
             retryUpdate = persistedUpdate
+            retryMaxSeq = persistedSeq
             writeFailure = error
             console.error('[Wework] Failed to persist renderer localStorage:', error)
-            if (!hasQueuedCommit()) break
             foldLeadingBatchesIntoRetry()
+            settleBarriersUpTo(retryMaxSeq, error)
+            if (!hasQueuedCommit()) break
           }
           continue
         }
@@ -294,6 +441,7 @@ function startDrain(): void {
           const persistedUpdate = retryUpdate
             ? mergeUpdates(retryUpdate, nextOperation.update)
             : nextOperation.update
+          const persistedSeq = Math.max(retryMaxSeq, nextOperation.maxSeq)
           retryUpdate = null
           try {
             await invokeDesktopHost('rendererStorage.update', {
@@ -301,12 +449,16 @@ function startDrain(): void {
               changes: Object.fromEntries(persistedUpdate.changes),
             })
             writeFailure = null
+            retryMaxSeq = 0
+            settleBarriersUpTo(persistedSeq, null)
           } catch (error) {
             retryUpdate = persistedUpdate
+            retryMaxSeq = persistedSeq
             writeFailure = error
             console.error('[Wework] Failed to persist renderer localStorage:', error)
-            if (!hasQueuedCommit()) break
             foldLeadingBatchesIntoRetry()
+            settleBarriersUpTo(retryMaxSeq, error)
+            if (!hasQueuedCommit()) break
           }
           continue
         }
@@ -316,13 +468,14 @@ function startDrain(): void {
           changes: new Map([[nextOperation.key, nextOperation.value]]),
         }
         const persisted = retryUpdate ? mergeUpdates(retryUpdate, commitUpdate) : commitUpdate
-        activeCommitKey = nextOperation.key
+        const persistedSeq = Math.max(retryMaxSeq, nextOperation.seq)
         try {
           await invokeDesktopHost('rendererStorage.update', {
             clear: persisted.clear,
             changes: Object.fromEntries(persisted.changes),
           })
           retryUpdate = null
+          retryMaxSeq = 0
           writeFailure = null
           if (!isCommitSupersededInBrowser(nextOperation.key)) {
             try {
@@ -335,21 +488,29 @@ function startDrain(): void {
             }
           }
           nextOperation.resolve()
+          settleBarriersUpTo(persistedSeq, null)
         } catch (error) {
           // A rejected command is not a queued write to retry alongside unrelated changes.
           nextOperation.reject(error)
           if (retryUpdate !== null) {
-            if (!hasQueuedCommit()) break
             foldLeadingBatchesIntoRetry()
+            settleBarriersUpTo(Math.max(persistedSeq, retryMaxSeq), writeFailure)
+            if (!hasQueuedCommit()) break
+          } else {
+            settleBarriersUpTo(persistedSeq, null)
           }
         } finally {
-          activeCommitKey = null
+          decrementKeyCount(pendingCommitsByKey, nextOperation.key)
         }
       }
     } finally {
       drainActive = false
+      // If a new barrier or operation arrived right as the loop exited, re-arm drain.
+      if (queueHead !== null || (retryUpdate !== null && barrierHead !== null)) {
+        startDrain()
+      }
     }
-  })
+  })()
 }
 
 function mergeUpdates(

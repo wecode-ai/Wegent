@@ -25,8 +25,11 @@ import {
   pollWeworkAuthSession,
 } from './cloudConnectionRequests'
 import {
+  clearCloudConnectionPreferenceInvalidated,
   clearStoredCloudConnection,
   getJwtExpiry,
+  isCloudConnectionPreferenceInvalidated,
+  markCloudConnectionPreferenceInvalidated,
   normalizeStoredCloudConnection,
   readStoredCloudConnection,
   saveStoredCloudConnection,
@@ -74,10 +77,11 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
   let disconnectEpoch = 0
   let desktopPreferenceEpoch = 0
   let desktopPreferenceInFlight: Promise<void> | null = null
-  let desktopCredentialRollbackInFlight: Promise<void> | null = null
+  let nativeCredentialInFlight: Promise<void> = Promise.resolve()
   const credentialCommits = new Set<symbol>()
   let commitSequence = 0
   let committedRevision = 0
+  let nativeCredentialOwnerRevision = 0
   let publishedCommit = 0
   let disconnectRequested = false
   let terminalCredentialExpiry = false
@@ -141,6 +145,14 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
     desktopRestoreSettled = settled
     publish()
   }
+  const enqueueNativeCredentialOperation = <T>(operation: () => Promise<T>): Promise<T> => {
+    const result = nativeCredentialInFlight.then(operation, operation)
+    nativeCredentialInFlight = result.then(
+      () => undefined,
+      () => undefined
+    )
+    return result
+  }
   const enqueueDesktopPreferenceWrite = (
     stored: StoredCloudConnection | null
   ): Promise<DesktopPreferenceWriteResult> => {
@@ -163,7 +175,12 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
         return Promise.resolve({ status: 'failed', error })
       }
       return Promise.resolve(request)
-        .then((): DesktopPreferenceWriteResult => ({ status: 'persisted' }))
+        .then((): DesktopPreferenceWriteResult => {
+          if (writeEpoch === desktopPreferenceEpoch) {
+            clearCloudConnectionPreferenceInvalidated()
+          }
+          return { status: 'persisted' }
+        })
         .catch((error): DesktopPreferenceWriteResult => {
           console.error(
             payload
@@ -293,24 +310,41 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
         }
         const commit = Symbol('cloud-credential-commit')
         const commitRevision = ++commitSequence
+        const previousConnectedAt = snapshot.connectedAt ?? readStoredCloudConnection()?.connectedAt
         credentialCommits.add(commit)
         ownerGeneration += 1
         refreshAttemptSequence += 1
         inFlightRefresh = null
         try {
-          if (desktopCredentialRollbackInFlight) {
-            await desktopCredentialRollbackInFlight
+          await enqueueNativeCredentialOperation(async () => {
             if (disconnectEpoch !== disconnectRevision) {
               throw new Error('Cloud connection was cancelled')
             }
-          }
-          await commitDesktopCloudAuthorization(authorizationId, user.id)
+            await commitDesktopCloudAuthorization(authorizationId!, user.id)
+            activeCommitRevision = commitRevision
+            if (commitRevision > committedRevision) {
+              committedRevision = commitRevision
+            }
+            nativeCredentialOwnerRevision = commitRevision
+          })
           if (disconnectEpoch !== disconnectRevision) {
+            await enqueueNativeCredentialOperation(async () => {
+              if (nativeCredentialOwnerRevision === commitRevision) {
+                try {
+                  await clearDesktopCloudCredentials()
+                } catch (clearError) {
+                  console.error(
+                    '[CloudConnection] Failed to roll back cancelled desktop cloud credentials',
+                    clearError
+                  )
+                } finally {
+                  if (nativeCredentialOwnerRevision === commitRevision) {
+                    nativeCredentialOwnerRevision = 0
+                  }
+                }
+              }
+            })
             throw new Error('Cloud connection was cancelled')
-          }
-          activeCommitRevision = commitRevision
-          if (commitRevision > committedRevision) {
-            committedRevision = commitRevision
           }
           // Native commit has linearized. A newer pending candidate cannot
           // revoke this active owner; a later successful commit replaces it.
@@ -339,32 +373,43 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
               throw new Error('Cloud connection was cancelled')
             }
             if (writeResult.status === 'failed') {
-              if (commitRevision >= committedRevision) {
+              const rolledBack = await enqueueNativeCredentialOperation(async () => {
+                if (
+                  nativeCredentialOwnerRevision !== commitRevision ||
+                  commitRevision < committedRevision ||
+                  disconnectEpoch !== disconnectRevision
+                ) {
+                  return false
+                }
                 persistenceFailed = true
                 clearStoredCloudConnection()
-                if (commitRevision === commitSequence && disconnectEpoch === disconnectRevision) {
-                  const rollback = (async () => {
-                    try {
-                      await clearDesktopCloudCredentials()
-                    } catch (clearError) {
-                      console.error(
-                        '[CloudConnection] Failed to roll back desktop cloud credentials',
-                        clearError
-                      )
-                    }
-                  })()
-                  const tracked = rollback.finally(() => {
-                    if (desktopCredentialRollbackInFlight === tracked) {
-                      desktopCredentialRollbackInFlight = null
-                    }
-                  })
-                  desktopCredentialRollbackInFlight = tracked
-                  await tracked
+                markCloudConnectionPreferenceInvalidated(previousConnectedAt)
+                try {
+                  await clearDesktopCloudCredentials()
+                } catch (clearError) {
+                  console.error(
+                    '[CloudConnection] Failed to roll back desktop cloud credentials',
+                    clearError
+                  )
+                } finally {
+                  if (nativeCredentialOwnerRevision === commitRevision) {
+                    nativeCredentialOwnerRevision = 0
+                  }
+                }
+                return true
+              })
+              if (rolledBack) {
+                // Attempt to clear stale desktop preferences so disk does not retain
+                // an earlier account; if this also fails, the invalidation tombstone
+                // blocks restoring the stale record on restart until a clear persists.
+                if (commitRevision >= committedRevision && disconnectEpoch === disconnectRevision) {
+                  await enqueueDesktopPreferenceWrite(null)
                 }
                 throw writeResult.error instanceof Error
                   ? writeResult.error
                   : new Error('Failed to persist desktop cloud connection')
               }
+              throw new Error('Cloud connection was cancelled')
             } else if (commitRevision >= committedRevision && commitRevision > publishedCommit) {
               publishedCommit = commitRevision
               ownerGeneration += 1
@@ -520,18 +565,30 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
   }
   const disconnect = () =>
     batch(() => {
+      const previousConnectedAt = snapshot.connectedAt ?? readStoredCloudConnection()?.connectedAt
+      const currentDisconnectEpoch = disconnectEpoch + 1
       disconnectRequested = true
       terminalCredentialExpiry = false
       ownerGeneration += 1
       candidateGeneration += 1
-      disconnectEpoch += 1
+      disconnectEpoch = currentDisconnectEpoch
       inFlightRefresh = null
       clearStoredCloudConnection()
+      markCloudConnectionPreferenceInvalidated(previousConnectedAt)
       setAuthorization(null)
       setSnapshot(DISCONNECTED_STATE)
       void enqueueDesktopPreferenceWrite(null)
-      void (async () => clearDesktopCloudCredentials())().catch(error => {
-        console.error('[CloudConnection] Failed to clear desktop cloud credentials', error)
+      void enqueueNativeCredentialOperation(async () => {
+        if (disconnectEpoch !== currentDisconnectEpoch) return
+        try {
+          await clearDesktopCloudCredentials()
+        } catch (error) {
+          console.error('[CloudConnection] Failed to clear desktop cloud credentials', error)
+        } finally {
+          if (disconnectEpoch === currentDisconnectEpoch) {
+            nativeCredentialOwnerRevision = 0
+          }
+        }
       })
       track('cloud_connection_changed', { connected: false })
     })
@@ -553,7 +610,15 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
           return
         }
         const stored = normalizeStoredCloudConnection(preferences.cloudConnection)
-        if (!stored) return
+        if (!stored) {
+          clearCloudConnectionPreferenceInvalidated()
+          return
+        }
+        if (isCloudConnectionPreferenceInvalidated(stored)) {
+          clearStoredCloudConnection()
+          void enqueueDesktopPreferenceWrite(null)
+          return
+        }
         setSnapshot(current => {
           if (
             disconnectRequested ||
@@ -709,6 +774,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
       disconnectRequested = false
       terminalCredentialExpiry = false
       initialRefreshStarted = true
+      clearCloudConnectionPreferenceInvalidated()
       setAuthorization(null)
       setSnapshot(snapshotFromStored())
       e2eSessionRevision += 1

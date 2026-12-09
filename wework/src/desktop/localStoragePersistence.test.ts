@@ -477,4 +477,85 @@ describe('committed localStorage commands', () => {
     expect(durable).toEqual({ k: 'old' })
     expect(localStorage.getItem('k')).toBe('old')
   })
+
+  it('bounds flush and committed reads to writes already queued when called', async () => {
+    const firstWrite = Promise.withResolvers<void>()
+    const secondWrite = Promise.withResolvers<void>()
+    const durable: Record<string, string> = {}
+    let updateCount = 0
+    mocks.invokeDesktopHost.mockImplementation(async (method: string, params) => {
+      if (method === 'rendererStorage.initialize') return { ...durable }
+      updateCount += 1
+      if (updateCount === 1) await firstWrite.promise
+      if (updateCount === 2) await secondWrite.promise
+      for (const [key, value] of Object.entries(params.changes)) {
+        if (value === null) delete durable[key]
+        else durable[key] = value as string
+      }
+      return { persisted: true }
+    })
+
+    const persistence = await loadPersistence()
+    await persistence.initializeDesktopLocalStoragePersistence()
+
+    localStorage.setItem('before', 'v1')
+    await vi.waitFor(() => expect(updateCount).toBe(1))
+
+    // Capture barriers while only the first write is queued/in-flight.
+    const flushPromise = persistence.flushDesktopLocalStoragePersistence()
+    const readPromise = persistence.readCommittedLocalStorageValue('before')
+
+    // Queue a newer write whose RPC remains blocked.
+    localStorage.setItem('after', 'v2')
+
+    // Releasing only the first write must unblock both barriers immediately.
+    firstWrite.resolve()
+    await expect(flushPromise).resolves.toBeUndefined()
+    await expect(readPromise).resolves.toBe('v1')
+    expect(updateCount).toBe(2)
+
+    secondWrite.resolve()
+    await persistence.flushDesktopLocalStoragePersistence()
+    expect(durable).toEqual({ before: 'v1', after: 'v2' })
+  })
+
+  it('preserves FIFO ordering and key-indexed superseding across a large queued commit backlog', async () => {
+    const gate = Promise.withResolvers<void>()
+    const durable: Record<string, string> = {}
+    let started = false
+    mocks.invokeDesktopHost.mockImplementation(async (method: string, params) => {
+      if (method === 'rendererStorage.initialize') return { ...durable }
+      if (!started) {
+        started = true
+        await gate.promise
+      }
+      if (params.clear) {
+        for (const key of Object.keys(durable)) delete durable[key]
+      }
+      for (const [key, value] of Object.entries(params.changes)) {
+        if (value === null) delete durable[key]
+        else durable[key] = value as string
+      }
+      return { persisted: true }
+    })
+
+    const persistence = await loadPersistence()
+    await persistence.initializeDesktopLocalStoragePersistence()
+
+    const commits: Promise<void>[] = []
+    for (let i = 0; i < 150; i += 1) {
+      commits.push(persistence.commitLocalStorageValue(`k-${i}`, `v-${i}`))
+    }
+    localStorage.setItem('k-0', 'browser-override')
+    await vi.waitFor(() => expect(started).toBe(true))
+
+    gate.resolve()
+    await Promise.all(commits)
+    await persistence.flushDesktopLocalStoragePersistence()
+
+    expect(durable['k-0']).toBe('browser-override')
+    expect(localStorage.getItem('k-0')).toBe('browser-override')
+    expect(durable['k-149']).toBe('v-149')
+    expect(localStorage.getItem('k-149')).toBe('v-149')
+  })
 })

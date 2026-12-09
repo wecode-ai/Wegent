@@ -276,18 +276,53 @@ export function checkFrontendI18n(repoRoot = DEFAULT_ROOT) {
     /\bconst\s+namespaces\s*=\s*\[/,
   );
   const initNsBlock = extractArrayPropertyBlock(setupSource, /\bns\s*:\s*\[/);
+  const loaderNamespaces = loaderNsBlock
+    ? [...loaderNsBlock.matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1])
+    : [];
+  const initNamespaces = initNsBlock
+    ? [...initNsBlock.matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1])
+    : [];
+  const loaderNsSet = new Set(loaderNamespaces);
+  const initNsSet = new Set(initNamespaces);
+  const declaredNamespaces = new Set([...loaderNamespaces, ...initNamespaces]);
 
-  for (const ns of [...allNamespaces].sort()) {
-    const entryRe = new RegExp(`['"]${escapeRe(ns)}['"]`);
-    if (!loaderNsBlock || !entryRe.test(loaderNsBlock)) {
+  if (loaderNamespaces.length === 0) {
+    errors.push(
+      "frontend/src/i18n/setup.ts is missing loadTranslations() namespaces declaration",
+    );
+  }
+  if (initNamespaces.length === 0) {
+    errors.push(
+      "frontend/src/i18n/setup.ts is missing initI18n() ns declaration",
+    );
+  }
+
+  for (const ns of [...new Set([...allNamespaces, ...declaredNamespaces])].sort()) {
+    if (!loaderNsSet.has(ns)) {
       errors.push(
         `frontend/src/i18n/setup.ts is missing "${ns}" in loadTranslations() namespaces list`,
       );
     }
-    if (!initNsBlock || !entryRe.test(initNsBlock)) {
+    if (!initNsSet.has(ns)) {
       errors.push(
         `frontend/src/i18n/setup.ts is missing "${ns}" in initI18n() ns list`,
       );
+    }
+  }
+
+  for (const ns of [...declaredNamespaces].sort()) {
+    if (!enFileSet.has(ns)) {
+      errors.push(
+        `Missing locale file for declared namespace "${ns}": frontend/src/i18n/locales/en/${ns}.json`,
+      );
+    }
+    for (const lang of langs) {
+      if (!existingDirs.has(lang)) continue;
+      if (!existsSync(join(localesDir, lang, `${ns}.json`))) {
+        errors.push(
+          `Missing locale file for declared namespace "${ns}": frontend/src/i18n/locales/${lang}/${ns}.json`,
+        );
+      }
     }
   }
 
@@ -298,6 +333,14 @@ export function checkFrontendI18n(repoRoot = DEFAULT_ROOT) {
     for (const lang of langs) {
       if (!existingDirs.has(lang)) continue;
       const targetPath = join(localesDir, lang, `${ns}.json`);
+      if (!existsSync(targetPath)) {
+        if (!declaredNamespaces.has(ns)) {
+          errors.push(
+            `Missing or invalid locale file: frontend/src/i18n/locales/${lang}/${ns}.json`,
+          );
+        }
+        continue;
+      }
       let targetMap;
       try {
         targetMap = flattenKeys(JSON.parse(readFileSync(targetPath, "utf8")));
