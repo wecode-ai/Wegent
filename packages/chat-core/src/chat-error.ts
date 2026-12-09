@@ -255,6 +255,7 @@ const CLASSIFICATION_RULES: Array<[ChatErrorType, Array<string | RegExp>]> = [
       "authentication_expired",
       "authentication expired",
       "credentials expired",
+      "could not validate credentials",
       "not logged in",
     ],
   ],

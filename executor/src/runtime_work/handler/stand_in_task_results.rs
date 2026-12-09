@@ -37,6 +37,33 @@ pub(super) fn stage_stand_in_completion_outbox(
     StandInCompletion::record(link, status, true).role_receipt
 }
 
+pub(super) fn parent_result_execution_request(
+    parent: Option<&RuntimeTaskLink>,
+    user: i64,
+) -> Value {
+    let Some(parent) = parent else {
+        return json!({"user_id": user});
+    };
+    let mut request = parent.runtime_handle["executionRequest"].clone();
+    let has_selection = request
+        .get("modelSelection")
+        .or_else(|| request.get("model_selection"))
+        .is_some_and(Value::is_object);
+    if !has_selection {
+        if let Some(selection) = parent
+            .runtime_handle
+            .get("modelSelection")
+            .or_else(|| parent.runtime_handle.get("model_selection"))
+            .filter(|value| value.is_object())
+        {
+            if let Some(object) = request.as_object_mut() {
+                object.insert("modelSelection".to_owned(), selection.clone());
+            }
+        }
+    }
+    request
+}
+
 pub(super) fn stand_in_result_activity(
     parent: &str,
     user: i64,
@@ -490,9 +517,7 @@ impl RuntimeWorkRpcHandler {
             saved["runtime_command_id"],
             child.runtime_handle["lastTurnId"]
         );
-        let mut request = parent
-            .map(|parent| parent.runtime_handle["executionRequest"].clone())
-            .unwrap_or_else(|| json!({"user_id":user}));
+        let mut request = parent_result_execution_request(parent.as_ref(), user);
         let message = if role_task {
             request["standInRoleResultRoot"] = role_branch["root"].clone();
             request["standInRoleResultTaskId"] = json!(child.local_task_id);
@@ -1118,6 +1143,110 @@ mod tests {
         assert_eq!(queued[0].request.extra["runtime_command_id"], command);
         assert_ne!(queued[0].request.model_config["model_id"], "model-2");
         assert!(handler.finish_local_task_execution(parent, execution));
+    }
+
+    #[test]
+    fn role_result_delivery_inherits_runtime_handle_model_selection_for_cloud_credentials() {
+        let (root, handler, _) = completion_fixture();
+        let backend = "https://preview.example";
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: backend.into(),
+            auth_token: "active-session".into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        });
+        let parent_id = "stand-in-chat-7-primary";
+        let branch = json!({"root":"root","ancestors":[parent_id]});
+        let selection = json!({
+            "modelName": "huoshan",
+            "modelType": "public",
+            "options": {
+                "weworkCloudModelNamespace": "default",
+                "weworkCloudModelResourceUserId": "0"
+            }
+        });
+        let parent_link = RuntimeTaskLink {
+            local_task_id: parent_id.into(),
+            runtime: "codex".into(),
+            thread_id: Some("parent-thread".into()),
+            workspace_path: root.path().display().to_string(),
+            runtime_handle: json!({
+                "origin": {"type":"stand_in_identity","userId":7,"deviceId":"mac"},
+                "modelSelection": selection,
+                "executionRequest": {
+                    "user_id": 7,
+                    "origin": {"type":"stand_in_identity","userId":7,"deviceId":"mac"},
+                    "model_config": {
+                        "wework_model_kind": "cloud",
+                        "model_id": "huoshan",
+                        "base_url": format!("{backend}/api/runtime-work/llm-responses-proxy"),
+                        "proxy": {"url": "http://127.0.0.1:7890"},
+                        "runtime_config": {"codex": {"configured": true, "use_proxy": true}}
+                    }
+                }
+            }),
+            ..Default::default()
+        };
+        handler.upsert_local_task(parent_link.clone());
+        handler.store.update_task("child", |link| {
+            link.status = "done".into();
+            link.completed_at = Some(123);
+            link.runtime_handle["origin"]["standInId"] = json!("writer");
+            link.runtime_handle["origin"]["roleDelegation"] = branch.clone();
+            link.runtime_handle["executionRequest"]["standInDelegation"] =
+                json!({"userId":7,"sourceTaskId":parent_id,"roleDelegation":branch});
+        });
+        let child = handler.local_task_link("child").unwrap();
+        let local_delivery = handler.stand_in_result_delivery(&child).unwrap();
+        assert_eq!(
+            local_delivery["executionRequest"]["modelSelection"],
+            selection
+        );
+        let mut local_request = execution_request(&local_delivery).unwrap();
+        handler.apply_backend_connection(&mut local_request);
+        assert_eq!(local_request.model_config["api_key"], "active-session");
+        assert_eq!(
+            local_request.model_config["default_headers"]["X-Wegent-Model-Type"],
+            "public"
+        );
+        assert!(local_request.model_config.get("proxy").is_none());
+
+        let intent = json!({
+            "targetDevice": "cloud-device",
+            "sourceRoute": "desktop",
+            "roleId": "writer",
+            "title": "跨设备核验",
+            "roleDelegation": branch
+        });
+        let result = json!({
+            "taskId": "child",
+            "status": "done",
+            "errorCode": null,
+            "conclusion": "done"
+        });
+        let remote_delivery = super::stand_in_role_results::remote_result_message(
+            &parent_link,
+            7,
+            &intent,
+            &result,
+            "stand-in-role-result:remote",
+        );
+        assert_eq!(
+            remote_delivery["executionRequest"]["modelSelection"],
+            selection
+        );
+        let mut remote_request = execution_request(&remote_delivery).unwrap();
+        handler.apply_backend_connection(&mut remote_request);
+        assert_eq!(remote_request.model_config["api_key"], "active-session");
+        assert_eq!(
+            remote_request.model_config["default_headers"]["X-Wegent-Model-Type"],
+            "public"
+        );
+        assert!(remote_request.model_config.get("proxy").is_none());
+        assert_eq!(
+            remote_request.model_config["runtime_config"]["codex"]["use_proxy"],
+            false
+        );
     }
 
     #[tokio::test]
