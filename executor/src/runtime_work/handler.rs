@@ -1252,6 +1252,7 @@ impl RuntimeWorkRpcHandler {
                 let mut scheduler = RuntimeTurnScheduler::new(runtime_settings, queued_turns);
                 scheduler.bind_backend_connection(backend_connection.clone());
                 scheduler.bind_connection_owner_cache(verified_connection_owner.clone());
+                scheduler.bind_backend_device_route(backend_device_route.clone());
                 scheduler
             })),
             active_goal_turns: Arc::new(Mutex::new(active_goal_turns)),
@@ -1413,6 +1414,10 @@ impl RuntimeWorkRpcHandler {
 
     #[cfg(test)]
     pub fn with_backend_device_route(mut self, route: Arc<Mutex<Option<String>>>) -> Self {
+        self.turn_scheduler
+            .lock()
+            .expect("turn scheduler poisoned")
+            .bind_backend_device_route(Some(route.clone()));
         self.backend_device_route = Some(route);
         self
     }
