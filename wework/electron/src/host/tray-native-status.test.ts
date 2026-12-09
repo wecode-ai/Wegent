@@ -199,4 +199,61 @@ describe('tray native status', () => {
       showRunningStatus: false,
     })
   })
+
+  test('coalesces concurrent executor completion bursts and cancels pending refreshes on stop', async () => {
+    vi.useFakeTimers()
+    try {
+      let runningCount = 10
+      const apply = vi.fn()
+      const requestExecutor = vi.fn(async (method: string) => {
+        if (method === 'runtime.tasks.running_count') return { runningCount }
+        if (method === 'executor.codex_home.status') return { shouldPromptMigration: false }
+        if (method === 'runtime.codex.rate_limits.read') {
+          return { rateLimits: { primary: { usedPercent: 10, windowDurationMins: 300 } } }
+        }
+        return { data: { remaining: 100 }, quota_source: 'Quota' }
+      })
+      const controller = new TrayNativeStatusController({
+        preferences: {
+          read: vi.fn(async () => ({
+            language: 'en',
+            trayRunningEnabled: true,
+            trayUsageEnabled: true,
+            trayWegentUsageEnabled: true,
+          })),
+        } as unknown as PreferencesStore,
+        requestExecutor,
+        apply,
+        codexSubscriptionActiveAtStartup: true,
+      })
+
+      // First completion refreshes immediately (leading edge).
+      runningCount = 9
+      controller.handleExecutorEvent('response.completed')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(apply).toHaveBeenCalledTimes(1)
+      expect(apply).toHaveBeenLastCalledWith(expect.objectContaining({ runningCount: 9 }))
+
+      // Rapid burst of 9 more completions within cooldown must coalesce into one trailing refresh.
+      for (let i = 8; i >= 0; i -= 1) {
+        runningCount = i
+        await vi.advanceTimersByTimeAsync(80)
+        controller.handleExecutorEvent('response.completed')
+      }
+      expect(apply).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(apply).toHaveBeenCalledTimes(2)
+      expect(apply).toHaveBeenLastCalledWith(expect.objectContaining({ runningCount: 0 }))
+
+      // Scheduling another refresh during cooldown and stopping must cancel the trailing timer.
+      runningCount = 1
+      controller.handleExecutorEvent('response.created')
+      controller.stop()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(apply).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

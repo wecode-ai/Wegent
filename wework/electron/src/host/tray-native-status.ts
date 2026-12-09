@@ -2,6 +2,7 @@ import type { PreferencesStore } from './preferences-store.js'
 import type { TrayNativeStatus } from './tray-manager.js'
 
 const REFRESH_INTERVAL_MS = 60_000
+const EVENT_REFRESH_COOLDOWN_MS = 1_000
 const FIVE_HOUR_MINUTES = 5 * 60
 const SEVEN_DAY_MINUTES = 7 * 24 * 60
 
@@ -53,50 +54,94 @@ export interface TrayNativeStatusDependencies {
 
 export class TrayNativeStatusController {
   private interval: NodeJS.Timeout | null = null
+  private eventRefreshTimer: NodeJS.Timeout | null = null
   private refreshPromise: Promise<void> | null = null
   private refreshRequested = false
+  private eventRefreshPending = false
+  private lastRefreshCompletedAt = Number.NEGATIVE_INFINITY
+  private stopped = false
 
   constructor(private readonly dependencies: TrayNativeStatusDependencies) {}
 
   start(): void {
     if (this.interval) return
+    this.stopped = false
     void this.refresh()
     this.interval = setInterval(() => void this.refresh(), REFRESH_INTERVAL_MS)
     this.interval.unref()
   }
 
   stop(): void {
+    this.stopped = true
     if (this.interval) clearInterval(this.interval)
     this.interval = null
+    this.clearEventRefreshTimer()
+    this.eventRefreshPending = false
+    this.refreshRequested = false
   }
 
   refresh(): Promise<void> {
+    this.clearEventRefreshTimer()
+    this.eventRefreshPending = false
     if (this.refreshPromise) {
       this.refreshRequested = true
       return this.refreshPromise
     }
     this.refreshPromise = this.runRefreshes().finally(() => {
       this.refreshPromise = null
+      if (this.eventRefreshPending && !this.stopped) {
+        this.eventRefreshPending = false
+        this.scheduleEventRefresh(EVENT_REFRESH_COOLDOWN_MS)
+      }
     })
     return this.refreshPromise
   }
 
   handleExecutorEvent(event: string): void {
+    if (this.stopped) return
     if (
       event === 'response.created' ||
       event === 'response.completed' ||
       event === 'response.failed' ||
       event === 'response.incomplete'
     ) {
-      void this.refresh()
+      if (this.refreshPromise) {
+        this.eventRefreshPending = true
+        return
+      }
+      const elapsed = Date.now() - this.lastRefreshCompletedAt
+      if (elapsed >= EVENT_REFRESH_COOLDOWN_MS) {
+        void this.refresh()
+        return
+      }
+      this.scheduleEventRefresh(EVENT_REFRESH_COOLDOWN_MS - elapsed)
     }
+  }
+
+  private scheduleEventRefresh(delayMs: number): void {
+    if (this.stopped || this.eventRefreshTimer) return
+    this.eventRefreshTimer = setTimeout(
+      () => {
+        this.eventRefreshTimer = null
+        if (this.stopped) return
+        void this.refresh()
+      },
+      Math.max(0, delayMs)
+    )
+    this.eventRefreshTimer.unref()
+  }
+
+  private clearEventRefreshTimer(): void {
+    if (this.eventRefreshTimer) clearTimeout(this.eventRefreshTimer)
+    this.eventRefreshTimer = null
   }
 
   private async runRefreshes(): Promise<void> {
     do {
       this.refreshRequested = false
       await this.refreshNow()
-    } while (this.refreshRequested)
+      this.lastRefreshCompletedAt = Date.now()
+    } while (this.refreshRequested && !this.stopped)
   }
 
   private async refreshNow(): Promise<void> {
