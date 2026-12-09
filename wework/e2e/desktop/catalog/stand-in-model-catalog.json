@@ -20,7 +20,6 @@
   "scenarioOnly": true,
   "paths": [
     "wework/e2e/desktop/modules/stand-in-instance-flows.mjs",
-    "wework/e2e/desktop/modules/stand-in-collaboration-model-switch.mjs",
-    "wework/src/features/workbench/useWorkbenchRuntimeMessaging.ts"
+    "wework/e2e/desktop/modules/stand-in-collaboration-model-switch.mjs"
   ]
 }

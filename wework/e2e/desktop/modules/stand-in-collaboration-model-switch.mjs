@@ -9,15 +9,44 @@ import {
   responseFailed,
 } from './response-protocol.mjs'
 import { MODEL_API_KEY } from './shared.mjs'
+import { openStandInSettings } from './stand-in-profile-navigation.mjs'
 import { reloadMainWindow } from './workspace-flows.mjs'
 
 const BOARD_CONTENT = '[data-workspace-tab-content="fixed-board"]'
 const TASK_CONTENT = '[data-workspace-tab-content="fixed-task"]'
+const PRIMARY_PROFILE_PANEL = '[data-testid="stand-in-primary-profile"]'
 const COLLAB_CHAT = `${BOARD_CONTENT} [data-testid="personal-home-general-chat"]`
 const COLLAB_EDITOR = `${COLLAB_CHAT} [data-testid="chat-message-input"][contenteditable="true"]`
 const COLLAB_SEND = `${COLLAB_CHAT} [data-testid="send-message-button"]`
 const COLLAB_MODEL_TRIGGER = `${COLLAB_CHAT} [data-testid="model-selector-button"]`
 const selector = id => `[data-testid=${JSON.stringify(id)}]`
+
+async function savePrimaryModelThroughSettings(
+  control,
+  { openExplicitModelMenu, provider, modelId, uiTimeoutMs }
+) {
+  await openStandInSettings(control)
+  await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-execution-toggle"]')
+  await control.command('waitFor', PRIMARY_PROFILE_PANEL, { timeoutMs: uiTimeoutMs })
+  await openExplicitModelMenu(
+    control,
+    `${PRIMARY_PROFILE_PANEL} [data-testid="model-selector-button"]`
+  )
+  const option = selector(`model-option-${JSON.stringify(['codex', provider, modelId])}`)
+  await control.command('waitFor', option, { timeoutMs: uiTimeoutMs })
+  await control.command('scrollIntoView', option)
+  await control.command('clickWhenEnabled', option)
+  await control.command('press', 'body', { key: 'Escape' })
+  await control.command('waitFor', '[data-testid="model-selector-menu"]', {
+    visible: false,
+    timeoutMs: uiTimeoutMs,
+  })
+  await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-save"]')
+  await control.command('waitFor', PRIMARY_PROFILE_PANEL, {
+    visible: false,
+    timeoutMs: uiTimeoutMs,
+  })
+}
 
 function latestUserText(body) {
   const latestUser = (body.input ?? []).filter(item => item.role === 'user').at(-1)
@@ -140,27 +169,18 @@ export function createCollaborationUnavailableModelSwitchRegression({
         'Official provider did not appear in the native catalog for collaboration setup',
         uiTimeoutMs
       )
-      const before = await rpc('runtime.stand_in.personal.get', { userId })
-      await rpc('runtime.stand_in.personal.save', {
-        userId,
-        settings: {
-          ...before,
-          primary: {
-            ...before.primary,
-            model: {
-              runtime: 'codex',
-              source: 'native',
-              provider: 'openai',
-              model_id: officialModel,
-            },
-            modelOptions: {},
-          },
-        },
+      // Save through the real assistant settings UI so both the local Executor
+      // and the cloud personal-assistant account definition persist the official
+      // provider model before opening the collaboration chat.
+      await savePrimaryModelThroughSettings(control, {
+        openExplicitModelMenu,
+        provider: 'openai',
+        modelId: officialModel,
+        uiTimeoutMs,
       })
-      await reloadMainWindow(
-        control,
-        'Collaboration assistant view did not reload with the official local model'
-      )
+      const saved = await rpc('runtime.stand_in.personal.get', { userId })
+      assert.equal(saved.primary?.model?.provider, 'openai')
+      assert.equal(saved.primary?.model?.model_id, officialModel)
 
       await openCollaborationAssistantChat(control, uiTimeoutMs)
       await control.command('fill', COLLAB_EDITOR, { value: initPrompt })
@@ -331,6 +351,17 @@ export function createCollaborationUnavailableModelSwitchRegression({
         serialized.includes(cloudReply),
         'Public cloud reply must persist in the original collaboration conversation'
       )
+
+      // Return to the task tab so subsequent scenarios in the shared checkpoint
+      // reload onto the main workbench sidebar (personal-stand-in-button).
+      await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
+      await control.command('waitFor', `${TASK_CONTENT}[aria-hidden="false"]`, {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', '[data-testid="personal-stand-in-button"]', {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
     },
   }
 }
