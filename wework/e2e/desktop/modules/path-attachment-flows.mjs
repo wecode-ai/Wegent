@@ -382,8 +382,23 @@ async function verifyDrawingAttachmentEdits(control, composerSelector) {
 
   const sentDrawing =
     '[data-testid="message-image-preview-button"]:has(img[alt$=".excalidraw.png"])'
-  const userMessages = '[data-testid="user-message-content"]'
-  const beforeInsertion = await control.command('getElementCount', userMessages)
+  const { pane } = JSON.parse(
+    await control.command('getWorkbenchDebugSnapshot', 'body', { value: 'state-only' })
+  )
+  const { deviceId, taskId } = pane.currentRuntimeTask
+  const readUserMessages = async () => {
+    const messages = JSON.parse(
+      await control.command('getRuntimeConversationMessages', 'body', {
+        value: JSON.stringify({ deviceId, taskId }),
+      })
+    )
+    return messages.filter(message => message.role === 'user')
+  }
+  const beforeInsertion = await readUserMessages()
+  assert.ok(
+    beforeInsertion.some(message => message.content.includes(CHECKPOINT_TASK_PROMPT)),
+    'The sent drawing must already be in the conversation'
+  )
   await control.command('fill', composerSelector, { value: 'Keep this unsent text' })
   await reopenDrawing(sentDrawing)
   await control.command('press', canvas, { key: 'p' })
@@ -392,7 +407,11 @@ async function verifyDrawingAttachmentEdits(control, composerSelector) {
   await control.command('waitFor', dialog, { visible: false })
   await control.command('waitFor', thumbnail, { visible: true })
   assert.equal(await control.command('getElementCount', sentDrawing), '1')
-  assert.equal(await control.command('getElementCount', userMessages), beforeInsertion)
+  assert.deepEqual(
+    (await readUserMessages()).map(message => message.id),
+    beforeInsertion.map(message => message.id),
+    'Adding a drawing copy to the draft must not add or remove user messages'
+  )
   assert.equal(await control.command('getValue', composerSelector), 'Keep this unsent text')
   await reopenDrawing(thumbnail)
   await control.command('click', '[data-testid="drawing-cancel-button"]')

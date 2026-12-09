@@ -315,7 +315,11 @@ async function verifyOverflowingWorkspaceMentions({ composerSelector, control, w
       'The last mention candidate must start outside the popup viewport'
     )
     const target = `[data-testid="${last.testId}"]`
+    const readGeometry = () =>
+      control.command('getElementMetrics', `${popupSelector}, ${menuSelector}, ${target}`)
+    const beforeScroll = await readGeometry()
     await control.command('scrollIntoViewAsUser', target)
+    const afterScroll = await readGeometry()
     const { scroller } = await waitForElementInsideScroller(
       control,
       target,
@@ -323,7 +327,10 @@ async function verifyOverflowingWorkspaceMentions({ composerSelector, control, w
       'Scrolling must reveal the off-screen mention candidate',
       DEFAULT_STEP_TIMEOUT_MS,
       { clipToViewport: true }
-    )
+    ).catch(error => {
+      console.error('[mention-scroll-diagnostics]', { beforeScroll, afterScroll })
+      throw error
+    })
     assert.ok(scroller.scrollTop > 0, 'The mention popup did not scroll')
     await control.command('click', target)
     const chip = `[data-testid="composer-path-chip-${name.replace('.', '-')}"]`
