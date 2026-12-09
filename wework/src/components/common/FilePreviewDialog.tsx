@@ -2,13 +2,67 @@ import { CompositedSpinner } from '@/components/common/CompositedSpinner'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useTranslation } from '@/hooks/useTranslation'
+import { formatOperationError } from '@/lib/operation-error'
+import { captureError } from '@/telemetry/client'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { createBodyFlagRef } from '@wegent/collaboration/dom-events'
 import { Download, X } from 'lucide-react'
-import { useReducer, useState, type ComponentProps, type ReactNode } from 'react'
+import { Component, useReducer, useState, type ComponentProps, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
 const markFilePreviewOpen = createBodyFlagRef('data-wework-file-preview-open')
+
+interface FilePreviewErrorBoundaryProps {
+  resetKey: object
+  onRetry?: () => void
+  fallback: (error: unknown, retry: () => void) => ReactNode
+  children: ReactNode
+}
+
+interface FilePreviewErrorBoundaryState {
+  failure: { error: unknown } | null
+  resetKey: object
+}
+
+class FilePreviewErrorBoundary extends Component<
+  FilePreviewErrorBoundaryProps,
+  FilePreviewErrorBoundaryState
+> {
+  state: FilePreviewErrorBoundaryState = {
+    failure: null,
+    resetKey: this.props.resetKey,
+  }
+
+  static getDerivedStateFromProps(
+    props: FilePreviewErrorBoundaryProps,
+    state: FilePreviewErrorBoundaryState
+  ): Partial<FilePreviewErrorBoundaryState> | null {
+    if (state.resetKey !== props.resetKey) {
+      return { failure: null, resetKey: props.resetKey }
+    }
+    return null
+  }
+
+  static getDerivedStateFromError(error: unknown): Partial<FilePreviewErrorBoundaryState> {
+    return { failure: { error } }
+  }
+
+  componentDidCatch(error: Error) {
+    console.error('[Wework] File preview failed', error)
+    captureError(error)
+  }
+
+  private readonly retry = () => {
+    this.setState({ failure: null })
+    this.props.onRetry?.()
+  }
+
+  render() {
+    return this.state.failure
+      ? this.props.fallback(this.state.failure.error, this.retry)
+      : this.props.children
+  }
+}
 
 export interface FilePreviewDialogTestIds {
   dialog: string
@@ -29,6 +83,7 @@ export interface FilePreviewDialogProps {
   downloadKey: object
   onDownload: () => Promise<void>
   formatDownloadError?: (cause: unknown) => string
+  onRetryPreview?: () => void
   onClose: () => void
   finalFocus?: ComponentProps<typeof DialogSurface>['finalFocus']
   testIds: FilePreviewDialogTestIds
@@ -44,6 +99,7 @@ export function FilePreviewDialog({
   downloadKey,
   onDownload,
   formatDownloadError,
+  onRetryPreview,
   onClose,
   finalFocus,
   testIds,
@@ -165,7 +221,30 @@ export function FilePreviewDialog({
           </p>
         ) : null}
         <div className={bodyClassName}>
-          {typeof children === 'function' ? children({ downloading, download }) : children}
+          <FilePreviewErrorBoundary
+            resetKey={downloadKey}
+            onRetry={onRetryPreview}
+            fallback={(error, retry) => (
+              <div
+                role="alert"
+                data-testid={`${testIds.dialog}-error`}
+                className="flex h-full min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-sm text-destructive"
+              >
+                <p>{formatOperationError(error, t('todo.file_preview_failed', '预览失败'))}</p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  type="button"
+                  data-testid={`${testIds.dialog}-retry`}
+                  onClick={retry}
+                >
+                  {t('workbench.workspace_file_retry', '重试')}
+                </Button>
+              </div>
+            )}
+          >
+            {typeof children === 'function' ? children({ downloading, download }) : children}
+          </FilePreviewErrorBoundary>
         </div>
         {overlay}
       </DialogSurface>

@@ -1,8 +1,12 @@
 import '@/i18n'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
-import { AttachmentPreviewProvider } from '@/components/chat/AttachmentPreviewProvider'
+import {
+  AttachmentPreviewProvider,
+  type AttachmentPreviewLoader,
+} from '@/components/chat/AttachmentPreviewProvider'
 import { AttachmentBadges } from '@/components/chat/composer/AttachmentBadges'
+import { WorkbenchErrorBoundary } from '@/components/common/WorkbenchErrorBoundary'
 import { readElectronLocalFile } from '@/lib/electron-local-file'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
 import type { Attachment } from '@/types/api'
@@ -332,4 +336,128 @@ test('previews and downloads a UTF-8 text attachment in the modal fallback, incl
   expect(await screen.findByTestId('attachment-preview-dialog-download-error')).toHaveTextContent(
     '设备的磁盘空间不足，请释放空间后再试。'
   )
+})
+
+test('isolates lazy preview chunk load failures inside the dialog while keeping download, retry, and close working', async () => {
+  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  const payload = 'Chunk fallback UTF-8 内容'
+  vi.mocked(readElectronLocalFile).mockReset()
+  vi.mocked(saveBlobToDownloads).mockReset()
+  vi.mocked(readElectronLocalFile).mockResolvedValue(new TextEncoder().encode(payload))
+  vi.mocked(saveBlobToDownloads).mockResolvedValue('/tmp/chunk-fail.txt')
+  const onWorkbenchError = vi.fn()
+  const loadPreview = vi
+    .fn<AttachmentPreviewLoader>()
+    .mockRejectedValueOnce(new Error('Failed to fetch dynamically imported module'))
+    .mockResolvedValueOnce({ default: WorkspaceAttachmentPreview })
+
+  const item: Attachment = {
+    id: -10,
+    filename: 'chunk-fail.txt',
+    file_size: new TextEncoder().encode(payload).byteLength,
+    mime_type: 'text/plain',
+    file_extension: '.txt',
+    status: 'ready',
+    created_at: '',
+    local_path: '/tmp/chunk-fail.txt',
+  }
+
+  try {
+    render(
+      <WorkbenchErrorBoundary onError={onWorkbenchError}>
+        <div data-testid="workbench-surface">Workbench alive</div>
+        <AttachmentPreviewProvider loadPreview={loadPreview}>
+          <AttachmentBadges
+            attachments={[item]}
+            uploadingFiles={new Map()}
+            errors={new Map()}
+            onRemoveAttachment={vi.fn()}
+          />
+        </AttachmentPreviewProvider>
+      </WorkbenchErrorBoundary>
+    )
+
+    fireEvent.click(screen.getByTestId('attachment-document-preview-button'))
+    expect(await screen.findByTestId('attachment-preview-dialog-error')).toHaveTextContent(
+      '预览失败'
+    )
+    expect(screen.getByTestId('workbench-surface')).toBeInTheDocument()
+    expect(onWorkbenchError).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId('attachment-preview-dialog-download'))
+    await waitFor(() =>
+      expect(saveBlobToDownloads).toHaveBeenCalledWith(expect.any(Blob), 'chunk-fail.txt')
+    )
+
+    fireEvent.click(screen.getByTestId('attachment-preview-dialog-retry'))
+    await waitFor(() => expect(screen.getByTestId('preview-state')).toHaveTextContent(payload))
+    expect(loadPreview).toHaveBeenCalledTimes(2)
+
+    fireEvent.click(screen.getByTestId('attachment-preview-dialog-close'))
+    expect(screen.queryByTestId('attachment-preview-dialog')).toBeNull()
+    expect(document.body.hasAttribute('data-wework-file-preview-open')).toBe(false)
+  } finally {
+    consoleError.mockRestore()
+  }
+})
+
+test('isolates preview render crashes inside the dialog while keeping workbench, download, and close working', async () => {
+  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  const payload = 'Render crash UTF-8 内容'
+  vi.mocked(readElectronLocalFile).mockReset()
+  vi.mocked(saveBlobToDownloads).mockReset()
+  vi.mocked(readElectronLocalFile).mockResolvedValue(new TextEncoder().encode(payload))
+  vi.mocked(saveBlobToDownloads).mockResolvedValue('/tmp/render-crash.txt')
+  const onWorkbenchError = vi.fn()
+  const CrashingPreview = () => {
+    throw new Error('Unexpected renderer crash')
+  }
+  const loadPreview = vi.fn<AttachmentPreviewLoader>().mockResolvedValue({
+    default: CrashingPreview,
+  })
+
+  const item: Attachment = {
+    id: -11,
+    filename: 'render-crash.txt',
+    file_size: new TextEncoder().encode(payload).byteLength,
+    mime_type: 'text/plain',
+    file_extension: '.txt',
+    status: 'ready',
+    created_at: '',
+    local_path: '/tmp/render-crash.txt',
+  }
+
+  try {
+    render(
+      <WorkbenchErrorBoundary onError={onWorkbenchError}>
+        <div data-testid="workbench-surface">Workbench alive</div>
+        <AttachmentPreviewProvider loadPreview={loadPreview}>
+          <AttachmentBadges
+            attachments={[item]}
+            uploadingFiles={new Map()}
+            errors={new Map()}
+            onRemoveAttachment={vi.fn()}
+          />
+        </AttachmentPreviewProvider>
+      </WorkbenchErrorBoundary>
+    )
+
+    fireEvent.click(screen.getByTestId('attachment-document-preview-button'))
+    expect(await screen.findByTestId('attachment-preview-dialog-error')).toHaveTextContent(
+      '预览失败'
+    )
+    expect(screen.getByTestId('workbench-surface')).toBeInTheDocument()
+    expect(onWorkbenchError).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId('attachment-preview-dialog-download'))
+    await waitFor(() =>
+      expect(saveBlobToDownloads).toHaveBeenCalledWith(expect.any(Blob), 'render-crash.txt')
+    )
+
+    fireEvent.click(screen.getByTestId('attachment-preview-dialog-close'))
+    expect(screen.queryByTestId('attachment-preview-dialog')).toBeNull()
+    expect(document.body.hasAttribute('data-wework-file-preview-open')).toBe(false)
+  } finally {
+    consoleError.mockRestore()
+  }
 })
