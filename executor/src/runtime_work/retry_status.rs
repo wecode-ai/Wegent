@@ -232,53 +232,85 @@ mod tests {
 
     #[test]
     fn disconnect_retry_discards_the_incomplete_output_before_reconnecting() {
-        let (event_tx, mut event_rx) = broadcast::channel(8);
-        let event_tx = Some(event_tx);
-        let request = ExecutionRequest::default();
-        let mut mapper = CodexNotificationEventMapper::default();
-        mapper.map(
-            &event_tx,
-            "device",
-            "task",
-            &request,
-            json!({
-                "method": "item/started",
-                "params": {"item": {"type": "agentMessage", "phase": "final_answer", "id": "draft"}}
-            }),
-        );
-        mapper.map(
-            &event_tx,
-            "device",
-            "task",
-            &request,
-            json!({
-                "method": "item/agentMessage/delta",
-                "params": {"itemId": "draft", "delta": "Unfinished"}
-            }),
-        );
-        assert_eq!(
-            event_rx.try_recv().unwrap()["event"],
-            "response.output_text.delta"
-        );
-        mapper.map(
-            &event_tx,
-            "device",
-            "task",
-            &request,
-            json!({
-                "method": "error",
-                "params": {"willRetry": true, "error": {"codexErrorInfo": {
-                    "responseStreamDisconnected": {"httpStatusCode": null}
-                }}}
-            }),
-        );
-        let discarded = event_rx.try_recv().unwrap();
-        assert_eq!(discarded["event"], "response.output_text.discarded");
-        assert_eq!(discarded["payload"]["data"]["item_ids"], json!(["draft"]));
-        assert_eq!(
-            event_rx.try_recv().unwrap()["event"],
-            "response.block.created"
-        );
+        for (phase, completes) in [(Some("final_answer"), false), (None, false), (None, true)] {
+            let (event_tx, mut event_rx) = broadcast::channel(8);
+            let event_tx = Some(event_tx);
+            let request = ExecutionRequest::default();
+            let mut mapper = CodexNotificationEventMapper::default();
+            mapper.map(
+                &event_tx,
+                "device",
+                "task",
+                &request,
+                json!({
+                    "method": "item/started",
+                    "params": {"item": {"type": "agentMessage", "phase": phase, "id": "draft"}}
+                }),
+            );
+            mapper.map(
+                &event_tx,
+                "device",
+                "task",
+                &request,
+                json!({
+                    "method": "item/agentMessage/delta",
+                    "params": {"itemId": "draft", "delta": "Unfinished"}
+                }),
+            );
+            let initial = event_rx.try_recv().unwrap();
+            if phase.is_none() {
+                assert_eq!(initial["event"], "response.block.created");
+                assert_eq!(initial["payload"]["data"]["block"]["id"], "draft");
+                mapper.map(
+                    &event_tx,
+                    "device",
+                    "task",
+                    &request,
+                    json!({
+                        "method": "item/started",
+                        "params": {"item": {"type": "plan", "id": "plan", "text": ""}}
+                    }),
+                );
+                let closed = event_rx.try_recv().unwrap();
+                assert_eq!(closed["event"], "response.block.updated");
+                assert_eq!(closed["payload"]["data"]["block_id"], "draft");
+            } else {
+                assert_eq!(initial["event"], "response.output_text.delta");
+            }
+            if completes {
+                mapper.map(&event_tx, "device", "task", &request, json!({
+                    "method": "item/completed",
+                    "params": {"item": {"type": "message", "role": "assistant", "id": "draft", "text": "Complete."}}
+                }));
+                let completed = event_rx.try_recv().unwrap();
+                assert_eq!(completed["event"], "response.block.created");
+                assert_eq!(
+                    completed["payload"]["data"]["block"]["content"],
+                    "Complete."
+                );
+            }
+            mapper.map(
+                &event_tx,
+                "device",
+                "task",
+                &request,
+                json!({
+                    "method": "error",
+                    "params": {"willRetry": true, "error": {"codexErrorInfo": {
+                        "responseStreamDisconnected": {"httpStatusCode": null}
+                    }}}
+                }),
+            );
+            if !completes {
+                let discarded = event_rx.try_recv().unwrap();
+                assert_eq!(discarded["event"], "response.output_text.discarded");
+                assert_eq!(discarded["payload"]["data"]["item_ids"], json!(["draft"]));
+            }
+            assert_eq!(
+                event_rx.try_recv().unwrap()["event"],
+                "response.block.created"
+            );
+        }
     }
 
     #[test]

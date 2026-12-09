@@ -25,8 +25,9 @@ use super::{
     codex_notifications::{codex_notification, debug_ignored_codex_notification},
     codex_user_input::async_question_payload_from_item,
     notification_mapping::{
-        codex_stream_debug_enabled, log_agent_message_completion, log_dropped_notification,
-        map_text_chunk, map_tool_output_delta, notification_item_id, TextChunkMapping,
+        codex_stream_debug_enabled, is_assistant_text_item, log_agent_message_completion,
+        log_dropped_notification, map_text_chunk, map_tool_output_delta, notification_item_id,
+        TextChunkMapping,
     },
     transcript::{
         completed_workbench_block_from_notification, file_changes_block_from_patch_updated,
@@ -346,6 +347,7 @@ pub(crate) struct CodexNotificationEventMapper {
     subagent_thread_ids_by_path: BTreeMap<String, String>,
     root_thread_id: Option<String>,
     process_text: Option<ProcessTextStream>,
+    unfinished_process_reply: Option<(Option<String>, String)>,
     process_text_count: usize,
     plan_blocks: BTreeMap<String, String>,
     tool_output_deltas: BTreeMap<String, String>,
@@ -612,6 +614,15 @@ impl CodexNotificationEventMapper {
                     .params
                     .get("item")
                     .unwrap_or(notification.params);
+                if self
+                    .unfinished_process_reply
+                    .as_ref()
+                    .is_some_and(|(native_id, _)| {
+                        native_id == &item_id && is_assistant_text_item(item)
+                    })
+                {
+                    self.unfinished_process_reply = None;
+                }
                 let completed_phase =
                     codex_phase_name(item).or_else(|| codex_phase_name(notification.params));
                 let active_output_matches = item_id
@@ -1238,6 +1249,10 @@ impl CodexNotificationEventMapper {
                 self.process_text_count
             )
         });
+        // A plan can close the display block before this reply completes natively.
+        if process_kind == "assistant_message" {
+            self.unfinished_process_reply = Some((item_id.clone(), id.clone()));
+        }
         self.process_text = Some(ProcessTextStream {
             id: id.clone(),
             block_type: block_type.to_owned(),
@@ -1645,10 +1660,15 @@ impl CodexNotificationEventMapper {
 
     fn discard_unfinished_response(&mut self, context: &EventEmitContext<'_>) {
         let output_id = self.active_output_item_id.take();
-        let process_id = self
+        let process_id = self.unfinished_process_reply.take().map(|(_, id)| id);
+        if self
             .process_text
-            .take_if(|text| text.process_kind == "assistant_message")
-            .map(|text| text.id);
+            .as_ref()
+            .is_some_and(|text| Some(&text.id) == process_id.as_ref())
+        {
+            self.reset_process_text();
+        }
+        let process_id = process_id.filter(|id| Some(id) != output_id.as_ref());
         if output_id.is_none() && process_id.is_none() {
             return;
         }
