@@ -56,16 +56,28 @@ it('keeps environment reads independent of project task updates', async () => {
 
   const hidden = { ...input, autoLoad: false }
   const releaseHiddenBusy = source.subscribe(listen, hidden, true)
+  type EnvironmentResult = Awaited<ReturnType<typeof loadEnvironmentInfo>>
+  const pushRead = Promise.withResolvers<EnvironmentResult>()
+  loadEnvironmentInfo.mockReturnValueOnce(pushRead.promise)
+  const pushRefresh = source.load({ force: true, showLoading: false })
   releaseHiddenBusy()
   const releaseHidden = source.subscribe(listen, hidden, false)
-  expect(loadEnvironmentInfo).toHaveBeenCalledTimes(2)
+  expect(loadEnvironmentInfo).toHaveBeenCalledTimes(3)
+  pushRead.resolve({ additions: '1', deletions: '', executionTarget: 'local' })
+  await pushRefresh
   releaseHidden()
 
+  loadEnvironmentInfo.mockResolvedValueOnce({
+    additions: '2',
+    deletions: '',
+    executionTarget: 'local',
+  })
   const releaseVisible = source.subscribe(listen, input, false)
   expect(loadEnvironmentInfo).toHaveBeenLastCalledWith(
     input.workspaceProject,
     target,
     expect.objectContaining({ force: true, shareInflight: false })
   )
+  await vi.waitFor(() => expect(source.getSnapshot().environmentInfo.additions).toBe('2'))
   releaseVisible()
 })

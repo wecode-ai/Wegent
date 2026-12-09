@@ -86,7 +86,7 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
   let resolutionRevision = 0
   let started = false
   let taskBusy = false
-  let refreshAfterTask = false
+  let pendingTaskRefresh: symbol | undefined
   let stopPolling: (() => void) | undefined
   const isCurrent = () => started && listeners.size > 0
   function publish(change: Partial<EnvironmentSnapshot>) {
@@ -108,6 +108,7 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
   }) {
     if (!isCurrent()) return
     const requestInput = input
+    const taskRefreshAtStart = pendingTaskRefresh
     const ownerGeneration = generation
     const requestIsCurrent = () => started && listeners.size > 0 && ownerGeneration === generation
     const {
@@ -233,10 +234,19 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
       }
       const info = await loadEnvironmentInfo(latestWorkspaceProject, latestActiveWorkspaceTarget, {
         ...(force ? { force: true } : {}),
-        ...(shareInflight === false ? { shareInflight: false } : {}),
+        ...(shareInflight === false || (force && taskRefreshAtStart)
+          ? { shareInflight: false }
+          : {}),
         onPartialInfo: partialInfo => applyEnvironmentInfo(partialInfo, true),
       })
-      if (force && requestIsCurrent() && requestSequence === requestId) refreshAfterTask = false
+      if (
+        force &&
+        requestIsCurrent() &&
+        requestSequence === requestId &&
+        pendingTaskRefresh === taskRefreshAtStart
+      ) {
+        pendingTaskRefresh = undefined
+      }
       applyEnvironmentInfo(info, false)
     } catch (error) {
       if (requestIsCurrent() && requestSequence === requestId) {
@@ -253,8 +263,7 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
     }
   }
   function loadAutomatically(showLoading: boolean) {
-    const force = refreshAfterTask
-    return load({ force, showLoading, ...(force && { shareInflight: false }) })
+    return load({ force: pendingTaskRefresh !== undefined, showLoading })
   }
 
   async function resolveTarget() {
@@ -309,7 +318,7 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
       const wasPolling = input.autoLoad && taskBusy
       const shouldPoll = next.autoLoad && active
       const taskFinished = taskBusy && !active
-      if (taskFinished) refreshAfterTask = true
+      if (taskFinished) pendingTaskRefresh = Symbol()
       taskBusy = active
       input = next
       readKey = nextReadKey

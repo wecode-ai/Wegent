@@ -162,14 +162,33 @@ async fn resolve_diff_base(
     )
     .await
     .ok()?;
-    // A later corrupt object can stop the batch after an earlier candidate
-    // has already produced a complete result. Ignore an unfinished last line.
-    candidates
-        .into_iter()
-        .zip(capture.stdout.split_inclusive(|byte| *byte == b'\n'))
-        .find_map(|(candidate, line)| {
-            matches!(line, b"commit\n" | b"commit\r\n").then_some(candidate)
-        })
+    let mut remaining = candidates.into_iter();
+    for line in capture
+        .stdout
+        .split_inclusive(|byte| *byte == b'\n')
+        .take_while(|line| line.ends_with(b"\n"))
+    {
+        let candidate = remaining.next()?;
+        if matches!(line, b"commit\n" | b"commit\r\n") {
+            return Some(candidate);
+        }
+    }
+    // Git can abort the batch on a corrupt object. Probe only the
+    // unresolved suffix independently so one bad ref cannot hide a good one.
+    for candidate in remaining {
+        let revision = format!("{candidate}^{{commit}}");
+        if git_probe_succeeds(
+            &["rev-parse", "--verify", "--quiet", &revision],
+            cwd,
+            env,
+            timeout,
+        )
+        .await
+        {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 async fn head_commit_exists(
@@ -969,12 +988,31 @@ mod tests {
 
         run_git_setup(repo, &["commit", "--allow-empty", "-qm", "later candidate"]);
         run_git_setup(repo, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+        run_git_setup(
+            repo,
+            &["update-ref", "refs/remotes/upstream/broken", "HEAD"],
+        );
         let object = run_git_setup(repo, &["rev-parse", "HEAD"]);
         let (prefix, suffix) = object.split_at(2);
         let loose_object = repo.join(".git/objects").join(prefix).join(suffix);
         std::fs::remove_file(&loose_object).unwrap();
         std::fs::write(loose_object, b"invalid zlib").unwrap();
 
+        assert_eq!(
+            resolve_diff_base(Some(repo), &env, GIT_CALL_TIMEOUT)
+                .await
+                .as_deref(),
+            Some("origin/main")
+        );
+
+        run_git_setup(
+            repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/upstream/HEAD",
+                "refs/remotes/upstream/broken",
+            ],
+        );
         assert_eq!(
             resolve_diff_base(Some(repo), &env, GIT_CALL_TIMEOUT)
                 .await
