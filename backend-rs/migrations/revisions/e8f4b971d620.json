@@ -1,7 +1,0 @@
-{
-  "revision": "e8f4b971d620",
-  "parents": ["d91c4a7e2b50"],
-  "source": "20261209_e8f4b971d620_index_subtask_task.py",
-  "upgrade": [{ "sql": ["CREATE INDEX ix_subtasks_task_id ON subtasks (task_id)"] }],
-  "downgrade": [{ "sql": ["DROP INDEX ix_subtasks_task_id ON subtasks"] }]
-}

@@ -9,13 +9,11 @@ from fastapi import HTTPException
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
-from sqlalchemy.schema import CreateTable
 
 from alembic import command
 from alembic.config import Config
 from app.core.config import settings
 from app.models.kind import Kind
-from app.models.subtask import Subtask
 from app.models.user import User
 from app.services.device.plugin_sync_protocol import (
     load_versioned_plugin_payload,
@@ -87,7 +85,6 @@ def verify(engine, url):
         Kind.__table__.create(engine)
         create_legacy_share_links(engine)
         with engine.begin() as db:
-            db.execute(CreateTable(Subtask.__table__))
             db.exec_driver_sql(
                 "CREATE TABLE loop_item_executions ("
                 "id BIGINT NOT NULL PRIMARY KEY,"
