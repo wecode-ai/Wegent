@@ -1586,9 +1586,13 @@ class DockerExecutor(Executor):
                 # (paused) container or one that is restarting must stay a failure.
                 # Removal takes a moment after the kill, so keep looking for a
                 # bounded time instead of deciding on one early lookup.
-                deadline = time.monotonic() + CANCEL_STOP_WAIT_SECONDS
-                while True:
-                    container_status = self.get_container_status(container_name)
+                remaining = CANCEL_STOP_WAIT_SECONDS
+                deadline = time.monotonic() + remaining
+                container_stopped = False
+                while remaining > 0:
+                    container_status = self.get_container_status(
+                        container_name, timeout=remaining
+                    )
                     status_value = container_status.get("status")
                     lookup_failed = status_value == "error" or bool(
                         container_status.get("error_msg")
@@ -1600,9 +1604,11 @@ class DockerExecutor(Executor):
 
                     if container_stopped or lookup_failed:
                         break
-                    if time.monotonic() >= deadline:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
                         break
-                    time.sleep(CANCEL_STOP_POLL_SECONDS)
+                    time.sleep(min(CANCEL_STOP_POLL_SECONDS, remaining))
+                    remaining = deadline - time.monotonic()
 
                 if container_stopped:
                     logger.info(
@@ -1812,7 +1818,9 @@ class DockerExecutor(Executor):
         except Exception as e:
             logger.error(f"Error reporting validation stage: {e}")
 
-    def get_container_status(self, executor_name: str) -> Dict[str, Any]:
+    def get_container_status(
+        self, executor_name: str, timeout: Optional[float] = None
+    ) -> Dict[str, Any]:
         """Get detailed status information for a Docker container.
 
         This is a wrapper around the utils.get_container_status function
@@ -1820,6 +1828,7 @@ class DockerExecutor(Executor):
 
         Args:
             executor_name: Name of the container to check
+            timeout: Optional timeout in seconds for the Docker inspect command.
 
         Returns:
             Dict with the following fields:
@@ -1829,7 +1838,7 @@ class DockerExecutor(Executor):
                 - exit_code (int): Container exit code (0 = success, 137 = SIGKILL, etc)
                 - error_msg (str): Error message if any
         """
-        return get_container_status(executor_name)
+        return get_container_status(executor_name, timeout=timeout)
 
     def get_executor_task_id(self, executor_name: str) -> Optional[str]:
         """Get task_id from container label.

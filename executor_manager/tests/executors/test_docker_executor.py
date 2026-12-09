@@ -15,26 +15,21 @@ from shared.status import TaskStatus
 
 
 class FakeCancelClock:
-    """Deterministic stand-in for the ``time`` module used by the cancel wait.
+    """Advance time on sleep and simulated work, not on clock reads."""
 
-    ``monotonic`` advances by one poll interval per call so the bounded wait in
-    ``cancel_task`` terminates without any real sleeping.
-    """
-
-    def __init__(
-        self, step: float = docker_executor_module.CANCEL_STOP_POLL_SECONDS
-    ) -> None:
+    def __init__(self) -> None:
         self._now = 0.0
-        self._step = step
-        self.sleeps = []
+        self.sleeps: list[float] = []
 
     def monotonic(self) -> float:
-        now = self._now
-        self._now += self._step
-        return now
+        return self._now
+
+    def advance(self, seconds: float) -> None:
+        self._now += seconds
 
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
+        self.advance(seconds)
 
 
 class TestDockerExecutor:
@@ -539,6 +534,19 @@ class TestDockerExecutor:
             assert credential not in validation.call_args.kwargs["message"]
             assert credential not in validation.call_args.kwargs["error_message"]
 
+    @pytest.mark.parametrize("options", [{}, {"timeout": 0.5}])
+    def test_get_container_status_forwards_timeout(self, executor, mocker, options):
+        lookup = mocker.patch.object(
+            docker_executor_module,
+            "get_container_status",
+            return_value={"exists": True, "status": "exited"},
+        )
+
+        result = executor.get_container_status("test-container", **options)
+
+        assert result == lookup.return_value
+        lookup.assert_called_once_with("test-container", timeout=options.get("timeout"))
+
     @patch.object(docker_executor_module, "get_running_task_details")
     def test_cancel_task_uses_running_container_when_task_ids_is_empty(
         self, mock_running_tasks, executor, mock_requests
@@ -685,16 +693,30 @@ class TestDockerExecutor:
         mock_requests.post.side_effect = requests.ConnectionError(
             "Remote end closed connection without response"
         )
-        statuses = [
-            {"exists": True, "status": "running", "error_msg": None},
-            {"exists": True, "status": "running", "error_msg": None},
-            {"exists": True, "status": "exited", "exit_code": 137, "error_msg": None},
-        ]
+        wait_seconds = docker_executor_module.CANCEL_STOP_WAIT_SECONDS
+        poll_interval = docker_executor_module.CANCEL_STOP_POLL_SECONDS
+        lookup_duration = poll_interval / 2
+        statuses = iter(
+            [
+                {"exists": True, "status": "running", "error_msg": None},
+                {"exists": True, "status": "running", "error_msg": None},
+                {
+                    "exists": True,
+                    "status": "exited",
+                    "exit_code": 137,
+                    "error_msg": None,
+                },
+            ]
+        )
+
+        def inspect_status(*_args, **_kwargs) -> dict:
+            cancel_clock.advance(lookup_duration)
+            return next(statuses)
 
         with (
             patch.object(executor, "_get_container_port", return_value=(10005, None)),
             patch.object(
-                executor, "get_container_status", side_effect=statuses
+                executor, "get_container_status", side_effect=inspect_status
             ) as mock_status,
         ):
             result = executor.cancel_task(6258, 8664)
@@ -702,73 +724,82 @@ class TestDockerExecutor:
         assert result["status"] == "success"
         assert result["task_ids"] == ["6258"]
         assert "6258" in result["message"]
-        assert mock_status.call_count == 3
-        assert cancel_clock.sleeps == [
-            docker_executor_module.CANCEL_STOP_POLL_SECONDS,
-            docker_executor_module.CANCEL_STOP_POLL_SECONDS,
+        assert mock_status.call_args_list == [
+            call(
+                "wegent-task-admin-test",
+                timeout=wait_seconds - i * (lookup_duration + poll_interval),
+            )
+            for i in range(3)
         ]
+        assert cancel_clock.sleeps == [poll_interval, poll_interval]
 
+    @pytest.mark.parametrize("remaining_fraction", [0, 0.5])
     @patch.object(docker_executor_module, "get_running_task_details")
     def test_cancel_task_fails_once_the_stop_wait_deadline_passes(
-        self, mock_running_tasks, executor, mock_requests, cancel_clock
+        self,
+        mock_running_tasks,
+        executor,
+        mock_requests,
+        cancel_clock,
+        remaining_fraction,
     ):
-        """A container that never stops is polled until the deadline, then fails."""
+        """A slow lookup leaves at most a partial sleep and no extra inspect."""
         self._cancel_task_with_dropped_connection(mock_running_tasks)
         mock_requests.post.side_effect = requests.ConnectionError(
             "Remote end closed connection without response"
         )
-        expected_polls = round(
-            docker_executor_module.CANCEL_STOP_WAIT_SECONDS
-            / docker_executor_module.CANCEL_STOP_POLL_SECONDS
-        )
+        wait_seconds = docker_executor_module.CANCEL_STOP_WAIT_SECONDS
+        remaining = remaining_fraction * docker_executor_module.CANCEL_STOP_POLL_SECONDS
+
+        def inspect_status(*_args, **_kwargs) -> dict:
+            cancel_clock.advance(wait_seconds - remaining)
+            return {"exists": True, "status": "running", "error_msg": None}
 
         with (
             patch.object(executor, "_get_container_port", return_value=(10005, None)),
             patch.object(
-                executor,
-                "get_container_status",
-                return_value={
-                    "exists": True,
-                    "status": "running",
-                    "error_msg": None,
-                },
+                executor, "get_container_status", side_effect=inspect_status
             ) as mock_status,
         ):
             result = executor.cancel_task(6258, 8664)
 
         assert result["status"] == "failed"
         assert result["error_msg"].startswith("Failed to communicate with executor")
-        assert mock_status.call_count == expected_polls
-        assert cancel_clock.sleeps == [
-            docker_executor_module.CANCEL_STOP_POLL_SECONDS
-        ] * (expected_polls - 1)
+        mock_status.assert_called_once_with(
+            "wegent-task-admin-test", timeout=wait_seconds
+        )
+        assert cancel_clock.sleeps == ([remaining] if remaining else [])
 
     @patch.object(docker_executor_module, "get_running_task_details")
-    def test_cancel_task_stops_waiting_when_a_later_lookup_fails(
+    def test_cancel_task_stops_waiting_when_a_lookup_times_out(
         self, mock_running_tasks, executor, mock_requests, cancel_clock
     ):
-        """A failed lookup during the wait ends the wait instead of retrying."""
+        """A timed-out inspect fails the cancel without another sleep or lookup."""
         self._cancel_task_with_dropped_connection(mock_running_tasks)
         mock_requests.post.side_effect = requests.ConnectionError(
             "Remote end closed connection without response"
         )
-        statuses = [
-            {"exists": True, "status": "running", "error_msg": None},
-            {"exists": False, "status": "error", "error_msg": "boom"},
+        wait_seconds = docker_executor_module.CANCEL_STOP_WAIT_SECONDS
+        poll_interval = docker_executor_module.CANCEL_STOP_POLL_SECONDS
+        remaining = wait_seconds - poll_interval
+        inspect_results = [
+            MagicMock(returncode=0, stdout="running|false|0"),
+            subprocess.TimeoutExpired(["docker", "inspect"], remaining),
         ]
 
         with (
             patch.object(executor, "_get_container_port", return_value=(10005, None)),
-            patch.object(
-                executor, "get_container_status", side_effect=statuses
-            ) as mock_status,
+            patch("subprocess.run", side_effect=inspect_results) as mock_run,
         ):
             result = executor.cancel_task(6258, 8664)
 
         assert result["status"] == "failed"
         assert result["error_msg"].startswith("Failed to communicate with executor")
-        assert mock_status.call_count == 2
-        assert cancel_clock.sleeps == [docker_executor_module.CANCEL_STOP_POLL_SECONDS]
+        assert [lookup.kwargs["timeout"] for lookup in mock_run.call_args_list] == [
+            wait_seconds,
+            remaining,
+        ]
+        assert cancel_clock.sleeps == [poll_interval]
 
     @patch.object(docker_executor_module, "get_running_task_details")
     def test_cancel_task_fails_when_status_lookup_errors(
