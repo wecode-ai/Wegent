@@ -93,7 +93,8 @@ function ImagePreviewDialog({
     onClose?: () => void
   }) {
   const { t } = useTranslation('common')
-  const openPanel = useContext(AttachmentPreviewContext)
+  const openPreview = useContext(AttachmentPreviewContext)
+  const openPanel = openPreview?.presentation === 'dialog' ? null : openPreview
   const submissionContext = useContext(ImageEditContext)
   const inlineEditor = useScopedImageEditor(inline ? editorScope : undefined)
   const composerAttachmentId = fromComposer ? attachment.id : undefined
