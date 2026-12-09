@@ -27,7 +27,13 @@ interface CatalogResult {
   entries: RunnerModelCatalogEntry[]
   error?: unknown
 }
-const emptySource = (): SourceState => ({ entries: [], valid: false, pending: false, error: null })
+const EMPTY_ENTRIES: RunnerModelCatalogEntry[] = []
+const emptySource = (): SourceState => ({
+  entries: EMPTY_ENTRIES,
+  valid: false,
+  pending: false,
+  error: null,
+})
 
 const cloudSourcePriority = { user: 0, group: 1, public: 2, runtime: 3 }
 const cloudProtocolPriority = {
@@ -64,14 +70,16 @@ function isAuthorizationFailure(error: unknown): boolean {
 
 function publishedSource(previous: SourceState, result: CatalogResult): SourceState {
   const baseline = isAuthorizationFailure(result.error) ? emptySource() : previous
-  const retained = result.error && baseline.valid ? baseline.entries : []
+  const retained = result.error && baseline.valid ? baseline.entries : EMPTY_ENTRIES
   return {
     entries: result.error
-      ? [
-          ...new Map(
-            [...retained, ...result.entries].map(entry => [runnerModelKey(entry.identity), entry])
-          ).values(),
-        ]
+      ? result.entries.length === 0
+        ? retained
+        : [
+            ...new Map(
+              [...retained, ...result.entries].map(entry => [runnerModelKey(entry.identity), entry])
+            ).values(),
+          ]
       : result.entries,
     valid: !result.error || baseline.valid || result.entries.length > 0,
     pending: false,
@@ -204,12 +212,13 @@ export function useStandInModels(
     if (active) store.refresh()
   }
   const readyCatalog = services?.standInApi && deviceId ? catalog : null
+  const nativeEntries = readyCatalog?.native.entries
+  const cloudEntries = readyCatalog?.cloud.entries
+  const validNativeEntries = active && readyCatalog?.native.valid ? nativeEntries : undefined
+  const validCloudEntries = active && readyCatalog?.cloud.valid ? cloudEntries : undefined
   const entries = useMemo(
-    () => [
-      ...(active && readyCatalog?.native.valid ? readyCatalog.native.entries : []),
-      ...(active && readyCatalog?.cloud.valid ? readyCatalog.cloud.entries : []),
-    ],
-    [active, readyCatalog]
+    () => [...(validNativeEntries ?? []), ...(validCloudEntries ?? [])],
+    [validNativeEntries, validCloudEntries]
   )
   const cloud = readyCatalog?.cloud
   const waitingForCloud =
@@ -217,10 +226,12 @@ export function useStandInModels(
   const defaultIdentity = useMemo(() => {
     if (waitingForCloud) return null
     const preferred =
-      active && runtime === 'codex' && cloud?.valid ? preferredCloudModel(cloud.entries) : null
+      active && runtime === 'codex' && validCloudEntries
+        ? preferredCloudModel(validCloudEntries)
+        : null
     const native = entries.filter(entry => entry.isDefault)
     return preferred ?? (native.length === 1 ? native[0].identity : null)
-  }, [active, cloud, entries, runtime, waitingForCloud])
+  }, [active, entries, runtime, validCloudEntries, waitingForCloud])
   const identity = draft.model ?? defaultIdentity
   const entryIndex = useMemo(() => {
     const byRunnerKey = new Map<string, RunnerModelCatalogEntry>()
@@ -235,11 +246,8 @@ export function useStandInModels(
   }, [entries])
   const selectedEntry = identity ? entryIndex.byRunnerKey.get(runnerModelKey(identity)) : undefined
   const models = useMemo(
-    () =>
-      [...(readyCatalog?.native.entries ?? []), ...(readyCatalog?.cloud.entries ?? [])].map(
-        entry => entry.model
-      ),
-    [readyCatalog]
+    () => [...(nativeEntries ?? []), ...(cloudEntries ?? [])].map(entry => entry.model),
+    [nativeEntries, cloudEntries]
   )
   const selectedModel = useMemo(
     () =>
@@ -256,11 +264,20 @@ export function useStandInModels(
   )
   const resolve = (model: UnifiedModel | null) =>
     model ? (entryIndex.bySelectionKey.get(modelSelectionKey(model))?.identity ?? null) : null
+  const isSourceLoading = (source: CatalogSource) => {
+    if (!active) return true
+    const state = readyCatalog?.[source]
+    return Boolean(
+      services?.standInApi &&
+      deviceId &&
+      (!state || state.pending || (!state.valid && !state.error))
+    )
+  }
   const isLoadingModel = (model: UnifiedModel | null) => {
     if (!active) return true
     if (!model && !draft.model && waitingForCloud) return true
     if (model && resolve(model)) return false
-    const source =
+    const source: CatalogSource =
       model === selectedModel
         ? identity?.source === 'cloud'
           ? 'cloud'
@@ -268,12 +285,7 @@ export function useStandInModels(
         : model?.type === 'runtime'
           ? 'native'
           : 'cloud'
-    const state = readyCatalog?.[source]
-    return Boolean(
-      services?.standInApi &&
-      deviceId &&
-      (!state || state.pending || (!state.valid && !state.error))
-    )
+    return isSourceLoading(source)
   }
   const errors = {
     native: readyCatalog?.native.error ?? null,
@@ -283,6 +295,7 @@ export function useStandInModels(
     refresh,
     loading: isLoadingModel(selectedModel),
     isLoadingModel,
+    isSourceLoading,
     models,
     selectedModel,
     defaultIdentity,

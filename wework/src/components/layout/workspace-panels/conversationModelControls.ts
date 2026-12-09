@@ -1,8 +1,15 @@
 import type { ModelOptions, ModelSelectionConfig, UnifiedModel } from '@/types/api'
 
+export interface ConversationActiveModelState {
+  selection: ModelSelectionConfig | null
+  runtimeHandle?: Record<string, unknown> | null
+  threadId?: string | null
+}
+
 export interface ConversationModelControls {
   models: UnifiedModel[]
   findModel?(selection?: ModelSelectionConfig | null): UnifiedModel | null
+  confirmedActiveModel?: ConversationActiveModelState
   selectedModel: UnifiedModel | null
   selectedModelOptions: ModelOptions
   loading: boolean

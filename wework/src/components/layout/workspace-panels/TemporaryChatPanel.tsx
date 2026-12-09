@@ -246,12 +246,20 @@ export function TemporaryChatPanel({
     refreshWorkLists,
     active && !readOnly
   )
-  const activeThreadId = taskLifecycle?.task?.threadId ?? address?.threadId
-  const taskModelSelection = address ? projectChat.resolveRuntimeTaskModelSelection(address) : null
-  const activeModelSelection =
-    taskLifecycle?.task?.modelSelection ??
-    (modelControls ? modelSelectionFromRuntimeHandle(address?.runtimeHandle) : null) ??
-    taskModelSelection?.taskSelection
+  const confirmedActiveModel = modelControls?.confirmedActiveModel
+  const activeThreadId = confirmedActiveModel
+    ? (confirmedActiveModel.threadId ?? undefined)
+    : (taskLifecycle?.task?.threadId ?? address?.threadId)
+  const taskModelSelection =
+    address && !confirmedActiveModel ? projectChat.resolveRuntimeTaskModelSelection(address) : null
+  const activeModelSelection = confirmedActiveModel
+    ? confirmedActiveModel.selection
+    : (taskLifecycle?.task?.modelSelection ??
+      (modelControls ? modelSelectionFromRuntimeHandle(address?.runtimeHandle) : null) ??
+      taskModelSelection?.taskSelection)
+  const activeRuntimeHandle = confirmedActiveModel
+    ? confirmedActiveModel.runtimeHandle
+    : (taskLifecycle?.task?.runtimeHandle ?? address?.runtimeHandle)
   const modelControlsFindModel = modelControls?.findModel
   const modelControlsModels = modelControls?.models
   const fallbackModelIndex = useMemo(
@@ -266,7 +274,9 @@ export function TemporaryChatPanel({
       ? modelControlsFindModel(activeModelSelection)
       : (fallbackModelIndex?.find(activeModelSelection) ?? null)
     : taskModelSelection?.activeModel
-  const supportsModelProviderSwitch = taskModelSelection?.supportsModelProviderSwitch === true
+  const supportsModelProviderSwitch = confirmedActiveModel
+    ? activeRuntimeHandle?.modelProviderRouting === 'thread'
+    : taskModelSelection?.supportsModelProviderSwitch === true
   const {
     provider: activeModelProvider,
     pending: activeProviderPending,
@@ -279,7 +289,7 @@ export function TemporaryChatPanel({
     address,
     threadId: activeThreadId,
     selection: activeModelSelection,
-    runtimeHandle: taskLifecycle?.task?.runtimeHandle ?? address?.runtimeHandle,
+    runtimeHandle: activeRuntimeHandle,
   })
   const activeSessionKey =
     address && activeThreadId

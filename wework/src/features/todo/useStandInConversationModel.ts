@@ -97,20 +97,25 @@ export function useStandInConversationModel(
   if (override && override.key !== key) setOverride(null)
   // A saved model change takes effect in this render, before another message can be sent.
   const selection = override?.key === key ? override : null
+  const usingPersistedModel = selection?.model === undefined && Boolean(persistedModelName)
   const requestedModel = selection?.model === undefined ? baseModel : selection.model
-  const model = requestedModel
-    ? (catalogIndex.byKey.get(modelSelectionKey(requestedModel)) ?? requestedModel)
-    : null
-  const selectedIdentity = catalog.resolve(model)
-  const loadingUntypedPersistedModel =
-    selection?.model === undefined &&
-    Boolean(persistedModelName) &&
-    !matchedPersistedModel &&
-    !persistedSelection?.modelType
-      ? catalog.isLoadingModel({ name: persistedModelName!, type: 'runtime' }) ||
-        catalog.isLoadingModel({ name: persistedModelName!, type: 'public' })
-      : false
-  const loading = loadingUntypedPersistedModel || catalog.isLoadingModel(model)
+  // When a saved selection's identity does not match any catalog entry, keep the synthesized
+  // placeholder unavailable rather than re-matching its stripped key against another provider.
+  const model = usingPersistedModel
+    ? (matchedPersistedModel ?? persistedFallbackModel)
+    : requestedModel
+      ? (catalogIndex.byKey.get(modelSelectionKey(requestedModel)) ?? requestedModel)
+      : null
+  const selectedIdentity =
+    usingPersistedModel && !matchedPersistedModel ? null : catalog.resolve(model)
+  const loading =
+    usingPersistedModel && !matchedPersistedModel
+      ? persistedSelection?.modelType === 'runtime'
+        ? catalog.isSourceLoading('native')
+        : persistedSelection?.modelType
+          ? catalog.isSourceLoading('cloud')
+          : catalog.isSourceLoading('native') || catalog.isSourceLoading('cloud')
+      : catalog.isLoadingModel(model)
   const unsupported = (selectedIdentity?.runtime ?? model?.runtime?.family) === 'claude_code'
   const options =
     selection?.model === undefined

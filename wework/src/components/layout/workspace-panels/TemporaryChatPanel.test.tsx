@@ -4,7 +4,7 @@ import {
 } from '@/features/workbench/scopedDraftStore'
 import enCommon from '@/i18n/locales/en/common.json'
 import zhCommon from '@/i18n/locales/zh-CN/common.json'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { StrictMode, type ComponentProps } from 'react'
@@ -157,7 +157,11 @@ const mocks = vi.hoisted(() => ({
   conversationTurns: [] as RuntimeConversationTurn[],
   conversationListeners: [] as Array<() => void>,
   lifecycleSnapshot: null as {
-    task?: { threadId?: string; modelSelection?: ModelSelectionConfig }
+    task?: {
+      threadId?: string
+      modelSelection?: ModelSelectionConfig
+      runtimeHandle?: Record<string, unknown>
+    }
     unread?: boolean
     turn?: { id: string | null }
     derived: {
@@ -4738,6 +4742,19 @@ describe('TemporaryChatPanel', () => {
       },
     }
     mocks.activeModelSelection = staleSelection
+    mocks.lifecycleSnapshot = {
+      task: {
+        threadId: 'shared-thread-1',
+        modelSelection: staleSelection,
+        runtimeHandle: {
+          threadId: 'shared-thread-1',
+          activeModelProvider: { threadId: 'shared-thread-1', provider: 'openai' },
+          modelSelection: staleSelection,
+        },
+      },
+      derived: { isRunning: false, isTurnActive: false },
+      turn: { id: null },
+    }
     const staleReminderItem = {
       key: `${address.deviceId}\0${taskId}`,
       address: { deviceId: address.deviceId, taskId },
@@ -4749,6 +4766,7 @@ describe('TemporaryChatPanel', () => {
         modelSelection: staleSelection,
         runtimeHandle: {
           threadId: 'shared-thread-1',
+          activeModelProvider: { threadId: 'shared-thread-1', provider: 'openai' },
           modelSelection: staleSelection,
         },
       },
@@ -4772,6 +4790,7 @@ describe('TemporaryChatPanel', () => {
           modelSelection: freshSelection,
           runtimeHandle: {
             threadId: 'shared-thread-1',
+            activeModelProvider: { threadId: 'shared-thread-1', provider: 'router' },
             modelSelection: freshSelection,
           },
         },
@@ -4846,5 +4865,357 @@ describe('TemporaryChatPanel', () => {
       expect.any(Object)
     )
     expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).not.toHaveProperty('startNewSession')
+  })
+
+  it('keeps confirmed empty modelSelection during failed reload instead of falling back to stale workbench list', async () => {
+    const user = userEvent.setup()
+    mocks.realComposer = true
+    mocks.useActualModelExecutionFields = true
+    mocks.globalModelReady = false
+
+    const staleNativeModel = {
+      runtime: 'codex' as const,
+      provider: 'openai',
+      model_id: 'gpt-6.1-sol',
+      label: 'ChatGPT Sol',
+      is_default: true,
+    }
+    const cloudModel: UnifiedModel = {
+      name: 'Huoshan',
+      displayName: 'Huoshan',
+      modelId: 'huoshan-upstream',
+      type: 'public',
+      provider: 'openai',
+      namespace: 'default',
+      resourceUserId: 0,
+      config: { protocol: 'openai-responses' },
+    }
+    const taskId = 'stand-in-chat-42-shared-17-team-weekly'
+    const staleSelection: ModelSelectionConfig = {
+      modelName: staleNativeModel.model_id,
+      modelType: 'runtime',
+      options: { codexProviderId: 'openai' },
+    }
+    mocks.activeModelSelection = staleSelection
+    mocks.lifecycleSnapshot = {
+      task: {
+        threadId: 'shared-thread-1',
+        modelSelection: staleSelection,
+        runtimeHandle: {
+          threadId: 'shared-thread-1',
+          activeModelProvider: { threadId: 'shared-thread-1', provider: 'openai' },
+          modelSelection: staleSelection,
+        },
+      },
+      derived: { isRunning: false, isTurnActive: false },
+      turn: { id: null },
+    }
+    const staleReminderItem = {
+      key: `${address.deviceId}\0${taskId}`,
+      address: { deviceId: address.deviceId, taskId },
+      task: {
+        taskId,
+        runtime: 'codex',
+        threadId: 'shared-thread-1',
+        workspacePath: '/tmp/shared-workspace',
+        modelSelection: staleSelection,
+        runtimeHandle: {
+          threadId: 'shared-thread-1',
+          activeModelProvider: { threadId: 'shared-thread-1', provider: 'openai' },
+          modelSelection: staleSelection,
+        },
+      },
+      workspace: {
+        deviceId: address.deviceId,
+        workspacePath: '/tmp/shared-workspace',
+        tasks: [],
+      },
+      projectName: 'Shared',
+    } as unknown as (typeof EMPTY_RUNTIME_TASK_REMINDERS.items)[number]
+
+    let deferNextRead = false
+    let rejectPendingReload: ((error: Error) => void) | null = null
+    const workChangedHandlers: Array<(event: { taskId: string; deviceId?: string }) => void> = []
+    const readTask = vi.fn(async () => {
+      if (deferNextRead) {
+        return await new Promise<never>((_, reject) => {
+          rejectPendingReload = reject
+        })
+      }
+      return {
+        success: true,
+        deviceId: address.deviceId,
+        task: {
+          taskId,
+          runtime: 'codex',
+          threadId: 'shared-thread-1',
+          workspacePath: '/tmp/shared-workspace',
+          modelSelection: null,
+          runtimeHandle: {
+            threadId: 'shared-thread-1',
+            activeModelProvider: { threadId: 'shared-thread-1', provider: 'router' },
+          },
+        },
+      }
+    })
+    const standInApi = {
+      readTask,
+      conversation: vi.fn(),
+      catalog: vi.fn(async () => ({ models: [staleNativeModel] })),
+      remoteRoleBranches: vi.fn(async () => ({ items: [] })),
+      cancelRoleWork: vi.fn(),
+      retryRoleWork: vi.fn(),
+    } as unknown as StandInExecutorApi
+    const services = {
+      standInApi,
+      modelApi: { listModels: vi.fn(async () => ({ data: [cloudModel] })) },
+      chatStream: {
+        subscribe: (handlers: {
+          onRuntimeWorkChanged?: (event: { taskId: string; deviceId?: string }) => void
+        }) => {
+          if (handlers.onRuntimeWorkChanged) workChangedHandlers.push(handlers.onRuntimeWorkChanged)
+          return () => {
+            const index = workChangedHandlers.indexOf(handlers.onRuntimeWorkChanged!)
+            if (index >= 0) workChangedHandlers.splice(index, 1)
+          }
+        },
+      },
+    } as unknown as WorkbenchServices
+    const i18n = createInstance()
+    await i18n.init({
+      lng: 'en',
+      resources: { en: { common: enCommon } },
+      defaultNS: 'common',
+      interpolation: { escapeValue: false },
+    })
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <RuntimeTaskRemindersContext.Provider
+          value={{ ...EMPTY_RUNTIME_TASK_REMINDERS, items: [staleReminderItem] }}
+        >
+          <WorkbenchContext.Provider
+            value={
+              {
+                services,
+                state: {
+                  devices: [],
+                  user: { id: 42, preferences: { follow_up_behavior: 'guide' } },
+                },
+              } as unknown as WorkbenchContextValue
+            }
+          >
+            <StandInConversation
+              api={standInApi}
+              services={services}
+              userId={42}
+              deviceId={address.deviceId}
+              scope="shared:17:team:weekly"
+              settings={undefined}
+            />
+          </WorkbenchContext.Provider>
+        </RuntimeTaskRemindersContext.Provider>
+      </I18nextProvider>
+    )
+
+    await waitFor(() =>
+      expect(screen.getByTestId('model-selector-button')).toHaveTextContent('Huoshan')
+    )
+    deferNextRead = true
+    const readsBeforeReload = readTask.mock.calls.length
+    await act(async () => {
+      workChangedHandlers.forEach(handler => handler({ taskId, deviceId: address.deviceId }))
+    })
+    await waitFor(() => expect(readTask.mock.calls.length).toBeGreaterThan(readsBeforeReload))
+    await waitFor(() => expect(rejectPendingReload).not.toBeNull())
+    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('Huoshan')
+
+    await act(async () => {
+      rejectPendingReload?.(new Error('temporary read failure'))
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(screen.getByTestId('stand-in-conversation-retry')).toBeVisible())
+    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('Huoshan')
+
+    setComposerValue(screen.getByTestId('chat-message-input'), '刷新失败后仍用确认状态发送')
+    await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
+    await user.click(screen.getByTestId('send-message-button'))
+    await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledOnce())
+    expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        address: expect.objectContaining({ taskId }),
+        modelId: 'Huoshan',
+        modelType: 'public',
+      }),
+      expect.any(Object)
+    )
+    expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).not.toHaveProperty('startNewSession')
+  })
+
+  it('keeps mismatched persisted model provider unavailable instead of binding to another provider', async () => {
+    mocks.realComposer = true
+    mocks.useActualModelExecutionFields = true
+    mocks.globalModelReady = false
+
+    const openaiModel = {
+      runtime: 'codex' as const,
+      provider: 'openai',
+      model_id: 'gpt-6.1-sol',
+      label: 'ChatGPT Sol',
+      is_default: true,
+    }
+    const taskId = 'stand-in-chat-42-shared-17-team-weekly'
+    const mismatchedSelection: ModelSelectionConfig = {
+      modelName: 'gpt-6.1-sol',
+      modelType: 'runtime',
+      options: {
+        codexProviderId: 'openai',
+        runnerModelProvider: 'company',
+      },
+    }
+    const standInApi = {
+      readTask: vi.fn(async () => ({
+        success: true,
+        deviceId: address.deviceId,
+        task: {
+          taskId,
+          runtime: 'codex',
+          threadId: 'shared-thread-1',
+          workspacePath: '/tmp/shared-workspace',
+          modelSelection: mismatchedSelection,
+          runtimeHandle: {
+            threadId: 'shared-thread-1',
+            modelSelection: mismatchedSelection,
+          },
+        },
+      })),
+      conversation: vi.fn(),
+      catalog: vi.fn(async () => ({ models: [openaiModel] })),
+      remoteRoleBranches: vi.fn(async () => ({ items: [] })),
+      cancelRoleWork: vi.fn(),
+      retryRoleWork: vi.fn(),
+    } as unknown as StandInExecutorApi
+    const services = {
+      standInApi,
+      modelApi: { listModels: vi.fn(async () => ({ data: [] })) },
+    } as unknown as WorkbenchServices
+    const i18n = createInstance()
+    await i18n.init({
+      lng: 'en',
+      resources: { en: { common: enCommon } },
+      defaultNS: 'common',
+      interpolation: { escapeValue: false },
+    })
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <WorkbenchContext.Provider
+          value={
+            {
+              services,
+              state: {
+                devices: [],
+                user: { id: 42, preferences: { follow_up_behavior: 'guide' } },
+              },
+            } as unknown as WorkbenchContextValue
+          }
+        >
+          <StandInConversation
+            api={standInApi}
+            services={services}
+            userId={42}
+            deviceId={address.deviceId}
+            scope="shared:17:team:weekly"
+            settings={undefined}
+          />
+        </WorkbenchContext.Provider>
+      </I18nextProvider>
+    )
+
+    await waitFor(() =>
+      expect(screen.getByText(enCommon.standIn.errors.model_unavailable)).toBeVisible()
+    )
+    setComposerValue(screen.getByTestId('chat-message-input'), '不应跨提供方发送')
+    expect(screen.getByTestId('send-message-button')).toBeDisabled()
+    expect(mocks.sendRuntimePaneMessage).not.toHaveBeenCalled()
+  })
+
+  it('keeps catalog models and selection index stable while a model catalog refresh is pending or fails without new entries', async () => {
+    const nativeModel = {
+      runtime: 'codex' as const,
+      provider: 'openai',
+      model_id: 'gpt-6.1-sol',
+      label: 'ChatGPT Sol',
+      is_default: true,
+    }
+    const cloudModel: UnifiedModel = {
+      name: 'Huoshan',
+      displayName: 'Huoshan',
+      modelId: 'huoshan-upstream',
+      type: 'public',
+      provider: 'openai',
+      namespace: 'default',
+      resourceUserId: 0,
+      config: { protocol: 'openai-responses' },
+    }
+    let rejectNativeRefresh: ((error: Error) => void) | null = null
+    let rejectCloudRefresh: ((error: Error) => void) | null = null
+    let nativeCalls = 0
+    let cloudCalls = 0
+    const standInApi = {
+      catalog: vi.fn(() => {
+        nativeCalls += 1
+        if (nativeCalls === 1) return Promise.resolve({ models: [nativeModel] })
+        return new Promise((_, reject) => {
+          rejectNativeRefresh = reject
+        })
+      }),
+    } as unknown as StandInExecutorApi
+    const services = {
+      standInApi,
+      modelApi: {
+        listModels: vi.fn(() => {
+          cloudCalls += 1
+          if (cloudCalls === 1) return Promise.resolve({ data: [cloudModel] })
+          return new Promise((_, reject) => {
+            rejectCloudRefresh = reject
+          })
+        }),
+      },
+    } as unknown as WorkbenchServices
+    const settings: WorkspaceStandInSettings = {
+      executionDeviceId: address.deviceId,
+      enabled: true,
+      prompt: '',
+      version: 0,
+    }
+
+    const { result } = renderHook(() =>
+      useStandInConversationModel(services, settings, true, {
+        conversationKey: 'shared-1',
+        selection: { modelName: 'Huoshan', modelType: 'public' },
+      })
+    )
+
+    await waitFor(() => expect(result.current.models).toHaveLength(2))
+    const initialModels = result.current.models
+    const initialFindModel = result.current.findModel
+
+    act(() => {
+      result.current.refreshModelCatalog()
+    })
+    await waitFor(() => expect(nativeCalls).toBe(2))
+    await waitFor(() => expect(cloudCalls).toBe(2))
+    expect(result.current.models).toBe(initialModels)
+    expect(result.current.findModel).toBe(initialFindModel)
+
+    await act(async () => {
+      rejectNativeRefresh?.(new Error('native refresh failed'))
+      rejectCloudRefresh?.(new Error('cloud refresh failed'))
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(result.current.error).toBeTruthy())
+    expect(result.current.models).toBe(initialModels)
+    expect(result.current.findModel).toBe(initialFindModel)
   })
 })

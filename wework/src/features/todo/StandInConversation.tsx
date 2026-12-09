@@ -172,12 +172,25 @@ export function StandInConversation({
     snapshot.status !== 'ready' && !persistedTaskExists && snapshot.data?.address
       ? null
       : snapshot.data?.address
-  const detailModelSelection =
-    snapshot.data?.modelSelection ?? modelSelectionFromRuntimeHandle(address?.runtimeHandle)
+  const hasConfirmedDetail = snapshot.data !== undefined
   const persistedModelSelection =
-    snapshot.status === 'ready'
-      ? detailModelSelection
-      : (detailModelSelection ?? pipelineTask?.task.modelSelection)
+    snapshot.data?.modelSelection ?? modelSelectionFromRuntimeHandle(address?.runtimeHandle) ?? null
+  const confirmedThreadId =
+    address?.threadId ??
+    (typeof address?.runtimeHandle?.threadId === 'string'
+      ? address.runtimeHandle.threadId
+      : undefined)
+  const confirmedActiveModel = useMemo(
+    () =>
+      hasConfirmedDetail
+        ? {
+            selection: persistedModelSelection,
+            runtimeHandle: address?.runtimeHandle ?? null,
+            threadId: confirmedThreadId ?? null,
+          }
+        : undefined,
+    [hasConfirmedDetail, persistedModelSelection, address?.runtimeHandle, confirmedThreadId]
+  )
   const hasComposerModel = showModelSelector || Boolean(settings?.model)
   const modelControls = useStandInConversationModel(
     services ?? workbench?.services,
@@ -193,7 +206,7 @@ export function StandInConversation({
       ? { conversationKey: identityTaskId, selection: persistedModelSelection }
       : undefined
   )
-  const conversationModelControls =
+  const baseConversationModelControls =
     !showModelSelector && modelControls.unavailable
       ? {
           ...modelControls,
@@ -210,6 +223,9 @@ export function StandInConversation({
             error: t('standIn.errors.model_unavailable'),
           }
         : modelControls
+  const conversationModelControls = confirmedActiveModel
+    ? { ...baseConversationModelControls, confirmedActiveModel }
+    : baseConversationModelControls
   const roleBranches = useMemo(
     () =>
       createAsyncResource(
