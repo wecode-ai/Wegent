@@ -538,11 +538,12 @@ async function verifySidebarShortcutNumbering({
   }
 
   for (const dismiss of ['release', 'blur']) {
-    await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
     try {
       if (dismiss === 'release') {
         const earlyReveal = JSON.parse(
-          await control.command('sampleElementPresence', `${viewport}[data-show-task-numbers]`, {
+          await control.command('nativeKeyDownSamplePresence', composerSelector, {
+            key: primary,
+            target: `${viewport}[data-show-task-numbers]`,
             value: '250',
           })
         )
@@ -551,6 +552,8 @@ async function verifySidebarShortcutNumbering({
           false,
           'Task numbers must not appear before the hold delay elapses'
         )
+      } else {
+        await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
       }
       await control.command('waitFor', `${viewport}[data-show-task-numbers]`, timeout)
       await assertNumberedBoundary({
