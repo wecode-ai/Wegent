@@ -153,7 +153,7 @@ async fn resolve_diff_base(
     // Use the same revision expressions as rev-parse, including Git's DWIM
     // lookup and tag peeling, and keep the original precedence by input order.
     let capture = run_git_capture_with_input(
-        &owned_args(&["cat-file", "--batch-check=%(objecttype)", "--buffer"]),
+        &owned_args(&["cat-file", "--batch-check=%(objecttype)"]),
         input.as_bytes(),
         cwd,
         env,
@@ -162,17 +162,14 @@ async fn resolve_diff_base(
     )
     .await
     .ok()?;
-    if !capture.success || capture.truncated {
-        return None;
-    }
-    let output = String::from_utf8_lossy(&capture.stdout);
-    if output.lines().count() != candidates.len() {
-        return None;
-    }
+    // A later corrupt object can stop the batch after an earlier candidate
+    // has already produced a complete result. Ignore an unfinished last line.
     candidates
         .into_iter()
-        .zip(output.lines())
-        .find_map(|(candidate, object_type)| (object_type == "commit").then_some(candidate))
+        .zip(capture.stdout.split_inclusive(|byte| *byte == b'\n'))
+        .find_map(|(candidate, line)| {
+            matches!(line, b"commit\n" | b"commit\r\n").then_some(candidate)
+        })
 }
 
 async fn head_commit_exists(
@@ -888,7 +885,7 @@ mod tests {
         run_git_setup(repo, &["commit", "-q", "-m", "seed"]);
     }
 
-    fn run_git_setup(repo: &Path, args: &[&str]) {
+    fn run_git_setup(repo: &Path, args: &[&str]) -> String {
         let output = StdCommand::new("git")
             .args(args)
             .current_dir(repo)
@@ -901,6 +898,7 @@ mod tests {
             "git setup failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
 
     use std::process::Command as StdCommand;
@@ -962,6 +960,21 @@ mod tests {
 
         // DWIM lookup finds the tag before the remote-tracking branch.
         run_git_setup(repo, &["tag", "-f", "upstream/main", "HEAD:tracked.txt"]);
+        assert_eq!(
+            resolve_diff_base(Some(repo), &env, GIT_CALL_TIMEOUT)
+                .await
+                .as_deref(),
+            Some("origin/main")
+        );
+
+        run_git_setup(repo, &["commit", "--allow-empty", "-qm", "later candidate"]);
+        run_git_setup(repo, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+        let object = run_git_setup(repo, &["rev-parse", "HEAD"]);
+        let (prefix, suffix) = object.split_at(2);
+        let loose_object = repo.join(".git/objects").join(prefix).join(suffix);
+        std::fs::remove_file(&loose_object).unwrap();
+        std::fs::write(loose_object, b"invalid zlib").unwrap();
+
         assert_eq!(
             resolve_diff_base(Some(repo), &env, GIT_CALL_TIMEOUT)
                 .await

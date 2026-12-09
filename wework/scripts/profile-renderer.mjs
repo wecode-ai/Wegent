@@ -1007,6 +1007,7 @@ async function measureConcurrentTasks({
   windowState,
   readRendererMetrics,
   sampleCpu,
+  concurrentCpuSamples,
   concurrentResponses,
   getForegroundToolsSent,
   startConcurrent,
@@ -1106,7 +1107,8 @@ async function measureConcurrentTasks({
   // Start after creating the tasks and before releasing any of the measured streams.
   await pendingTrace?.start()
   await mark('concurrent-conversation-start')
-  const foregroundSamples = [await sampleCpu()]
+  const foregroundSamples = concurrentCpuSamples.foreground
+  foregroundSamples.push(await sampleCpu())
   startConcurrent.resolve()
   try {
     const goal = await rpc('runtime.tasks.goal.set', {
@@ -1146,7 +1148,8 @@ async function measureConcurrentTasks({
   )
   await mark('concurrent-pending-start')
   const pendingProcessSamples = capturePendingProcesses?.()
-  const pendingSamples = [await sampleCpu()]
+  const pendingSamples = concurrentCpuSamples.pending
+  pendingSamples.push(await sampleCpu())
   const refreshes = []
   const boundIssues = issues.slice(0, taskIds.length)
   const pendingActions = [...pendingGoalUpdatePieces, ...pendingScrollPieces].sort((a, b) => a - b)
@@ -1189,7 +1192,6 @@ async function measureConcurrentTasks({
   await pendingProcessSamples
   return {
     boundRefresh: { databaseIssueCount, refreshes },
-    concurrentCpuSamples: { foreground: foregroundSamples, pending: pendingSamples },
     foregroundRendererMetrics: { start: foregroundStartMetrics, end: foregroundEndMetrics },
     pendingRendererMetrics: { start: pendingStartMetrics, end: pendingEndMetrics },
     foregroundWindow: { before: foregroundBefore, after: foregroundAfter },
@@ -1610,7 +1612,7 @@ export function createDesktopScenario({
       )
       let idleCpuWindow
       let idleCaretComparison
-      let concurrentCpuEvidence = null
+      const concurrentCpuSamples = { foreground: [], pending: [] }
       let componentRenderCaptureStarted = false
       const finishRecording = async () => {
         const componentRenderDiagnostics = componentRenderCaptureStarted
@@ -1629,7 +1631,7 @@ export function createDesktopScenario({
               idleCpuWindow,
               undefined,
               rendererTarget.url,
-              concurrentCpuEvidence,
+              concurrentCpuSamples,
               {
                 componentRenderDiagnostics,
                 allocations: allocationSampling?.result ?? null,
@@ -2008,7 +2010,6 @@ export function createDesktopScenario({
           : undefined
         const {
           boundRefresh,
-          concurrentCpuSamples,
           foregroundWindow,
           foregroundRendererMetrics,
           pendingRendererMetrics,
@@ -2029,6 +2030,7 @@ export function createDesktopScenario({
           windowState,
           readRendererMetrics,
           sampleCpu,
+          concurrentCpuSamples,
           concurrentResponses,
           getForegroundToolsSent: () => foregroundToolsSent,
           startConcurrent,
@@ -2037,7 +2039,6 @@ export function createDesktopScenario({
           capturePendingProcesses,
           pendingTrace,
         })
-        concurrentCpuEvidence = concurrentCpuSamples
         await sampleHeap('ten-tasks')
         const measuredToolsSent = [...measuredBatches.values()].reduce(
           (sum, count) => sum + count * measuredToolBatch,
@@ -2202,7 +2203,7 @@ export function createDesktopScenario({
               idleTrace: idleGcTrace?.result,
               singleTaskTrace: singleTaskTrace?.result,
               pendingRendererTrace: pendingTrace?.result,
-              concurrentCpuSamples: concurrentCpuEvidence,
+              concurrentCpuSamples,
             }).catch(error =>
               console.warn('[renderer-profile] Partial performance report unavailable:', error.name)
             )

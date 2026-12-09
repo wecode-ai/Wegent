@@ -269,10 +269,9 @@ export function useWorkbenchPaneEnvironment({
     setScope({ key: ownerKey, source: createWorkbenchPaneEnvironmentSource(sourceInput) })
   }
   const source = scope.source
-  const shouldPoll = presentationActive && environmentRefreshActive
   const subscribe = useCallback(
-    (listener: () => void) => source.subscribe(listener, sourceInput, shouldPoll),
-    [source, sourceInput, shouldPoll]
+    (listener: () => void) => source.subscribe(listener, sourceInput, environmentRefreshActive),
+    [source, sourceInput, environmentRefreshActive]
   )
   const {
     environmentInfo,

@@ -53,4 +53,19 @@ it('keeps environment reads independent of project task updates', async () => {
   )
   expect(loadEnvironmentInfo).toHaveBeenCalledTimes(2)
   releaseUpdatedRoots()
+
+  const hidden = { ...input, autoLoad: false }
+  const releaseHiddenBusy = source.subscribe(listen, hidden, true)
+  releaseHiddenBusy()
+  const releaseHidden = source.subscribe(listen, hidden, false)
+  expect(loadEnvironmentInfo).toHaveBeenCalledTimes(2)
+  releaseHidden()
+
+  const releaseVisible = source.subscribe(listen, input, false)
+  expect(loadEnvironmentInfo).toHaveBeenLastCalledWith(
+    input.workspaceProject,
+    target,
+    expect.objectContaining({ force: true, shareInflight: false })
+  )
+  releaseVisible()
 })
