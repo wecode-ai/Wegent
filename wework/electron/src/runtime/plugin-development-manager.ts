@@ -3,6 +3,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { watch, type FSWatcher } from 'node:fs'
 import { access, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { removeDesktopControlRecords } from '../host/wework-desktop-control-bridge.js'
 import {
   authorizeCoreDshPluginInstall,
   validateCoreDshDevelopmentPlugin,
@@ -76,6 +77,7 @@ export interface PluginDevelopmentManagerOptions {
   args: string[]
   environment: NodeJS.ProcessEnv
   userDataDirectory: string
+  controlRegistryDirectory?: string
   confirmInstall?: (request: CoreDshPluginInstallRequest) => Promise<boolean>
   watch?: typeof watch
   onStateChanged?: (session: PluginDevelopmentSession) => void
@@ -395,10 +397,25 @@ export class PluginDevelopmentManager {
   async stop(): Promise<void> {
     const child = this.child
     if (!child) return
+    const sessionId = this.session?.id ?? null
     this.stopPolling()
     this.updateSession({ status: 'stopping' })
     await this.command('stop').catch(() => {})
+    // Give the child process time to handle the stop command and remove its
+    // desktop control registry record before escalating to process termination
+    // (on Windows, TerminateProcess skips app shutdown handlers).
+    await waitForChildExit(child, 5_000)
     await terminateProcessTree(child, 5_000).catch(() => {})
+    if (this.child !== null && this.child !== child) return
+    const registryDirectory =
+      this.options.controlRegistryDirectory ||
+      this.options.environment.WEWORK_DESKTOP_CONTROL_REGISTRY_DIR?.trim()
+    if (sessionId && registryDirectory) {
+      await removeDesktopControlRecords(registryDirectory, `plugin-development-${sessionId}`).catch(
+        () => {}
+      )
+    }
+    if (this.child !== null && this.child !== child) return
     if (this.child === child) this.child = null
     this.updateSession({
       status: 'stopped',
@@ -569,6 +586,28 @@ async function classifyPluginDevelopmentProject(
   } catch {
     return { sourceRoot: root, kind: 'standard', revision, plugin: null }
   }
+}
+
+async function waitForChildExit(
+  child: ChildProcessWithoutNullStreams,
+  timeoutMs: number
+): Promise<boolean> {
+  if (child.exitCode !== null || child.signalCode !== null) return true
+  if (typeof child.once !== 'function') return false
+  return new Promise<boolean>(resolveExit => {
+    let settled = false
+    const finish = (exited: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      child.off?.('exit', onExit)
+      resolveExit(exited)
+    }
+    const onExit = () => finish(true)
+    const timer = setTimeout(() => finish(false), timeoutMs)
+    timer.unref?.()
+    child.once('exit', onExit)
+  })
 }
 
 async function safeStat(path: string) {

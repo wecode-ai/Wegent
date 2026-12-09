@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import type { FSWatcher } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -380,6 +381,63 @@ describe('PluginDevelopmentManager', () => {
       await expect(manager.list()).resolves.toEqual([session])
     } finally {
       await rm(parent, { recursive: true, force: true })
+    }
+  })
+
+  test('waits for graceful stop exit and removes stale desktop control registry records', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'development-stop-cleanup-'))
+    const registryDirectory = join(root, 'desktop-control')
+    await mkdir(registryDirectory, { recursive: true })
+    const runtimeRecord = join(registryDirectory, 'plugin-development-development-id.json')
+    const diagnosticsRecord = join(registryDirectory, 'plugin-development-development-id.mcp')
+    await writeFile(
+      runtimeRecord,
+      JSON.stringify({ instanceId: 'plugin-development-development-id' })
+    )
+    await writeFile(
+      diagnosticsRecord,
+      JSON.stringify({ instanceId: 'plugin-development-development-id' })
+    )
+
+    const child = Object.assign(new EventEmitter(), {
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      kill: vi.fn(),
+    })
+    const manager = new PluginDevelopmentManager({
+      command: process.execPath,
+      args: [],
+      environment: {},
+      userDataDirectory: root,
+      controlRegistryDirectory: registryDirectory,
+    })
+    Object.assign(manager, {
+      session: {
+        id: 'development-id',
+        status: 'ready',
+        userDataDirectory: join(root, 'user-data'),
+      },
+      child,
+    })
+    vi.spyOn(
+      manager as unknown as { command(name: string): Promise<void> },
+      'command'
+    ).mockImplementation(async name => {
+      if (name === 'stop') {
+        setTimeout(() => {
+          child.exitCode = 0
+          child.emit('exit', 0, null)
+        }, 25)
+      }
+    })
+
+    try {
+      await manager.stop()
+      expect(child.kill).not.toHaveBeenCalled()
+      await expect(readFile(runtimeRecord)).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(readFile(diagnosticsRecord)).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      await rm(root, { recursive: true, force: true })
     }
   })
 })

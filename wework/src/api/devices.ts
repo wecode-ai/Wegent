@@ -135,7 +135,7 @@ export function createDeviceApi(client: HttpClient) {
     async getHomeDirectory(deviceId: string): Promise<string> {
       const response = await executeCommand(deviceId, {
         command_key: 'home_dir',
-        timeout_seconds: 10,
+        timeout_seconds: 20,
         max_output_bytes: 4096,
       })
       if (!response.success) {
@@ -146,7 +146,7 @@ export function createDeviceApi(client: HttpClient) {
     async getProjectWorkspaceRoot(deviceId: string): Promise<string> {
       const response = await executeCommand(deviceId, {
         command_key: 'project_workspace_root',
-        timeout_seconds: 10,
+        timeout_seconds: 20,
         max_output_bytes: 4096,
       })
       if (!response.success) {

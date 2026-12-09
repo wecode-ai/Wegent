@@ -450,6 +450,17 @@ export class WeworkDesktopControlBridge {
   }
 }
 
+export async function removeDesktopControlRecords(
+  registryDirectory: string,
+  instanceId: string
+): Promise<void> {
+  const baseName = safeInstanceFilename(instanceId)
+  await Promise.allSettled([
+    rm(join(registryDirectory, `${baseName}.json`), { force: true }),
+    rm(join(registryDirectory, `${baseName}.mcp`), { force: true }),
+  ])
+}
+
 function safeInstanceFilename(instanceId: string): string {
   return instanceId.replace(/[^a-zA-Z0-9._-]+/g, '-')
 }

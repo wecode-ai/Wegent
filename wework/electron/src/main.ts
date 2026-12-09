@@ -2733,6 +2733,7 @@ async function configureDesktopRuntime(): Promise<void> {
       ...currentElectronLaunch(),
       environment,
       userDataDirectory: app.getPath('userData'),
+      controlRegistryDirectory: desktopControlRegistryDirectory(),
       confirmInstall: request =>
         confirmCoreDshPluginInstall(request, mainWindow, nativeDialogLanguage),
       onStateChanged: state => {
