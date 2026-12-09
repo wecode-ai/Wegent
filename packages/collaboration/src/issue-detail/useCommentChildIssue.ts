@@ -36,13 +36,15 @@ export function useCommentChildIssue({
         ? `user:${input.target}`
         : input.target) as IssueAssigneeTarget
     )
+    const draft = issueDraftFromText(input.body)
+    const resolvedTitle = Array.from(input.title?.trim() || draft.title)
+      .slice(0, 255)
+      .join('')
     let child = progress.current.get(key)
     if (!child) {
-      const draft = issueDraftFromText(input.body)
-      const resolvedTitle = input.title?.trim() || draft.title
       child = await port.issues.create(projectId, {
         request_id: input.requestId,
-        title: Array.from(resolvedTitle).slice(0, 255).join(''),
+        title: resolvedTitle,
         description: project
           ? `${draft.description}\n\n[$#${parent.sequence_number} ${parent.title.replaceAll('[', '').replaceAll(']', '')}](wework-issue://${encodeURIComponent(project.id)}/${encodeURIComponent(parent.id)})`
           : draft.description,
@@ -55,7 +57,16 @@ export function useCommentChildIssue({
         ...(!project && target.startsWith('group:') ? { assignee_group_id: target.slice(6) } : {}),
       })
       progress.current.set(key, child)
-    } else child = await port.issues.get(child.id)
+    } else {
+      child = await port.issues.get(child.id)
+      if (input.title?.trim() && child.title !== resolvedTitle) {
+        child = await port.issues.update(child.id, {
+          version: child.version,
+          title: resolvedTitle,
+        })
+        progress.current.set(key, child)
+      }
+    }
     if (target && issueAssigneeTarget(child) !== target) {
       child = await assign(child, target, true)
       progress.current.set(key, child)

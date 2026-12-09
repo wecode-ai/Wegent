@@ -6326,6 +6326,7 @@
       "add_tag": "Choose or enter a task tag",
       "tag_too_long": "Tag names cannot exceed 32 characters",
       "remove_tag": "Remove tag {{tag}}",
+      "create_tag": "Create tag: {{tag}}",
       "discard_help": "Discard unsaved changes?",
       "copy_team_title": "Copy this Team?",
       "copy_team_description": "This assistant uses an existing Team. Save your changes in a copy for this assistant.",

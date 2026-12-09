@@ -77,7 +77,7 @@ export function MilestonePicker({
   const visibleMilestones = query.items.filter(
     item => allLabel || item.state === 'open' || item.id === value
   )
-  const hasNoSelectableMilestones = !allLabel && !value && visibleMilestones.length === 0
+  const hasNoSelectableMilestones = !allLabel && value === null && visibleMilestones.length === 0
   return (
     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-sm leading-normal">
       {!compact && !property && !allLabel ? (

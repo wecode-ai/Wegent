@@ -6315,6 +6315,7 @@
       "add_tag": "选择或输入任务标签",
       "tag_too_long": "标签名称不能超过 32 个字符",
       "remove_tag": "移除标签 {{tag}}",
+      "create_tag": "新建标签：{{tag}}",
       "discard_help": "有未保存的修改，是否放弃？",
       "copy_team_title": "复制这个智能体？",
       "copy_team_description": "此助理使用已有智能体。保存后，此助理将使用修改后的副本，原智能体保持不变。",

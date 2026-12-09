@@ -375,7 +375,7 @@ export function IssueDetailMetadata({ model }: { model: IssueDetailViewModel }) 
                   label: t('todo.issue_security_open', '项目可访问者可见'),
                   description: t(
                     'todo.issue_security_open_desc',
-                    '所有能进入该项目的成员都可查看和参与'
+                    '所有能进入该项目的成员都可查看'
                   ),
                 },
                 {
@@ -383,7 +383,7 @@ export function IssueDetailMetadata({ model }: { model: IssueDetailViewModel }) 
                   label: t('todo.issue_security_related', '仅相关人员可见'),
                   description: t(
                     'todo.issue_security_related_desc',
-                    '仅创建人、负责人和已添加的参与者可见'
+                    '仅创建人、负责人、已添加的参与者和项目管理员可见'
                   ),
                 },
               ]}

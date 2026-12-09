@@ -191,7 +191,7 @@ export function PersonalIssuesView({
     (independentId && independent?.api && renderIndependentIssue)
   )
   const handleListScroll = (event: UIEvent<HTMLElement>) => {
-    if (!state.hasMore || !state.canLoadMore || state.error) return
+    if (!state.hasMore || !state.canLoadMore) return
     const el = event.currentTarget
     if (el.scrollHeight <= el.clientHeight) return
     if (el.scrollHeight - el.scrollTop - el.clientHeight <= 120) {

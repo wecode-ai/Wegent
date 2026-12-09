@@ -243,6 +243,7 @@ export function ScheduleDateRangePicker({
   }
 
   function handleDayClick(iso: string) {
+    syncViewToIso(iso)
     if (!supportsStart) {
       commitRange('', iso)
       return
@@ -359,47 +360,53 @@ export function ScheduleDateRangePicker({
           </ControlButton>
         </div>
 
-        <div className="grid grid-cols-7 text-center text-xs text-text-muted">
-          {weekdays.map((day, index) => (
-            <span key={`${index}-${day}`} className="py-0.5">
-              {day}
-            </span>
-          ))}
-        </div>
+        <div className="max-md:overflow-x-auto">
+          <div className="max-md:min-w-[308px]">
+            <div className="grid grid-cols-7 text-center text-xs text-text-muted">
+              {weekdays.map((day, index) => (
+                <span key={`${index}-${day}`} className="py-0.5">
+                  {day}
+                </span>
+              ))}
+            </div>
 
-        <div className="grid grid-cols-7 gap-y-0.5">
-          {cells.map(cell => {
-            const isStart = Boolean(startIso && cell.iso === startIso)
-            const isDue = Boolean(dueIso && cell.iso === dueIso)
-            const isEndpoint = isStart || isDue
-            const inRange = Boolean(startIso && dueIso && cell.iso > startIso && cell.iso < dueIso)
-            const isToday = cell.iso === today
-            return (
-              <ControlButton
-                key={cell.iso}
-                variant="unstyled"
-                type="button"
-                showTooltip={false}
-                data-testid={`${startTestId}-day-${cell.iso}`}
-                aria-label={cell.iso}
-                aria-pressed={isEndpoint}
-                onClick={() => handleDayClick(cell.iso)}
-                className={cn(
-                  'inline-flex h-7 w-full items-center justify-center text-xs tabular-nums transition-colors max-md:min-w-0',
-                  isEndpoint
-                    ? 'rounded-md bg-text-primary font-medium text-background'
-                    : inRange
-                      ? 'bg-muted text-text-primary hover:bg-muted/80'
-                      : 'rounded-md hover:bg-muted/70',
-                  !isEndpoint && !cell.inMonth && 'text-text-muted/50',
-                  !isEndpoint && cell.inMonth && !inRange && 'text-text-primary',
-                  !isEndpoint && isToday && 'font-semibold ring-1 ring-inset ring-border-strong'
-                )}
-              >
-                {cell.day}
-              </ControlButton>
-            )
-          })}
+            <div className="grid grid-cols-7 gap-y-0.5">
+              {cells.map(cell => {
+                const isStart = Boolean(startIso && cell.iso === startIso)
+                const isDue = Boolean(dueIso && cell.iso === dueIso)
+                const isEndpoint = isStart || isDue
+                const inRange = Boolean(
+                  startIso && dueIso && cell.iso > startIso && cell.iso < dueIso
+                )
+                const isToday = cell.iso === today
+                return (
+                  <ControlButton
+                    key={cell.iso}
+                    variant="unstyled"
+                    type="button"
+                    showTooltip={false}
+                    data-testid={`${startTestId}-day-${cell.iso}`}
+                    aria-label={cell.iso}
+                    aria-pressed={isEndpoint}
+                    onClick={() => handleDayClick(cell.iso)}
+                    className={cn(
+                      'inline-flex h-7 w-full items-center justify-center text-xs tabular-nums transition-colors max-md:h-11 max-md:min-w-11',
+                      isEndpoint
+                        ? 'rounded-md bg-text-primary font-medium text-background'
+                        : inRange
+                          ? 'bg-muted text-text-primary hover:bg-muted/80'
+                          : 'rounded-md hover:bg-muted/70',
+                      !isEndpoint && !cell.inMonth && 'text-text-muted/50',
+                      !isEndpoint && cell.inMonth && !inRange && 'text-text-primary',
+                      !isEndpoint && isToday && 'font-semibold ring-1 ring-inset ring-border-strong'
+                    )}
+                  >
+                    {cell.day}
+                  </ControlButton>
+                )
+              })}
+            </div>
+          </div>
         </div>
       </div>
 

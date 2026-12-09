@@ -191,12 +191,7 @@
   border: 0;
   border-radius: 0;
   background: transparent;
-  box-shadow: none;
   font: inherit;
-}
-
-.desktop-issue-tag-field .task-detail-tag-editor input:focus {
-  box-shadow: none;
 }
 
 .desktop-issue-tag-field

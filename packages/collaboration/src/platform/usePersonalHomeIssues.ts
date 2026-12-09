@@ -100,18 +100,8 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
   const replaceIssue = useCallback(
     (updated: Parameters<typeof owner.source.replaceIssue>[0]) => {
       owner.source.replaceIssue(updated)
-      for (const [key, entry] of owner.cache) {
-        owner.cache.set(key, {
-          ...entry,
-          rows: entry.rows.map(row => ({
-            ...row,
-            items: row.items.map(item =>
-              item.id === updated.id && item.cloud_project_id === updated.cloud_project_id
-                ? { ...item, ...updated }
-                : item
-            ),
-          })),
-        })
+      for (const key of Array.from(owner.cache.keys())) {
+        if (key !== owner.queryKey) owner.cache.delete(key)
       }
     },
     [owner]
@@ -123,7 +113,7 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
     loading: current.some(row => row.loading),
     error: current.some(row => row.error),
     hasMore: current.some(row => row.nextCursor !== null),
-    canLoadMore: current.some(row => row.nextCursor !== null && !row.loading),
+    canLoadMore: current.some(row => row.nextCursor !== null && !row.loading && !row.error),
     reload: owner.source.reload,
     loadMore: owner.source.loadMore,
     replaceIssue,

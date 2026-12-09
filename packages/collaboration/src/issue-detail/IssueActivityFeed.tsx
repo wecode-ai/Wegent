@@ -140,9 +140,9 @@ export function IssueActivityFeed({
           </span>
           {compact && (discussion ? discussionTotal : count) > 0 ? (
             <span className="text-sm tabular-nums text-text-secondary">
-              {discussion
-                ? discussionTotal
-                : t("activity.task_activity_count", undefined, { count })}
+              {t("activity.task_activity_count", undefined, {
+                count: discussion ? discussionTotal : count,
+              })}
             </span>
           ) : null}
           {discussion && discussionUnread > 0 ? (

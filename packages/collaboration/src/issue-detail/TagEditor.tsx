@@ -111,6 +111,11 @@ export function TagEditor({
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key === 'Enter' || event.key === ',') {
+      if (event.key === 'Enter' && trimmedDraft && selectedSet.has(trimmedDraft)) {
+        event.preventDefault()
+        commit(draft)
+        return
+      }
       if (
         event.key === 'Enter' &&
         showSuggestions &&

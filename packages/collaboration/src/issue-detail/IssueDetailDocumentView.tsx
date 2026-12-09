@@ -1,4 +1,4 @@
-import { useContext, useRef } from 'react'
+import { useContext } from 'react'
 import { IssueDescriptionLoadContext, IssueDescriptionLoadNotice } from './IssueDescriptionLoad'
 import { Button as ControlButton } from '../markdown/Button'
 import { Textarea as ControlTextarea } from '../controls/Textarea'
@@ -15,8 +15,6 @@ import {
   FileText,
   Link2,
   LockKeyhole,
-  Pencil,
-  Paperclip,
   Plus,
   Tag,
   Waypoints,
@@ -28,17 +26,13 @@ import { IssueSaveButton } from './IssueSaveButton'
 import { localizeStandardStatusName } from '../i18n'
 import { taskDeviceLabel } from './taskBindingPresentation'
 import { cn, columnDotClasses, memberNameById } from './issueEditorSupport'
-import {
-  compareIssueTimestamps,
-  formatIssueFullTimestamp,
-  formatIssueTimestamp,
-} from './issueTimestamp'
+import { compareIssueTimestamps, formatIssueTimestamp } from './issueTimestamp'
 import { IssueCoordinationActions } from './IssueCoordinationActions'
-import { AvatarMark, IssueTitleField, TodoAttachmentSection } from './IssueEditorControls'
+import { IssueDetailDescriptionSection } from './IssueDetailDescriptionSection'
+import { IssueTitleField, TodoAttachmentSection } from './IssueEditorControls'
 import type { IssueDetailViewModel } from './IssueDetailMainView'
 export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel }) {
   const descriptionLoad = useContext(IssueDescriptionLoadContext)
-  const descriptionFiles = useRef<HTMLInputElement>(null)
   const {
     props,
     allItems,
@@ -567,84 +561,22 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
         {draftForm?.beforeDescription}
         {props.detailActions}
         {desktopIssueLayout && !isAITableEdit ? (
-          <section className="desktop-issue-description-card">
-            <div className="desktop-issue-section-heading desktop-issue-description-card-head">
-              {item && displayCreator ? (
-                <div className="desktop-issue-description-meta">
-                  <h2 className="sr-only">{t('todo.issue_description_heading', '描述')}</h2>
-                  <AvatarMark name={displayCreator} size="xs" />
-                  <span className="desktop-issue-description-author">{displayCreator}</span>
-                  {descriptionTimestamp ? (
-                    <time
-                      className="desktop-issue-description-time"
-                      dateTime={descriptionTimestamp.at}
-                      title={formatIssueFullTimestamp(descriptionTimestamp.at)}
-                    >
-                      {descriptionTimestamp.label}
-                    </time>
-                  ) : null}
-                </div>
-              ) : (
-                <h2>{t('todo.issue_description_heading', '描述')}</h2>
-              )}
-              <div className="desktop-issue-description-actions flex shrink-0 items-center gap-0.5">
-                {editable && readFirst && !editingContent && !loadNotice?.bodyMissing ? (
-                  <ControlButton
-                    variant="unstyled"
-                    type="button"
-                    data-testid="issue-description-edit"
-                    aria-label={t('todo.edit_description', '编辑描述')}
-                    title={t('todo.edit_description', '编辑描述')}
-                    onClick={() => beginContentEditing('description')}
-                  >
-                    <Pencil aria-hidden="true" size={14} />
-                  </ControlButton>
-                ) : null}
-                {editable && editorPort.attachments.canUpload !== false ? (
-                  <>
-                    <input
-                      ref={descriptionFiles}
-                      type="file"
-                      multiple
-                      hidden
-                      data-testid="issue-description-attachment-input"
-                      onChange={event => {
-                        const files = event.currentTarget.files
-                        if (files?.length) void addAttachments(files)
-                        event.currentTarget.value = ''
-                      }}
-                    />
-                    <ControlButton
-                      variant="unstyled"
-                      type="button"
-                      data-testid="issue-description-add-attachment"
-                      aria-label={t('todo.add_attachment', '添加附件')}
-                      title={t('todo.add_attachment', '添加附件')}
-                      onClick={() => descriptionFiles.current?.click()}
-                      disabled={attachmentBusy}
-                    >
-                      <Paperclip aria-hidden="true" size={14} />
-                    </ControlButton>
-                  </>
-                ) : null}
-                {editable && editProps?.onAddChild ? (
-                  <ControlButton
-                    variant="unstyled"
-                    type="button"
-                    data-testid="issue-hierarchy-add-child"
-                    aria-label={t('todo.create_child_issue', '创建子 Issue')}
-                    title={t('todo.create_child_issue', '创建子 Issue')}
-                    className="desktop-issue-section-labeled-action"
-                    onClick={editProps.onAddChild}
-                  >
-                    <Plus aria-hidden="true" size={14} />
-                    <span>{t('todo.sub_issues_short', '子 Issue')}</span>
-                  </ControlButton>
-                ) : null}
-              </div>
-            </div>
-            <div className="desktop-issue-description-card-body">{descriptionSectionBody}</div>
-          </section>
+          <IssueDetailDescriptionSection
+            t={t}
+            displayCreator={item ? displayCreator : null}
+            descriptionTimestamp={descriptionTimestamp}
+            editable={editable}
+            readFirst={readFirst}
+            editingContent={editingContent}
+            bodyMissing={Boolean(loadNotice?.bodyMissing)}
+            canUploadAttachments={editorPort.attachments.canUpload !== false}
+            attachmentBusy={attachmentBusy}
+            onBeginEdit={() => beginContentEditing('description')}
+            onAddAttachments={files => void addAttachments(files)}
+            onAddChild={editProps?.onAddChild}
+          >
+            {descriptionSectionBody}
+          </IssueDetailDescriptionSection>
         ) : (
           descriptionSectionBody
         )}

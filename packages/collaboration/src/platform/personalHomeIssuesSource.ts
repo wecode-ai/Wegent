@@ -125,7 +125,9 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
     const epoch = generation
     await Promise.all(
       snapshot.rows
-        .filter(row => row.nextCursor && !row.loading && !pendingPages.has(row.api))
+        .filter(
+          row => row.nextCursor && !row.loading && !row.error && !pendingPages.has(row.api)
+        )
         .map(async row => {
           const api = row.api
           pendingPages.add(api)
@@ -161,6 +163,7 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
     replaceIssue(updated: WorkspaceMyWorkItem) {
       snapshot = {
         ...snapshot,
+        revision: snapshot.revision + 1,
         rows: snapshot.rows.map(row => ({
           ...row,
           items: row.items.map(item =>

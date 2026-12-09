@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from 'react'
+import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import {
   CollapsiblePanel,
@@ -123,9 +123,13 @@ export function IssueActivityTimelineRows({
   )
   const statusLabels = issueStatusHistoryLabels(translate)
   const assignmentLabels = assignmentHistoryLabels(translate)
-  const displayRows: readonly GroupedIssueActivityRow[] = collapseAgentProgress
-    ? groupConsecutiveAgentProgressRows(rows, { pinnedMessageIds })
-    : rows
+  const displayRows: readonly GroupedIssueActivityRow[] = useMemo(
+    () =>
+      collapseAgentProgress
+        ? groupConsecutiveAgentProgressRows(rows, { pinnedMessageIds })
+        : rows,
+    [collapseAgentProgress, pinnedMessageIds, rows]
+  )
   let previousDayKey: string | null = null
   let hasPreviousHistoryRow = false
   return (

@@ -116,7 +116,7 @@ export function PersonalHome({
     }
     return collapsed
   }, [collapseState, visibleGroupKeys])
-  const countFilterKey = `${list.userId}:${showCompleted}`
+  const countFilterKey = `${list.userId}:${showCompleted}:${state.revision}`
   const activeScopeKey = assignedOnly ? 'assigned' : 'participating'
   const settledCountText =
     !state.loading && !state.error ? `${visibleCount}${state.hasMore ? '+' : ''}` : undefined
@@ -157,7 +157,7 @@ export function PersonalHome({
       overrides: new Set(),
     })
   const handleScroll = (event: UIEvent<HTMLElement>) => {
-    if (!state.hasMore || !state.canLoadMore || state.error) return
+    if (!state.hasMore || !state.canLoadMore) return
     const el = event.currentTarget
     if (el.scrollHeight <= el.clientHeight) return
     if (el.scrollHeight - el.scrollTop - el.clientHeight <= 120) {

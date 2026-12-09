@@ -204,6 +204,15 @@ describe('groupConsecutiveAgentProgressRows', () => {
         sequenceNumber: 7,
         status: 'streaming',
       }),
+      commentRow('standin-result', '2026-12-09T06:25:00Z', {
+        sequenceNumber: 8,
+        content: '已确认，可以合并。',
+        metadata: { member_assistant_result: { status: 'completed', summary: '已确认，可以合并。' } },
+      }),
+      commentRow('after-result', '2026-12-09T06:26:00Z', {
+        sequenceNumber: 9,
+        content: '已完成后续检查。',
+      }),
     ]
     const grouped = groupConsecutiveAgentProgressRows(rows, {
       pinnedMessageIds: new Set(['pinned']),

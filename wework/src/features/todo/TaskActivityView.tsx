@@ -180,6 +180,21 @@ function TaskActivityContent(props: TaskActivityViewProps) {
       },
     }
   )
+  const pinnedProgressMessageIds = useMemo(() => {
+    if (!separateHistory || discussionFilter === 'unread') return undefined
+    return new Set(
+      [discussion.firstUnreadId, revealedCommentId, replyTarget?.root.messageId].filter(
+        (id): id is string => Boolean(id)
+      )
+    )
+  }, [
+    discussion.firstUnreadId,
+    discussionFilter,
+    replyTarget?.root.messageId,
+    revealedCommentId,
+    separateHistory,
+  ])
+
   const creator =
     task.created_by_user_name ||
     memberNameById(projectMembers, task.created_by_user_id) ||
@@ -650,17 +665,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
             expandLabel={count => t('personalHome.expandActivity', { count })}
             onExpand={() => setExpandedActivityScope(activityScope)}
             collapseAgentProgress={separateHistory && discussionFilter !== 'unread'}
-            pinnedMessageIds={
-              separateHistory && discussionFilter !== 'unread'
-                ? new Set(
-                    [
-                      discussion.firstUnreadId,
-                      revealedCommentId,
-                      replyTarget?.root.messageId,
-                    ].filter((id): id is string => Boolean(id))
-                  )
-                : undefined
-            }
+            pinnedMessageIds={pinnedProgressMessageIds}
             onProgressGroupOpen={checkVisibleRead}
             renderAssignmentDetails={renderAssignmentDetails}
             renderBeforeComment={card =>

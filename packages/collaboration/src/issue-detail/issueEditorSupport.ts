@@ -241,11 +241,11 @@ export const propChipClass =
   'task-detail-pill relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-border bg-background px-3 py-1.5 text-xs text-text-primary transition hover:bg-muted'
 export const overlayControlClass = 'absolute inset-0 h-full w-full cursor-pointer opacity-0'
 export const avatarPalette = [
-  'bg-blue-500',
-  'bg-violet-500',
-  'bg-orange-500',
+  'bg-blue-600',
+  'bg-violet-600',
+  'bg-orange-700',
   'bg-zinc-600',
-  'bg-rose-500',
+  'bg-rose-600',
 ]
 export function avatarColorIndex(name: string, fallbackIndex = 0): number {
   const normalized = name.trim().toLowerCase()

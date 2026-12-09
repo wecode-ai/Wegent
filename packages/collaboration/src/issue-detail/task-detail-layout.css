@@ -2517,8 +2517,8 @@
 }
 
 [data-theme='dark'] .issue-comment-mention {
-  color: rgb(191 219 254);
-  background: rgb(30 58 95 / 0.35);
+  color: color-mix(in srgb, rgb(var(--color-focus)) 82%, rgb(var(--color-text-primary)));
+  background: rgb(var(--color-focus) / 0.18);
 }
 
 .issue-priority-icon {
@@ -2541,34 +2541,17 @@
 }
 
 .issue-priority-icon[data-priority='high'],
-.desktop-issue-property-trigger > .issue-priority-icon[data-priority='high'] {
-  color: #d97706;
-}
-
+.desktop-issue-property-trigger > .issue-priority-icon[data-priority='high'],
 .issue-priority-label[data-priority='high'],
 .desktop-issue-property-chip .issue-priority-label[data-priority='high'] {
-  color: #b45309;
+  color: rgb(var(--color-warning, var(--color-sidebar-marked-accent, 180 83 9)));
 }
 
 .issue-priority-icon[data-priority='urgent'],
 .desktop-issue-property-trigger > .issue-priority-icon[data-priority='urgent'],
 .issue-priority-label[data-priority='urgent'],
 .desktop-issue-property-chip .issue-priority-label[data-priority='urgent'] {
-  color: #dc2626;
-}
-
-[data-theme='dark'] .issue-priority-icon[data-priority='high'],
-[data-theme='dark'] .desktop-issue-property-trigger > .issue-priority-icon[data-priority='high'],
-[data-theme='dark'] .issue-priority-label[data-priority='high'],
-[data-theme='dark'] .desktop-issue-property-chip .issue-priority-label[data-priority='high'] {
-  color: #fbbf24;
-}
-
-[data-theme='dark'] .issue-priority-icon[data-priority='urgent'],
-[data-theme='dark'] .desktop-issue-property-trigger > .issue-priority-icon[data-priority='urgent'],
-[data-theme='dark'] .issue-priority-label[data-priority='urgent'],
-[data-theme='dark'] .desktop-issue-property-chip .issue-priority-label[data-priority='urgent'] {
-  color: #f87171;
+  color: rgb(var(--color-destructive, var(--color-error, 220 38 38)));
 }
 
 .task-activity-content {

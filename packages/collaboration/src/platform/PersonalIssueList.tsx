@@ -131,8 +131,56 @@ export function collectPersonalHomeGroups({
   return groups
 }
 
-const SUMMARY_CR_URL_PATTERN =
-  /https?:\/\/[A-Za-z0-9.-]+(?::\d+)?\/[A-Za-z0-9._~:/?#[\]@!$&'*+,;=%-]*?\/(?:pull\/(\d+)|-\/merge_requests\/(\d+))(?:\/(?:files|commits|checks|diffs|changes))?(?:[?#][A-Za-z0-9._~:/?#[\]@!$&'*+,;=%-]*)?(?![A-Za-z0-9_~/%-])/gi
+const SUMMARY_URL_TOKEN_PATTERN = /https?:\/\/[^\s<>()]+/gi
+const TRAILING_URL_PUNCTUATION = /[.,;:!?'"\]，。；：！？】」』）]+$/
+const CHANGE_REQUEST_SUBPAGES = new Set(['files', 'commits', 'checks', 'diffs', 'changes'])
+
+type ParsedChangeRequestRef = {
+  key: string
+  kind: 'PR' | 'MR'
+  number: string
+  shortRepo: string
+}
+
+function parseChangeRequestUrl(rawUrl: string): ParsedChangeRequestRef | null {
+  let url: URL
+  try {
+    url = new URL(rawUrl)
+  } catch {
+    return null
+  }
+  const segments = url.pathname.split('/').filter(Boolean)
+  if (segments.length < 4) return null
+  const lastSegment = segments[segments.length - 1].toLowerCase()
+  const end = CHANGE_REQUEST_SUBPAGES.has(lastSegment) ? segments.length - 1 : segments.length
+  if (end < 4) return null
+  const number = segments[end - 1]
+  if (!/^\d+$/.test(number)) return null
+  const marker = segments[end - 2].toLowerCase()
+  if (marker === 'pull') {
+    const repoSegments = segments.slice(0, end - 2)
+    if (repoSegments.length < 2) return null
+    const repoPath = `${url.host.toLowerCase()}/${repoSegments.join('/').toLowerCase()}`
+    return {
+      key: `${repoPath}:PR:${number}`,
+      kind: 'PR',
+      number,
+      shortRepo: repoSegments[repoSegments.length - 1],
+    }
+  }
+  if (marker === 'merge_requests' && end >= 5 && segments[end - 3] === '-') {
+    const repoSegments = segments.slice(0, end - 3)
+    if (repoSegments.length < 1) return null
+    const repoPath = `${url.host.toLowerCase()}/${repoSegments.join('/').toLowerCase()}`
+    return {
+      key: `${repoPath}:MR:${number}`,
+      kind: 'MR',
+      number,
+      shortRepo: repoSegments[repoSegments.length - 1],
+    }
+  }
+  return null
+}
 
 export function parseSummaryChangeRequests(text: string): {
   refs: string[]
@@ -140,17 +188,30 @@ export function parseSummaryChangeRequests(text: string): {
 } {
   if (!text) return { refs: [], cleaned: '' }
   const seen = new Set<string>()
-  const refs: string[] = []
-  const stripped = text.replace(SUMMARY_CR_URL_PATTERN, (match, prNum?: string, mrNum?: string) => {
-    const label = prNum ? `PR #${prNum}` : mrNum ? `MR !${mrNum}` : ''
-    if (!label) return match
-    if (seen.has(label)) return ''
-    if (refs.length >= 2) return match
-    seen.add(label)
-    refs.push(label)
-    return ''
+  const parsedRefs: ParsedChangeRequestRef[] = []
+  const stripped = text.replace(SUMMARY_URL_TOKEN_PATTERN, match => {
+    const trailing = match.match(TRAILING_URL_PUNCTUATION)?.[0] ?? ''
+    const candidate = trailing ? match.slice(0, -trailing.length) : match
+    const parsed = parseChangeRequestUrl(candidate)
+    if (!parsed) return match
+    if (seen.has(parsed.key)) return trailing
+    if (parsedRefs.length >= 2) return match
+    seen.add(parsed.key)
+    parsedRefs.push(parsed)
+    return trailing
   })
-  if (!refs.length) return { refs, cleaned: text }
+  if (!parsedRefs.length) return { refs: [], cleaned: text }
+  const numberCounts = new Map<string, number>()
+  for (const ref of parsedRefs) {
+    const id = `${ref.kind}:${ref.number}`
+    numberCounts.set(id, (numberCounts.get(id) ?? 0) + 1)
+  }
+  const refs = parsedRefs.map(ref => {
+    const id = `${ref.kind}:${ref.number}`
+    const sigil = ref.kind === 'PR' ? '#' : '!'
+    if ((numberCounts.get(id) ?? 0) > 1) return `${ref.shortRepo}${sigil}${ref.number}`
+    return `${ref.kind} ${sigil}${ref.number}`
+  })
   const cleaned = stripped
     .replace(/[（(]\s*[)）]/g, '')
     .replace(/^(?:关联\s*)?(?:pr|mr)(?:\s*[:：]\s*|\s+|$)/i, '')

@@ -21,6 +21,7 @@ export function IssueDetailWorkSummary({
     props,
     item,
     isCreate,
+    isAITableEdit,
     canStartWork,
     personalTaskAction,
     hasExecutionDetails,
@@ -238,7 +239,8 @@ export function IssueDetailWorkSummary({
             onOpenChildTask={props.onOpenChildTask}
             translate={t}
           />
-          {desktopIssueLayout && visibleChildren.length > 0 ? (
+          {desktopIssueLayout &&
+          (visibleChildren.length > 0 || (isAITableEdit && Boolean(addChild))) ? (
             <IssueLinkedTasks
               key={`children-${item.id}`}
               compact={compactPanel('children')}

@@ -333,7 +333,7 @@ export function SearchableSelect<T extends string>(props: SearchableSelectProps<
         <div
           className={cn(
             controlInput,
-            'flex shrink-0 items-center gap-2 px-2.5 text-text-secondary focus-within:border-text-muted/50 keyboard:focus-within:ring-2 keyboard:focus-within:ring-focus/40'
+            'flex shrink-0 items-center gap-2 px-2.5 text-text-secondary keyboard:focus-within:ring-2 keyboard:focus-within:ring-focus/40'
           )}
         >
           <Search aria-hidden="true" className="h-4 w-4 shrink-0" />

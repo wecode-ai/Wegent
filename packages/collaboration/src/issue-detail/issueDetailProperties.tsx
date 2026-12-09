@@ -76,7 +76,7 @@ function IssueParticipantRows({
         const roles: string[] = []
         if (isAssignee) roles.push(t('todo.participant_role_assignee', '负责人'))
         if (isCreator) roles.push(t('todo.participant_role_creator', '创建者'))
-        const removable = canEdit && !isAssignee && !isCreator
+        const removable = canEdit && !isCreator
         return (
           <div
             key={collaborator.id}
@@ -1092,33 +1092,22 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
               className="task-detail-property-collaborators flex min-w-0 items-center"
               data-testid="cloud-todo-collaborators"
             >
-              {collaboratorPreview.map((collaborator, index) => {
-                const protectedRole =
-                  (item?.assignee_user_id != null &&
-                    collaborator.user_id === item.assignee_user_id) ||
-                  (item?.created_by_user_id != null &&
-                    collaborator.user_id === item.created_by_user_id)
-                return (
-                  <ControlButton
-                    variant="unstyled"
-                    key={collaborator.id}
-                    title={collaborator.user_name}
-                    type="button"
-                    aria-label={
-                      protectedRole
-                        ? collaborator.user_name
-                        : t('todo.remove_collaborator', '移除参与者 {{name}}', {
-                            name: collaborator.user_name,
-                          })
-                    }
-                    disabled={!canEditCollaborators || collaboratorBusy || protectedRole}
-                    onClick={() => void removeCollaborator(collaborator)}
-                    className={cn(index > 0 && '-ml-2')}
-                  >
-                    <AvatarMark name={collaborator.user_name} index={index + 1} size="sm" />
-                  </ControlButton>
-                )
-              })}
+              {collaboratorPreview.map((collaborator, index) => (
+                <ControlButton
+                  variant="unstyled"
+                  key={collaborator.id}
+                  title={collaborator.user_name}
+                  type="button"
+                  aria-label={t('todo.remove_collaborator', '移除参与者 {{name}}', {
+                    name: collaborator.user_name,
+                  })}
+                  disabled={!canEditCollaborators || collaboratorBusy}
+                  onClick={() => void removeCollaborator(collaborator)}
+                  className={cn(index > 0 && '-ml-2')}
+                >
+                  <AvatarMark name={collaborator.user_name} index={index + 1} size="sm" />
+                </ControlButton>
+              ))}
               {collaborators.length > collaboratorPreview.length ? (
                 <span className="ml-2">+{collaborators.length - collaboratorPreview.length}</span>
               ) : null}

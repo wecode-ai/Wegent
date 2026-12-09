@@ -82,6 +82,7 @@ function isEligibleProgressItem(
   }
   if (hasExecutionCard(root)) return false
   if (isManagerDispatchCard(root)) return false
+  if (root.metadata.member_assistant_result != null) return false
   return !isSubstantiveAgentContent(root)
 }
 

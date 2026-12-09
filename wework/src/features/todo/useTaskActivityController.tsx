@@ -431,8 +431,17 @@ export function useTaskActivityController({
   const executionBinding = useActivityExecutionBinding(messages, executionDetail?.messageId)
   const compact = rail || linear
   const visibleContentRevision = task.content_revision ?? task.version
+  const latestThreadSequence = useMemo(() => {
+    let latest = 0
+    for (const message of threadMessages) {
+      if (Number.isFinite(message.sequenceNumber) && message.sequenceNumber > latest) {
+        latest = message.sequenceNumber
+      }
+    }
+    return latest
+  }, [threadMessages])
   const [ackedReadByScope, setAckedReadByScope] = useState<
-    Record<string, { sequence: number; revision: number }>
+    Record<string, { sequence: number; revision: number; consumedAll: boolean }>
   >({})
   const [explicitReadByScope, setExplicitReadByScope] = useState<Record<string, number>>({})
   const [markingDiscussionReadScope, setMarkingDiscussionReadScope] = useState<string | null>(null)
@@ -441,18 +450,28 @@ export function useTaskActivityController({
     async (sequence: number) => {
       const scope = activityScope
       const revision = visibleContentRevision
+      const consumedAll = latestThreadSequence > 0 && sequence >= latestThreadSequence
       await activity.markRead(sequence, revision)
       setAckedReadByScope(current => {
         const existing = current[scope]
         const nextSeq = Math.max(existing?.sequence ?? 0, sequence)
         const nextRev = Math.max(existing?.revision ?? -1, revision)
-        if (existing && existing.sequence === nextSeq && existing.revision === nextRev) {
+        const nextConsumed = Boolean(existing?.consumedAll) || consumedAll
+        if (
+          existing &&
+          existing.sequence === nextSeq &&
+          existing.revision === nextRev &&
+          existing.consumedAll === nextConsumed
+        ) {
           return current
         }
-        return { ...current, [scope]: { sequence: nextSeq, revision: nextRev } }
+        return {
+          ...current,
+          [scope]: { sequence: nextSeq, revision: nextRev, consumedAll: nextConsumed },
+        }
       })
     },
-    [activity, activityScope, visibleContentRevision]
+    [activity, activityScope, latestThreadSequence, visibleContentRevision]
   )
   const ownsNotification =
     notificationEntity?.projectId === project.id &&
@@ -480,26 +499,15 @@ export function useTaskActivityController({
       sequence: task.activity_read_sequence ?? (task.is_unread ? 0 : Infinity),
     })
   }
-  const latestThreadSequence = useMemo(() => {
-    let latest = 0
-    for (const message of threadMessages) {
-      if (Number.isFinite(message.sequenceNumber) && message.sequenceNumber > latest) {
-        latest = message.sequenceNumber
-      }
-    }
-    return latest
-  }, [threadMessages])
   const localAckedReadSequence = ackedReadByScope[activityScope]?.sequence ?? 0
-  const localAckedRevision = ackedReadByScope[activityScope]?.revision ?? -1
+  const localConsumedAll = ackedReadByScope[activityScope]?.consumedAll ?? false
   const explicitReadSequence = explicitReadByScope[activityScope] ?? 0
   const currentServerReadSequence = Math.max(
     task.activity_read_sequence ?? 0,
     localAckedReadSequence
   )
   const fullyConsumedByScroll =
-    latestThreadSequence > 0 &&
-    localAckedReadSequence >= latestThreadSequence &&
-    localAckedRevision >= visibleContentRevision
+    localConsumedAll || (latestThreadSequence > 0 && localAckedReadSequence >= latestThreadSequence)
   // Latch scroll-consumed progress into the session baseline so a newly arriving
   // comment only marks itself unread instead of reverting already-read comments.
   if (
@@ -529,11 +537,10 @@ export function useTaskActivityController({
       loading: loading || !activityLoaded,
       issueId: issueTimeline ? task.id : undefined,
       readSequence: currentServerReadSequence,
-      unread: localAckedRevision >= visibleContentRevision ? false : Boolean(task.is_unread),
+      unread: Boolean(task.is_unread),
       // Inbox notifications can arrive after the Issue content was already read.
       // A visible visit must still acknowledge them through the shared read API.
-      unreadRevision:
-        localAckedRevision >= visibleContentRevision ? undefined : visibleContentRevision,
+      unreadRevision: visibleContentRevision,
       readRequestKey: focusedCommentRequestKey,
       visibilityRevision: `${expandedActivityScope ?? ''}:${unreadReveal?.revision ?? ''}:${unreadJumpPending ? 'jumping' : 'idle'}`,
       onReadSequence:
