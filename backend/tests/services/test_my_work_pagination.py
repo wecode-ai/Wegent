@@ -638,6 +638,18 @@ def test_participating_attention_uses_comment_activity_and_personal_handoffs(
             metadata_json={},
         )
     )
+    test_db.add(
+        LoopItemComment(
+            id="newer-deleted-comment",
+            loop_item_id=rows[2].id,
+            cloud_project_id=project.id,
+            description="Deleted discussion",
+            created_by_user_id=test_user.id,
+            created_at=datetime(2026, 3, 1),
+            deleted_at=datetime(2026, 3, 2),
+            metadata_json={},
+        )
+    )
     test_db.execute(
         LoopItem.__table__.insert().values(
             id="attention-question",

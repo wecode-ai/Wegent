@@ -102,12 +102,19 @@ def attention_order(
         else cast(literal(0), Integer)
     )
     comment_at = (
-        select(func.max(nodes.c.created_at))
+        select(nodes.c.created_at)
         .where(
             nodes.c.resource_type == "comment",
             nodes.c.loop_item_id == LoopItem.id,
             loop_datetime_is_unset(nodes.c.deleted_at),
         )
+        # Include the equality prefix so MySQL can scan the correlated index backwards.
+        .order_by(
+            nodes.c.loop_item_id.desc(),
+            nodes.c.resource_type.desc(),
+            nodes.c.created_at.desc(),
+        )
+        .limit(1)
         .correlate(LoopItem)
         .scalar_subquery()
     )
