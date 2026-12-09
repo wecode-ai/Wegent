@@ -114,7 +114,6 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
     loadingMore: current.some(row => row.nextCursor !== null && row.loading),
     error: current.some(row => row.error),
     hasMore: current.some(row => row.nextCursor !== null),
-    loadingMore: current.some(row => row.nextCursor !== null && row.loading),
     canLoadMore: current.some(row => row.nextCursor !== null && !row.loading && !row.error),
     reload: owner.source.reload,
     loadMore: owner.source.loadMore,
