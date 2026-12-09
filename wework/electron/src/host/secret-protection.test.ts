@@ -154,11 +154,22 @@ test('identifies slow encryption and preserves the original native error without
 })
 
 test('propagates native protection failures without substituting a weaker format', async () => {
+  const log = vi.spyOn(console, 'info').mockImplementation(() => {})
   const error = new Error('Native credential service unavailable')
   storage.encryptStringAsync.mockRejectedValueOnce(error)
   await expect(systemSecretProtection.encrypt('private-value')).rejects.toBe(error)
   storage.decryptStringAsync.mockRejectedValueOnce(error)
   await expect(systemSecretProtection.decrypt('ciphertext')).rejects.toBe(error)
+  expect(log.mock.calls).toEqual([
+    [
+      '[secret-protection]',
+      { operation: 'encrypt', status: 'failed', elapsedMs: expect.any(Number) },
+    ],
+    [
+      '[secret-protection]',
+      { operation: 'decrypt', status: 'failed', elapsedMs: expect.any(Number) },
+    ],
+  ])
 })
 
 test('preserves native key rotation metadata', async () => {

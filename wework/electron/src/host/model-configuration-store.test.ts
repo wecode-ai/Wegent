@@ -89,8 +89,12 @@ describe('Provider configuration file store', () => {
       },
     })
 
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const snapshot = await store.read()
 
+    expect(warn).toHaveBeenCalledWith('[model-configuration] Read failed', { phase: 'accept' })
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('Internal credential detail')
+    warn.mockRestore()
     expect(snapshot.error).toMatch(/^OS credential storage is unavailable/)
     expect(snapshot.error).not.toContain('Internal credential detail')
     await expect(store.save(snapshot.revision, [])).rejects.toThrow(snapshot.error!)

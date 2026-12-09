@@ -66,7 +66,7 @@ async function observeNativeStorage<T>(operation: string, action: () => Promise<
     return result
   } finally {
     clearTimeout(pending)
-    if (Date.now() - started >= 1_000) report(status)
+    if (status === 'failed' || Date.now() - started >= 1_000) report(status)
   }
 }
 

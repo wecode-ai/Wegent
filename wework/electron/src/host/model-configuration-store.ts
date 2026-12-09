@@ -294,9 +294,12 @@ export class ModelConfigurationStore {
   async read(): Promise<ModelConfigurationSnapshot> {
     return this.serial(async () => {
       let path = join(this.directory, 'model.yml')
+      let phase = 'binding'
       try {
         path = await this.boundPath()
+        phase = 'restore'
         if (!this.readOnly) await this.restoreLastGood(path)
+        phase = 'load'
         const loaded = await this.load(
           path,
           (!this.lastGood || this.lastGood.config.providers.length === 0) &&
@@ -307,8 +310,10 @@ export class ModelConfigurationStore {
           this.lastError = undefined
           return this.publicSnapshot(loaded)
         }
+        phase = 'accept'
         return this.publicSnapshot(await this.accept(loaded))
       } catch (error) {
+        console.warn('[model-configuration] Read failed', { phase })
         this.lastError = this.configurationError(error)
         return this.publicSnapshot(
           this.lastGood ?? {
