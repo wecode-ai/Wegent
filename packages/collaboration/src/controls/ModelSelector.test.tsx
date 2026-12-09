@@ -181,27 +181,68 @@ describe('model controls without a desktop host', () => {
     }
   )
 
-  it('does not label an empty selection as a fixed model', () => {
+  it('opens the model list without checked radios or effort slider when selection is empty', () => {
     const models = codexRuntimeModels([officialModel('gpt-6.1-sol', true)], null, true)
-    act(() =>
-      root.render(
-        <ModelSelector
-          translate={translate}
-          isMobile={false}
-          models={models}
-          selectedModel={null}
-          selectedModelOptions={{}}
-          disabled={false}
-          onSelectModel={vi.fn()}
-          onSelectModelOption={vi.fn()}
-          onOpenModelSettings={vi.fn()}
-        />
+    const onSelectModelAndOptions = vi.fn()
+    function Harness() {
+      const [selected, setSelected] = useState<UnifiedModel | null>(null)
+      const [options, setOptions] = useState<ModelOptions>({})
+      return (
+        <>
+          <button
+            type="button"
+            data-testid="clear-selection"
+            onClick={() => {
+              setSelected(null)
+              setOptions({})
+            }}
+          >
+            Clear
+          </button>
+          <ModelSelector
+            translate={translate}
+            isMobile={false}
+            models={models}
+            selectedModel={selected}
+            selectedModelOptions={options}
+            disabled={false}
+            onSelectModel={setSelected}
+            onSelectModelAndOptions={(model, nextOptions) => {
+              onSelectModelAndOptions(model, nextOptions)
+              setSelected(model)
+              setOptions(nextOptions)
+            }}
+            onSelectModelOption={(key, value) =>
+              setOptions(current => ({ ...current, [key]: value }))
+            }
+            onOpenModelSettings={vi.fn()}
+          />
+        </>
       )
-    )
+    }
+    act(() => root.render(<Harness />))
+    expect(element('model-selector-button').textContent).toBe('选择模型')
     act(() => element('model-selector-button').click())
-    expect(element('model-selector-menu')).toBeTruthy()
+    expect(element('model-selector-menu').getAttribute('data-panel')).toBe('advanced')
+    expect(element('model-selector-button').textContent).toBe('选择模型')
+    expect(document.querySelector('[data-testid="model-simple-header"]')).toBeNull()
     expect(document.querySelector('[data-testid="model-selection-mode"]')).toBeNull()
     expect(document.querySelector('[data-testid="model-slider-description"]')).toBeNull()
+    expect(document.querySelector('[data-testid="model-control-reasoning-track"]')).toBeNull()
+    expect(element('model-option-default').getAttribute('aria-checked')).toBe('false')
+    expect(element('model-option-gpt-6.1-sol').getAttribute('aria-checked')).toBe('false')
+
+    act(() => element('model-option-default').click())
+    expect(onSelectModelAndOptions).toHaveBeenCalledOnce()
+    expect(element('model-selector-menu').getAttribute('data-panel')).toBe('simple')
+    expect(element('model-selection-mode').textContent).toBe('推荐模型集')
+
+    act(() => element('model-selector-button').click())
+    act(() => element('clear-selection').click())
+    expect(element('model-selector-button').textContent).toBe('选择模型')
+    act(() => element('model-selector-button').click())
+    expect(element('model-selector-menu').getAttribute('data-panel')).toBe('advanced')
+    expect(element('model-option-default').getAttribute('aria-checked')).toBe('false')
   })
 
   it.each(['zh-CN', 'en'] as const)(

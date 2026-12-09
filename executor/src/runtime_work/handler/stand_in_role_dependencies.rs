@@ -143,10 +143,9 @@ impl PreparedRoleAttempt<'_> {
                         )
                         .await
                         .map(|grant| {
-                            Some(InitialStandInPermissions::from_backend(
+                            Some(InitialStandInPermissions::from_account(
                                 grant.unwrap_or_default(),
                                 user,
-                                &connection.backend_url,
                             ))
                         })
                 };

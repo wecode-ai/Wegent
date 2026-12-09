@@ -287,6 +287,12 @@ export function createDesktopScenario(options) {
         assert.ok(JSON.stringify(transcript).includes(DONE))
         assert.ok(modelCalls >= 4)
         await options.restartDesktopApp()
+        await until(
+          () => rpc('executor.backend.status', {}),
+          result => result.connected === true,
+          'The restarted Executor must reconnect before the assistant continues prior work',
+          options.uiTimeoutMs
+        )
         await rpc('runtime.stand_in.conversation', { userId, message: RESUME_CHAT })
         await until(
           () => rpc('runtime.tasks.transcript', { taskId: concreteTaskId }),
