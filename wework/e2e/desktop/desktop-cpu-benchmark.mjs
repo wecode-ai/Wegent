@@ -121,6 +121,9 @@ export function instrumentDesktopCpuBenchmark(scenario, checkpoint) {
   scenario.verify = async function (control) {
     // The startup splash owns a transient renderer outside these workloads.
     await waitForClosedStartupSplash(control)
+    if (typeof scenario.prepareBeforeCpuBenchmark === 'function') {
+      await scenario.prepareBeforeCpuBenchmark(control)
+    }
     const { stdout } = await execute('getconf', ['CLK_TCK'], { timeout: 2000 })
     const ticksPerSecond = Number(stdout.trim())
     const uptime = Number((await readFile('/proc/uptime', 'utf8')).split(' ')[0])

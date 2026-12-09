@@ -21,6 +21,39 @@ import {
 const OBSERVATION_MS = 6_500
 
 export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) {
+  const empty = snapshot =>
+    snapshot.workbench?.isBootstrapping === false &&
+    snapshot.workbench.runtimeWorkSummary?.totalTasks === 0 &&
+    snapshot.workbench.runtimeWorkSummary?.runningTaskCount === 0 &&
+    snapshot.workbench.devices?.length > 0
+  let installedProfilePrepared = false
+  const prepareInstalledProfile = async control => {
+    if (installedProfilePrepared) return
+    await waitForWorkbenchDebugState(control, empty, 'The fixture must start without tasks')
+    // Keep both bootstrap reconciliations from overlapping across the reload.
+    const executorLog = join(resultDir, 'executor.log')
+    await waitForValue(
+      async () =>
+        (await readFile(executorLog, 'utf8')).includes(
+          'runtime work cached list reconciliation finished'
+        ),
+      Boolean,
+      'Executor did not finish reconciling the initial task catalog',
+      uiTimeoutMs
+    )
+    // A first-run plugin install can legitimately restart Codex and invalidate
+    // manifest reads. Start both network and CPU reload measurements on the installed profile.
+    await waitForValue(
+      async () => JSON.parse(await control.command('getBundledPluginUpdates', 'body')),
+      ({ marketplace, states }) =>
+        marketplace?.defaultPluginNames?.length > 0 &&
+        marketplace.defaultPluginNames.every(name => states[name]?.status === 'ready'),
+      'Default bundled plugins did not finish their initial installation',
+      uiTimeoutMs
+    )
+    installedProfilePrepared = true
+  }
+
   return {
     appEnvironment: {
       WEWORK_E2E_CLOUD_BACKEND_URL: '',
@@ -29,34 +62,9 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
       VITE_WEWORK_E2E_CLOUD_TOKEN: '',
       WEWORK_E2E_SEED_LOCAL_MODELS: 'false',
     },
+    prepareBeforeCpuBenchmark: prepareInstalledProfile,
     async verify(control) {
-      const empty = snapshot =>
-        snapshot.workbench?.isBootstrapping === false &&
-        snapshot.workbench.runtimeWorkSummary?.totalTasks === 0 &&
-        snapshot.workbench.runtimeWorkSummary?.runningTaskCount === 0 &&
-        snapshot.workbench.devices?.length > 0
-      await waitForWorkbenchDebugState(control, empty, 'The fixture must start without tasks')
-      // Keep both bootstrap reconciliations from overlapping across the reload.
-      const executorLog = join(resultDir, 'executor.log')
-      await waitForValue(
-        async () =>
-          (await readFile(executorLog, 'utf8')).includes(
-            'runtime work cached list reconciliation finished'
-          ),
-        Boolean,
-        'Executor did not finish reconciling the initial task catalog',
-        uiTimeoutMs
-      )
-      // A first-run plugin install can legitimately restart Codex and invalidate
-      // manifest reads. Start the reload measurement on the installed profile.
-      await waitForValue(
-        async () => JSON.parse(await control.command('getBundledPluginUpdates', 'body')),
-        ({ marketplace, states }) =>
-          marketplace?.defaultPluginNames?.length > 0 &&
-          marketplace.defaultPluginNames.every(name => states[name]?.status === 'ready'),
-        'Default bundled plugins did not finish their initial installation',
-        uiTimeoutMs
-      )
+      await prepareInstalledProfile(control)
       const client = await createDevtoolsClient(resultDir, uiTimeoutMs)
       const targets = await client({ action: 'targets' })
       const main = targets.find(
