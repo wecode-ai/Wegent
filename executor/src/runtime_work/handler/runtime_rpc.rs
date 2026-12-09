@@ -27,7 +27,7 @@ pub(super) fn bind_compiled_continuation(
     request.insert(
         COMPILED_CONTINUATION_ACCOUNT.into(),
         json!({
-            "controlUserId": user, "controlBackendUrl": connection.backend_url, "taskId": task,
+            "controlUserId": user, "taskId": task,
         }),
     );
     Ok(())
@@ -124,6 +124,18 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
 
     fn backend_connection_changed(&self) {
         self.quota_wake.notify_one();
+    }
+
+    fn backend_device_registered(&self) {
+        // Serialize with admission so registration cannot miss a newly parked turn.
+        let waiting = self
+            .turn_scheduler
+            .lock()
+            .expect("turn scheduler poisoned")
+            .take_device_registration_wait();
+        if waiting {
+            self.quota_wake.notify_one();
+        }
     }
 
     fn handle_socket_role_result_ready(

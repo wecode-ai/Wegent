@@ -71,7 +71,8 @@ export function StandInConversation({
   services,
   scope,
   definition,
-  readOnly = false,
+  roleStopped,
+  readOnly: deviceReadOnly = false,
 }: {
   api: StandInExecutorApi
   userId: number
@@ -96,9 +97,11 @@ export function StandInConversation({
   scope?: StandInConversationScope
   definition?: PersonalAssistantDefinition
   readOnly?: boolean
+  roleStopped?: boolean
 }) {
   const [recordOpened] = useState(createStandInOpenedReceipt)
   const openedIdentity = roleId ? 'role' : 'primary'
+  const readOnly = deviceReadOnly || Boolean(roleStopped)
   const { t } = useTranslation('common')
   const identityTaskId = standInConversationTaskId(userId, roleId, scope)
   const [owner, setOwner] = useState(() => createConversationSource(api, deviceId, identityTaskId))
@@ -333,6 +336,11 @@ export function StandInConversation({
                 address={address}
                 services={services ?? workbench?.services}
               />
+            )}
+            {roleStopped && (
+              <p role="status" className="px-4 py-3 text-sm text-text-secondary">
+                {t('standIn.errors.stand_in_role_stopped')}
+              </p>
             )}
             {contentFooter}
           </>
