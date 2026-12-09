@@ -38,6 +38,8 @@ import type {
 } from '@/types/api'
 import type { RuntimeConversationTurn, WorkbenchMessage } from '@/types/workbench'
 import { WorkbenchContext, type WorkbenchContextValue } from '@/features/workbench/useWorkbench'
+import { RuntimeTaskRemindersContext } from '@/features/workbench/workbenchContexts'
+import { EMPTY_RUNTIME_TASK_REMINDERS } from '@/features/workbench/runtimeTaskReminders'
 import { projectRuntimeConversationTurns } from '@wegent/chat-core/runtime-conversation-turns'
 import { TemporaryChatPanel } from './TemporaryChatPanel'
 import { registerProjectSpaceChatDraftTests } from './projectSpaceChatDraftTests'
@@ -4688,5 +4690,161 @@ describe('TemporaryChatPanel', () => {
       }),
       expect.any(Object)
     )
+  })
+
+  it('prefers fresh readTask detail over a stale workbench list entry when reopening and sending in a shared conversation', async () => {
+    const user = userEvent.setup()
+    mocks.realComposer = true
+    mocks.useActualModelExecutionFields = true
+    mocks.globalModelReady = false
+
+    const staleNativeModel = {
+      runtime: 'codex' as const,
+      provider: 'openai',
+      model_id: 'gpt-6.1-sol',
+      label: 'ChatGPT Sol',
+      is_default: true,
+    }
+    const freshCloudModel: UnifiedModel = {
+      name: 'Huoshan',
+      displayName: 'Huoshan',
+      modelId: 'huoshan-upstream',
+      type: 'public',
+      provider: 'openai',
+      namespace: 'default',
+      resourceUserId: 0,
+      config: {
+        protocol: 'openai-responses',
+        ui: { reasoningEfforts: ['low', 'medium', 'high'], defaultReasoningEffort: 'medium' },
+      },
+    }
+    const taskId = 'stand-in-chat-42-shared-17-team-weekly'
+    const staleSelection: ModelSelectionConfig = {
+      modelName: staleNativeModel.model_id,
+      modelType: 'runtime',
+      options: {
+        codexProviderId: 'openai',
+        reasoning: 'low',
+      },
+    }
+    const freshSelection: ModelSelectionConfig = {
+      modelName: freshCloudModel.name,
+      modelType: 'public',
+      options: {
+        reasoning: 'high',
+        collaborationMode: 'plan',
+        weworkCloudModelNamespace: 'default',
+        weworkCloudModelResourceUserId: '0',
+      },
+    }
+    mocks.activeModelSelection = staleSelection
+    const staleReminderItem = {
+      key: `${address.deviceId}\0${taskId}`,
+      address: { deviceId: address.deviceId, taskId },
+      task: {
+        taskId,
+        runtime: 'codex',
+        threadId: 'shared-thread-1',
+        workspacePath: '/tmp/shared-workspace',
+        modelSelection: staleSelection,
+        runtimeHandle: {
+          threadId: 'shared-thread-1',
+          modelSelection: staleSelection,
+        },
+      },
+      workspace: {
+        deviceId: address.deviceId,
+        workspacePath: '/tmp/shared-workspace',
+        tasks: [],
+      },
+      projectName: 'Shared',
+    } as unknown as (typeof EMPTY_RUNTIME_TASK_REMINDERS.items)[number]
+
+    const standInApi = {
+      readTask: vi.fn(async () => ({
+        success: true,
+        deviceId: address.deviceId,
+        task: {
+          taskId,
+          runtime: 'codex',
+          threadId: 'shared-thread-1',
+          workspacePath: '/tmp/shared-workspace',
+          modelSelection: freshSelection,
+          runtimeHandle: {
+            threadId: 'shared-thread-1',
+            modelSelection: freshSelection,
+          },
+        },
+      })),
+      conversation: vi.fn(),
+      catalog: vi.fn(async () => ({ models: [staleNativeModel] })),
+      remoteRoleBranches: vi.fn(async () => ({ items: [] })),
+      cancelRoleWork: vi.fn(),
+      retryRoleWork: vi.fn(),
+    } as unknown as StandInExecutorApi
+    const services = {
+      standInApi,
+      modelApi: { listModels: vi.fn(async () => ({ data: [freshCloudModel] })) },
+    } as unknown as WorkbenchServices
+    const i18n = createInstance()
+    await i18n.init({
+      lng: 'en',
+      resources: { en: { common: enCommon } },
+      defaultNS: 'common',
+      interpolation: { escapeValue: false },
+    })
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <RuntimeTaskRemindersContext.Provider
+          value={{ ...EMPTY_RUNTIME_TASK_REMINDERS, items: [staleReminderItem] }}
+        >
+          <WorkbenchContext.Provider
+            value={
+              {
+                services,
+                state: {
+                  devices: [],
+                  user: { id: 42, preferences: { follow_up_behavior: 'guide' } },
+                },
+              } as unknown as WorkbenchContextValue
+            }
+          >
+            <StandInConversation
+              api={standInApi}
+              services={services}
+              userId={42}
+              deviceId={address.deviceId}
+              scope="shared:17:team:weekly"
+              settings={undefined}
+            />
+          </WorkbenchContext.Provider>
+        </RuntimeTaskRemindersContext.Provider>
+      </I18nextProvider>
+    )
+
+    await waitFor(() =>
+      expect(screen.getByTestId('model-selector-button')).toHaveTextContent('Huoshan')
+    )
+    setComposerValue(screen.getByTestId('chat-message-input'), '使用最新会话详情的模型发送')
+    await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
+    await user.click(screen.getByTestId('send-message-button'))
+    await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledOnce())
+    expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        address: expect.objectContaining({ taskId }),
+        message: '使用最新会话详情的模型发送',
+        modelId: 'Huoshan',
+        modelType: 'public',
+        modelOptions: expect.objectContaining({
+          reasoning: 'high',
+          collaborationMode: 'plan',
+          weworkCloudModelNamespace: 'default',
+          weworkCloudModelResourceUserId: '0',
+        }),
+      }),
+      expect.any(Object)
+    )
+    expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).not.toHaveProperty('startNewSession')
   })
 })

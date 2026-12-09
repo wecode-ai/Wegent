@@ -1,7 +1,8 @@
-import type { ModelOptions, UnifiedModel } from '@/types/api'
+import type { ModelOptions, ModelSelectionConfig, UnifiedModel } from '@/types/api'
 
 export interface ConversationModelControls {
   models: UnifiedModel[]
+  findModel?(selection?: ModelSelectionConfig | null): UnifiedModel | null
   selectedModel: UnifiedModel | null
   selectedModelOptions: ModelOptions
   loading: boolean

@@ -172,10 +172,12 @@ export function StandInConversation({
     snapshot.status !== 'ready' && !persistedTaskExists && snapshot.data?.address
       ? null
       : snapshot.data?.address
+  const detailModelSelection =
+    snapshot.data?.modelSelection ?? modelSelectionFromRuntimeHandle(address?.runtimeHandle)
   const persistedModelSelection =
-    pipelineTask?.task.modelSelection ??
-    snapshot.data?.modelSelection ??
-    modelSelectionFromRuntimeHandle(address?.runtimeHandle)
+    snapshot.status === 'ready'
+      ? detailModelSelection
+      : (detailModelSelection ?? pipelineTask?.task.modelSelection)
   const hasComposerModel = showModelSelector || Boolean(settings?.model)
   const modelControls = useStandInConversationModel(
     services ?? workbench?.services,

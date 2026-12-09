@@ -9,7 +9,7 @@ import {
   normalizeModelOptions,
 } from '@wegent/collaboration/controls/model-ui'
 import type { ConversationModelControls } from '@/components/layout/workspace-panels/conversationModelControls'
-import { findModelForSelection } from '@/features/workbench/runtimeContextUsage'
+import { createModelSelectionIndex } from '@/features/workbench/runtimeContextUsage'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { ModelOptions, ModelSelectionConfig, UnifiedModel } from '@/types/api'
 import { useStandInModels } from './useStandInModels'
@@ -42,24 +42,19 @@ export function useStandInConversationModel(
   // retain their saved runtime catalog through useStandInModels's default.
   const catalog = useStandInModels(services, catalogSettings, 'codex', active)
   const catalogIndex = useMemo(() => {
-    const byName = new Map<string, UnifiedModel[]>()
     const byKey = new Map<string, UnifiedModel>()
     for (const candidate of catalog.models) {
-      const named = byName.get(candidate.name)
-      if (named) named.push(candidate)
-      else byName.set(candidate.name, [candidate])
       const selectionKey = modelSelectionKey(candidate)
       if (!byKey.has(selectionKey)) byKey.set(selectionKey, candidate)
     }
-    return { byName, byKey }
+    return {
+      selection: createModelSelectionIndex(catalog.models),
+      byKey,
+    }
   }, [catalog.models])
-  const matchedPersistedModel =
-    persistedModelName && persistedSelection
-      ? findModelForSelection(
-          catalogIndex.byName.get(persistedSelection.modelName) ?? [],
-          persistedSelection
-        )
-      : null
+  const matchedPersistedModel = persistedModelName
+    ? catalogIndex.selection.find(persistedSelection)
+    : null
   const persistedFallbackModel = persistedModelName
     ? (modelFromTaskSnapshot(persistedSelection) ?? {
         name: persistedModelName,
@@ -125,6 +120,7 @@ export function useStandInConversationModel(
     setOverride({ key, model, options })
   return {
     models: catalog.models,
+    findModel: catalogIndex.selection.find,
     selectedModel: model,
     selectedModelOptions: options,
     loading,

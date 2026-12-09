@@ -74,7 +74,10 @@ import {
 } from '@/features/workbench/runtimeModelSelection'
 import { runtimeTaskModelControlOverrides } from '@/features/workbench/runtimeTaskModelControls'
 import { useRuntimeTaskPermissions } from '@/features/workbench/useRuntimeTaskPermissions'
-import { findModelForSelection } from '@/features/workbench/runtimeContextUsage'
+import {
+  createModelSelectionIndex,
+  modelSelectionFromRuntimeHandle,
+} from '@/features/workbench/runtimeContextUsage'
 import {
   deriveRuntimePaneStatus,
   isRuntimeTaskBusyError,
@@ -246,9 +249,22 @@ export function TemporaryChatPanel({
   const activeThreadId = taskLifecycle?.task?.threadId ?? address?.threadId
   const taskModelSelection = address ? projectChat.resolveRuntimeTaskModelSelection(address) : null
   const activeModelSelection =
-    taskLifecycle?.task?.modelSelection ?? taskModelSelection?.taskSelection
+    taskLifecycle?.task?.modelSelection ??
+    (modelControls ? modelSelectionFromRuntimeHandle(address?.runtimeHandle) : null) ??
+    taskModelSelection?.taskSelection
+  const modelControlsFindModel = modelControls?.findModel
+  const modelControlsModels = modelControls?.models
+  const fallbackModelIndex = useMemo(
+    () =>
+      modelControlsModels && !modelControlsFindModel
+        ? createModelSelectionIndex(modelControlsModels)
+        : null,
+    [modelControlsFindModel, modelControlsModels]
+  )
   const activeModel = modelControls
-    ? findModelForSelection(modelControls.models, activeModelSelection)
+    ? modelControlsFindModel
+      ? modelControlsFindModel(activeModelSelection)
+      : (fallbackModelIndex?.find(activeModelSelection) ?? null)
     : taskModelSelection?.activeModel
   const supportsModelProviderSwitch = taskModelSelection?.supportsModelProviderSwitch === true
   const {
