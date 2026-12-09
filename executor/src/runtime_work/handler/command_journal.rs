@@ -786,7 +786,8 @@ impl RuntimeWorkRpcHandler {
 
 impl RuntimeWorkRpcHandler {
     pub(super) fn reconcile_command_recovery(&self) {
-        let mut unconfirmed_event_admissions = Vec::new();
+        let mut unconfirmed_event_admissions =
+            std::collections::BTreeMap::<String, Vec<String>>::new();
         {
             let mut commands = self
                 .command_journal
@@ -829,10 +830,19 @@ impl RuntimeWorkRpcHandler {
                         .and_then(Value::as_array)
                         .is_some_and(|keys| !keys.is_empty())
                     {
-                        unconfirmed_event_admissions.push((
-                            command.turn.local_task_id.clone(),
-                            command.turn.request.clone(),
-                        ));
+                        if let Some(operation) = command
+                            .turn
+                            .request
+                            .extra
+                            .get("client_user_message_id")
+                            .or_else(|| command.turn.request.extra.get("clientUserMessageId"))
+                            .and_then(Value::as_str)
+                        {
+                            unconfirmed_event_admissions
+                                .entry(command.turn.local_task_id.clone())
+                                .or_default()
+                                .push(operation.to_owned());
+                        }
                     }
                     if link.as_ref().is_some_and(|link| {
                         link.runtime_handle["origin"]["type"] == "issue_dispatch"
@@ -851,8 +861,14 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
-        for (task_id, request) in unconfirmed_event_admissions {
-            self.event_goal_admission_failed(&task_id, &request);
+        for (task_id, operations) in unconfirmed_event_admissions {
+            let operation_refs = operations.iter().map(String::as_str).collect::<Vec<_>>();
+            if let Err(error) = self.fail_event_goal_admissions(&task_id, &operation_refs) {
+                log_executor_event(
+                    "connection event startup admission reconciliation deferred",
+                    &[("task_id", task_id), ("error_code", error.code)],
+                );
+            }
         }
     }
 }

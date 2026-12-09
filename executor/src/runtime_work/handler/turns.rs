@@ -3046,7 +3046,7 @@ impl RuntimeWorkRpcHandler {
                         .await
                     {
                         handler.event_goal_admission_failed(&turn_local_task_id, &request);
-                        if error.code != "permission_denied"
+                        if error.code == "cloud_unavailable"
                             && handler.codex_app_server.executor_shutdown_requested()
                         {
                             completion.settle(command_journal::CommandState::RecoveryRequired);

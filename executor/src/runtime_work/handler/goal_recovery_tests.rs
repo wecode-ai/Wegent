@@ -1146,6 +1146,198 @@ fn executor_shutdown_during_event_goal_admission_marks_needs_attention_and_survi
                 .runtime_handle["connectionEventSubscriptions"][0]["status"],
             "needs_attention"
         );
+
+        // If startup reconciliation hits a transient event-store write failure,
+        // subsequent maintenance polling must still transition the row once storage
+        // recovers without replaying the unconfirmed command.
+        event_store::transact(&subscriptions_path, |state| {
+            state["operations"]["review"]["status"] = json!("resuming_goal");
+            state["operations"]["review"]["error_code"] = Value::Null;
+            Ok(())
+        })
+        .unwrap();
+        {
+            let conn = rusqlite::Connection::open(&subscriptions_path).unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER fail_event_update_once BEFORE UPDATE ON records \
+                 BEGIN SELECT RAISE(ABORT, 'transient storage failure'); END;",
+            )
+            .unwrap();
+        }
+        let transient_restart = RuntimeWorkRpcHandler::new("device", "codex");
+        let still_resuming = event_store::transact(&subscriptions_path, |state| {
+            Ok(state["operations"]["review"].clone())
+        })
+        .unwrap();
+        assert_eq!(still_resuming["status"], "resuming_goal");
+        assert!(transient_restart
+            .turn_scheduler
+            .lock()
+            .unwrap()
+            .queued_turns
+            .is_empty());
+        {
+            let conn = rusqlite::Connection::open(&subscriptions_path).unwrap();
+            conn.execute_batch("DROP TRIGGER fail_event_update_once;")
+                .unwrap();
+        }
+        transient_restart
+            .dispatch_conversation_connection_events(true, true)
+            .await
+            .unwrap();
+        let recovered_after_storage = event_store::transact(&subscriptions_path, |state| {
+            Ok(state["operations"]["review"].clone())
+        })
+        .unwrap();
+        assert_eq!(recovered_after_storage["status"], "needs_attention");
+        assert_eq!(
+            recovered_after_storage["error_code"],
+            "event_admission_failed"
+        );
+        assert_eq!(
+            transient_restart
+                .local_task_link(task_id)
+                .unwrap()
+                .runtime_handle["connectionEventSubscriptions"][0]["status"],
+            "needs_attention"
+        );
+        assert!(
+            transient_restart
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .queued_turns
+                .is_empty(),
+            "retrying event reconciliation after storage recovery must not replay the command"
+        );
+        let _ = fs::remove_dir_all(root);
+    });
+}
+
+#[test]
+fn revoked_share_refresh_rejection_still_fails_during_shutdown() {
+    use axum::{http::StatusCode, routing::get, Json, Router};
+
+    run_goal_test(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let router = Router::new()
+                .route(
+                    "/api/devices/runtime-owner",
+                    get(|| async { Json(json!({"id": 7, "user_name": "owner"})) }),
+                )
+                .route(
+                    "/api/v1/assistant-shares/17/assistant/revoked/snapshot/direct",
+                    get(|| async {
+                        (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({"detail": "Assistant share not found"})),
+                        )
+                    }),
+                );
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        let mut handler = RuntimeWorkRpcHandler::new("device", "codex");
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: backend,
+            auth_token: "wg-share-rejection-device".into(),
+            ..Default::default()
+        });
+        let root = std::env::temp_dir().join(format!(
+            "wegent-share-revoked-during-shutdown-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let task_id = "task-share-revoked";
+        let command_id = "cmd-share-revoked";
+        let link = RuntimeTaskLink::new_pending(
+            task_id.into(),
+            root.to_string_lossy().into_owned(),
+            "Shared".into(),
+        );
+        handler.upsert_local_task(link);
+        handler.codex_app_server.detach_shutdown_state_for_test();
+        handler
+            .codex_app_server
+            .simulate_executor_shutdown_for_test()
+            .await;
+
+        let payload = json!({
+            "taskId": task_id,
+            "commandId": command_id,
+            "message": "Run shared assistant"
+        });
+        let mut request = ExecutionRequest {
+            task_id: task_id.into(),
+            subtask_id: command_id.into(),
+            prompt: json!("Run shared assistant"),
+            device_id: Some("device".into()),
+            ..Default::default()
+        };
+        request.extra.insert("user_id".into(), json!(7));
+        request.extra.insert(
+            "origin".into(),
+            json!({
+                "type": "stand_in_identity",
+                "userId": 7,
+                "conversationScope": "shared:17:assistant:revoked"
+            }),
+        );
+        apply_runtime_payload_metadata(&mut request, &payload);
+        let turn = SpawnTurnRequest {
+            scoped_followup: None,
+            platform_command: None,
+            task_kind: None,
+            local_task_id: task_id.into(),
+            runtime: "codex".into(),
+            request,
+            send_payload: Some(payload),
+            direct_thread_id: None,
+            fork_thread_id: None,
+            fork_thread_path: None,
+            resume_thread_id: None,
+            initial_thread_goal: None,
+        };
+        assert!(handler
+            .schedule_turn(
+                turn,
+                turns::TurnAdmission::Normal,
+                turns::StandInPermissionSource::SourcePolicy,
+            )
+            .await
+            .unwrap());
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .active_task_ids
+                .contains_key(task_id)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("revoked share refresh should settle promptly");
+        let _operation = handler.turn_queue_operation.lock().await;
+        drop(_operation);
+
+        let persisted = turns::read_runtime_turn_state(&handler.turn_queue_path).unwrap();
+        assert_eq!(
+            persisted.commands[&command_journal::key(task_id, command_id)].state,
+            command_journal::CommandState::Failed,
+            "assistant_share_unavailable must settle as Failed even during shutdown"
+        );
+        let updated = handler.local_task_link(task_id).unwrap();
+        assert_eq!(updated.status, "failed");
+        assert_eq!(
+            updated.runtime_handle["lastErrorCode"],
+            "assistant_share_unavailable"
+        );
+        server.abort();
         let _ = fs::remove_dir_all(root);
     });
 }
