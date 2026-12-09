@@ -115,12 +115,13 @@ export function createDesktopScenario({
   }
 
   async function bundledRuntime(control) {
-    const result = await storyUntil(
-      async () => JSON.parse(await control.command('getBundledPluginUpdates', 'body')),
-      value => value.states?.['wework-runtime']?.status === 'ready',
-      workbenchReadyTimeoutMs,
-      'The default runtime plugin must be ready'
+    const result = JSON.parse(
+      await control.command('ensureBundledPluginUpdated', 'body', {
+        value: 'wework-runtime',
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
     )
+    assert.equal(result.state?.status, 'ready', 'The default runtime plugin must be ready')
     assert.ok(result.marketplace?.path)
     return result.marketplace.path
   }
@@ -183,7 +184,9 @@ export function createDesktopScenario({
   }
 
   return {
-    async prepareApp() {
+    async prepareApp({ appEnvironment }) {
+      // The assistant selects the real default Codex runner model from the Executor.
+      appEnvironment.WEWORK_E2E_SEED_LOCAL_MODELS = 'false'
       const capabilities = join(executorHome, 'capabilities')
       await mkdir(capabilities, { recursive: true })
       await writeFile(
@@ -348,7 +351,7 @@ export function createDesktopScenario({
       return true
     },
     async verify(control) {
-      // Let the idle-only plugin sync finish before the conversation starts native turns.
+      // Prepare the real bundled plugin before the conversation starts native turns.
       const marketplace = await bundledRuntime(control)
       await ensureExperimentalFeaturesEnabled(control)
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
