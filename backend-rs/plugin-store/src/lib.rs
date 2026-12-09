@@ -10,7 +10,7 @@ use brz_mysql::{FromMysqlRow, Mysql, MysqlResult, MysqlTransaction};
 use chrono::NaiveDateTime;
 use std::collections::{HashMap, hash_map::Entry};
 use wegent_backend_persistence::mysql_query::MysqlQuery;
-use wegent_device_identity::plugin_device_id_on;
+use wegent_device_identity::{DeviceIdentitySnapshot, plugin_device_id_on};
 
 /// Row abstraction for `coalesce_plugin_device_rows`, letting the marketplace
 /// and installed-plugin APIs share the source coalescing contract while each
@@ -247,9 +247,59 @@ where
     Q: MysqlQuery,
     R: ReconcileRow + Clone + FromMysqlRow + Send,
 {
-    let mut rows: Vec<R> = query.fetch_all(RECONCILE_SELECT_QUERY, (user_id,)).await?;
-    rows.retain(|row| installed_ids.is_none_or(|ids| ids.contains(&row.installed_kind_id())));
-    let selected = coalesce_plugin_device_rows_on(query, rows.clone()).await?;
+    reconcile_plugin_device_rows_for_installs_with_snapshot_on(
+        query,
+        user_id,
+        guard,
+        installed_ids,
+        None,
+    )
+    .await
+}
+
+/// Reconcile installation alias rows using a preloaded device identity snapshot
+/// when available so per-installation fan-outs avoid repeated device scans.
+pub async fn reconcile_plugin_device_rows_for_installs_with_snapshot_on<Q, R>(
+    query: &mut Q,
+    user_id: i64,
+    guard: Option<&dyn LeaseCheck>,
+    installed_ids: Option<&[i64]>,
+    devices: Option<&DeviceIdentitySnapshot>,
+) -> MysqlResult<Vec<R>>
+where
+    Q: MysqlQuery,
+    R: ReconcileRow + Clone + FromMysqlRow + Send,
+{
+    let rows: Vec<R> = match installed_ids {
+        None => query.fetch_all(RECONCILE_SELECT_QUERY, (user_id,)).await?,
+        Some([]) => return Ok(Vec::new()),
+        Some(ids) => {
+            let mut ids = ids.to_vec();
+            ids.sort_unstable();
+            ids.dedup();
+            let mut fetched = Vec::new();
+            for chunk in ids.chunks(1024) {
+                let markers = std::iter::repeat_n("?", chunk.len())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let statement = format!(
+                    "{RECONCILE_SELECT_QUERY} AND plugin_device_installations.installed_kind_id IN ({markers})"
+                );
+                let args: Vec<i64> = std::iter::once(user_id)
+                    .chain(chunk.iter().copied())
+                    .collect();
+                fetched.extend(query.fetch_all::<_, _, R>(statement, args).await?);
+            }
+            fetched.sort_by_key(|row| row.id());
+            fetched
+        }
+    };
+    let selected = match devices {
+        Some(snapshot) => coalesce_plugin_device_rows_resolved(rows.clone(), |owner, id| {
+            snapshot.resolve_shared(owner, id)
+        }),
+        None => coalesce_plugin_device_rows_on(query, rows.clone()).await?,
+    };
     converge_plugin_device_rows(query, rows, &selected, guard).await
 }
 
