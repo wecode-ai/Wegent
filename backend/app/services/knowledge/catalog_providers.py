@@ -144,10 +144,12 @@ def classify_catalog_levels(
     return _level_classifier(db, rows)
 
 
-def catalog_sql_level():
-    """Return the SQL form of the built-in level classifier, when active."""
-    if _level_classifier is not classify_namespace_levels:
-        return None
+def uses_default_catalog_levels() -> bool:
+    return _level_classifier is classify_namespace_levels
+
+
+def catalog_namespace_level():
+    """Classify spaces using the database's namespace comparison semantics."""
     organization = (
         select(Namespace.id)
         .where(

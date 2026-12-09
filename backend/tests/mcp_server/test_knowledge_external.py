@@ -533,6 +533,7 @@ async def test_list_knowledge_bases_sql_orders_and_pages_after_filtering(
                 "wegent_kb_list_knowledge_bases",
                 space_level="organization",
                 query="  pAgE  ",
+                name_only=True,
                 include_code=False,
                 limit=1,
                 offset=1,
@@ -553,6 +554,19 @@ async def test_list_knowledge_bases_sql_orders_and_pages_after_filtering(
         for item in payload["items"]
     ]
     get_counts.assert_called_once_with(test_db, [52])
+
+    token = _set_external_user(test_user)
+    try:
+        with patch.object(knowledge_external, "SessionLocal", return_value=test_db):
+            legacy = await _call_tool(
+                "wegent_kb_list_knowledge_bases",
+                space_level="organization",
+                query="page",
+                include_code=False,
+            )
+    finally:
+        _reset_external_user(token)
+    assert {item["knowledge_base_id"] for item in legacy["items"]} == {51, 52, 53, 54}
 
 
 @pytest.mark.asyncio

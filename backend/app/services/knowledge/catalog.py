@@ -7,7 +7,7 @@
 from dataclasses import dataclass, field
 from typing import Literal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
@@ -20,20 +20,16 @@ from app.schemas.knowledge import (
     ResourceScope,
 )
 from app.services.knowledge.catalog_providers import (
-    catalog_sql_level,
+    catalog_namespace_level,
     classify_catalog_levels,
     filter_catalog_binding_group,
     resolve_catalog_access,
+    uses_default_catalog_levels,
 )
 from app.services.knowledge.knowledge_visibility_query import (
     knowledge_base_json_text,
 )
-from app.services.knowledge.namespace_utils import (
-    PERSONAL_NAMESPACE,
-    NamespaceLevel,
-    classify_namespace_level,
-    load_active_namespace_map,
-)
+from app.services.knowledge.namespace_utils import NamespaceLevel
 
 KnowledgeCategory = Literal["all", "document", "code"]
 KnowledgeCatalogSort = Literal["created", "updated", "name", "group"]
@@ -44,6 +40,7 @@ class KnowledgeCatalogFilters:
     scope: ResourceScope = ResourceScope.ALL
     group_name: str | None = None
     keyword: str | None = None
+    match_description: bool = False
     owner_user_ids: tuple[int, ...] = ()
     category: KnowledgeCategory = "all"
     include_code: bool = True
@@ -67,6 +64,7 @@ class KnowledgeCatalogPage:
     organization_count: int = 0
     level_counts: dict[str, int] = field(default_factory=dict)
     levels: dict[int, tuple[str, str | None]] = field(default_factory=dict)
+    spaces: dict[int, tuple[NamespaceLevel, str | None]] = field(default_factory=dict)
     has_code_knowledge_bases: bool | None = None
 
 
@@ -90,8 +88,19 @@ def _apply_catalog_filters(db: Session, query, filters: KnowledgeCatalogFilters)
     if keyword:
         # Use a portable escape character and match SQL wildcards literally.
         pattern = keyword.replace("!", "!!").replace("%", "!%").replace("_", "!_")
-        name = knowledge_base_json_text(db, "$.spec.name")
-        query = query.filter(func.lower(name).like(f"%{pattern}%", escape="!"))
+        fields = ["$.spec.name"]
+        if filters.match_description:
+            fields.append("$.spec.description")
+        query = query.filter(
+            or_(
+                *(
+                    func.lower(knowledge_base_json_text(db, field)).like(
+                        f"%{pattern}%", escape="!"
+                    )
+                    for field in fields
+                )
+            )
+        )
     code = _code_condition(db)
     if filters.category == "code":
         query = query.filter(code) if filters.include_code else query.filter(False)
@@ -108,32 +117,26 @@ def _count_levels(level_rows: list[tuple[int, str]], levels) -> dict[str, int]:
     return counts
 
 
-def _apply_space_filter(query, filters, organization_names):
+def _apply_space_filter(query, filters, namespace_level):
     if filters.space_namespace is not None:
         query = query.filter(Kind.namespace == filters.space_namespace)
-    if filters.space_level == "personal":
-        return query.filter(Kind.namespace == PERSONAL_NAMESPACE)
-    if filters.space_level == "organization":
-        return query.filter(Kind.namespace.in_(organization_names))
-    if filters.space_level == "group":
-        return query.filter(
-            Kind.namespace != PERSONAL_NAMESPACE,
-            Kind.namespace.not_in(organization_names),
-        )
+    if filters.space_level is not None:
+        query = query.filter(namespace_level == filters.space_level)
     return query
+
+
+def _namespace_display_name():
+    return (
+        select(func.coalesce(func.nullif(Namespace.display_name, ""), Namespace.name))
+        .where(Namespace.name == Kind.namespace, Namespace.is_active.is_(True))
+        .correlate(Kind)
+        .scalar_subquery()
+    )
 
 
 def _sort_catalog(db: Session, query, filters: KnowledgeCatalogFilters):
     if filters.sort_by == "group":
-        display_name = (
-            select(
-                func.coalesce(func.nullif(Namespace.display_name, ""), Namespace.name)
-            )
-            .where(Namespace.name == Kind.namespace, Namespace.is_active.is_(True))
-            .correlate(Kind)
-            .scalar_subquery()
-        )
-        order_by = func.lower(func.coalesce(display_name, Kind.namespace))
+        order_by = func.lower(func.coalesce(_namespace_display_name(), Kind.namespace))
     elif filters.sort_by == "name":
         order_by = func.lower(knowledge_base_json_text(db, "$.spec.name"))
     elif filters.sort_by == "updated":
@@ -173,17 +176,17 @@ def list_knowledge_catalog(
     query = _apply_catalog_filters(db, query, filters)
     level_counts: dict[str, int] = {}
     levels: dict[int, tuple[str, str | None]] = {}
+    namespace_level = catalog_namespace_level()
     if filters.level or include_level_counts:
-        sql_level = catalog_sql_level()
-        if sql_level is not None:
+        if uses_default_catalog_levels():
             level_counts = dict(
-                query.with_entities(sql_level, func.count())
+                query.with_entities(namespace_level, func.count())
                 .group_by("knowledge_level")
                 .tuples()
                 .all()
             )
             if filters.level:
-                query = query.filter(sql_level == filters.level)
+                query = query.filter(namespace_level == filters.level)
         else:
             # Custom levels can depend on ACLs beyond the namespace.
             level_rows = query.with_entities(Kind.id, Kind.namespace).tuples().all()
@@ -204,39 +207,37 @@ def list_knowledge_catalog(
                         has_code_knowledge_bases=has_code,
                     )
                 query = query.filter(Kind.id.in_(matching_ids))
-    space_counts = (
-        dict(
-            query.with_entities(Kind.namespace, func.count())
-            .group_by(Kind.namespace)
-            .tuples()
-            .all()
-        )
-        if include_space_counts
-        else {}
-    )
-    query = _apply_space_filter(query, filters, access.organization_names)
-    total = query.count()
-    items = (
-        _sort_catalog(db, query, filters)
-        .offset(filters.offset)
-        .limit(filters.limit)
+    space_rows = (
+        query.with_entities(Kind.namespace, namespace_level, func.count())
+        .group_by(Kind.namespace, "knowledge_level")
+        .tuples()
         .all()
+        if include_space_counts
+        else []
     )
-    # Company counts must survive a failed grouped navigation request, so derive
-    # them from the authorized catalog instead of the grouped snapshot.
-    organization_count = sum(
-        count
-        for namespace, count in space_counts.items()
-        if namespace in access.organization_names
-    )
+    query = _apply_space_filter(query, filters, namespace_level)
+    total = query.count()
+    page = _sort_catalog(db, query, filters).offset(filters.offset).limit(filters.limit)
+    spaces = {}
+    if include_space_counts:
+        rows = page.with_entities(
+            Kind, namespace_level, _namespace_display_name()
+        ).all()
+        items = [kb for kb, _, _ in rows]
+        spaces = {kb.id: (level, display) for kb, level, display in rows}
+    else:
+        items = page.all()
     return KnowledgeCatalogPage(
-        items,
-        total,
-        space_counts,
-        organization_count,
-        level_counts,
-        {kb.id: levels[kb.id] for kb in items} if levels else {},
-        has_code,
+        items=items,
+        total=total,
+        space_counts={namespace: count for namespace, _, count in space_rows},
+        organization_count=sum(
+            count for _, level, count in space_rows if level == "organization"
+        ),
+        level_counts=level_counts,
+        levels={kb.id: levels[kb.id] for kb in items} if levels else {},
+        spaces=spaces,
+        has_code_knowledge_bases=has_code,
     )
 
 
@@ -260,12 +261,10 @@ def get_knowledge_catalog_response(
     page = list_knowledge_catalog(
         db, user_id, filters, include_space_counts=True, include_level_counts=True
     )
-    namespaces = load_active_namespace_map(db, (kb.namespace for kb in page.items))
     counts = get_document_counts(db, [kb.id for kb in page.items])
     items = []
     for kb in page.items:
-        namespace = namespaces.get(kb.namespace)
-        level = classify_namespace_level(kb.namespace, namespace)
+        level, display_name = page.spaces[kb.id]
         knowledge_level, organization_name = page.levels.get(kb.id, (level, None))
         spec = kb.json.get("spec") or {}
         items.append(
@@ -279,8 +278,8 @@ def get_knowledge_catalog_response(
                 knowledge_level=knowledge_level,
                 organization_name=organization_name,
                 namespace_display_name=(
-                    namespace.display_name or namespace.name
-                    if namespace
+                    display_name
+                    if display_name is not None
                     else kb.namespace if level != "personal" else None
                 ),
                 kb_type=spec.get("kbType") or KnowledgeBaseType.NOTEBOOK,

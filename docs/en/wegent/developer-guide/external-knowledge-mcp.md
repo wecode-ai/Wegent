@@ -170,7 +170,8 @@ Parameters:
 | --- | --- | --- | --- |
 | `scope` | `string` | `all` | Visibility scope, matching the internal knowledge list, for example `all`, `personal`, `group`, or `organization` |
 | `group_name` | `string \| null` | `null` | Optional space or group name. Required when `scope=group`; an empty string is treated as missing |
-| `query` | `string \| null` | `null` | Trimmed, case-insensitive substring of the knowledge base name |
+| `query` | `string \| null` | `null` | Trimmed, case-insensitive substring of the knowledge base name or description |
+| `name_only` | `bool` | `false` | Set to `true` to match names only, as the web catalog does |
 | `owner_user_ids` | `list[int] \| null` | `null` | Optional creator user ID filter, at most `100` IDs. An empty list is treated as unfiltered |
 | `category` | `all \| document \| code` | `all` | Knowledge base type filter |
 | `include_code` | `bool` | `true` | Include code knowledge bases. Set this to the effective web preference when comparing results |

@@ -225,6 +225,7 @@ def validate_knowledge_base_list_params(
     include_code: bool = True,
     space_level: NamespaceLevel | None = None,
     space_namespace: str | None = None,
+    name_only: bool = False,
 ) -> tuple[Optional[KnowledgeBaseListPreparation], Optional[str]]:
     """Validate and normalize list-knowledge-bases tool parameters."""
     if not isinstance(scope, str):
@@ -233,6 +234,8 @@ def validate_knowledge_base_list_params(
         return None, "group_name must be a string"
     if query is not None and not isinstance(query, str):
         return None, "query must be a string"
+    if not isinstance(name_only, bool):
+        return None, "name_only must be a boolean"
     owner_user_ids_error = _validate_owner_user_ids(owner_user_ids)
     if owner_user_ids_error:
         return None, owner_user_ids_error
@@ -261,6 +264,7 @@ def validate_knowledge_base_list_params(
                 scope=scope_enum,
                 group_name=normalized_group_name,
                 keyword=normalized_keyword,
+                match_description=not name_only,
                 owner_user_ids=normalized_owner_user_ids,
                 category=category,
                 include_code=include_code,
@@ -660,8 +664,9 @@ async def wegent_kb_list_knowledge_bases(
     include_code: bool = True,
     space_level: NamespaceLevel | None = None,
     space_namespace: str | None = None,
+    name_only: bool = False,
 ) -> ExternalToolResult:
-    """List visible knowledge bases, matching query against the library name."""
+    """List visible knowledge bases by name or description, or by name only."""
     format_response = partial(_format_tool_response, response_format=response_format)
     user = _get_external_user()
     if not user:
@@ -678,6 +683,7 @@ async def wegent_kb_list_knowledge_bases(
         include_code=include_code,
         space_level=space_level,
         space_namespace=space_namespace,
+        name_only=name_only,
     )
     if error:
         return format_response(_json_error(error))

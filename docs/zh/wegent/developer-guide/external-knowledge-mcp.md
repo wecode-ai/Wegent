@@ -167,7 +167,8 @@ set_external_knowledge_creator_resolver(enterprise_creator_resolver)
 | --- | --- | --- | --- |
 | `scope` | `string` | `all` | 可见范围，取值与内部知识库列表一致，例如 `all`、`personal`、`group`、`organization` |
 | `group_name` | `string \| null` | `null` | 可选的空间或分组名称。`scope=group` 时必填，空字符串会被视为缺失 |
-| `query` | `string \| null` | `null` | 去掉首尾空白后，按知识库名称做大小写不敏感的子串匹配 |
+| `query` | `string \| null` | `null` | 去掉首尾空白后，按知识库名称或描述做大小写不敏感的子串匹配 |
+| `name_only` | `bool` | `false` | 设为 `true` 时只匹配名称，与网页目录的搜索口径一致 |
 | `owner_user_ids` | `list[int] \| null` | `null` | 可选创建者用户 ID 过滤，最多 `100` 个；空列表按未过滤处理 |
 | `category` | `all \| document \| code` | `all` | 知识库类型筛选 |
 | `include_code` | `bool` | `true` | 是否包含代码知识库。对比网页结果时使用网页当前的显示偏好 |
