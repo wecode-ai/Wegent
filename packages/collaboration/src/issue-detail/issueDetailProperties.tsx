@@ -236,7 +236,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         value: `user:${member.user_id}` as IssueAssigneeTarget,
         label: member.user_name,
         group: t('todo.members', '成员'),
-        searchText: directoryIds.has(member.user_id) ? assigneeQuery : undefined,
+        searchText: directoryIds.has(member.user_id) ? assigneeQuery : (member.email ?? undefined),
       })),
     ...outsidePeople
       .filter(user => !projectMemberIds.has(user.id))

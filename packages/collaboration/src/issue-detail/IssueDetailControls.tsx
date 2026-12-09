@@ -15,7 +15,7 @@ import { X } from 'lucide-react'
 
 import { ConfirmationDialog } from '../controls/ConfirmationDialog'
 import { MemberSearchPicker } from '../controls/MemberSearchPicker'
-import type { CollaborationPriority, CollaborationStatus } from '../types'
+import type { CollaborationMember, CollaborationPriority, CollaborationStatus } from '../types'
 
 export function IssueDetailCollaboratorPicker({
   members,
@@ -35,7 +35,7 @@ export function IssueDetailCollaboratorPicker({
 }: {
   projectMemberIds?: ReadonlySet<number>
   excludedUserIds?: ReadonlySet<number>
-  members: ReadonlyArray<{ user_id: number; user_name: string }>
+  members: ReadonlyArray<Pick<CollaborationMember, 'user_id' | 'user_name' | 'email'>>
   onAdd(ids: number[]): Promise<void>
   busy: boolean
   label: string
@@ -63,7 +63,8 @@ export function IssueDetailCollaboratorPicker({
       .filter(
         member =>
           directoryIds.has(member.user_id) ||
-          member.user_name.toLocaleLowerCase().includes(normalizedQuery)
+          member.user_name.toLocaleLowerCase().includes(normalizedQuery) ||
+          member.email?.toLocaleLowerCase().includes(normalizedQuery)
       )
       .map(member => ({ id: member.user_id, user_name: member.user_name })),
     ...search.users.filter(user => !memberIds.has(user.id)),

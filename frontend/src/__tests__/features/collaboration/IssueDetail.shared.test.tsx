@@ -1355,7 +1355,7 @@ describe('shared IssueDetail', () => {
   })
 
   it.each(['participants', 'assignee'] as const)(
-    'lists project members before outsiders in the %s directory search',
+    'prioritizes project members and matches roster-only email in the %s search',
     async picker => {
       const outsider = { id: 7, user_name: '王五', email: 'directory-outsider@example.com' }
       const searchUsers = jest.fn().mockResolvedValue([
@@ -1366,10 +1366,11 @@ describe('shared IssueDetail', () => {
           email: 'directory-member@example.com',
         },
       ])
+      const rosterMember = { ...member, email: 'roster-only@example.com' }
       const api = createApi({
-        members: { list: jest.fn().mockResolvedValue([member]), searchUsers },
+        members: { list: jest.fn().mockResolvedValue([rosterMember]), searchUsers },
       })
-      renderDetail(api, { members: [member] })
+      renderDetail(api, { members: [rosterMember] })
       const participants = picker === 'participants'
       if (participants) await openIssueProperties()
       await userEvent.click(
@@ -1377,12 +1378,10 @@ describe('shared IssueDetail', () => {
           participants ? 'cloud-todo-add-collaborator' : 'cloud-todo-detail-assignee'
         )
       )
-      await userEvent.type(
-        screen.getByTestId(
-          participants ? 'cloud-todo-collaborator-select' : 'cloud-todo-detail-assignee-search'
-        ),
-        'directory'
+      const input = screen.getByTestId(
+        participants ? 'cloud-todo-collaborator-select' : 'cloud-todo-detail-assignee-search'
       )
+      await userEvent.type(input, 'directory')
 
       const prefix = participants
         ? 'cloud-todo-collaborator-option-'
@@ -1394,6 +1393,13 @@ describe('shared IssueDetail', () => {
         Node.DOCUMENT_POSITION_FOLLOWING
       )
       expect(searchUsers).toHaveBeenCalledWith('directory')
+
+      searchUsers.mockResolvedValue([])
+      await userEvent.clear(input)
+      await userEvent.type(input, 'ROSTER-ONLY')
+      await waitFor(() => expect(searchUsers).toHaveBeenCalledWith('ROSTER-ONLY'))
+      expect(screen.getByTestId(prefix + member.user_id)).toBeVisible()
+      expect(screen.queryByTestId(prefix + outsider.id)).not.toBeInTheDocument()
     }
   )
 
