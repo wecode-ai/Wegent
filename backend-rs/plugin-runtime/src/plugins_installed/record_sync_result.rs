@@ -15,7 +15,7 @@ use brz_mysql::MysqlResult;
 use chrono::{Local, NaiveDateTime};
 use serde_json::Value;
 
-use crate::device_identity::plugin_device_id_on;
+use crate::device_identity::{DeviceIdentitySnapshot, plugin_device_id_on};
 use crate::plugins_marketplace::db::InstalledKindRow;
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_plugin_store::PluginDeviceInstallationRow;
@@ -131,6 +131,28 @@ pub async fn record_device_sync_result_for_installs<Q>(
 where
     Q: MysqlQuery,
 {
+    record_device_sync_result_for_installs_with_devices(
+        session,
+        user_id,
+        result,
+        guard,
+        installed_ids,
+        None,
+    )
+    .await
+}
+
+pub(super) async fn record_device_sync_result_for_installs_with_devices<Q>(
+    session: &mut Q,
+    user_id: i64,
+    result: &SyncResult,
+    guard: Option<&dyn wegent_plugin_store::LeaseCheck>,
+    installed_ids: Option<&[i64]>,
+    devices: Option<&DeviceIdentitySnapshot>,
+) -> MysqlResult<()>
+where
+    Q: MysqlQuery,
+{
     // Check ownership before alias mutations. The versioned branch reads its
     // protocol state once, after resolving the canonical device identity.
     if result
@@ -144,12 +166,15 @@ where
     // `reconcile_plugin_device_rows` owns the first flush boundaries: the
     // superseded alias DELETE batch and the selected canonical `device_id`
     // assignment (dirty even when the value is unchanged).
-    wegent_plugin_store::reconcile_plugin_device_rows_for_installs_on::<
+    wegent_plugin_store::reconcile_plugin_device_rows_for_installs_with_snapshot_on::<
         _,
         PluginDeviceInstallationRow,
-    >(session, user_id, guard, installed_ids)
+    >(session, user_id, guard, installed_ids, devices)
     .await?;
-    let canonical_id = plugin_device_id_on(session, user_id, &result.device_id).await?;
+    let canonical_id = match devices {
+        Some(snapshot) => snapshot.resolve_shared(user_id, &result.device_id),
+        None => plugin_device_id_on(session, user_id, &result.device_id).await?,
+    };
     if let Some(payload) = &result.desired_plugin_snapshot
         && payload.get("plugin_sync").is_some()
     {
@@ -161,6 +186,7 @@ where
             payload,
             guard,
             installed_ids,
+            devices,
         )
         .await;
     }
@@ -173,9 +199,17 @@ where
     // installed ids, so this read is a required member of the result session
     // (`_load_installed_plugins(only_ids=...)`).
     let confirmed = match &result.desired_plugin_snapshot {
-        Some(snapshot) => {
-            Some(current_legacy_plugin_ids(session, user_id, &canonical_id, snapshot).await?)
-        }
+        Some(snapshot) => Some(
+            current_legacy_plugin_ids(
+                session,
+                user_id,
+                &canonical_id,
+                snapshot,
+                installed_ids,
+                devices,
+            )
+            .await?,
+        ),
         None => None,
     };
     let mut flush = PendingFlush::default();
@@ -245,6 +279,8 @@ async fn current_legacy_plugin_ids<Q: MysqlQuery>(
     user_id: i64,
     device_id: &str,
     snapshot: &Value,
+    installed_ids: Option<&[i64]>,
+    devices: Option<&DeviceIdentitySnapshot>,
 ) -> MysqlResult<std::collections::HashSet<i64>> {
     let mut expected: Vec<(i64, &Value)> = Vec::new();
     for item in snapshot
@@ -253,17 +289,23 @@ async fn current_legacy_plugin_ids<Q: MysqlQuery>(
         .map(Vec::as_slice)
         .unwrap_or_default()
     {
-        if let Some(id) = item.get("installed_plugin_id").and_then(Value::as_i64) {
+        if let Some(id) = item.get("installed_plugin_id").and_then(Value::as_i64)
+            && installed_ids.is_none_or(|owned| owned.contains(&id))
+        {
             expected.push((id, item));
         }
     }
     let only_ids: Vec<i64> = {
         let mut ids: Vec<i64> = expected.iter().map(|(id, _)| *id).collect();
         ids.sort_unstable();
+        ids.dedup();
         ids
     };
-    let current = super::desired_capabilities::load_installed_plugins_for_ids(
-        session, user_id, device_id, &only_ids,
+    if installed_ids.is_some() && only_ids.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    let current = super::desired_capabilities::load_installed_plugins_for_ids_with_devices(
+        session, user_id, device_id, &only_ids, devices,
     )
     .await
     .map_err(build_failure)?;
@@ -293,6 +335,40 @@ fn build_failure(error: super::desired_capabilities::BuildError) -> brz_mysql::M
     }
 }
 
+/// Fetch installation rows for one `(user_id, device_id)` scoped to
+/// `installed_ids` when per-installation writers only own a subset.
+pub(super) async fn fetch_device_rows_for_device<Q>(
+    session: &mut Q,
+    user_id: i64,
+    device_id: &str,
+    installed_ids: Option<&[i64]>,
+) -> MysqlResult<Vec<PluginDeviceInstallationRow>>
+where
+    Q: MysqlQuery,
+{
+    match installed_ids {
+        None => {
+            session
+                .fetch_all(DEVICE_ROWS_FOR_DEVICE_QUERY, (user_id, device_id))
+                .await
+        }
+        Some([]) => Ok(Vec::new()),
+        Some(ids) => {
+            let (filter, id_arguments) = crate::sql_support::id_in_clause(
+                "plugin_device_installations.installed_kind_id",
+                ids,
+            );
+            let statement = format!("{DEVICE_ROWS_FOR_DEVICE_QUERY} AND {filter}");
+            let mut arguments = vec![
+                crate::sql_support::StatementArg::Int(user_id),
+                crate::sql_support::StatementArg::Str(device_id.to_owned()),
+            ];
+            arguments.extend(id_arguments);
+            session.fetch_all(statement, arguments).await
+        }
+    }
+}
+
 /// `_record_removed_installs`.
 async fn record_removed_installs<Q>(
     session: &mut Q,
@@ -306,14 +382,9 @@ async fn record_removed_installs<Q>(
 where
     Q: MysqlQuery,
 {
-    let rows: Vec<PluginDeviceInstallationRow> = session
-        .fetch_all(DEVICE_ROWS_FOR_DEVICE_QUERY, (user_id, device_id))
-        .await?;
+    let rows = fetch_device_rows_for_device(session, user_id, device_id, installed_ids).await?;
     let now = Local::now().naive_local();
     for row in rows {
-        if !installed_ids.is_none_or(|ids| ids.contains(&row.installed_kind_id)) {
-            continue;
-        }
         if retained_ids.contains(&row.installed_kind_id) {
             continue;
         }
