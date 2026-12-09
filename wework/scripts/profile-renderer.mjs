@@ -1013,6 +1013,7 @@ async function measureConcurrentTasks({
   startConcurrent,
   finishConcurrent,
   streamMilestones,
+  captureForegroundProcess,
   capturePendingProcesses,
   pendingTrace,
 }) {
@@ -1106,6 +1107,7 @@ async function measureConcurrentTasks({
   const foregroundStartMetrics = await readRendererMetrics?.()
   // Start after creating the tasks and before releasing any of the measured streams.
   await pendingTrace?.start()
+  await captureForegroundProcess?.()
   await mark('concurrent-conversation-start')
   const foregroundSamples = concurrentCpuSamples.foreground
   foregroundSamples.push(await sampleCpu())
@@ -1713,6 +1715,7 @@ export function createDesktopScenario({
       let verificationFailed = false
       let reportWritten = false
       let rendererNativeSample
+      let foregroundNativeSample
       try {
         // Bundled plugin synchronization can restart the shared app-server during warmup.
         const readCatalogActivity = () => evaluate(`(${readRendererCatalogActivity.toString()})()`)
@@ -2004,8 +2007,12 @@ export function createDesktopScenario({
           ? () =>
               Promise.all([
                 sampleNativeProcess(executorPid, 18, resultDir, 'executor-pending').completed,
-                sampleNativeProcess(rendererTarget.pid, 18, resultDir, 'renderer-pending')
-                  .completed,
+                (foregroundNativeSample?.completed ?? Promise.resolve()).then(() =>
+                  verificationFailed
+                    ? undefined
+                    : sampleNativeProcess(rendererTarget.pid, 18, resultDir, 'renderer-pending')
+                        .completed
+                ),
               ])
           : undefined
         const {
@@ -2036,6 +2043,21 @@ export function createDesktopScenario({
           startConcurrent,
           finishConcurrent,
           streamMilestones,
+          captureForegroundProcess:
+            capture && threadTiming
+              ? async () => {
+                  foregroundNativeSample = sampleNativeProcess(
+                    rendererTarget.pid,
+                    30,
+                    resultDir,
+                    'renderer-foreground'
+                  )
+                  if (!(await foregroundNativeSample.ready))
+                    console.warn(
+                      '[renderer-profile] Foreground renderer native sample was not ready'
+                    )
+                }
+              : undefined,
           capturePendingProcesses,
           pendingTrace,
         })
@@ -2241,7 +2263,11 @@ export function createDesktopScenario({
               } finally {
                 try {
                   rendererNativeSample?.cancel()
-                  await rendererNativeSample?.completed
+                  if (verificationFailed) foregroundNativeSample?.cancel()
+                  await Promise.all([
+                    rendererNativeSample?.completed,
+                    foregroundNativeSample?.completed,
+                  ])
                 } finally {
                   await client({ action: 'detach', target })
                 }
